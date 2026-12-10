@@ -67,6 +67,34 @@ public struct TerminalScreen: Equatable, Sendable {
         self.lines = lines
     }
 
+    /// A row as VoiceOver should read it, or nil to skip it. A value the
+    /// daemon masked (a run of `•`, one per cell) reads "hidden value", not
+    /// sixteen bullets. Box drawing and block elements are frame, not words,
+    /// so they're dropped, and a row with nothing else to read is skipped.
+    public static func spoken(_ row: String) -> String? {
+        var words = ""
+        var bullets = 0
+        func endBullets() {
+            if bullets > 1 { words += "hidden value" } else if bullets == 1 { words += "•" }
+            bullets = 0
+        }
+        for character in row {
+            if character == "•" {
+                bullets += 1
+                continue
+            }
+            endBullets()
+            if character.unicodeScalars.allSatisfy({ (0x2500...0x259F).contains($0.value) }) {
+                words += " "
+            } else {
+                words.append(character)
+            }
+        }
+        endBullets()
+        let read = words.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        return read.isEmpty ? nil : read
+    }
+
     /// The cells a character takes on a terminal's grid: 2 for East Asian
     /// wide and full-width characters and emoji, 0 for a mark that joins
     /// the character before it, else 1.

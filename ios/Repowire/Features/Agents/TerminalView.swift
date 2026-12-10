@@ -12,11 +12,17 @@ struct TerminalView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var capture: PaneCapture?
     @State private var rows: [AttributedString] = []
+    /// Each row as VoiceOver reads it; nil skips a frame-only row.
+    @State private var spoken: [String?] = []
     @State private var live = false
     @State private var refusal: PaneRefusal?
     @State private var failure: String?
-    /// The grid's point size; nil fits the pane's width.
+    /// The grid's point size once pinched or fitted; nil opens it readable.
     @State private var size: CGFloat?
+    /// The smallest size it opens at: the caption size, so it follows
+    /// Dynamic Type. Fitting 80 columns to a phone drew about 7 pt (#1180);
+    /// a wider pane scrolls sideways instead, and Fit to width is a tap away.
+    @ScaledMetric(relativeTo: .caption2) private var readable: CGFloat = 11
     @State private var pinch: CGFloat = 1
     @State private var width: CGFloat = 0
     @State private var viewport: CGSize = .zero
@@ -54,8 +60,8 @@ struct TerminalView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                Button("Fit to width", systemImage: "arrow.left.and.right.square") { zoom(to: nil) }
-                    .disabled(size == nil || capture == nil)
+                Button("Fit to width", systemImage: "arrow.left.and.right.square") { zoom(to: fitSize) }
+                    .disabled(capture == nil || drawnSize == fitSize)
             }
         }
         .onGeometryChange(for: CGFloat.self, of: \.size.width) { width = $0 }
@@ -93,6 +99,9 @@ struct TerminalView: View {
             }
         }
         .font(.footnote)
+        // Compact at every size, so the screen keeps the room: VoiceOver
+        // reads it all the same.
+        .dynamicTypeSize(...DynamicTypeSize.xxLarge)
         .padding(.horizontal, Theme.Space.l)
         .padding(.vertical, Theme.Space.s)
         .background(Theme.Palette.page)
@@ -110,7 +119,8 @@ struct TerminalView: View {
                     Text(rows[index])
                         .lineLimit(1)
                         .fixedSize()
-                        .accessibilityHidden(rows[index].characters.isEmpty)
+                        .accessibilityLabel(spoken[index] ?? "")
+                        .accessibilityHidden(spoken[index] == nil)
                 }
             }
             .scaleEffect(pinch, anchor: .topLeading)
@@ -132,27 +142,32 @@ struct TerminalView: View {
                 })
     }
 
-    private var drawKey: [AnyHashable] { [capture?.capturedAt, capture?.text, size, width] }
+    private var drawKey: [AnyHashable] { [capture?.capturedAt, capture?.text, size, width, readable] }
+
+    private var drawnSize: CGFloat {
+        size ?? min(max(fitSize, readable), Self.sizes.upperBound)
+    }
 
     /// Fit to width: the size at which the pane's columns fill the view.
-    private var drawnSize: CGFloat {
-        if let size { return size }
+    private var fitSize: CGFloat {
         guard let capture, capture.cols > 0, width > 0 else { return 12 }
         let perPoint = Theme.Typeface.terminalWidth(of: "M", size: 10) / 10
         let room = width - 2 * Theme.Space.s
         return min(max(room / (CGFloat(capture.cols) * perPoint), Self.sizes.lowerBound), 16)
     }
 
-    private func zoom(to size: CGFloat?) {
-        self.size = size.map { min(max($0, Self.sizes.lowerBound), Self.sizes.upperBound) }
+    private func zoom(to size: CGFloat) {
+        self.size = min(max(size, Self.sizes.lowerBound), Self.sizes.upperBound)
     }
 
     private func draw() {
         guard let capture else {
             rows = []
+            spoken = []
             return
         }
         rows = TerminalRows.styled(capture.screen, size: drawnSize)
+        spoken = capture.screen.lines.map { TerminalScreen.spoken(String($0.characters)) }
     }
 
     // MARK: Transport

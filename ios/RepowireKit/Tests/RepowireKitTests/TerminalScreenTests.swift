@@ -184,4 +184,16 @@ struct TerminalScreenTests {
         #expect(Self.rgb(.indexed(255)) == [238, 238, 238])
         #expect(Self.rgb(.rgb(1, 2, 3)) == [1, 2, 3])
     }
+
+    /// VoiceOver reads a masked value as "hidden value" and skips frame-only rows.
+    @Test func spokenRows() {
+        #expect(TerminalScreen.spoken("export RELAY_KEY=••••••••••••••••") == "export RELAY_KEY=hidden value")
+        #expect(TerminalScreen.spoken("a ••• and b ••") == "a hidden value and b hidden value")
+        #expect(TerminalScreen.spoken("• one item") == "• one item")
+        #expect(TerminalScreen.spoken("╭──────────╮") == nil)
+        #expect(TerminalScreen.spoken("│ >        │") == ">")
+        #expect(TerminalScreen.spoken("▀▄█ ░▒▓") == nil)
+        #expect(TerminalScreen.spoken("   ") == nil)
+        #expect(TerminalScreen.spoken("  ⎿  asks  events") == "⎿ asks events")
+    }
 }
