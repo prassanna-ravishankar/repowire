@@ -83,6 +83,11 @@ final class ScreenshotTour: XCTestCase {
                 capture(app, variant.name, screen)
                 app.closeSheet()
             }
+            // About: the agent's machine, folder, address and grants.
+            app.buttons["agent.info"].tap()
+            app.reveal(app.element("info.machine"))
+            capture(app, variant.name, "9-agent-about")
+            app.closeSheet()
             app.navigationBars.buttons.element(boundBy: 0).tap()
 
             app.buttons["agents.settings"].waitToAppear().tap()
