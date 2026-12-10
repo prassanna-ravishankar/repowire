@@ -19,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/repowire/repowire/daemon-go/birthcert"
 	"github.com/repowire/repowire/daemon-go/config"
 	"github.com/repowire/repowire/daemon-go/proto"
 )
@@ -179,11 +180,7 @@ func paneToken(paneID string) string {
 	return value
 }
 
-func paneLogsDir() string {
-	dir := cachePath("logs")
-	_ = os.MkdirAll(dir, 0o755)
-	return dir
-}
+func paneLogsDir() string { return birthcert.Dir() }
 
 func wsHookPath(paneID, suffix string) string {
 	return filepath.Join(paneLogsDir(), "ws-hook-"+paneToken(paneID)+suffix)
@@ -254,12 +251,7 @@ func writeMetadata(paneID string, data map[string]any) error {
 }
 
 func writeBirthCertificate(backend string, agentPID int, paneID string, cert map[string]any) {
-	if agentPID <= 0 || cert == nil {
-		return
-	}
-	safeBackend := strings.NewReplacer("/", "-", "\\", "-").Replace(backend)
-	raw, _ := json.Marshal(cert)
-	_ = os.WriteFile(filepath.Join(paneLogsDir(), fmt.Sprintf("birth-%s-%d-%s.json", safeBackend, agentPID, paneToken(paneID))), raw, 0o600)
+	_ = birthcert.Write(backend, agentPID, paneToken(paneID), cert) // best effort, as every hook write
 }
 
 func ClearPaneRuntimeState(paneID string) {
