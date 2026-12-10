@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/repowire/repowire/daemon-go/proto"
+	"github.com/repowire/repowire/daemon-go/service"
 	"github.com/repowire/repowire/daemon-go/state"
 )
 
@@ -657,5 +658,103 @@ func TestReplyRefFromAnotherMachineIsNotCarriedHome(t *testing.T) {
 	}
 	if note := waitInbox(t, alpha, func(it state.InboxItem) bool { return it.Text == "carol says hi" }); note.InReplyTo != "" {
 		t.Fatalf("a reference from gamma crossed home: %q", note.InReplyTo)
+	}
+}
+
+// sentRead waits until the human's send id at home reads read by its agent, or not.
+func sentRead(t *testing.T, d *remoteDaemon, id string, want bool) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		item, _ := d.store.InboxItem(context.Background(), id)
+		if read := item != nil && item.ReadSurface == state.ReadByRecipient; read == want {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s: the human's send %s read by its agent = %v, want %v (%+v)", d.id, id, !want, want, item)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// The human's mail to an agent on another machine reads read once the agent
+// has it, as it does here (#1137): pushed into its context, it is read when
+// the send returns.
+func TestHumansMailElsewhereReadsReadWhenPushed(t *testing.T) {
+	_, alpha, beta := humanMesh(t)
+	bob := beta.agent(t, "bob", "team", nil)
+	_, sent := alpha.post(t, "/conversation", map[string]any{"to": bob.name + "@beta", "text": "ship it?", "idempotency_key": "r1", "surface": "dashboard"})
+	bob.next(t, "ship it?")
+	id, _ := sent["id"].(string)
+	item, _ := alpha.store.InboxItem(context.Background(), id)
+	if item == nil || item.ReadSurface != state.ReadByRecipient {
+		t.Fatalf("the human's send after the push = %+v, want read by its agent at once", item)
+	}
+}
+
+// An agent that pulls its mail reads it later: the read crosses back to
+// home then, and only from the machine the mail went to.
+func TestHumansMailElsewhereReadsReadWhenFetched(t *testing.T) {
+	_, alpha, beta := humanMesh(t)
+	bob := beta.agent(t, "bob", "team", nil)
+	ctx := context.Background()
+	if err := beta.h.messages.SetMode(ctx, bob.id, service.MessageDeliveryPull); err != nil {
+		t.Fatal(err)
+	}
+	_, sent := alpha.post(t, "/conversation", map[string]any{"to": bob.name + "@beta", "text": "read when you can", "idempotency_key": "r2", "surface": "dashboard"})
+	id, _ := sent["id"].(string)
+	sentRead(t, alpha, id, false)
+	msgs, _ := beta.store.ListPeerMessages(ctx, state.PeerMessageFilter{PeerID: string(bob.id)})
+	if len(msgs) != 1 || msgs[0].ReadAt != "" {
+		t.Fatalf("bob's mail = %+v, want one unread", msgs)
+	}
+	item, _ := alpha.store.InboxItem(ctx, id)
+	// Another machine cannot say it was read; nor can it read as anything but read.
+	alien := beta.h.remote.link.(*meshLink).from("gamma")
+	if code, _, _ := alien.MachineRequest(ctx, "alpha", "POST", "/remote/settled", []byte(fmt.Sprintf(`{"id":%q,"close_reason":"read"}`, item.TraceID))); code != 404 {
+		t.Fatalf("a read from another machine = %d, want 404", code)
+	}
+	link := beta.h.remote.link.(*meshLink)
+	if code, _, _ := link.MachineRequest(ctx, "alpha", "POST", "/remote/settled", []byte(fmt.Sprintf(`{"id":%q,"close_reason":"answered"}`, item.TraceID))); code != 422 {
+		t.Fatalf("a note settled as answered = %d, want 422", code)
+	}
+	sentRead(t, alpha, id, false)
+	if code, out := beta.post(t, "/messages/"+msgs[0].ID+"/read", map[string]any{}); code != 200 {
+		t.Fatalf("bob reads = %d %+v", code, out)
+	}
+	sentRead(t, alpha, id, true)
+}
+
+// Only the human's mail has a read receipt at home: an agent's note read on
+// another machine sends nothing back.
+func TestAgentsNoteElsewhereSendsNoReadBack(t *testing.T) {
+	_, alpha, beta := humanMesh(t)
+	var settled atomic.Int32
+	// beta's own copy of the link: the read is beta's to send.
+	beta.h.remote.link.(*meshLink).lose = func(path string) bool {
+		if path == "/remote/settled" {
+			settled.Add(1)
+		}
+		return false
+	}
+	carol := alpha.agent(t, "carol", "team", nil)
+	bob := beta.agent(t, "bob", "team", nil)
+	ctx := context.Background()
+	if err := beta.h.messages.SetMode(ctx, bob.id, service.MessageDeliveryPull); err != nil {
+		t.Fatal(err)
+	}
+	if code, out := alpha.post(t, "/notify", map[string]any{"from_peer": string(carol.id), "to_peer": bob.name + "@beta", "text": "fyi"}); code != 200 {
+		t.Fatalf("carol's note = %d %+v", code, out)
+	}
+	msgs, _ := beta.store.ListPeerMessages(ctx, state.PeerMessageFilter{PeerID: string(bob.id)})
+	if len(msgs) != 1 {
+		t.Fatalf("bob's mail = %+v", msgs)
+	}
+	if code, _ := beta.post(t, "/messages/"+msgs[0].ID+"/read", map[string]any{}); code != 200 {
+		t.Fatal("bob could not read")
+	}
+	time.Sleep(200 * time.Millisecond) // the read hook runs on its own worker
+	if n := settled.Load(); n != 0 {
+		t.Fatalf("an agent's note read elsewhere sent %d read receipts back", n)
 	}
 }

@@ -67,8 +67,9 @@ but not the human.
   `peer_id@machine`) from any of the human's surfaces reaches that agent,
   whatever its circle. It is mail, as a local send is: the agent hears it
   from `@human` and holds no ask. Its reply comes back to the human's
-  conversation under the send. Only text crosses, and the send stays
-  `sent`, because read receipts do not cross machines.
+  conversation under the send. Only text crosses. The send reads `read`
+  once the agent has it, as a local send does: at once when it was pushed
+  into the agent's context, or when an agent that pulls its mail reads it.
 - **An agent to the human.** An agent on a machine that is not home that
   asks or notifies plain `human` reaches home's inbox (Needs you). The
   human's reply there reaches the agent, and threads and `in_reply_to` work
