@@ -746,16 +746,20 @@ public actor FixtureMesh: MeshService {
 
     /// A send to an agent on the build box, as home relays it (daemon #804):
     /// home records it under `remote:build-box:<peer_id>`, and the agent's
-    /// chat is on the build box's stream alone. Its answer comes to home's
-    /// inbox under the same remote id; later it says more, on its own machine.
+    /// chat is on the build box's stream alone. With mail (daemon #1135) it
+    /// is a notify that opens nothing: the agent's reply comes to home's
+    /// inbox under the same remote id, threaded under the send, which stays
+    /// sent (read receipts don't cross). Before mail it was an ask, answered.
+    /// Later the agent says more, on its own machine.
     private func sendAcross(_ text: String, to peer: Peer) -> ConversationSent {
-        let cid = "ask-\(nextID())"
+        let cid = mail ? nil : "ask-\(nextID())"
         let remoteId = "remote:build-box:\(peer.peerId)"
         let ref = RemoteRef(machine: "build-box", peerId: peer.peerId, address: "\(peer.peerId)@build-box")
-        chat(peer, "user", "@\(RelayAPI.senderName) → @\(peer.name): \(text)", from: .human(RelayAPI.senderName, text, kind: "ask"))
+        let mode: SendMode = mail ? .notify : .ask
+        chat(peer, "user", "@\(RelayAPI.senderName) → @\(peer.name): \(text)", from: .human(RelayAPI.senderName, text, kind: mode.rawValue))
         var query = MeshEvent(
-            id: nextID(), type: "query", timestamp: FixtureMesh.iso(.now), from: RelayAPI.senderName, to: peer.name, text: text,
-            correlationId: cid)
+            id: nextID(), type: mail ? "notification" : "query", timestamp: FixtureMesh.iso(.now), from: RelayAPI.senderName, to: peer.name,
+            text: text, correlationId: cid)
         query.toPeerId = remoteId
         query.toRemote = ref
         append(query)
@@ -763,11 +767,15 @@ public actor FixtureMesh: MeshService {
         let itemId = "inb-h-\(nextID())"
         humanItems.append(
             Self.humanItem(
-                id: itemId, to: remoteId, name: peer.name, text: text, at: FixtureMesh.iso(.now), state: "open", correlationId: cid,
-                inReplyTo: nil))
+                id: itemId, to: remoteId, name: peer.name, text: text, at: FixtureMesh.iso(.now), state: mail ? "sent" : "open",
+                correlationId: cid, inReplyTo: nil))
         append(MeshEvent(id: nextID(), type: "conversation_item", timestamp: FixtureMesh.iso(.now)))
         Task {
-            await self.answerLater(cid, from: peer, as: (remoteId, ref))
+            if let cid {
+                await self.answerLater(cid, from: peer, as: (remoteId, ref))
+            } else {
+                await self.replyLater(to: itemId, from: peer, as: (remoteId, ref))
+            }
             try? await Task.sleep(for: .milliseconds(1500))
             self.chat(peer, "assistant", "Benchmarks done: relay p50 is 41 ms.")
         }
@@ -807,6 +815,19 @@ public actor FixtureMesh: MeshService {
         // Mail stays read once its agent has it; before mail, the send waited for this reply.
         for index in humanItems.indices where humanItems[index].correlationId == cid && !mail { humanItems[index].state = "answered" }
         append(MeshEvent(id: nextID(), type: "ack", timestamp: FixtureMesh.iso(.now), from: peer.name, correlationId: cid))
+        append(MeshEvent(id: nextID(), type: "inbox_item", timestamp: FixtureMesh.iso(.now)))
+    }
+
+    /// An agent on the build box replies to your mail a moment later: a note
+    /// home, threaded under your send (daemon #1135).
+    private func replyLater(to sent: String, from peer: Peer, as remote: (id: String, ref: RemoteRef)) async {
+        try? await Task.sleep(for: .milliseconds(1200))
+        var item = InboxItem(
+            id: nextID(), kind: "notify", from: peer.name, text: "Got it. Looking now; I'll report back here.",
+            createdAt: FixtureMesh.iso(.now), fromPeerId: remote.id)
+        item.fromRemote = remote.ref
+        item.inReplyTo = sent
+        inboxItems.append(item)
         append(MeshEvent(id: nextID(), type: "inbox_item", timestamp: FixtureMesh.iso(.now)))
     }
 
