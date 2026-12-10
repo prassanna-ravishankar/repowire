@@ -239,6 +239,13 @@ func (u *keyUses) hold(ctx context.Context, key APIKey) (context.Context, func()
 	}
 }
 
+// active reports whether hash has a live use (a stream or a connection).
+func (u *keyUses) active(hash string) bool {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return len(u.byHash[hash]) > 0
+}
+
 // endAt ends every use of hash at at: now if it has passed.
 func (u *keyUses) endAt(hash string, at time.Time) {
 	u.mu.Lock()
@@ -265,14 +272,16 @@ func (k *keyUse) arm(at time.Time) {
 // revoke_error with the key, never instead of it: the key is in no other
 // place, and the old one is ending.
 func (s *Server) rotateKey(w http.ResponseWriter, r *http.Request) {
-	key, ok := s.headerKey(r)
+	key, ok := s.ownerKey(w, r)
 	if !ok {
-		writeError(w, http.StatusUnauthorized, "Invalid API key")
 		return
 	}
 	var req struct {
 		KeepShares     bool   `json:"keep_shares"`
 		OverlapSeconds *int64 `json:"overlap_seconds"`
+		// RevokeDevices also revokes every paired device; by default they
+		// keep working, since a rotation is about the computer's key.
+		RevokeDevices bool `json:"revoke_devices"`
 	}
 	if r.ContentLength != 0 && decodeJSON(r, &req) != nil {
 		writeError(w, http.StatusBadRequest, "invalid body")
@@ -301,7 +310,18 @@ func (s *Server) rotateKey(w http.ResponseWriter, r *http.Request) {
 	}
 	s.keyUses.endAt(old.KeyHash, *old.ExpiresAt)
 	log.Printf("relay: key %s rotated for %s; it expires %s", old.KeyID, key.UserID, old.ExpiresAt.Format(time.RFC3339))
-	out := map[string]any{"api_key": next.Key, "previous_expires_at": old.ExpiresAt.Format(time.RFC3339), "shares_revoked": 0, "grants_revoked": 0}
+	out := map[string]any{"api_key": next.Key, "previous_expires_at": old.ExpiresAt.Format(time.RFC3339), "shares_revoked": 0, "grants_revoked": 0, "devices_revoked": 0}
+	if req.RevokeDevices {
+		revoked, err := s.tokens.revokeDevices(r.Context(), key.UserID, "")
+		s.endDevices(revoked)
+		out["devices_revoked"] = len(revoked)
+		if err != nil {
+			log.Printf("relay: key rotation: revoking devices for %s: %v", shortTenant(key.UserID), err)
+			out["device_revoke_error"] = "the key was rotated, but not every paired device was revoked: run `repowire relay devices` to see which remain"
+		}
+	}
+	// The paired devices that still work: a rotation leaves them unless asked.
+	out["devices"] = s.deviceViews(key.UserID)
 	if !req.KeepShares {
 		shares, err := s.tokens.revokeShares(key.UserID)
 		grants := 0
@@ -321,9 +341,8 @@ func (s *Server) rotateKey(w http.ResponseWriter, r *http.Request) {
 // with a successor: it ends its tenant's overlap now, and cuts what still
 // uses the old key.
 func (s *Server) revokePreviousKeys(w http.ResponseWriter, r *http.Request) {
-	key, ok := s.headerKey(r)
+	key, ok := s.ownerKey(w, r)
 	if !ok {
-		writeError(w, http.StatusUnauthorized, "Invalid API key")
 		return
 	}
 	revoked, err := s.tokens.revokePrevious(r.Context(), key)

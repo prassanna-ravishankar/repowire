@@ -19,10 +19,15 @@ type APIKey struct {
 	Key    string `json:"api_key"`
 	UserID string `json:"user_id"`
 	// hash is sha256(Key); ends is when the key stops working (a rotated
-	// key's expiry or revocation), nil for a key with neither.
-	hash string
-	ends *time.Time
+	// key's expiry or revocation), nil for a key with neither. origin is
+	// the registry's, for a key validate knows (keyDevice matters).
+	hash   string
+	ends   *time.Time
+	origin string
 }
+
+// device reports whether k is a paired device's key (#1143).
+func (k APIKey) device() bool { return k.origin == keyDevice }
 
 type ShareToken struct {
 	ShareID  string `json:"share_id"`
@@ -68,6 +73,7 @@ type tokenStore struct {
 	keysMu      sync.RWMutex
 	changedKeys map[string]keyRecord
 	rotateMu    sync.Mutex // serializes rotations and revocations
+	pairs       *pairings  // device pairing (pairing.go)
 }
 
 // errShareStore is a share database failure; callers answer 503 rather than
@@ -75,7 +81,7 @@ type tokenStore struct {
 var errShareStore = errors.New("share store unavailable")
 
 func newTokenStore() *tokenStore {
-	return &tokenStore{shares: map[string]ShareToken{}, homes: map[string]homeRow{}, keys: newMemoryKeys(), keyLimit: newKeyRecordLimit(), changedKeys: map[string]keyRecord{}}
+	return &tokenStore{shares: map[string]ShareToken{}, homes: map[string]homeRow{}, keys: newMemoryKeys(), keyLimit: newKeyRecordLimit(), changedKeys: map[string]keyRecord{}, pairs: newPairings()}
 }
 
 func randomID(prefix string, bytes int) string {
@@ -121,7 +127,7 @@ func (s *tokenStore) validate(key string) (APIKey, bool) {
 		if end := rec.ends(); end != nil && !time.Now().Before(*end) {
 			return APIKey{}, false
 		}
-		out.UserID, out.ends = rec.TenantID, rec.ends()
+		out.UserID, out.ends, out.origin = rec.TenantID, rec.ends(), rec.Origin
 	}
 	return out, true
 }
@@ -294,9 +300,18 @@ func openShareStore(path string) (*sql.DB, error) {
 			return nil, err
 		}
 	}
-	// The machine a share was made on (rfcs/machines.md), added to a table
-	// that may predate it.
-	if _, err := db.Exec("ALTER TABLE relay_shares ADD COLUMN machine TEXT NOT NULL DEFAULT ''"); err != nil && !strings.Contains(err.Error(), "duplicate column") {
+	// Columns added to tables that may predate them: the machine a share
+	// was made on (rfcs/machines.md), a device key's label (#1143).
+	for _, q := range []string{
+		"ALTER TABLE relay_shares ADD COLUMN machine TEXT NOT NULL DEFAULT ''",
+		"ALTER TABLE relay_keys ADD COLUMN label TEXT NOT NULL DEFAULT ''",
+	} {
+		if _, err := db.Exec(q); err != nil && !strings.Contains(err.Error(), "duplicate column") {
+			_ = db.Close()
+			return nil, err
+		}
+	}
+	if _, err := db.Exec(pairingsTable); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
