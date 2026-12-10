@@ -284,7 +284,7 @@ ask("project-b", "What API endpoints do you expose?")
 # returns "ask-c1a1c7dd"
 ```
 
-`peer_name` may name a peer on another machine of the same relay key as `name@machine` or `peer_id@machine`, when caller and target share a named circle ([circles across machines](../concepts/peers-and-circles.md#circles-across-machines)). The correlation id then reads `ask-<unix>-<hex>`. If the send's outcome is unknown, the result still carries the id with an `uncertain` error: do not resend; `wait_on_ack` or the asker's next turn settles it. `reply_to`, attachments and questions are refused across machines, and a cross-machine ask can only be closed by its recipient.
+`peer_name` may name a peer on another machine of the same relay key as `name@machine` or `peer_id@machine`, when caller and target share a named circle ([circles across machines](../concepts/peers-and-circles.md#circles-across-machines)). The correlation id then reads `ask-<unix>-<hex>`. If the send's outcome is unknown, the result still carries the id with an `uncertain` error: do not resend; `wait_on_ack` or the asker's next turn settles it. Attachments cross machines as [attachments across machines](../use/features/attachments.md#across-machines) describes; `reply_to` and questions are refused, and a cross-machine ask can only be closed by its recipient.
 
 An ask to the human (address `human`) is stored in the [human inbox](../concepts/human-inbox.md) as an `ask` item and stays open until the user replies from any surface. The result adds the inbox receipt: `ask-c1a1c7dd inbox_item=inb-5e6f7a8b surfaces=telegram`.
 

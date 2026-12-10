@@ -356,7 +356,7 @@ func (h *Hub) humanMail(ctx context.Context, human proto.PeerID, to, text string
 	if err != nil {
 		return ConversationPostResponse{}, err
 	}
-	id, outcome, read, err := h.sendRemoteNote(ctx, from, machine, target, epoch, text, "", inReplyTo)
+	id, outcome, read, err := h.sendRemoteNote(ctx, from, machine, target, epoch, text, "", inReplyTo, nil)
 	if err != nil {
 		return ConversationPostResponse{}, err // refused: nothing was sent
 	}

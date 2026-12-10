@@ -467,6 +467,7 @@ func runDaemon() {
 		if remote && remoteReady {
 			capabilities["remote"] = true
 			capabilities[hub.RemoteCancelCapability] = true
+			capabilities[hub.RemoteAttachmentsCapability] = true
 		}
 		return map[string]any{"id": selfMachine, "kind": "daemon", "backends": backends, "capabilities": capabilities,
 			"version": cli.Version, "schema": state.SchemaVersion}

@@ -43,8 +43,8 @@ type meshLink struct {
 	// home is the owner's home machine as the relay would answer it
 	// (rfcs/machines.md); "" is not known yet.
 	home *string
-	// old lists the machines whose descriptor lacks remote_cancel: a daemon
-	// from before it (#1145).
+	// old lists the machines whose descriptor lacks remote_cancel and
+	// remote_attachments: a daemon from before them (#1145, #1134).
 	old map[string]bool
 }
 
@@ -91,6 +91,7 @@ func (l *meshLink) MachineDescriptors(context.Context) ([]map[string]any, string
 		flags := map[string]any{"remote": true}
 		if !l.old[id] {
 			flags[RemoteCancelCapability] = true
+			flags[RemoteAttachmentsCapability] = true
 		}
 		rows = append(rows, map[string]any{"id": id, "kind": "daemon", "capabilities": flags})
 	}
@@ -551,7 +552,7 @@ func TestRemoteDiscoveryNotifyAndBroadcast(t *testing.T) {
 		t.Fatalf("listing:\n%s", body)
 	}
 
-	id, delivery, err := alpha.h.remoteNotify(context.Background(), string(asker.id), bob.name, "beta", "fyi")
+	id, delivery, err := alpha.h.remoteNotify(context.Background(), string(asker.id), bob.name, "beta", "fyi", nil)
 	if err != nil || delivery != "delivered" {
 		t.Fatalf("notify %s %s %v", id, delivery, err)
 	}
@@ -708,7 +709,7 @@ func TestRemoteNotifyQueuesOnlyWhatNothingReached(t *testing.T) {
 	ctx := context.Background()
 
 	_ = beta.h.reg.UpdateStatus(ctx, bob.id, proto.StatusBusy)
-	if _, outcome, err := alpha.h.remoteNotify(ctx, string(asker.id), bob.name, "beta", "later"); err != nil || outcome != "queued" {
+	if _, outcome, err := alpha.h.remoteNotify(ctx, string(asker.id), bob.name, "beta", "later", nil); err != nil || outcome != "queued" {
 		t.Fatalf("busy notify %q %v", outcome, err)
 	}
 
@@ -718,7 +719,7 @@ func TestRemoteNotifyQueuesOnlyWhatNothingReached(t *testing.T) {
 	queuedBefore, _ := beta.store.ListDeliveries(ctx, string(bob.id), 100, time.Time{})
 	record, _, _ := beta.store.CreateInbound(ctx, state.RemoteInbound{ID: newRemoteID("notif"), Kind: "notify", FromMachine: "alpha", From: state.RemotePrincipal{PeerID: string(asker.id), DisplayName: asker.name, Circle: "proj"}, ToPeerID: string(bob.id), Text: "gone", CreatedAt: time.Now().Unix()})
 	target.Status = proto.StatusOnline // as it was when the create was admitted
-	got, _, err := beta.h.dispatchRemote(ctx, record, target, "", "")
+	got, _, err := beta.h.dispatchRemote(ctx, record, target, "", "", nil)
 	if err != nil || got.CloseReason != "queued" {
 		t.Fatalf("dispatch to a dropped socket %+v %v, want queued", got, err)
 	}
@@ -748,7 +749,7 @@ func TestRemoteHTTPNotifyAndBroadcast(t *testing.T) {
 	if res.StatusCode != http.StatusOK || !strings.Contains(string(trace), "remote_delivered") {
 		t.Fatalf("trace %d %s", res.StatusCode, trace)
 	}
-	if _, err := alpha.h.mcpNotifyPeer(context.Background(), alpha.h.ask.delivery, mcpNotifyPeerArgs{PeerName: bob.name + "@beta", Message: "f", Attachments: []map[string]any{{"name": "a"}}}, string(asker.id)); err == nil || err.Error() != "cross-machine notifies carry text only" {
+	if _, err := alpha.h.mcpNotifyPeer(context.Background(), alpha.h.ask.delivery, mcpNotifyPeerArgs{PeerName: bob.name + "@beta", Message: "f", Attachments: []map[string]any{{"name": "a"}}}, string(asker.id)); err == nil || !strings.Contains(err.Error(), "attachment a is not in this machine's attachment store") {
 		t.Fatalf("MCP attachment error %v", err)
 	}
 

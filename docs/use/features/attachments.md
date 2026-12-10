@@ -47,6 +47,19 @@ Attachment metadata is carried with asks, notifications, and dashboard events; a
 - Slack file relay is not part of the current Slack surface.
 - Through the hosted relay, upload payloads tunnel back to the local daemon before the target agent sees the path.
 
+## Across machines
+
+An ask or notify to a peer on another machine (`name@machine`) carries attachments the way a local one does. Before the send, the sending daemon uploads each file to the other machine's own attachment store through the relay, and the message names those copies, so the recipient reads a path on its own machine. The other machine names only files in its own store, and the sender ships only files from its own store (an upload's `id` or `binding`), never an arbitrary path.
+
+- **All or nothing.** If any file cannot be read here, or does not reach the other machine, no ask or notify goes out, and the sender gets one error naming the file and why (for example "attachment second.txt (2 bytes) did not reach beta: … HTTP 504 … Nothing was sent"). Files that did arrive before the failure are unreferenced there and expire under its retention.
+- **Older machines.** The other machine must advertise `remote_attachments` in its machine descriptor (releases after v0.23.10). An older one is refused with 422 ("beta runs a version that cannot receive attachments") before anything is uploaded: it would otherwise deliver the text and drop the files.
+- **Limits.** The per-file limit is the local one, 10 MiB, and the files count against the other machine's store like its own uploads. The other machine stores a file only for a peer the sender could message.
+- **Not yet across machines:** the human's own sends (`POST /conversation`), a note to the human from a machine that is not home (it stays in that machine's inbox), and attachments on a reply that settles a cross-machine ask (#1205).
+
+### Known limit: about 150 KB/s per file
+
+Each file crosses the relay as one request, and a relay request has at most 90 seconds. A 10 MiB file therefore needs a link of about 150 KB/s (roughly 1.2 Mbit/s) end to end. On a slower link a large file fails with 504 ("machine did not respond in time") and, by the rule above, nothing is sent. It is not retried automatically. Send smaller files, or put the file somewhere both machines can read and send its location as text.
+
 ## Troubleshooting
 
 - Uploads fail from the remote dashboard: confirm relay access is connected and the local daemon is reachable.
