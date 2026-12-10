@@ -622,6 +622,9 @@ func runDaemon() {
 			*addr, *dbPath, *authToken != "", spawnService.Enabled(), relayCfg.Enabled)
 		errCh <- srv.ListenAndServe()
 	}()
+	// Take back the ACP agents this daemon ran when it last stopped (#1165),
+	// once the server listens: their MCP shims call it.
+	go h.AdoptACPPeers(ctx)
 
 	select {
 	case err := <-errCh:

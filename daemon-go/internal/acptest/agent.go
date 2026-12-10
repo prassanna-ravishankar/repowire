@@ -4,16 +4,23 @@ package acptest
 
 import (
 	"bufio"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 )
 
 // Env names the fake agent mode a re-executed test binary runs.
 const Env = "ACP_FAKE_AGENT"
+
+// MemoryFile, suffixed with a hash of the session id, in the session's cwd,
+// holds the plain prompts that session was sent.
+const MemoryFile = ".acp-fake-memory"
 
 // RunIfAgent, first in a TestMain, makes the test binary the fake agent when
 // it was started as one (Env set), and never returns then. Modes: "plain";
@@ -41,8 +48,11 @@ func RunIfAgent() {
 
 // Agent is a small ACP agent on r and w:
 //   - session/new answers auth_required in a cwd ending "/needs-auth";
-//   - session/load replays one agent_message_chunk, then answers;
-//   - a prompt streams its text back as two chunks and ends end_turn;
+//   - session/load replays one agent_message_chunk, then answers; in a cwd
+//     ending "/lost" the session is gone and it answers an error;
+//   - a prompt streams its text back as two chunks and ends end_turn, and
+//     is remembered in the cwd's MemoryFile, across processes;
+//   - a prompt "recall" answers with what the cwd remembers;
 //   - a prompt "permission" asks once and echoes the outcome it got;
 //   - a prompt "hang" waits for session/cancel and ends cancelled;
 //   - a prompt "fs" asks the client to read a file and echoes the error code;
@@ -59,6 +69,7 @@ func Agent(r io.Reader, w io.Writer) {
 	}
 	_, _ = io.WriteString(w, "fake agent log line, not JSON\n")
 	cancelled := make(chan struct{}, 1)
+	cwds := map[string]string{} // session -> cwd
 	answers := map[string]chan json.RawMessage{}
 	var answersMu sync.Mutex
 	ask := func(id, method string, params map[string]any) json.RawMessage {
@@ -111,9 +122,18 @@ func Agent(r io.Reader, w io.Writer) {
 				send(map[string]any{"id": id, "error": map[string]any{"code": -32000, "message": "Authentication required"}})
 				continue
 			}
+			// Unique, as an agent's are, and naming the servers it was given.
 			servers, _ := json.Marshal(m.Params["mcpServers"])
-			send(map[string]any{"id": id, "result": map[string]any{"sessionId": "s-" + string(servers)}})
+			sid := fmt.Sprintf("s-%d-%d-%s", os.Getpid(), len(cwds), servers)
+			cwds[sid], _ = m.Params["cwd"].(string)
+			send(map[string]any{"id": id, "result": map[string]any{"sessionId": sid}})
 		case "session/load":
+			cwd, _ := m.Params["cwd"].(string)
+			if strings.HasSuffix(cwd, "/lost") {
+				send(map[string]any{"id": id, "error": map[string]any{"code": -32002, "message": "Session not found"}})
+				continue
+			}
+			cwds[session] = cwd
 			chunk(session, "history")
 			send(map[string]any{"id": id, "result": map[string]any{}})
 		case "session/close":
@@ -123,8 +143,18 @@ func Agent(r io.Reader, w io.Writer) {
 		case "session/prompt":
 			prompt, _ := m.Params["prompt"].([]any)
 			text, _ := prompt[0].(map[string]any)["text"].(string)
-			go func(id json.RawMessage, session, text string) {
-				switch text {
+			memory := "" // a session it never opened remembers nothing
+			if cwd, known := cwds[session]; known {
+				memory = filepath.Join(cwd, MemoryFile+"-"+fmt.Sprintf("%x", sha256.Sum256([]byte(session)))[:16])
+			}
+			// A delivered message is wrapped as a hook would show it; its
+			// command is the body. Anything else is echoed whole.
+			command := text
+			if lines := strings.Split(text, "\n"); len(lines) >= 3 && strings.HasPrefix(lines[0], "<peer-message") {
+				command = lines[1]
+			}
+			go func(id json.RawMessage, session, command, text string) {
+				switch command {
 				case "permission":
 					got := ask("perm-"+session, "session/request_permission", map[string]any{
 						"sessionId": session, "toolCall": map[string]any{"toolCallId": "t1", "title": "go test ./...", "kind": "execute", "name": "run_command", "rawInput": map[string]any{"CommandLine": "go test ./..."}}, // as agy asks
@@ -144,13 +174,23 @@ func Agent(r io.Reader, w io.Writer) {
 					os.Exit(3)
 				case "fs":
 					chunk(session, string(ask("fs-1", "fs/read_text_file", map[string]any{"sessionId": session, "path": "/etc/hosts"})))
+				case "recall":
+					remembered, err := os.ReadFile(memory)
+					if err != nil {
+						remembered = []byte("nothing")
+					}
+					chunk(session, strings.TrimSpace(string(remembered)))
 				default:
+					if f, err := os.OpenFile(memory, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); memory != "" && err == nil {
+						_, _ = f.WriteString(text + "\n")
+						_ = f.Close()
+					}
 					half := len(text) / 2
 					chunk(session, text[:half])
 					chunk(session, text[half:])
 				}
 				send(map[string]any{"id": id, "result": map[string]any{"stopReason": "end_turn"}})
-			}(id, session, text)
+			}(id, session, command, text)
 		default:
 			if len(id) > 0 {
 				send(map[string]any{"id": id, "error": map[string]any{"code": -32601, "message": "unknown " + m.Method}})

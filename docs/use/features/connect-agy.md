@@ -37,9 +37,10 @@ Repowire runs agy itself, over the Agent Client Protocol (ACP). **An agy peer ha
 ## Lifecycle
 
 - **Kill** stops the process group: SIGTERM, then SIGKILL after 5 seconds.
-- **An agy process that exits on its own** takes the peer offline (`acp_exited`). The peer can be reclaimed.
-- **Stopping the daemon** stops every agy peer and takes it offline. If the daemon dies without stopping, agy exits too, because its stdin closes. Either way the peer is not resumed when the daemon starts again; spawn it again.
-- **Restart is refused.** Restart is a pane operation. Kill the peer and spawn it again.
+- **An agy process that exits on its own** takes the peer offline (`acp_exited`). It is not taken back at the next daemon start; spawn it again.
+- **Stopping the daemon** stops every agy peer and takes it offline. If the daemon dies without stopping, agy exits too, because its stdin closes. Either way, when the daemon starts again it takes each one back: a new `agy acp` with the command the peer ran, `session/load` of its session, and the same peer_id. The conversation goes on, and messages sent while it was down are its next prompts. The daemon first re-checks the peer against today's spawn config: `daemon.spawn.commands.antigravity` (with the peer's profile, if it had one) must still resolve to exactly the command it ran, and its path must still be allowed and exist. A peer started under another command, say the bypass default before you configured plain `agy`, is never run again with the older command: it is marked lost (`spawn_command_changed`). One it refuses, or whose session agy no longer has, is marked lost and journaled as `acp_adopt_failed`. A peer that needs a sign-in waits for the next start. Each one taken back is journaled as `acp_peer_adopted`.
+- **Restart** (`repowire peer restart`, the MCP `restart_peer` tool) ends the agy process and loads the same session in a new one, under the same peer_id, with the command it ran. If that is no longer today's configured command, restart refuses (`spawn_command_changed`) before stopping anything. It finishes before it answers. To run a peer under a different command, kill it and spawn it again.
+- **The record** of what to take back is the peer's session binding: `active` while it runs and after the daemon stops, `archived` once killed, `lost` when agy exited on its own or the session could not come back.
 
 ## Trust
 

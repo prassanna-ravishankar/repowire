@@ -18,6 +18,7 @@ import (
 	"github.com/repowire/repowire/daemon-go/internal/statetest"
 	"github.com/repowire/repowire/daemon-go/peer"
 	"github.com/repowire/repowire/daemon-go/proto"
+	"github.com/repowire/repowire/daemon-go/state"
 )
 
 // acpRegistryFake records what the plug tells the registry.
@@ -27,6 +28,8 @@ type acpRegistryFake struct {
 	status  []string
 	offline []string
 	touches int
+	// refuseClaims mints a fresh id even for a claimed one it knows.
+	refuseClaims bool
 }
 
 func newACPRegistryFake() *acpRegistryFake {
@@ -37,6 +40,9 @@ func (r *acpRegistryFake) AllocateAndRegister(_ context.Context, p peer.Allocate
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	id := proto.PeerID(fmt.Sprintf("repow-acp-%d", len(r.peers)+1))
+	if p.ClaimedPeerID != nil && r.peers[*p.ClaimedPeerID] != nil && !r.refuseClaims {
+		id = *p.ClaimedPeerID // as the real registry reclaims a durable mapping
+	}
 	name := proto.DisplayName(filepath.Base(*p.Path) + "-" + string(p.Backend))
 	r.peers[id] = &proto.Peer{PeerID: id, DisplayName: name, Backend: p.Backend, Circle: p.Circle, Role: p.Role, Path: *p.Path, AgentPID: p.AgentPID, Metadata: p.Metadata, Status: proto.StatusOnline}
 	return id, name, nil
@@ -156,18 +162,57 @@ type acpRig struct {
 	events *acpEvents
 	chat   *chatLog
 	dir    string
+	store  *state.Store
+	qs     *BlockingQuestions
 }
 
 func newACPRig(t *testing.T) *acpRig {
 	t.Helper()
 	t.Setenv("HOME", t.TempDir())
 	store := statetest.NewStore(t, filepath.Join(t.TempDir(), "state.db"))
-	rig := &acpRig{reg: newACPRegistryFake(), asks: NewAskTracker(0), events: &acpEvents{}, chat: &chatLog{}, dir: t.TempDir()}
+	rig := &acpRig{reg: newACPRegistryFake(), asks: NewAskTracker(0), events: &acpEvents{}, chat: &chatLog{}, dir: t.TempDir(), store: store}
 	rig.grants = &ApprovalGrants{}
-	questions := NewBlockingQuestions(rig.asks, rig.events, rig.grants)
-	rig.plug = NewACPPeers(rig.reg, store, rig.asks, questions, rig.chat.record, "/usr/bin/true")
+	rig.qs = NewBlockingQuestions(rig.asks, rig.events, rig.grants)
+	rig.plug = NewACPPeers(rig.reg, store, rig.asks, rig.qs, rig.chat.record, "/usr/bin/true")
 	t.Cleanup(func() { rig.plug.Close(context.Background()) })
 	return rig
+}
+
+// restartDaemon closes the plug, as the daemon does at shutdown, and builds
+// the next daemon's on the same store and registry.
+func (r *acpRig) restartDaemon(t *testing.T) {
+	t.Helper()
+	r.plug.Close(context.Background())
+	r.plug = NewACPPeers(r.reg, r.store, r.asks, r.qs, r.chat.record, "/usr/bin/true")
+	t.Cleanup(func() { r.plug.Close(context.Background()) })
+}
+
+// adoptAll takes back every adoptable session, with the fake agent's env.
+func (r *acpRig) adoptAll(t *testing.T) []ACPSpawned {
+	t.Helper()
+	adoptable, err := r.plug.Adoptable(context.Background(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []ACPSpawned
+	for _, ad := range adoptable {
+		ad.Spawn.Env = map[string]string{acptest.Env: "plain"}
+		spawned, err := r.plug.Adopt(context.Background(), ad)
+		if err != nil {
+			t.Fatalf("adopt %s: %v", ad.PeerID, err)
+		}
+		out = append(out, spawned)
+	}
+	return out
+}
+
+func (r *acpRig) bindingStatus(t *testing.T, id proto.PeerID) state.BindingStatus {
+	t.Helper()
+	bindings, err := r.store.ListBindingsByPeer(context.Background(), string(id))
+	if err != nil || len(bindings) != 1 {
+		t.Fatalf("bindings of %s: %v %v", id, bindings, err)
+	}
+	return bindings[0].Status
 }
 
 // spawn starts the test binary as the fake agent in dir.
@@ -635,5 +680,146 @@ func TestACPSessionGrantIsTheAction(t *testing.T) {
 	edit := acp.ToolCall{Kind: "edit", Title: "File notes.txt", Locations: []acp.Location{{Path: "/w/notes.txt"}}}
 	if permissionAction(read) == permissionAction(edit) {
 		t.Fatal("a read and an edit of one file share a grant")
+	}
+}
+
+// A daemon restart takes the agent's session back: the same peer_id and
+// session, loaded in a new process that remembers the conversation, whose
+// replayed history is not recorded as a new turn.
+func TestACPDaemonRestartTakesTheSessionBack(t *testing.T) {
+	rig := newACPRig(t)
+	spawned, p := rig.mustSpawn(t)
+	oldPID := p.proc.PID()
+	p.enqueue(acpTurn{text: "PELICAN-7319"})
+	rig.chat.waitFor(t, 2)
+	rig.restartDaemon(t)
+	if got := rig.bindingStatus(t, spawned.PeerID); got != state.BindingActive {
+		t.Fatalf("binding %s after shutdown, want active", got)
+	}
+
+	adopted := rig.adoptAll(t)
+	if len(adopted) != 1 || adopted[0].PeerID != spawned.PeerID || adopted[0].SessionID != spawned.SessionID {
+		t.Fatalf("adopted %+v, want %s in session %s", adopted, spawned.PeerID, spawned.SessionID)
+	}
+	q := rig.plug.get(spawned.PeerID)
+	if q == nil || q.proc.PID() == oldPID || q.spec.Command != p.spec.Command || q.spec.Circle != "dev" || q.spec.Role != proto.RoleAgent {
+		t.Fatalf("adopted peer %+v: a new process with the same command, circle and role", q)
+	}
+	q.enqueue(acpTurn{text: "recall"})
+	turns := rig.chat.waitFor(t, 4)
+	if !strings.Contains(turns[3], "PELICAN-7319") {
+		t.Fatalf("turns %q: the loaded session remembers the conversation", turns)
+	}
+	for _, turn := range turns {
+		if strings.Contains(turn, "history") {
+			t.Fatalf("turns %q: replayed history was recorded as a turn", turns)
+		}
+	}
+	if again, _ := rig.plug.Adoptable(context.Background(), ""); len(again) != 1 {
+		t.Fatalf("adoptable %v: one binding, still active", again)
+	}
+}
+
+// Only what the daemon was running comes back: a killed peer, one whose
+// agent ended on its own, and another machine's are not taken back.
+func TestACPOnlyRunningSessionsAreTakenBack(t *testing.T) {
+	rig := newACPRig(t)
+	killed, _ := rig.mustSpawn(t)
+	exited, p := rig.mustSpawn(t)
+	if err := rig.plug.StopPeer(context.Background(), &proto.Peer{PeerID: killed.PeerID}); err != nil {
+		t.Fatal(err)
+	}
+	p.enqueue(acpTurn{text: "exit"})
+	acpWait(t, "the agent to exit", func() bool { return rig.plug.get(exited.PeerID) == nil })
+	acpWait(t, "its binding to be lost", func() bool { return rig.bindingStatus(t, exited.PeerID) == state.BindingLost })
+	if got := rig.bindingStatus(t, killed.PeerID); got != state.BindingArchived {
+		t.Fatalf("killed: %s, want archived", got)
+	}
+	elsewhere, _ := rig.mustSpawn(t)
+	rig.restartDaemon(t)
+	if adoptable, _ := rig.plug.Adoptable(context.Background(), "another-host"); len(adoptable) != 0 {
+		t.Fatalf("another machine adopts %v", adoptable)
+	}
+	if adoptable, _ := rig.plug.Adoptable(context.Background(), ""); len(adoptable) != 1 || adoptable[0].PeerID != elsewhere.PeerID {
+		t.Fatalf("adoptable %v, want only %s", adoptable, elsewhere.PeerID)
+	}
+}
+
+// A session the agent no longer has is marked lost, not retried forever; a
+// registry that will not give the peer its id back fails the adoption and
+// leaves no stray peer online.
+func TestACPAdoptionThatCannotComeBackFailsLoud(t *testing.T) {
+	rig := newACPRig(t)
+	lost := filepath.Join(t.TempDir(), "lost")
+	if err := os.Mkdir(lost, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	gone, err := rig.spawn(t, lost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rig.restartDaemon(t)
+	adoptable, _ := rig.plug.Adoptable(context.Background(), "")
+	adoptable[0].Spawn.Env = map[string]string{acptest.Env: "plain"}
+	if _, err := rig.plug.Adopt(context.Background(), adoptable[0]); err == nil || !strings.Contains(err.Error(), "session/load") {
+		t.Fatalf("adopting a gone session: %v", err)
+	}
+	if got := rig.bindingStatus(t, gone.PeerID); got != state.BindingLost {
+		t.Fatalf("binding %s, want lost", got)
+	}
+
+	kept, _ := rig.mustSpawn(t)
+	rig.restartDaemon(t)
+	rig.reg.mu.Lock()
+	rig.reg.refuseClaims = true
+	rig.reg.mu.Unlock()
+	adoptable, _ = rig.plug.Adoptable(context.Background(), "")
+	adoptable[0].Spawn.Env = map[string]string{acptest.Env: "plain"}
+	if _, err := rig.plug.Adopt(context.Background(), adoptable[0]); err == nil || adoptable[0].PeerID != kept.PeerID {
+		t.Fatalf("an adoption under another id succeeded: %v", err)
+	}
+	rig.reg.mu.Lock()
+	defer rig.reg.mu.Unlock()
+	if last := rig.reg.offline[len(rig.reg.offline)-1]; !strings.HasSuffix(last, ":true:acp_spawn_failed") || strings.HasPrefix(last, string(kept.PeerID)+":") {
+		t.Fatalf("offline %v: the stray id is closed, the kept one untouched", rig.reg.offline)
+	}
+}
+
+// Restart is the same take-back without a daemon restart: a new process,
+// the same peer_id and session, the conversation remembered.
+func TestACPRestartLoadsTheSessionInANewProcess(t *testing.T) {
+	rig := newACPRig(t)
+	spawned, p := rig.mustSpawn(t)
+	p.enqueue(acpTurn{text: "PELICAN-7319"})
+	rig.chat.waitFor(t, 2)
+	restarted, err := rig.plug.Restart(context.Background(), spawned.PeerID)
+	if err != nil || restarted.PeerID != spawned.PeerID || restarted.SessionID != spawned.SessionID {
+		t.Fatalf("restart %+v %v", restarted, err)
+	}
+	q := rig.plug.get(spawned.PeerID)
+	if q == nil || q.proc.PID() == p.proc.PID() {
+		t.Fatal("restart kept the old process")
+	}
+	q.enqueue(acpTurn{text: "recall"})
+	if turns := rig.chat.waitFor(t, 4); !strings.Contains(turns[3], "PELICAN-7319") {
+		t.Fatalf("turns %q", turns)
+	}
+	if got := rig.bindingStatus(t, spawned.PeerID); got != state.BindingActive {
+		t.Fatalf("binding %s after restart, want active", got)
+	}
+}
+
+// A daemon that stops while it takes sessions back keeps them for the next.
+func TestACPAdoptionCutShortByShutdownKeepsTheSession(t *testing.T) {
+	rig := newACPRig(t)
+	spawned, _ := rig.mustSpawn(t)
+	rig.restartDaemon(t)
+	adoptable, _ := rig.plug.Adoptable(context.Background(), "")
+	rig.plug.Close(context.Background())
+	if _, err := rig.plug.Adopt(context.Background(), adoptable[0]); !errors.Is(err, ErrACPStopping) {
+		t.Fatalf("adopt on a stopping daemon: %v", err)
+	}
+	if got := rig.bindingStatus(t, spawned.PeerID); got != state.BindingActive {
+		t.Fatalf("binding %s, want active for the next daemon", got)
 	}
 }
