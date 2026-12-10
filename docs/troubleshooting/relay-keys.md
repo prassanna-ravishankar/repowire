@@ -27,7 +27,8 @@ The relay mints a new key under the same tenant, so your machines, conversations
 Then give the new key to everything else that used the old one:
 
 - **Each other machine on this key:** put the new key in its `relay.api_key`, then `repowire daemon restart`.
-- **The iOS app:** Settings, Replace key, then paste the new key; once the old key is refused, the banner's **Enter a new key** opens the same sheet ([iOS app](../use/features/ios-app.md#replacing-the-key)). The relay, conversations and push stay. The app has no way to pick it up by itself: anything that handed out the new key to a holder of the old one would hand it to whoever leaked it.
+- **A paired iOS app** (`repowire advanced relay pair`) keeps its own key and needs nothing; `rotate-key` lists the paired phones, and `--revoke-devices` signs them out too.
+- **An iOS app set up by pasting the key:** Settings, Replace key, then paste the new key; once the old key is refused, the banner's **Enter a new key** opens the same sheet ([iOS app](../use/features/ios-app.md#replacing-the-key)). The relay, conversations and push stay. The app has no way to pick it up by itself: anything that handed out the new key to a holder of the old one would hand it to whoever leaked it.
 - **The dashboard:** sign in again with the new key.
 
 A daemon still on the old key logs that its key expired or was revoked, and stays off the relay until it has the new one.

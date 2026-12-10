@@ -24,6 +24,12 @@ var relayUA atomic.Value
 // base URL and a count of the requests it served.
 func rotateSetup(t *testing.T, daemonURL string) (string, string, *atomic.Int32) {
 	t.Helper()
+	return rotateSetupWith(t, daemonURL, nil)
+}
+
+// rotateSetupWith is rotateSetup whose relay handler wrap wraps, when set.
+func rotateSetupWith(t *testing.T, daemonURL string, wrap func(http.Handler) http.Handler) (string, string, *atomic.Int32) {
+	t.Helper()
 	for _, name := range []string{"REPOWIRE_API_KEY", "REPOWIRE_RELAY__API_KEY", "REPOWIRE_RELAY_API_KEY", "REPOWIRE_DAEMON__PORT", "REPOWIRE_DAEMON__HOST", "REPOWIRE_AUTH_TOKEN"} {
 		t.Setenv(name, "")
 	}
@@ -34,6 +40,9 @@ func rotateSetup(t *testing.T, daemonURL string) (string, string, *atomic.Int32)
 		t.Fatal(err)
 	}
 	handler := server.Handler()
+	if wrap != nil {
+		handler = wrap(handler)
+	}
 	relay := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		if strings.HasPrefix(r.URL.Path, "/api/v1/keys/") {
