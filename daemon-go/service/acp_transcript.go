@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/repowire/repowire/daemon-go/config"
+	"github.com/repowire/repowire/daemon-go/state"
 )
 
 // An ACP agent keeps its history to itself, so the plug writes a transcript
@@ -103,4 +105,58 @@ func (t *acpTranscript) close() {
 		_ = t.f.Close()
 		t.f = nil
 	}
+}
+
+// acpActiveSessions lists the sessions the plug may take back.
+type acpActiveSessions interface {
+	ActiveBindingsOf(ctx context.Context, container string) ([]*state.SessionBinding, error)
+}
+
+// ExpireACPTranscripts is the retention pass (rfcs/retention.md) for the
+// plug's transcripts. A transcript lives while its session can come back,
+// that is while an active binding names it, then one content lifetime
+// past its last write: a killed (archived) or lost session's history stays
+// readable for retention.content_days, and a file no binding names goes on
+// the same clock. A zero cutoff keeps everything, and so does a failed
+// lookup of the bindings.
+func ExpireACPTranscripts(bindings acpActiveSessions) func(context.Context, state.RetentionPolicy, time.Time) map[string]int {
+	return func(ctx context.Context, p state.RetentionPolicy, now time.Time) map[string]int {
+		n, err := expireACPTranscripts(ctx, ACPTranscriptDir(), p.ContentCutoff(now), bindings)
+		if err != nil {
+			log.Printf("retention: acp transcripts kept: %v", err)
+		}
+		return map[string]int{"acp_transcripts.delete": n}
+	}
+}
+
+func expireACPTranscripts(ctx context.Context, dir string, cutoff time.Time, bindings acpActiveSessions) (int, error) {
+	if cutoff.IsZero() {
+		return 0, nil
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return 0, nil
+	}
+	active, err := bindings.ActiveBindingsOf(ctx, ACPInProcess)
+	if err != nil {
+		return 0, err
+	}
+	live := map[string]bool{}
+	for _, b := range active {
+		if b.RuntimeSessionID != nil {
+			live[ACPTranscriptName(*b.RuntimeSessionID)] = true
+		}
+	}
+	n := 0
+	for _, e := range entries {
+		name := e.Name()
+		if live[name] || filepath.Ext(name) != ".jsonl" {
+			continue
+		}
+		info, err := e.Info()
+		if err == nil && info.Mode().IsRegular() && info.ModTime().Before(cutoff) && os.Remove(filepath.Join(dir, name)) == nil {
+			n++
+		}
+	}
+	return n, nil
 }

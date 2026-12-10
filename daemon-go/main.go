@@ -320,7 +320,7 @@ func runDaemon() {
 	content, records := cfg.Retention.Durations()
 	retention := state.RetentionPolicy{Content: content, Records: records, AskLife: asks.TTL()}
 	h.WithRetention(retention, store)
-	if err := store.StartRetention(retention, state.RetentionPlugs{Passes: []func(context.Context, state.RetentionPolicy, time.Time) map[string]int{h.ExpireAttachments}, Emit: reg.AddEvent}); err != nil {
+	if err := store.StartRetention(retention, state.RetentionPlugs{Passes: []func(context.Context, state.RetentionPolicy, time.Time) map[string]int{h.ExpireAttachments, service.ExpireACPTranscripts(store)}, Emit: reg.AddEvent}); err != nil {
 		log.Printf("retention: %v", err)
 	}
 	messages := service.NewMessages(store).WithDefaultMode(cfg.Daemon.MessageDelivery)
