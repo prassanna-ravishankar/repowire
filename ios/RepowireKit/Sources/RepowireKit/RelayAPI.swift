@@ -296,7 +296,7 @@ public struct RelayAPI: MeshService {
     }
 
     /// A peer id that stays one path segment.
-    private static func isPathSegment(_ peerId: String) -> Bool {
+    static func isPathSegment(_ peerId: String) -> Bool {
         !peerId.isEmpty && peerId != "." && peerId != ".."
             && peerId.rangeOfCharacter(from: CharacterSet(charactersIn: "/%?#\\").union(.controlCharacters)) == nil
     }

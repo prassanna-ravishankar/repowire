@@ -87,6 +87,12 @@ public protocol MeshService: Sendable {
     /// a 404 for a call its history does not hold, and from a daemon before
     /// the route.
     func toolCall(peerId: String, callId: String, sessionId: String?, machine: String?) async throws -> ToolCallDetail
+    /// The agent's pane read once (#665): its visible screen, or a
+    /// PaneRefusal saying why not. Never cached.
+    func pane(peerId: String, machine: String?) async throws -> PaneCapture
+    /// The agent's pane while the stream is open: a screen at once, then one
+    /// each time it changes. A PaneRefusal ends it.
+    func paneStream(peerId: String, machine: String?) -> AsyncThrowingStream<PaneCapture, Error>
     /// The agent's session grants: tools it runs without asking (daemon #1059).
     func approvalGrants(peerId: String, machine: String?) async throws -> [ApprovalGrant]
     func revokeApprovalGrant(peerId: String, grantId: String, machine: String?) async throws
