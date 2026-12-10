@@ -36,7 +36,8 @@ final class FlowTests: XCTestCase {
         let size = "UICTContentSizeCategoryAccessibilityXXXL"
         let onboarding = XCUIApplication.fixtures(onboarding: true, textSize: size)
         onboarding.launch()
-        let relay = onboarding.element("onboarding.relay").waitToAppear()
+        // Below Pair with your computer, past the fold at this size.
+        let relay = onboarding.reveal(onboarding.element("onboarding.relay").waitToAppear())
         relay.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.95)).tap()
         relay.typeText(XCUIKeyboardKey.delete.rawValue.repeated(30))
         let oneLine = relay.frame.height
@@ -58,6 +59,39 @@ final class FlowTests: XCTestCase {
         field.typeText("a")
         // "Message" wraps to two lines at this size (the agent's name is in the header).
         XCTAssertGreaterThan(empty, field.frame.height * 1.5, "The empty field is as tall as its wrapped placeholder")
+    }
+
+    /// Pairing with a code (#1143): a code that isn't one is refused there,
+    /// a declined one says so and lets you try again, and an approved one
+    /// waits on the computer, then connects.
+    func testPairingWithACodeWaitsForApprovalThenConnects() {
+        let app = XCUIApplication.fixtures(onboarding: true)
+        app.launch()
+        app.buttons["onboarding.pair"].waitToAppear().tap()
+
+        let code = app.textFields["pair.code"].waitToAppear()
+        let submit = app.buttons["pair.submit"]
+        code.tap()
+        code.typeText("ABCDE-1234")
+        XCTAssertFalse(submit.isEnabled, "Nine symbols aren't a code")
+
+        code.typeText("U")
+        XCTAssertFalse(submit.isEnabled, "U isn't a Crockford symbol")
+        code.typeText(XCUIKeyboardKey.delete.rawValue + "0\n")
+        XCTAssertTrue(
+            app.element("pair.error").waitToAppear().label.contains("isn't valid or has expired"), "An unknown code says so")
+
+        code.tap()
+        code.typeText(XCUIKeyboardKey.delete.rawValue.repeated(11) + "denyd-00000\n")
+        app.element("pair.waiting").waitToAppear()
+        XCTAssertTrue(app.element("pair.error").waitToAppear(10).label.contains("declined"), "A declined pairing says so")
+
+        code.tap()
+        code.typeText(XCUIKeyboardKey.delete.rawValue.repeated(11) + "abcde-l2345")
+        app.buttons["pair.submit"].tap()
+        let waiting = app.element("pair.waiting").waitToAppear()
+        XCTAssertTrue(waiting.label.contains("ABCDE-12345"), "The code as the computer shows it, L read as 1: \(waiting.label)")
+        app.buttons["chat.switcher"].waitToAppear(15)
     }
 
     func testDisconnectReturnsToOnboarding() {

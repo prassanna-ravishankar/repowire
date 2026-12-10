@@ -9,10 +9,14 @@ public struct Credentials: Codable, Equatable, Sendable {
 
     public var relayURL: URL
     public var key: String
+    /// A paired device's own key has an id (#1143): signing out revokes it.
+    /// Nil for a key pasted in.
+    public var keyId: String?
 
-    public init(relayURL: URL = Credentials.defaultRelay, key: String) {
+    public init(relayURL: URL = Credentials.defaultRelay, key: String, keyId: String? = nil) {
         self.relayURL = relayURL
         self.key = key
+        self.keyId = keyId
     }
 
     /// Relay keys are minted as `rw_` bearer secrets; reject anything else early.

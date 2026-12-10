@@ -2,6 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>NSCameraUsageDescription</key>
+	<string>Scan the pairing code your computer shows, to connect this iPhone.</string>
 	<!-- Merged with the generated Info.plist. Background pushes deliver the
 	     relay's device-possession challenge (docs/operate/relay.md). -->
 	<!-- Export compliance: the app uses only the system's HTTPS/WSS and the

@@ -1,8 +1,9 @@
 import RepowireKit
 import SwiftUI
 
-/// One screen, one job: paste the relay key and connect. Validates against the
-/// relay before saving so a bad key fails here, inline, not later.
+/// One screen, one job: connect to the relay, by pairing with a code from
+/// the computer or by pasting the relay key. Validates against the relay
+/// before saving so a bad key fails here, inline, not later.
 enum Links {
     // swift-format-ignore: NeverForceUnwrap
     // Constant, valid URL literals; the same links as the relay landing page.
@@ -17,6 +18,7 @@ struct OnboardingView: View {
     @State private var key = ""
     @State private var connecting = false
     @State private var error: String?
+    @State private var pairing = false
     @FocusState private var focus: Field?
 
     enum Field { case key }
@@ -40,6 +42,25 @@ struct OnboardingView: View {
                         .foregroundStyle(Theme.Palette.muted)
                 }
                 .padding(.top, Theme.Space.xl)
+
+                Button {
+                    focus = nil
+                    pairing = true
+                } label: {
+                    Label("Pair with your computer", systemImage: "qrcode.viewfinder")
+                        .foregroundStyle(Theme.Palette.onAccent)
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .buttonBorderShape(.capsule)
+                .controlSize(.large)
+                .tint(Theme.Palette.accentFill)
+                .accessibilityIdentifier("onboarding.pair")
+
+                Text("Or paste a relay key")
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(Theme.Palette.muted)
+                    .frame(maxWidth: .infinity, alignment: .leading)
 
                 Card {
                     field("Relay") {
@@ -93,10 +114,9 @@ struct OnboardingView: View {
                         }
                         .frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.bordered)
                     .buttonBorderShape(.capsule)
                     .controlSize(.large)
-                    .tint(Theme.Palette.accentFill)
                     .disabled(!canConnect)
                     .accessibilityIdentifier("onboarding.connect")
                 }
@@ -112,14 +132,21 @@ struct OnboardingView: View {
                             Image(systemName: "1.circle")
                         }
                         Label {
-                            Text("Copy `relay.api_key` from `~/.repowire/config.yaml` and paste it above.")
+                            Text("Run `repowire advanced relay pair` there and scan its code, then approve this phone on the computer.")
                         } icon: {
                             Image(systemName: "2.circle")
+                        }
+                        Label {
+                            Text("Or copy `relay.api_key` from `~/.repowire/config.yaml` and paste it above.")
+                        } icon: {
+                            Image(systemName: "3.circle")
                         }
                     }
                     .font(.footnote)
                     .foregroundStyle(Theme.Palette.muted)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    // The commands can be copied.
+                    .textSelection(.enabled)
                     HStack(spacing: Theme.Space.xs) {
                         footerLink("Docs", Links.docs)
                         Text("·").foregroundStyle(Theme.Palette.subtle).accessibilityHidden(true)
@@ -134,6 +161,7 @@ struct OnboardingView: View {
         }
         .scrollDismissesKeyboard(.interactively)
         .background(Theme.Palette.page)
+        .sheet(isPresented: $pairing) { PairingSheet(relay: relayURL) }
     }
 
     /// Small text, full-size target.

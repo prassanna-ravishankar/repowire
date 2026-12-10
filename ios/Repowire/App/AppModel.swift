@@ -331,8 +331,9 @@ final class AppModel {
             mail: !arguments.contains("-noMail"), manyAgents: arguments.contains("-manyAgents"))
     }
 
-    /// Validates credentials against the relay before keeping them.
-    func connect(relay: URL, key: String) async throws {
+    /// Validates credentials against the relay before keeping them. A key
+    /// from pairing comes with its id, kept beside it for signing out.
+    func connect(relay: URL, key: String, keyId: String? = nil) async throws {
         if fixtures {
             try await Task.sleep(for: .milliseconds(300))
             guard key.hasSuffix("demo") else { throw MeshError.unauthorized }
@@ -342,9 +343,12 @@ final class AppModel {
         let key = key.trimmingCharacters(in: .whitespacesAndNewlines)
         let api = RelayAPI(baseURL: relay, key: key)
         try await api.validate()
-        store.save(Credentials(relayURL: relay, key: key))
+        store.save(Credentials(relayURL: relay, key: key, keyId: keyId))
         attach(api, host: relay.host() ?? "relay")
     }
+
+    /// Pairing with a code (#1143): the relay's, or the fixture's.
+    var pairing: any Pairing { fixtures ? FixturePairing() : RelayPairing() }
 
     /// A new key for the same relay, after a rotation or a leak: validated
     /// first, then kept in the same Keychain item. The relay, the
@@ -357,10 +361,13 @@ final class AppModel {
             attach(Self.fixtureMesh(keyRejected: false), host: "relay.repowire.io")
             return
         }
-        guard let relay = store.load()?.relayURL else { throw MeshError.invalidURL }
+        guard let saved = store.load() else { throw MeshError.invalidURL }
+        let relay = saved.relayURL
         let api = RelayAPI(baseURL: relay, key: key)
         try await api.validate()
         store.save(Credentials(relayURL: relay, key: key))
+        // A paired key this one replaces is revoked, not left live.
+        if saved.key != key { revoke(saved) }
         attach(api, host: relay.host() ?? "relay")
     }
 
@@ -368,7 +375,10 @@ final class AppModel {
         connectionGeneration &+= 1
         eventCursor = nil
         streamTask?.cancel()
-        if !fixtures { store.clear() }
+        if !fixtures {
+            if let saved = store.load() { revoke(saved) }
+            store.clear()
+        }
         service = nil
         peers = []
         peersError = nil
@@ -378,6 +388,22 @@ final class AppModel {
         hasReadPeers = false
         peersReadShown = peersReadsStarted
         phase = .onboarding
+    }
+
+    /// Revokes a paired device's own key on the relay, which also unbinds
+    /// the push tokens it verified. A pasted key has no id and stays: it is
+    /// the owner's. A failure is logged: the owner can still revoke it from
+    /// the computer's device list.
+    private func revoke(_ saved: Credentials) {
+        guard let keyId = saved.keyId else { return }
+        let api = RelayAPI(baseURL: saved.relayURL, key: saved.key)
+        Task {
+            do {
+                try await api.revokeDevice(keyId: keyId)
+            } catch {
+                log.error("revoking paired key \(keyId, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
+            }
+        }
     }
 
     private func attach(_ service: any MeshService, host: String) {
