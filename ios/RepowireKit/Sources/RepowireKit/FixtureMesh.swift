@@ -244,7 +244,7 @@ public actor FixtureMesh: MeshService {
                     stamp(30)),
                 FixtureMesh.turn(
                     "backend", 2, "assistant",
-                    "Plan:\n1. Add a `session_bindings` table behind schema version 15.\n2. Import the JSON file once, then mark it imported.\n3. Route reads through the store.\n\nStarting with the migration in [migrate.go](file:///Users/demo/repowire/daemon-go/state/migrate.go#L40).",
+                    "Plan:\n1. Add a `session_bindings` table behind schema version 15.\n2. Import the JSON file once, then mark it imported.\n3. Route reads through the store.\n\nStarting with the migration in [migrate.go](file:///Users/demo/repowire/daemon-go/state/migrate.go#L40), as [the schema notes](https://repowire.dev/docs/state) say for `state.db`.",
                     stamp(29), tools: [.init(name: "Read", input: "state/migrate.go")]),
                 FixtureMesh.turn("backend", 3, "user", "Sounds right. Keep the import idempotent.", stamp(12)),
                 FixtureMesh.turn(

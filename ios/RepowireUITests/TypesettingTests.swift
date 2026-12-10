@@ -41,20 +41,34 @@ final class TypesettingTests: XCTestCase {
         XCTAssertEqual(audit(app), "zxx: 0", "Settings")
     }
 
-    /// Known today: a markdown block holding code is set in "zxx" whole
-    /// (#1176), so its prose speaks as no language too. Moving markdown to a
-    /// text view that refuses hyphens only in code fixes it; this expected
-    /// failure then fails, and goes. The backend's thread has two such lines.
+    /// A markdown block holding code never gains a hyphen and still speaks
+    /// in the user's language: it used to be set in "zxx" whole (#1176), so
+    /// its prose spoke as no language too. The backend's thread has two such
+    /// lines.
     func testMarkdownWithCodeSpeaksInTheUsersLanguage() {
         let app = XCUIApplication.fixtures(extra: ["-speechAudit"])
         app.launch()
         app.tab("Agents")
         app.reveal(app.buttons["peer.backend"]).tap()
         app.viewSwitch("Simplified").waitToAppear()
-        let report = audit(app)
-        XCTAssertTrue(report.contains("session_bindings"), "The audit sees the thread's code lines: \(report)")
-        XCTExpectFailure("#1176 sets zxx on a whole markdown block that holds code (#1180)")
-        XCTAssertEqual(report, "zxx: 0", "Agent thread")
+        app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'session_bindings'")).firstMatch.waitToAppear()
+        XCTAssertEqual(audit(app), "zxx: 0", "Agent thread")
+    }
+
+    /// A message's link next to inline code is still a link VoiceOver can
+    /// open (its rotor lists links), and the paragraph can still be selected
+    /// and copied.
+    func testAMessagesLinkBesideCodeStaysALink() {
+        let app = XCUIApplication.fixtures()
+        app.launch()
+        app.tab("Agents")
+        app.reveal(app.buttons["peer.backend"]).tap()
+        app.viewSwitch("Simplified").waitToAppear()
+        let link = app.links["the schema notes"]
+        XCTAssertTrue(link.waitForExistence(timeout: 5), "The link is an element of its own")
+        let paragraph = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Starting with the migration'")).firstMatch
+        paragraph.press(forDuration: 1)
+        XCTAssertTrue(app.descendants(matching: .any)["Copy"].waitForExistence(timeout: 3), "The paragraph offers Copy")
     }
 
     /// An agent's row is one button, read whole; tapping its name opens the

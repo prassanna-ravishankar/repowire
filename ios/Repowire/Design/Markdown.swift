@@ -46,13 +46,11 @@ struct MarkdownBody: View {
     @ViewBuilder private func content(_ block: MarkdownBlock) -> some View {
         switch block.kind {
         case .paragraph:
-            Text(block.text).fixedSize(horizontal: false, vertical: true)
-                .unhyphenated(block.hasCode)
+            words(block).fixedSize(horizontal: false, vertical: true)
         case .heading(let level):
-            Text(block.text)
+            words(block)
                 .font(Theme.Typeface.heading(level))
                 .fixedSize(horizontal: false, vertical: true)
-                .unhyphenated(block.hasCode)
         case .code:
             // Lines as written, scrolling sideways, as tables and the web do.
             ScrollView(.horizontal) {
@@ -65,8 +63,7 @@ struct MarkdownBody: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(.quaternary, in: .rect(cornerRadius: Theme.Radius.control / 2, style: .continuous))
         case .html:
-            Text(block.text).font(Theme.Typeface.mono(.callout)).fixedSize(horizontal: false, vertical: true)
-                .unhyphenated(true)
+            ExactText(Text(block.text)).font(Theme.Typeface.mono(.callout)).fixedSize(horizontal: false, vertical: true)
         case .rule:
             Rectangle().fill(.tertiary).frame(height: Theme.Stroke.hairline).frame(maxWidth: .infinity)
         case .table(let rows, let alignments):
@@ -88,24 +85,18 @@ struct MarkdownBody: View {
         }
     }
 
+    /// A block holding code (an identifier, a path) never gains a hyphen and
+    /// still reads in the user's language (#1176, #1180); prose breaks lines
+    /// as its language does, Thai's word breaks included.
+    @ViewBuilder private func words(_ block: MarkdownBlock) -> some View {
+        if block.hasCode { ExactText(Text(block.text)) } else { Text(block.text) }
+    }
+
     private func alignment(_ alignments: [MarkdownBlock.Alignment], _ column: Int) -> HorizontalAlignment {
         switch column < alignments.count ? alignments[column] : .leading {
         case .leading: .leading
         case .center: .center
         case .trailing: .trailing
         }
-    }
-}
-
-extension View {
-    /// A word wider than the line breaks between characters, never with a
-    /// hyphen the text doesn't have: in an identifier or a path, an inserted
-    /// hyphen changes what it says (the largest text sizes broke
-    /// `session_bindings` as `session_-` / `bindings`). Hyphenation is per
-    /// language, and "zxx" (no linguistic content) has none. Only for text
-    /// that holds code, so prose keeps its language's line breaking (Thai's
-    /// word breaks, for one).
-    func unhyphenated(_ enabled: Bool) -> some View {
-        typesettingLanguage(Locale.Language(identifier: "zxx"), isEnabled: enabled)
     }
 }

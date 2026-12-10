@@ -82,9 +82,9 @@ def lint_exact(path: pathlib.Path):
                 break
 
 # typesettingLanguage("zxx") stops hyphens but also sets VoiceOver's language
-# to "no language": only ExactText and markdown's code may use it.
+# to "no language": only ExactText, which gives VoiceOver its own, may use it.
 ZXX = re.compile(r'identifier: "zxx"')
-ZXX_ALLOWED = {"Components.swift", "Markdown.swift"}
+ZXX_ALLOWED = {"Components.swift"}
 
 def lint_zxx(path: pathlib.Path):
     if path.name in ZXX_ALLOWED:
