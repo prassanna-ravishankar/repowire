@@ -225,3 +225,24 @@ func TestAnUnprovenAskerIsNeverGranted(t *testing.T) {
 		t.Fatalf("grants under the hook's name = %v, want none", grants)
 	}
 }
+
+// The blocking-question route maps the service's refusals to their statuses:
+// a bad question is 422, and an asker mid-switch is 409.
+func TestABlockingQuestionsRefusalsKeepTheirStatuses(t *testing.T) {
+	s := newInboxStack(t)
+	for what, body := range map[string]map[string]any{
+		"no prompt":          {"from_peer": "alpha"},
+		"permission no opts": {"from_peer": "alpha", "prompt": "Allow Bash?", "scope": "tool_permission"},
+	} {
+		if resp := postJSON(t, s.srv.URL+"/questions/ask-blocking", body); resp.StatusCode != http.StatusUnprocessableEntity {
+			t.Fatalf("%s: status %d, want 422", what, resp.StatusCode)
+		}
+	}
+	if err := s.asks.BeginQuiesce(context.Background(), "alpha"); err != nil {
+		t.Fatal(err)
+	}
+	defer s.asks.EndQuiesce(context.Background(), "alpha")
+	if resp := postJSON(t, s.srv.URL+"/questions/ask-blocking", map[string]any{"from_peer": "alpha", "prompt": "Ship it?"}); resp.StatusCode != http.StatusConflict {
+		t.Fatalf("quiesced: status %d, want 409", resp.StatusCode)
+	}
+}
