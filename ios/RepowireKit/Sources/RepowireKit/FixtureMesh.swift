@@ -1252,54 +1252,6 @@ public actor FixtureMesh: MeshService {
         return detail
     }
 
-    /// Backend's pane, with two values the daemon hid; docs's agent has left
-    /// its pane. The stream holds its one screen until the view lets go.
-    public func pane(peerId: String, machine: String?) async throws -> PaneCapture {
-        guard peerId == "p-backend" else {
-            throw PaneRefusal(error: "agent_not_in_pane", hint: "The peer's agent is not running in its pane any more.")
-        }
-        return Self.paneScreen(at: Date())
-    }
-
-    public nonisolated func paneStream(peerId: String, machine: String?) -> AsyncThrowingStream<PaneCapture, Error> {
-        AsyncThrowingStream { continuation in
-            let task = Task {
-                do {
-                    continuation.yield(try await pane(peerId: peerId, machine: machine))
-                    try await Task.sleep(for: .seconds(3600))
-                    continuation.finish()
-                } catch {
-                    continuation.finish(throwing: error)
-                }
-            }
-            continuation.onTermination = { _ in task.cancel() }
-        }
-    }
-
-    static func paneScreen(at date: Date) -> PaneCapture {
-        let e = "\u{1B}["
-        let lines = [
-            "\(e)1;34m>\(e)0m go test -race ./state/...",
-            "\(e)32mok\(e)0m      github.com/repowire/daemon-go/state            4.112s",
-            "\(e)32mok\(e)0m      github.com/repowire/daemon-go/state/migrate    1.870s",
-            "",
-            "\(e)1m● Bash\(e)0m(sqlite3 state.db '.tables')",
-            "  ⎿  asks  events  peers  sessions  turns",
-            "\(e)32m✔\(e)0m wrote docs/日本語.md 🚀 (12 lines)",
-            "",
-            "\(e)2mexport RELAY_KEY=\(e)0m••••••••••••••••",
-            "\(e)2mexport TELEGRAM_TOKEN=\(e)0m••••••••••••••••",
-            "",
-            "\(e)38;5;208m✻ Migrating…\(e)0m \(e)2m(42s · esc to interrupt)\(e)0m",
-            "",
-            "╭──────────────────────────────────────────────────────╮",
-            "│ \(e)1;34m>\(e)0m                                                    │",
-            "╰──────────────────────────────────────────────────────╯",
-            "  \(e)2m⏵⏵ accept edits on\(e)0m",
-        ]
-        return PaneCapture(paneId: "%12", cols: 80, rows: 18, capturedAt: iso(date), text: lines.joined(separator: "\n"), redacted: 2)
-    }
-
     static let toolCalls: [String: ToolCallDetail] = {
         let edit = ToolCallDetail(
             id: "tc-edit", name: "Edit", status: .done, kind: "edit",
@@ -1428,8 +1380,6 @@ public actor FixtureMesh: MeshService {
         // suffix, in words; the orchestrator reads "Orchestrator".
         let words = name.split(separator: "-").joined(separator: " ")
         peer.label = name == "orchestrator" ? "Orchestrator" : words.prefix(1).uppercased() + words.dropFirst()
-        // Agents in tmux have a pane; infra stands for one without (ACP).
-        peer.paneId = name == "infra" ? nil : "%\(id.utf8.reduce(0) { $0 + Int($1) } % 90 + 10)"
         return peer
     }
 
