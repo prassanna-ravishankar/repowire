@@ -13,7 +13,6 @@ package hub
 // Retries are safe: an idempotency key returns the first result.
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"net/http"
@@ -272,17 +271,6 @@ func (h *Hub) conversationPost(ctx context.Context, w http.ResponseWriter, req C
 				}
 				return ConversationPostResponse{OK: true, ID: item.ID, Peer: peer, Replied: true, MessageID: mid}, nil
 			}
-			if action == "asked" {
-				// The ask closed meanwhile: the reply went out as a new ask.
-				resp := ConversationPostResponse{OK: true, Peer: item.FromPeerID, CorrelationID: cid}
-				resp.ID, _ = h.sentItem(ctx, cid)
-				return resp, nil
-			}
-			if answered, _ := result["item_id"].(string); answered != "" && answered != item.ID {
-				// The reply answered another open ask (#1129): name that one.
-				id, peer := h.answeredItem(ctx, cid, item.FromPeerID)
-				return ConversationPostResponse{OK: true, ID: id, Peer: peer, Answered: action, CorrelationID: cid}, nil
-			}
 			peer := ix.place[item.ID]
 			if peer == "" {
 				peer = item.FromPeerID
@@ -305,14 +293,14 @@ func (h *Hub) conversationPost(ctx context.Context, w http.ResponseWriter, req C
 // places it on that item's thread and quotes it to the agent (#994). It opens
 // nothing: no ask, no ack, no Stop reminder. Its state is sent, then read
 // once the agent has it. An agent with no live connection gets it when it is
-// back (queued). An agent on another machine still gets an ask: that path
-// does not carry plain mail yet.
+// back (queued). An agent on another machine gets it as mail too
+// (humanMail).
 func (h *Hub) humanSend(ctx context.Context, human proto.PeerID, to, text string, attachments []map[string]any, inReplyTo, surface, ref string) (ConversationPostResponse, error) {
 	if _, _, err := h.remoteAddress(ctx, to); err == nil || proto.IsRemotePeerID(proto.PeerID(to)) {
 		return h.humanMail(ctx, human, to, text, attachments, inReplyTo, surface, ref)
 	}
 	if h.messaging == nil {
-		return h.humanAsk(ctx, human, to, text, attachments, inReplyTo, surface, ref)
+		return ConversationPostResponse{}, routeErr(http.StatusServiceUnavailable, "messaging not configured")
 	}
 	result, deliveryID, err := h.messaging.notifyTraced(ctx, service.NotifyParams{
 		FromPeer: string(human), ToPeer: to, Text: text, Attachments: attachments,
@@ -391,54 +379,6 @@ func (h *Hub) humanMail(ctx context.Context, human proto.PeerID, to, text string
 		resp.ID, resp.Peer = item, p
 	}
 	return resp, nil
-}
-
-// humanAsk sends the human's message as an ask, tracked until the agent
-// replies or acks: a hub wired without messaging, and the tests' helper.
-func (h *Hub) humanAsk(ctx context.Context, human proto.PeerID, to, text string, attachments []map[string]any, inReplyTo, surface, ref string) (ConversationPostResponse, error) {
-	opened, err := h.openAsk(ctx, AskRequest{
-		FromPeer: string(human), ToPeer: to, Text: text, Attachments: attachments,
-		InReplyTo: inReplyTo, BypassCircle: true, Origin: &AskOrigin{Surface: surface, Ref: ref}, asHuman: true,
-	})
-	if err != nil {
-		return ConversationPostResponse{}, err
-	}
-	if opened.Error != nil && opened.CorrelationID == "" {
-		return ConversationPostResponse{}, routeErr(http.StatusConflict, *opened.Error)
-	}
-	resp := ConversationPostResponse{OK: true, Peer: to, CorrelationID: opened.CorrelationID, Answered: opened.Answered}
-	if opened.Error != nil {
-		// A cross-machine send whose outcome is not known yet: it was
-		// recorded and may have landed, so it is accepted (a retry under
-		// the same key is answered from it, never sent again) and the next
-		// check settles it.
-		resp.Warning = *opened.Error
-	}
-	if opened.Answered != "" {
-		// The send answered an open ask the human holds instead (#1129): it
-		// names that ask's item, never a sent one it does not have.
-		resp.ID, resp.Peer = h.answeredItem(ctx, opened.CorrelationID, to)
-		return resp, nil
-	}
-	if id, peer := h.sentItem(ctx, opened.CorrelationID); id != "" {
-		resp.ID, resp.Peer = id, peer
-	}
-	return resp, nil
-}
-
-// answeredItem is the human's item for the ask cid, answered or not, and the
-// conversation it is placed in; fallback is the peer when it has none.
-func (h *Hub) answeredItem(ctx context.Context, cid, fallback string) (id, peer string) {
-	ix, err := h.convIndex(ctx)
-	if err != nil {
-		return "", fallback
-	}
-	for _, r := range ix.rows {
-		if r.Direction == state.InboxIn && r.Kind == "ask" && r.CorrelationID == cid {
-			return r.ID, cmp.Or(ix.place[r.ID], r.FromPeerID, fallback)
-		}
-	}
-	return "", fallback
 }
 
 // conversationForward passes an item to another agent. An open ask the human
