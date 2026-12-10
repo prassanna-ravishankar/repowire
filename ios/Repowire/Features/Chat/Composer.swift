@@ -67,6 +67,7 @@ nonisolated struct PendingAttachment: Equatable, Identifiable {
 /// (or the agent's open question) until you dismiss it.
 struct Composer: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.dynamicTypeSize) private var typeSize
     /// The conversation the message goes to.
     let key: String
     @Binding var focused: Bool
@@ -136,7 +137,7 @@ struct Composer: View {
                         .accessibilityIdentifier("composer.attach")
                     }
 
-                    MessageField(text: textBinding, focused: $focused, placeholder: placeholder) { data, name, type in
+                    MessageField(text: textBinding, focused: $focused, label: label, placeholder: placeholder) { data, name, type in
                         Task { await attachDropped(data, name: name, type: type) }
                     }
                     sendButton
@@ -215,10 +216,21 @@ struct Composer: View {
         .accessibilityIdentifier("composer.send")
     }
 
-    private var placeholder: String {
+    private var label: String {
         if replyTo?.isOpenAsk == true { return "Answer \(model.name(key: key))" }
         if replyTo != nil { return "Reply" }
         return "Message \(model.name(key: key))"
+    }
+
+    /// The label, shown whole. At accessibility sizes the field holds a few
+    /// characters a line, so it drops the agent's name, which the header
+    /// already shows: "Message" takes two lines where "Message Orchestrator"
+    /// took four (#1180).
+    private var placeholder: String {
+        guard typeSize.isAccessibilitySize else { return label }
+        if replyTo?.isOpenAsk == true { return "Answer" }
+        if replyTo != nil { return "Reply" }
+        return "Message"
     }
 
     /// The picked photos, in the order they were picked.

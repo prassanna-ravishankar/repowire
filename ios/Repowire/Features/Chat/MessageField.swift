@@ -9,6 +9,9 @@ import UniformTypeIdentifiers
 struct MessageField: UIViewRepresentable {
     @Binding var text: String
     @Binding var focused: Bool
+    /// What VoiceOver reads as the field's name.
+    let label: String
+    /// Shown while empty: the label, or a shorter form of it.
     let placeholder: String
     /// A pasted or dropped image or file, as the composer's attachment.
     let attach: (Data, String, UTType) -> Void
@@ -21,9 +24,7 @@ struct MessageField: UIViewRepresentable {
         view.delegate = context.coordinator
         view.font = .preferredFont(forTextStyle: .body)
         view.adjustsFontForContentSizeCategory = true
-        view.backgroundColor = .clear
         view.textContainerInset = UIEdgeInsets(top: Theme.Space.s, left: 0, bottom: Theme.Space.s, right: 0)
-        view.textContainer.lineFragmentPadding = 0
         // Always scrollable: it grows to its cap while the text fits, then
         // scrolls inside. Switching scrolling on only past the cap lagged a
         // frame and never followed the caret, so the line being typed sat
@@ -32,7 +33,7 @@ struct MessageField: UIViewRepresentable {
         view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         view.accessibilityIdentifier = "composer.text"
         view.attach = attach
-        view.placeholderLabel.text = placeholder
+        view.placeholder = placeholder
         return view
     }
 
@@ -41,9 +42,8 @@ struct MessageField: UIViewRepresentable {
         // one the field was made with.
         context.coordinator.parent = self
         if view.text != text { view.text = text }
-        view.placeholderLabel.text = placeholder
-        view.placeholderLabel.isHidden = !text.isEmpty
-        view.accessibilityLabel = placeholder
+        view.placeholder = placeholder
+        view.accessibilityLabel = label
         view.attach = attach
         if !focused, view.isFirstResponder { view.resignFirstResponder() }
         // Asked to write (the reply sheet, Reply on an ask): bring the keyboard
@@ -57,10 +57,7 @@ struct MessageField: UIViewRepresentable {
     func sizeThatFits(_ proposal: ProposedViewSize, uiView view: PastingTextView, context: Context) -> CGSize? {
         let width = proposal.width ?? view.bounds.width
         guard width > 0 else { return nil }
-        let fitting = view.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
-        let lineHeight = view.font?.lineHeight ?? UIFont.preferredFont(forTextStyle: .body).lineHeight
-        let cap = lineHeight * Self.maxLines + view.textContainerInset.top + view.textContainerInset.bottom
-        return CGSize(width: width, height: min(fitting, cap))
+        return CGSize(width: width, height: view.fittingHeight(width: width, maxLines: Self.maxLines))
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -71,7 +68,6 @@ struct MessageField: UIViewRepresentable {
 
         func textViewDidChange(_ textView: UITextView) {
             parent.text = textView.text
-            (textView as? PastingTextView)?.placeholderLabel.isHidden = !textView.text.isEmpty
             // Once SwiftUI has sized the field for the new text, keep the
             // caret's line in view.
             DispatchQueue.main.async { textView.scrollRangeToVisible(textView.selectedRange) }
@@ -96,9 +92,8 @@ struct MessageField: UIViewRepresentable {
 }
 
 /// UITextView that pastes and accepts drops of images and files as attachments.
-final class PastingTextView: UITextView, UITextDropDelegate {
+final class PastingTextView: WrappingTextView, UITextDropDelegate {
     var attach: ((Data, String, UTType) -> Void)?
-    let placeholderLabel = UILabel()
     var wantsFocus = false
 
     override func didMoveToWindow() {
@@ -117,17 +112,6 @@ final class PastingTextView: UITextView, UITextDropDelegate {
 
     override init(frame: CGRect, textContainer: NSTextContainer?) {
         super.init(frame: frame, textContainer: textContainer)
-        placeholderLabel.font = .preferredFont(forTextStyle: .body)
-        placeholderLabel.adjustsFontForContentSizeCategory = true
-        placeholderLabel.textColor = .placeholderText
-        placeholderLabel.isAccessibilityElement = false
-        placeholderLabel.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(placeholderLabel)
-        NSLayoutConstraint.activate([
-            placeholderLabel.leadingAnchor.constraint(equalTo: leadingAnchor),
-            placeholderLabel.topAnchor.constraint(equalTo: topAnchor, constant: Theme.Space.s),
-            placeholderLabel.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor),
-        ])
         textDropDelegate = self
     }
 

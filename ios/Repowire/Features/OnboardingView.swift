@@ -19,7 +19,7 @@ struct OnboardingView: View {
     @State private var error: String?
     @FocusState private var focus: Field?
 
-    enum Field { case relay, key }
+    enum Field { case key }
 
     private var relayURL: URL? { Credentials.normalizedRelayURL(relay) }
     private var canConnect: Bool { relayURL != nil && Credentials.isPlausibleKey(key) && !connecting }
@@ -43,16 +43,17 @@ struct OnboardingView: View {
 
                 Card {
                     field("Relay") {
-                        TextField("relay.repowire.io", text: $relay)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .textContentType(.URL)
-                            .keyboardType(.URL)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .focused($focus, equals: .relay)
-                            .submitLabel(.next)
-                            .onSubmit { focus = .key }
-                            .accessibilityIdentifier("onboarding.relay")
+                        WrappingField(text: $relay, placeholder: "relay.repowire.io") { field in
+                            field.textContentType = .URL
+                            field.keyboardType = .URL
+                            field.autocapitalizationType = .none
+                            field.autocorrectionType = .no
+                            field.spellCheckingType = .no
+                            field.accessibilityLabel = "Relay"
+                        } onReturn: {
+                            focus = .key
+                        }
+                        .accessibilityIdentifier("onboarding.relay")
                     }
                     Divider().overlay(Theme.Palette.border)
                     field("Relay key") {
