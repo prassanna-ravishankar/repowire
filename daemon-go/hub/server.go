@@ -39,6 +39,9 @@ type Hub struct {
 	// grants: a human's "Allow <Tool> for this session" (approval_grants.go).
 	grants    service.ApprovalGrants
 	transport *service.WebSocketTransport
+	// delivering is what the router, delivery and the inbox send through: a
+	// peer-owning plug for its peers, else transport (routed_transport.go).
+	delivering *service.RoutedTransport
 	// replaying serializes queue replays per peer (flushQueuedDeliveries).
 	replaying sync.Map
 	// replayAckTimeout, when set, replaces defaultReplayAckTimeout and
@@ -288,11 +291,13 @@ func NewHub(reg *peer.Registry, authToken string) *Hub {
 // registry — building the transport up front breaks the cycle). This is the
 // real wiring order in main.
 func NewHubWithTransport(reg *peer.Registry, transport *service.WebSocketTransport, authToken string) *Hub {
+	delivering := service.NewRoutedTransport(transport)
 	h := &Hub{
-		reg:       reg,
-		transport: transport,
-		router:    service.NewMessageRouter(transport, reg),
-		authToken: authToken,
+		reg:        reg,
+		transport:  transport,
+		delivering: delivering,
+		router:     service.NewMessageRouter(delivering, reg),
+		authToken:  authToken,
 	}
 	return h
 }
@@ -300,6 +305,10 @@ func NewHubWithTransport(reg *peer.Registry, transport *service.WebSocketTranspo
 // Transport exposes the live transport so the registry can be constructed with
 // it (peer.Transport) before the hub wraps it. Used by main wiring.
 func (h *Hub) Transport() *service.WebSocketTransport { return h.transport }
+
+// DeliveryTransport is the transport delivery routes through: the WebSocket
+// transport plus any peer-owning plugs. Used by main wiring.
+func (h *Hub) DeliveryTransport() *service.RoutedTransport { return h.delivering }
 
 // Router exposes the message router for HTTP routes built outside this package.
 func (h *Hub) Router() *service.MessageRouter { return h.router }

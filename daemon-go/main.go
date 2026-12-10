@@ -324,11 +324,11 @@ func runDaemon() {
 		log.Printf("retention: %v", err)
 	}
 	messages := service.NewMessages(store).WithDefaultMode(cfg.Daemon.MessageDelivery)
-	delivery := service.NewPeerDelivery(reg, h.Router(), transport, asks, store).WithQueueConfig(cfg.Daemon.DeliveryQueueTTLSeconds, cfg.Daemon.DeliveryQueueMaxPerPeer).WithOperationStore(store).WithOrchestratorRecall(cfg.Daemon.OrchestratorRecall).WithMessages(messages)
+	delivery := service.NewPeerDelivery(reg, h.Router(), h.DeliveryTransport(), asks, store).WithQueueConfig(cfg.Daemon.DeliveryQueueTTLSeconds, cfg.Daemon.DeliveryQueueMaxPerPeer).WithOperationStore(store).WithOrchestratorRecall(cfg.Daemon.OrchestratorRecall).WithMessages(messages)
 	// (6b) The human peer and its inbox (#466). Registration is in-memory, so
 	// it never delays startup; a failure leaves the daemon without a human
 	// peer (phone bridges stay plain service peers) rather than stopping it.
-	inbox := service.NewInbox(store, reg, transport, asks, cfg.Human)
+	inbox := service.NewInbox(store, reg, h.DeliveryTransport(), asks, cfg.Human)
 	inbox.RecoverReleases(ctx)
 	// The inbox plugs into the tracker's settle socket: an ask that closes or
 	// moves stops looking answerable on the human's surfaces (#591).
