@@ -379,3 +379,70 @@ func TestANoteWhoseFileDoesNotReachHomeFails(t *testing.T) {
 		}
 	}
 }
+
+// The human's send to an agent on another machine carries its attachments
+// (#1134 step 4): a screenshot from the phone reaches the agent as a file
+// on the agent's machine.
+func TestHumanSendsAttachmentsToAnAgentOnAnotherMachine(t *testing.T) {
+	_, alpha, beta := humanMesh(t)
+	withStore(t, alpha)
+	betaStore := withStore(t, beta)
+	bob := beta.agent(t, "bob", "1", nil)
+	shot := alpha.upload(t, "shot.png", "PNG")
+
+	code, sent := alpha.post(t, "/conversation", map[string]any{"to": bob.name + "@beta", "text": "look at this", "attachments": []map[string]any{shot}, "idempotency_key": "k", "surface": "ios"})
+	if code != http.StatusOK || sent["id"] == nil {
+		t.Fatalf("send = %d %+v", code, sent)
+	}
+	frame := bob.next(t, "look at this")
+	if frame["from_role"] != "human" {
+		t.Fatalf("bob heard %+v", frame)
+	}
+	paths := attachmentPaths(frame)
+	if len(paths) != 1 {
+		t.Fatalf("bob got paths %v", paths)
+	}
+	mustReadInStore(t, betaStore, paths[0], "PNG")
+}
+
+// The human's send is all or nothing too: an older machine, or a file that
+// does not arrive, refuses it whole, naming why, and nothing is sent or
+// recorded in the human's conversation.
+func TestHumansSendWithAttachmentsThatCannotCrossSendsNothing(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		old    bool
+		status int
+		want   string
+	}{
+		{"older machine", true, http.StatusUnprocessableEntity, "beta runs a version that cannot receive attachments"},
+		{"upload times out", false, http.StatusGatewayTimeout, "attachment shot.png (3 bytes) did not reach beta"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mesh, alpha, beta := humanMesh(t)
+			withStore(t, alpha)
+			withStore(t, beta)
+			mesh.mu.Lock()
+			mesh.old["beta"] = tc.old
+			mesh.mu.Unlock()
+			if !tc.old {
+				alpha.h.remote.link.(*meshLink).refuse = func(p string) int {
+					if p == "/remote/attachments" {
+						return http.StatusGatewayTimeout
+					}
+					return 0
+				}
+			}
+			bob := beta.agent(t, "bob", "1", nil)
+			shot := alpha.upload(t, "shot.png", "PNG")
+			code, out := alpha.post(t, "/conversation", map[string]any{"to": bob.name + "@beta", "text": "look", "attachments": []map[string]any{shot}, "idempotency_key": "k", "surface": "ios"})
+			if code != tc.status || !strings.Contains(fmt.Sprint(out), tc.want) || !strings.Contains(strings.ToLower(fmt.Sprint(out)), "nothing was sent") {
+				t.Fatalf("send = %d %+v", code, out)
+			}
+			bob.quiet(t, 200*time.Millisecond)
+			if items, _ := alpha.store.ListInbox(context.Background(), state.InboxFilter{}); len(items) != 0 {
+				t.Fatalf("the human's conversation recorded %+v", items)
+			}
+		})
+	}
+}

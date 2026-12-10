@@ -254,8 +254,9 @@ func TestHumanSendsToAPeerIDOnAnotherMachine(t *testing.T) {
 	if frame := bob.next(t, "by id?"); frame["from_role"] != "human" {
 		t.Fatalf("bob heard %+v", frame)
 	}
-	// Only text crosses machines (#1134): refused, not sent without them.
-	if code, out := alpha.post(t, "/conversation", map[string]any{"to": string(bob.id) + "@beta", "text": "see photo", "attachments": []map[string]any{{"name": "a.png"}}, "idempotency_key": "k2", "surface": "dashboard"}); code != 422 {
+	// An attachment that is not an upload in this machine's store is
+	// refused, not sent without it (#1134).
+	if code, out := alpha.post(t, "/conversation", map[string]any{"to": string(bob.id) + "@beta", "text": "see photo", "attachments": []map[string]any{{"name": "a.png"}}, "idempotency_key": "k2", "surface": "dashboard"}); code != 422 || !strings.Contains(fmt.Sprint(out), "attachment a.png is not in this machine's attachment store") {
 		t.Fatalf("a send with attachments elsewhere = %d %+v, want 422", code, out)
 	}
 	bob.quiet(t, 200*time.Millisecond)
