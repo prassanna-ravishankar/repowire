@@ -1,0 +1,7 @@
+CJK: 漢字かなカナ한글 end
+Emoji: 🚀 ✅ 👩‍💻 🇬🇧 end
+Combining: é ñ å end
+[33m黄色い文字[39m then plain
+│ boxed │ ─── ┌┐└┘ ├┤ end
+
+
