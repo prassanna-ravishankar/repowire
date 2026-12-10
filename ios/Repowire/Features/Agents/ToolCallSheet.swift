@@ -176,10 +176,11 @@ private struct EditView: View {
     }
 }
 
-/// One diff line: its mark in a narrow gutter, wrapped text, a tint for an
+/// One diff line: its mark in a narrow gutter, its text, a tint for an
 /// added or removed line.
 private struct DiffLine: View {
     let line: String
+    @Environment(\.dynamicTypeSize) private var size
 
     private var mark: Character? { line.first }
 
@@ -187,12 +188,12 @@ private struct DiffLine: View {
         HStack(alignment: .firstTextBaseline, spacing: Theme.Space.xs) {
             Text(mark == "+" ? "+" : mark == "-" ? "−" : " ")
                 .foregroundStyle(mark == "+" ? Theme.Palette.success : mark == "-" ? Theme.Palette.danger : Theme.Palette.subtle)
-            Text(CodeText.shown(String(line.dropFirst())))
+            ExactText(CodeText.shown(String(line.dropFirst())))
                 .foregroundStyle(Theme.Palette.foreground)
         }
         .font(Theme.Typeface.mono(.caption))
-        .lineLimit(1)
-        .fixedSize()
+        .lineLimit(size.isAccessibilitySize ? nil : 1)
+        .fixedSize(horizontal: !size.isAccessibilitySize, vertical: true)
         .padding(.horizontal, Theme.Space.s)
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.vertical, Theme.Stroke.hairline)
@@ -280,14 +281,15 @@ private struct SearchView: View {
 private struct CodeBlock: View {
     let text: String
     var identifier: String?
+    @Environment(\.dynamicTypeSize) private var size
 
     var body: some View {
         NoWrap {
-            Text(CodeText.shown(text))
+            ExactText(CodeText.shown(text))
                 .font(Theme.Typeface.mono(.caption))
                 .foregroundStyle(Theme.Palette.foreground)
                 .textSelection(.enabled)
-                .fixedSize()
+                .fixedSize(horizontal: !size.isAccessibilitySize, vertical: true)
                 .accessibilityIdentifier(identifier ?? "")
                 .padding(Theme.Space.s)
         }
@@ -296,30 +298,51 @@ private struct CodeBlock: View {
 
 private struct ErrorText: View {
     let text: String
+    @Environment(\.dynamicTypeSize) private var size
 
     var body: some View {
-        ScrollView(.horizontal) {
-            Text(CodeText.shown(text))
-                .font(Theme.Typeface.mono(.caption))
-                .foregroundStyle(Theme.Palette.danger)
-                .textSelection(.enabled)
-                .fixedSize()
+        if size.isAccessibilitySize {
+            error.fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("tool.error")
+        } else {
+            ScrollView(.horizontal) { error.fixedSize() }
+                .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+                .accessibilityIdentifier("tool.error")
         }
-        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-        .accessibilityIdentifier("tool.error")
+    }
+
+    private var error: some View {
+        ExactText(CodeText.shown(text))
+            .font(Theme.Typeface.mono(.caption))
+            .foregroundStyle(Theme.Palette.danger)
+            .textSelection(.enabled)
     }
 }
 
 /// Code as a terminal shows it: each line whole, never wrapped or
 /// hyphenated (a hyphen would change what it says), scrolling sideways
 /// inside its block. The block fills the width when its lines are short.
+/// At the accessibility text sizes a line is wider than the screen many
+/// times over, so it wraps instead, breaking between characters and never
+/// with a hyphen (`ExactText`).
 private struct NoWrap<Content: View>: View {
     @ViewBuilder let content: Content
     @State private var width: CGFloat = 0
     /// More of a line waits past the right edge: a faint fade says so.
     @State private var more = false
+    @Environment(\.dynamicTypeSize) private var size
 
     var body: some View {
+        if size.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: 0) { content }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Theme.Palette.sunken, in: .rect(cornerRadius: Theme.Radius.control, style: .continuous))
+        } else {
+            scrolling
+        }
+    }
+
+    private var scrolling: some View {
         ScrollView(.horizontal) {
             VStack(alignment: .leading, spacing: 0) { content }
                 .frame(minWidth: width, alignment: .leading)
@@ -353,11 +376,12 @@ private struct PathText: View {
 
     @State private var line: CGFloat = 0
     @State private var widest: CGFloat = 0
+    @Environment(\.dynamicTypeSize) private var size
 
     var body: some View {
         Group {
             if widest > line + 0.5 {
-                NoWrap { ExactText(path).fixedSize() }
+                NoWrap { ExactText(path).fixedSize(horizontal: !size.isAccessibilitySize, vertical: true) }
             } else {
                 WrappingRow(spacing: 0) {
                     ForEach(Array(Self.parts(path).enumerated()), id: \.offset) { _, part in ExactText(part).fixedSize() }

@@ -71,6 +71,27 @@ final class TypesettingTests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any)["Copy"].waitForExistence(timeout: 3), "The paragraph offers Copy")
     }
 
+    /// A tool call's command, output and diff are exact: they read in the
+    /// user's language, copy as written, and at the default size keep each
+    /// line whole, scrolling sideways (they wrap only at accessibility sizes).
+    func testAToolCallsCodeIsExact() {
+        let app = XCUIApplication.fixtures(extra: ["-speechAudit"])
+        app.launch()
+        app.tab("Agents")
+        app.reveal(app.buttons["peer.backend"]).tap()
+        app.buttons["call.tc-race"].waitToAppear(10)
+        app.scrollDown(to: app.buttons["call.tc-edit"]).tap()
+        app.element("tool.diff").waitToAppear()
+        XCTAssertEqual(audit(app), "zxx: 0", "Diff")
+        app.closeSheet()
+        app.scrollDown(to: app.buttons["call.tc-test"]).tap()
+        let output = app.staticTexts["tool.output"].waitToAppear()
+        XCTAssertEqual(audit(app), "zxx: 0", "Command and output")
+        XCTAssertGreaterThan(output.frame.width, app.frame.width, "One line per line at this size: \(output.frame)")
+        output.press(forDuration: 1)
+        XCTAssertTrue(app.descendants(matching: .any)["Copy"].waitForExistence(timeout: 3), "The output offers Copy")
+    }
+
     /// An agent's row is one button, read whole; tapping its name opens the
     /// agent, and a long press on it selects nothing.
     func testAnAgentRowIsOneButtonReadWhole() {
