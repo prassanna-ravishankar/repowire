@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/repowire/repowire/daemon-go/state"
 )
@@ -283,21 +284,98 @@ func TestRemoteUploadIsBoundedByReachAndSize(t *testing.T) {
 	}
 }
 
-// A note to the human from a machine that is not home goes home, unless it
-// carries attachments: then it stays in this machine's own inbox (#1134
-// step 3 sends it home).
-func TestNoteToTheHumanWithAttachmentsStaysOnThisMachineToday(t *testing.T) {
+// A note to the human from a machine that is not home goes home with its
+// attachments: they are uploaded to home's store, and the human's inbox item
+// there names home's copies (#1134).
+func TestNoteToTheHumanCarriesAttachmentsHome(t *testing.T) {
 	_, alpha, beta := humanMesh(t)
+	homeStore := withStore(t, alpha)
+	withStore(t, beta)
 	bob := beta.agent(t, "bob", "1", nil)
-	if code, out := beta.post(t, "/notify", map[string]any{"from_peer": string(bob.id), "to_peer": "human", "text": "screenshot", "attachments": []map[string]any{{"name": "a.png"}}}); code != http.StatusOK {
+	shot := beta.upload(t, "shot.png", "PNG")
+	code, out := beta.post(t, "/notify", map[string]any{"from_peer": string(bob.id), "to_peer": "human", "text": "screenshot", "attachments": []map[string]any{shot}})
+	if code != http.StatusOK || out["warning"] != nil {
 		t.Fatalf("note with attachments = %d %+v", code, out)
 	}
-	waitInbox(t, beta, func(it state.InboxItem) bool { return it.Text == "screenshot" })
+	item := waitInbox(t, alpha, func(it state.InboxItem) bool { return it.Text == "screenshot" })
+	if len(item.Attachments) != 1 {
+		t.Fatalf("home item attachments %+v", item.Attachments)
+	}
+	path, _ := item.Attachments[0]["path"].(string)
+	mustReadInStore(t, homeStore, path, "PNG")
+	if items, _ := beta.store.ListInbox(context.Background(), state.InboxFilter{}); len(items) != 0 {
+		t.Fatalf("beta kept %+v", items)
+	}
+}
+
+// A note whose attachments cannot go home (home runs an older version, or a
+// file is not one this machine can ship) stays in this machine's inbox, as
+// every such note did before, and the sender is told the human may not see
+// it: in /notify's warning and in notify_peer's result.
+func TestANoteThatCannotGoHomeStaysHereWithAWarning(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		old    bool
+		attach func(beta *remoteDaemon) map[string]any
+		why    string
+	}{
+		{"older home", true, func(beta *remoteDaemon) map[string]any { return beta.upload(t, "shot.png", "PNG") }, "home alpha runs an older version that cannot receive attachments"},
+		{"file not in the store", false, func(*remoteDaemon) map[string]any { return map[string]any{"name": "a.png", "path": "/tmp/a.png"} }, "attachment a.png is not in this machine's attachment store"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mesh, alpha, beta := humanMesh(t)
+			withStore(t, alpha)
+			withStore(t, beta)
+			mesh.mu.Lock()
+			mesh.old["alpha"] = tc.old
+			mesh.mu.Unlock()
+			bob := beta.agent(t, "bob", "1", nil)
+			file := tc.attach(beta)
+			want := "note and attachments kept on beta, not sent home: " + tc.why + ", so the human may not see them"
+
+			code, out := beta.post(t, "/notify", map[string]any{"from_peer": string(bob.id), "to_peer": "human", "text": "over http", "attachments": []map[string]any{file}})
+			if code != http.StatusOK || out["warning"] != want {
+				t.Fatalf("/notify = %d warning %q, want %q", code, out["warning"], want)
+			}
+			res, err := beta.h.mcpNotifyPeer(context.Background(), beta.h.ask.delivery, mcpNotifyPeerArgs{PeerName: "human", Message: "over mcp", Attachments: []map[string]any{file}}, string(bob.id))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if text, _ := res.Content[0].(*mcp.TextContent); text == nil || !strings.Contains(text.Text, "note: "+want) {
+				t.Fatalf("notify_peer = %+v", res.Content[0])
+			}
+			for _, text := range []string{"over http", "over mcp"} {
+				waitInbox(t, beta, func(it state.InboxItem) bool { return it.Text == text && len(it.Attachments) == 1 })
+			}
+			if items, _ := alpha.store.ListInbox(context.Background(), state.InboxFilter{}); len(items) != 0 {
+				t.Fatalf("home got %+v", items)
+			}
+		})
+	}
+}
+
+// A note bound for a home that takes attachments is all or nothing like any
+// send: a file that does not arrive fails it, in neither inbox.
+func TestANoteWhoseFileDoesNotReachHomeFails(t *testing.T) {
+	_, alpha, beta := humanMesh(t)
+	withStore(t, alpha)
+	withStore(t, beta)
+	bob := beta.agent(t, "bob", "1", nil)
+	shot := beta.upload(t, "shot.png", "PNG")
+	beta.h.remote.link.(*meshLink).refuse = func(p string) int {
+		if p == "/remote/attachments" {
+			return http.StatusGatewayTimeout
+		}
+		return 0
+	}
+	code, out := beta.post(t, "/notify", map[string]any{"from_peer": string(bob.id), "to_peer": "human", "text": "screenshot", "attachments": []map[string]any{shot}})
+	if code != http.StatusGatewayTimeout || !strings.Contains(fmt.Sprint(out), "attachment shot.png") || !strings.Contains(fmt.Sprint(out), "Nothing was sent") {
+		t.Fatalf("note = %d %+v", code, out)
+	}
 	time.Sleep(200 * time.Millisecond)
-	items, _ := alpha.store.ListInbox(context.Background(), state.InboxFilter{})
-	for _, it := range items {
-		if it.Text == "screenshot" {
-			t.Fatalf("a note with attachments went home: %+v", it)
+	for _, d := range []*remoteDaemon{alpha, beta} {
+		if items, _ := d.store.ListInbox(context.Background(), state.InboxFilter{}); len(items) != 0 {
+			t.Fatalf("%s inbox %+v", d.id, items)
 		}
 	}
 }

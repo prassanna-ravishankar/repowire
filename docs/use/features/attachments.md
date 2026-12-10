@@ -54,7 +54,8 @@ An ask or notify to a peer on another machine (`name@machine`) carries attachmen
 - **All or nothing.** If any file cannot be read here, or does not reach the other machine, no ask or notify goes out, and the sender gets one error naming the file and why (for example "attachment second.txt (2 bytes) did not reach beta: … HTTP 504 … Nothing was sent"). Files that did arrive before the failure are unreferenced there and expire under its retention.
 - **Older machines.** The other machine must advertise `remote_attachments` in its machine descriptor (releases after v0.23.10). An older one is refused with 422 ("beta runs a version that cannot receive attachments") before anything is uploaded: it would otherwise deliver the text and drop the files.
 - **Limits.** The per-file limit is the local one, 10 MiB, and the files count against the other machine's store like its own uploads. The other machine stores a file only for a peer the sender could message.
-- **Not yet across machines:** the human's own sends (`POST /conversation`), a note to the human from a machine that is not home (it stays in that machine's inbox), and attachments on a reply that settles a cross-machine ask (#1205).
+- **A note to the human** from a machine that is not home goes home with its attachments. If home can't take them (an older version), or a file isn't an upload in this machine's store, the note stays in this machine's inbox and the sender gets a `warning` that the human may not see it ([Machines](../../concepts/machines.md)).
+- **Not yet across machines:** the human's own sends (`POST /conversation`) and attachments on a reply that settles a cross-machine ask (#1205).
 
 ### Known limit: about 150 KB/s per file
 

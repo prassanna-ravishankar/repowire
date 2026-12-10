@@ -719,36 +719,43 @@ func (h *Hub) localAddress(to string) string {
 
 // notifyAddress sends a notify addressed name@machine to another machine.
 // handled is false when the address is not remote, so the caller routes it
-// locally.
-func (h *Hub) notifyAddress(ctx context.Context, caller, address, text string, attachments []map[string]any, thread, inReplyTo string) (handled bool, id, outcome string, err error) {
+// locally; warning is then what the sender must hear about that local
+// delivery.
+func (h *Hub) notifyAddress(ctx context.Context, caller, address, text string, attachments []map[string]any, thread, inReplyTo string) (handled bool, id, outcome, warning string, err error) {
 	// A note to the human from a machine that is not home goes home, with
-	// its thread; one with attachments stays in this machine's inbox (only
-	// text crosses machines).
-	if home := h.homeElsewhere(caller, address); home != "" && len(attachments) == 0 {
+	// its thread and its attachments (uploaded there first, #1134). One
+	// with attachments for a home that cannot take them stays in this
+	// machine's inbox, as every such note did before (a note the human
+	// never sees is worse than one in the wrong inbox), and the sender is
+	// told so.
+	if home := h.homeElsewhere(caller, address); home != "" {
+		if why := h.attachmentsStay(ctx, home, attachments); why != "" {
+			return false, "", "", fmt.Sprintf("note and attachments kept on %s, not sent home: %s, so the human may not see them", h.remote.self, why), nil
+		}
 		if err := h.homeOnline(ctx, home); err != nil {
-			return true, "", "", err
+			return true, "", "", "", err
 		}
-		id, outcome, err = h.remoteNotifyThread(ctx, caller, remoteHumanName, home, text, thread, h.homeReplyRef(ctx, home, inReplyTo), nil)
+		id, outcome, err = h.remoteNotifyThread(ctx, caller, remoteHumanName, home, text, thread, h.homeReplyRef(ctx, home, inReplyTo), attachments)
 		if err != nil {
-			return true, id, outcome, fmt.Errorf("notify failed: %w", err)
+			return true, id, outcome, "", fmt.Errorf("notify failed: %w", err)
 		}
-		return true, id, outcome, nil
+		return true, id, outcome, "", nil
 	}
 	name, machine, err := h.remoteAddress(ctx, address)
 	if errors.Is(err, errNotRemote) {
-		return false, "", "", nil
+		return false, "", "", "", nil
 	}
 	if err != nil {
-		return true, "", "", err
+		return true, "", "", "", err
 	}
 	if thread != "" {
-		return true, "", "", routeErr(http.StatusUnprocessableEntity, "a cross-machine notify cannot carry a correlation_id: only the local human's inbox threads a notify")
+		return true, "", "", "", routeErr(http.StatusUnprocessableEntity, "a cross-machine notify cannot carry a correlation_id: only the local human's inbox threads a notify")
 	}
 	id, outcome, err = h.remoteNotify(ctx, caller, name, machine, text, attachments)
 	if err != nil {
-		return true, id, outcome, fmt.Errorf("notify failed: %w", err)
+		return true, id, outcome, "", fmt.Errorf("notify failed: %w", err)
 	}
-	return true, id, outcome, nil
+	return true, id, outcome, "", nil
 }
 
 // broadcastAcross extends a local broadcast to the caller's shared circle on

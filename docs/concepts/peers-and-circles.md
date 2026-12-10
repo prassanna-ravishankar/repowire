@@ -30,7 +30,7 @@ A numbered tmux session is local only on purpose. Its number is assigned on each
 
 - `peers` adds remote peers in the caller's own circle as `name@machine` and `peer_id@machine`, with source `remote`. A final `# partial: ...` line names machines that did not answer in time.
 - `send` and `wait` accept those addresses, and replies arrive the way local replies do. A `send` to `*` also reaches remote peers in the circle and reports them separately. The HTTP routes (`POST /ask`, `/notify`, `/broadcast`) behave the same.
-- Cross-machine asks and notifies carry text and [attachments](../use/features/attachments.md#across-machines), not structured questions or `reply_to`. The human's own sends to another machine (`POST /conversation`) and a note to the human from a machine that is not home still carry text only.
+- Cross-machine asks and notifies carry text and [attachments](../use/features/attachments.md#across-machines), not structured questions or `reply_to`. The human's own sends to another machine (`POST /conversation`) still carry text only.
 - Circle-bypassing roles do not bypass across machines: an orchestrator or service is neither a remote sender nor a remote target. The human is the exception: the human reaches an agent on any machine, whatever its circle, and every machine's agents reach the human on the home machine ([Machines](machines.md#the-human-across-machines)).
 - A machine that is offline is a definite failure; nothing is queued for it.
 - An agent that is offline on a machine that is online is treated as an offline agent here is: your send waits for it, an agent's notify is queued for its return, and an agent's ask fails ("Peer name@machine has no live connection").

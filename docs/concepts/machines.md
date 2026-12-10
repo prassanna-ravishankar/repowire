@@ -96,6 +96,14 @@ but not the human.
   answer"). An ask from an agent on another machine can be handed to an
   agent here the same way, and a chain of hand-offs settles back to the
   first asker.
+- **Attachments on a note to the human** go home with it: each file is
+  uploaded to home's store first, and the human's item there names home's
+  copies ([attachments across machines](../use/features/attachments.md#across-machines)).
+  If home runs a version that can't take them, or a file isn't an upload
+  in this machine's store, the note stays in this machine's inbox and the
+  sender gets a `warning` ("note and attachments kept on beta, not sent
+  home: …, so the human may not see them"). A file that does not reach a
+  home that takes them fails the note, in neither inbox.
 - **Broadcasts** do not carry the human across machines. An agent's
   broadcast reaches its own shared circle only.
 
