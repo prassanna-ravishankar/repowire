@@ -26,6 +26,7 @@ import (
 	"github.com/repowire/repowire/daemon-go/config"
 	"github.com/repowire/repowire/daemon-go/hub"
 	"github.com/repowire/repowire/daemon-go/internal/fsutil"
+	"github.com/repowire/repowire/daemon-go/logfile"
 	"github.com/repowire/repowire/daemon-go/mobile"
 	"github.com/repowire/repowire/daemon-go/proto"
 	"github.com/repowire/repowire/daemon-go/relayserver"
@@ -1047,7 +1048,7 @@ func installService() error {
 		_ = exec.Command("launchctl", "bootout", "gui/"+strconv.Itoa(os.Getuid())+"/"+obsoleteServiceLabel).Run()
 		_ = os.Remove(obsoletePath)
 		path := filepath.Join(dir, serviceLabel()+".plist")
-		logPath := home(".repowire", "daemon.log")
+		logPath := logfile.Path("daemon.log")
 		locale := os.Getenv("LC_ALL")
 		if locale == "" {
 			locale = os.Getenv("LANG")
@@ -1146,7 +1147,7 @@ func installMobileService(name, pathValue, locale string) error {
 			return err
 		}
 		path := filepath.Join(dir, mobileServiceLabel(name)+".plist")
-		logPath := home(".repowire", name+".log")
+		logPath := logfile.Path(name + ".log")
 		plist := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>Label</key><string>%s</string><key>ProgramArguments</key><array><string>%s</string><string>daemon</string><string>run</string><string>%s</string></array><key>EnvironmentVariables</key><dict><key>PATH</key><string>%s</string><key>LC_ALL</key><string>%s</string></dict><key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>Umask</key><integer>63</integer><key>StandardOutPath</key><string>%s</string><key>StandardErrorPath</key><string>%s</string></dict></plist>`, mobileServiceLabel(name), executable(), name, html.EscapeString(pathValue), html.EscapeString(locale), logPath, logPath)
 		if err := os.WriteFile(path, []byte(plist), 0o600); err != nil {
 			return err
@@ -1204,7 +1205,7 @@ func installCodexBridgeService(pathValue, locale string) error {
 		dir := home("Library", "LaunchAgents")
 		path := filepath.Join(dir, codexBridgeLabel()+".plist")
 		loaded := launchAgentLoaded(codexBridgeLabel())
-		logPath := home(".repowire", "codex-bridge.log")
+		logPath := logfile.Path("codex-bridge.log")
 		plist := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>Label</key><string>%s</string><key>ProgramArguments</key><array><string>%s</string><string>codex-bridge</string></array><key>EnvironmentVariables</key><dict><key>PATH</key><string>%s</string><key>LC_ALL</key><string>%s</string></dict><key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>Umask</key><integer>63</integer><key>StandardOutPath</key><string>%s</string><key>StandardErrorPath</key><string>%s</string></dict></plist>`, codexBridgeLabel(), executable(), html.EscapeString(pathValue), html.EscapeString(locale), logPath, logPath)
 		// A loaded bridge carries live Codex peers, so it is only bounced when
 		// its definition actually changed (for example a new binary path after
@@ -1665,6 +1666,7 @@ func runBot(name string, argv []string) int {
 	if len(argv) != 1 || argv[0] != "start" {
 		return usage(name + " start")
 	}
+	logfile.Service(name + ".log")
 	cfg, err := config.Load()
 	if err != nil {
 		return fatal(err)
@@ -1706,7 +1708,7 @@ func execServe(args ...string) int {
 	return fatal(syscall.Exec(path, append([]string{exe, "serve"}, args...), os.Environ()))
 }
 
-func runExternal(name string, args ...string) int {
+var runExternal = func(name string, args ...string) int {
 	cmd := exec.Command(name, args...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	if err := cmd.Run(); err != nil {

@@ -37,6 +37,7 @@ import (
 	"github.com/repowire/repowire/daemon-go/config"
 	"github.com/repowire/repowire/daemon-go/hooks"
 	"github.com/repowire/repowire/daemon-go/hub"
+	"github.com/repowire/repowire/daemon-go/logfile"
 	"github.com/repowire/repowire/daemon-go/mcpstdio"
 	"github.com/repowire/repowire/daemon-go/peer"
 	"github.com/repowire/repowire/daemon-go/proto"
@@ -202,6 +203,7 @@ func main() {
 		case "mcp":
 			os.Exit(mcpstdio.Run())
 		case "codex-bridge":
+			logfile.Service("codex-bridge.log")
 			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
 			if err := codexbridge.Run(ctx, cli.Version); err != nil {
@@ -219,6 +221,7 @@ func main() {
 }
 
 func runDaemon() {
+	logfile.Service("daemon.log")
 	// Load ~/.repowire/config.yaml FIRST so flag defaults reflect it. The Go hub
 	// now reads the same file the Python code writes (auth, spawn, relay, HTTP
 	// MCP), which is what lets `repowire serve` stop threading config as flags.
