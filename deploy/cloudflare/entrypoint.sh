@@ -5,4 +5,4 @@
 set -eu
 : "${REPLICA_URL:?REPLICA_URL is required: the relay keeps no state without it}"
 litestream restore -config /etc/litestream.yml -if-db-not-exists -if-replica-exists /data/relay.db
-exec litestream replicate -config /etc/litestream.yml -exec "repowire relay start --host 0.0.0.0 --port 8000"
+exec litestream replicate -config /etc/litestream.yml -exec "repowire advanced relay start --host 0.0.0.0 --port 8000"

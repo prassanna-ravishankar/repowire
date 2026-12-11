@@ -61,7 +61,7 @@ async function dashboardAsset(request: Request, env: Env): Promise<Response | nu
 		if (!hasCookie(request, "rw_token")) {
 			return new Response(null, { status: 302, headers: { Location: "/" } });
 		}
-		url.pathname = "/dashboard.html";
+		// Assets resolve /dashboard to dashboard.html themselves.
 		cache = "no-cache, must-revalidate";
 	} else if (path.startsWith("/_next/static/")) {
 		cache = "public, max-age=31536000, immutable";

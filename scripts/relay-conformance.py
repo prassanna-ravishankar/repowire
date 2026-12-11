@@ -1,0 +1,193 @@
+"""Platform conformance for a relay URL: the surfaces daemons, browsers and
+apps depend on, checked from outside. Run the same checks against a local Go
+relay, `wrangler dev` and the Cloudflare shadow; the results must match.
+
+    uv run --with websockets --with httpx python scripts/relay-conformance.py URL [--idle SECONDS]
+
+Uses throwaway rw_conformance-* keys only. Never point it at relay.repowire.io
+or give it a real key: it rotates the keys it makes.
+"""
+
+import argparse
+import asyncio
+import base64
+import json
+import secrets
+import sys
+import time
+
+import httpx
+import websockets
+
+FRAME = 16 << 20  # daemonFrameLimit; the relay refuses larger frames
+RESULTS: list[tuple[str, bool, str]] = []
+
+
+def check(name: str, ok: bool, detail: str = "") -> None:
+    RESULTS.append((name, ok, detail))
+    print(f"{'PASS' if ok else 'FAIL'}  {name}{'  (' + detail + ')' if detail else ''}", flush=True)
+
+
+def new_key() -> str:
+    return "rw_conformance-" + secrets.token_hex(12)
+
+
+class Daemon:
+    """A fake daemon: answers tunnel requests with a handler, records frames."""
+
+    def __init__(self, base: str, key: str, daemon_id: str, install: str = "conformance"):
+        self.url = f"{base.replace('http', 'ws', 1)}/ws/relay?daemon_id={daemon_id}&install={install}"
+        self.key, self.handler, self.seen = key, None, []
+        self.ws = None
+        self.task = None
+
+    async def connect(self):
+        self.ws = await websockets.connect(self.url, additional_headers={"Authorization": f"Bearer {self.key}"}, max_size=32 << 20)
+        self.task = asyncio.create_task(self._serve())
+        return self
+
+    async def _serve(self):
+        try:
+            async for raw in self.ws:
+                msg = json.loads(raw)
+                self.seen.append(msg)
+                if msg.get("type") == "ping":
+                    await self.ws.send(json.dumps({"type": "pong"}))
+                elif self.handler and msg.get("type") in ("http_request", "http_stream_request"):
+                    asyncio.create_task(self.handler(self.ws, msg))
+        except websockets.ConnectionClosed:
+            pass
+
+    async def closed(self, timeout: float):
+        await asyncio.wait_for(self.task, timeout)
+        return self.ws.close_code, self.ws.close_reason
+
+    async def close(self):
+        await self.ws.close()
+
+
+async def reply(ws, msg, body: bytes, status=200):
+    await ws.send(json.dumps({"type": "http_response", "request_id": msg["request_id"], "status": status,
+                              "headers": {"Content-Type": "application/octet-stream"}, "body": base64.b64encode(body).decode()}))
+
+
+async def wait_listed(http: httpx.AsyncClient, key: str, daemon_id: str):
+    for _ in range(50):
+        r = await http.get("/api/v1/daemons", headers={"X-API-Key": key})
+        if r.status_code == 200 and any(d.get("daemon_id") == daemon_id for d in r.json()):
+            return
+        await asyncio.sleep(0.1)
+    raise RuntimeError(f"{daemon_id} never listed")
+
+
+async def dial_status(base: str, key: str | None, daemon_id: str, install: str = "other") -> int:
+    headers = {"Authorization": f"Bearer {key}"} if key else {}
+    try:
+        ws = await websockets.connect(f"{base.replace('http', 'ws', 1)}/ws/relay?daemon_id={daemon_id}&install={install}", additional_headers=headers)
+        await ws.close()
+        return 101
+    except websockets.InvalidStatus as e:
+        return e.response.status_code
+
+
+async def run(base: str, idle: float) -> None:
+    async with httpx.AsyncClient(base_url=base, timeout=60, follow_redirects=False) as http:
+        r = await http.get("/health")
+        check("health", r.status_code == 200 and r.json().get("status") == "ok", f"{r.status_code} {r.text.strip()}")
+
+        # Handshake refusals the daemon reads by status.
+        check("dial without key is 401", await dial_status(base, None, "nokey") == 401)
+        key = new_key()
+        desk = await Daemon(base, key, "desk").connect()
+        await wait_listed(http, key, "desk")
+        check("dial as a taken id from another install is 409", await dial_status(base, key, "desk", "other-install") == 409)
+
+        # Tunnel: headers, big frames both ways.
+        got: dict = {}
+
+        async def echo(ws, msg):
+            got["req"] = msg
+            body = base64.b64decode(msg.get("body", "")) if msg.get("body") else b""
+            await reply(ws, msg, b"x" * int(msg["headers"].get("X-Want-Bytes", "2")) if not body else str(len(body)).encode())
+
+        desk.handler = echo
+        cookie = {"rw_token": key}
+        r = await http.get("/peers", cookies=cookie, headers={"X-Repowire-Edge-Secret": "forged-" + "x" * 40, "X-Want-Bytes": "2"})
+        headers = {k.lower() for k in got.get("req", {}).get("headers", {})}
+        check("tunnel round trip", r.status_code == 200 and r.content == b"xx", str(r.status_code))
+        check("edge secret never reaches the daemon", "x-repowire-edge-secret" not in headers)
+        check("key and cookie never reach the daemon", not ({"cookie", "authorization", "x-api-key"} & headers))
+        big = 11 << 20  # 11 MiB, about 14.7 MiB once base64'd: near the 16 MiB frame limit
+        r = await http.get("/peers", cookies=cookie, headers={"X-Want-Bytes": str(big)})
+        check("daemon to caller 11 MiB body (14.7 MiB frame)", r.status_code == 200 and len(r.content) == big, f"{r.status_code} {len(r.content)}")
+        r = await http.post("/messages", cookies=cookie, content=b"y" * big)
+        check("caller to daemon 11 MiB body (14.7 MiB frame)", r.status_code == 200 and r.content == str(big).encode(), f"{r.status_code} {r.content[:40]!r}")
+        r = await http.post("/messages", cookies=cookie, content=b"z" * (FRAME + 1))
+        check("over-limit body refused with 413", r.status_code == 413, str(r.status_code))
+
+        # A stream that sits idle, as an event stream does between events.
+        async def stream(ws, msg):
+            if msg.get("type") != "http_stream_request":
+                return await reply(ws, msg, b"not a stream", 400)
+            rid = msg["request_id"]
+            await ws.send(json.dumps({"type": "http_stream_start", "request_id": rid, "status": 200, "headers": {"Content-Type": "text/event-stream"}}))
+            await ws.send(json.dumps({"type": "http_stream_chunk", "request_id": rid, "body": base64.b64encode(b"data: one\n\n").decode()}))
+            await asyncio.sleep(idle)
+            await ws.send(json.dumps({"type": "http_stream_chunk", "request_id": rid, "body": base64.b64encode(b"data: two\n\n").decode()}))
+            await ws.send(json.dumps({"type": "http_stream_end", "request_id": rid}))
+
+        desk.handler = stream
+        t0 = time.monotonic()
+        async with http.stream("GET", "/events/stream", cookies=cookie, timeout=idle + 60) as s:
+            text = (await s.aread()).decode()
+        check(f"event stream survives {idle:.0f}s idle", "data: one" in text and "data: two" in text, f"{time.monotonic() - t0:.0f}s")
+
+        # Dashboard sign-in and static paths.
+        r = await http.post("/auth", data={"token": key})
+        check("sign-in sets the cookie", r.status_code == 303 and "rw_token=" in r.headers.get("set-cookie", ""), str(r.status_code))
+        check("auth/check with cookie is 204", (await http.get("/auth/check", cookies=cookie)).status_code == 204)
+        check("auth/check without cookie is 401", (await http.get("/auth/check")).status_code == 401)
+        r = await http.get("/dashboard")
+        check("dashboard without cookie redirects to /", r.status_code == 302 and r.headers.get("location") == "/", str(r.status_code))
+        r = await http.get("/dashboard", cookies=cookie)
+        check("dashboard with cookie serves the page", r.status_code == 200 and "<html" in r.text.lower(), str(r.status_code))
+        r = await http.get("/favicon.ico")
+        check("favicon served", r.status_code == 200, str(r.status_code))
+
+        # OAuth discovery and registration.
+        r = await http.get("/.well-known/oauth-authorization-server")
+        check("oauth metadata", r.status_code == 200 and "registration_endpoint" in r.json(), str(r.status_code))
+        r = await http.post("/oauth/register", json={"redirect_uris": ["https://client.example/callback"]})
+        check("oauth DCR is 201", r.status_code == 201, str(r.status_code))
+
+        # Same install replaces itself: the old socket closes 4000.
+        again = await Daemon(base, key, "desk").connect()
+        code, reason = await desk.closed(10)
+        check("same install reconnecting closes the old socket 4000", code == 4000, f"{code} {reason}")
+
+        # Rotation with a 1 s overlap: the old key's socket closes 4001.
+        r = await http.post("/api/v1/keys/rotate", headers={"Authorization": f"Bearer {key}"}, json={"overlap_seconds": 1})
+        rotated = r.status_code == 200 and r.json().get("api_key", "").startswith("rw_")
+        check("rotate", rotated, str(r.status_code) + (" (new-key limit: 3 a minute per client; rerun later)" if r.status_code == 429 else ""))
+        if not rotated:
+            return
+        code, reason = await again.closed(15)
+        check("rotated key's socket closes 4001 at overlap end", code == 4001, f"{code} {reason}")
+        check("rotated-away key now refused 401", await dial_status(base, key, "desk2") == 401)
+
+
+def main() -> None:
+    p = argparse.ArgumentParser()
+    p.add_argument("url")
+    p.add_argument("--idle", type=float, default=5, help="idle gap in the event stream; 110 proves the 100 s edge limit")
+    a = p.parse_args()
+    if "relay.repowire.io" in a.url:
+        sys.exit("refusing: never run against the production relay")
+    asyncio.run(run(a.url.rstrip("/"), a.idle))
+    failed = [n for n, ok, _ in RESULTS if not ok]
+    print(f"\n{len(RESULTS) - len(failed)}/{len(RESULTS)} passed")
+    sys.exit(1 if failed else 0)
+
+
+if __name__ == "__main__":
+    main()
