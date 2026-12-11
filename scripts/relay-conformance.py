@@ -4,6 +4,12 @@ relay, `wrangler dev` and the Cloudflare shadow; the results must match.
 
     uv run --with websockets --with httpx python scripts/relay-conformance.py URL [--idle SECONDS]
 
+Expected differences: under `wrangler dev` there is no Cloudflare edge, so a
+client's own CF-Connecting-IP reaches the Worker and "forged CF-Connecting-IP"
+fails there. On Cloudflare the edge refuses such a request (403, error 1000).
+A run mints 3 relay keys; the relay allows 3 new keys a minute per client, so
+leave a few minutes between runs against one relay.
+
 Uses throwaway rw_conformance-* keys only. Never point it at relay.repowire.io
 or give it a real key: it rotates the keys it makes.
 """
