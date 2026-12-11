@@ -50,10 +50,13 @@ type meshLink struct {
 	// old lists the machines whose descriptor lacks remote_cancel and
 	// remote_attachments: a daemon from before them (#1145, #1134).
 	old map[string]bool
+	// noReplyFiles lists the machines that take attachments but not a
+	// reply's (#1134 without #1205).
+	noReplyFiles map[string]bool
 }
 
 func (l *meshLink) from(self string) *meshLink {
-	return &meshLink{self: self, daemons: l.daemons, extra: l.extra, lose: l.lose, refuse: l.refuse, home: l.home, old: l.old}
+	return &meshLink{self: self, daemons: l.daemons, extra: l.extra, lose: l.lose, refuse: l.refuse, home: l.home, old: l.old, noReplyFiles: l.noReplyFiles}
 }
 
 // Home is the relay client's answer to machine_hello.
@@ -99,6 +102,9 @@ func (l *meshLink) MachineDescriptors(context.Context) ([]map[string]any, string
 		if !l.old[id] {
 			flags[RemoteCancelCapability] = true
 			flags[RemoteAttachmentsCapability] = true
+			if !l.noReplyFiles[id] {
+				flags[RemoteReplyAttachmentsCapability] = true
+			}
 		}
 		rows = append(rows, map[string]any{"id": id, "kind": "daemon", "capabilities": flags})
 	}
@@ -291,7 +297,7 @@ func (a *testAgent) quiet(t *testing.T, within time.Duration) {
 }
 
 func newMesh() *meshLink {
-	return &meshLink{daemons: map[string]*remoteDaemon{}, home: new(string), old: map[string]bool{}}
+	return &meshLink{daemons: map[string]*remoteDaemon{}, home: new(string), old: map[string]bool{}, noReplyFiles: map[string]bool{}}
 }
 
 func twoMachines(t *testing.T) (*meshLink, *remoteDaemon, *remoteDaemon) {

@@ -122,7 +122,7 @@ func TestCalendarHistoryMigration24AndIndexedSeek(t *testing.T) {
 	}
 	defer s.Close()
 	var version int
-	if err = s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 25 {
+	if err = s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != SchemaVersion {
 		t.Fatalf("version %d: %v", version, err)
 	}
 	page, _, err := s.ListCalendarRuns(context.Background(), "cal-a", 4, nil)
@@ -179,7 +179,7 @@ func TestCalendarHistoryMigration24AndIndexedSeek(t *testing.T) {
 		}
 	}
 	// Ordinary migration policy makes exactly one pre-migration snapshot.
-	copies, err := filepath.Glob(path + ".pre-migration-v24-to-v25-*")
+	copies, err := filepath.Glob(path + fmt.Sprintf(".pre-migration-v24-to-v%d-*", SchemaVersion))
 	if err != nil || len(copies) != 1 {
 		t.Fatalf("copies=%v error=%v", copies, err)
 	}
@@ -209,7 +209,7 @@ func TestCalendarHistoryMigration24AndIndexedSeek(t *testing.T) {
 	if err = again.db.QueryRow("SELECT history_at FROM tracked_work WHERE work_id='legacy-0'").Scan(&afterKey); err != nil || key != afterKey {
 		t.Fatalf("key changed on restart %q→%q %v", key, afterKey, err)
 	}
-	copiesAfter, _ := filepath.Glob(path + ".pre-migration-v24-to-v25-*")
+	copiesAfter, _ := filepath.Glob(path + fmt.Sprintf(".pre-migration-v24-to-v%d-*", SchemaVersion))
 	if len(copiesAfter) != len(copies) {
 		t.Fatalf("restart copied/migrated again: %v", copiesAfter)
 	}

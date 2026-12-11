@@ -409,6 +409,7 @@ var migrationLedger = []struct {
 	{23, "open asks survive a daemon restart; messages record the human's surface; inbox items record a sender's withdrawal"},
 	{24, "APNs device tokens for native app push"},
 	{25, "indexed calendar run history"},
+	{26, "a cross-machine ask's result names the reply's attachments"},
 }
 
 // migrate applies the idempotent schema and stamps user_version. Safe to run on
@@ -454,6 +455,9 @@ func migrate(db *sql.DB) error {
 		return err
 	}
 	if err := ensureInboxResolutionColumns(tx); err != nil {
+		return err
+	}
+	if err := ensureReplyAttachmentsColumns(tx); err != nil {
 		return err
 	}
 
@@ -616,6 +620,24 @@ func ensurePeerMessageSurfaceColumn(tx *sql.Tx) error {
 	if count == 0 {
 		if _, err := tx.Exec(`ALTER TABLE peer_messages ADD COLUMN surface TEXT`); err != nil {
 			return fmt.Errorf("add peer_messages surface column: %w", err)
+		}
+	}
+	return nil
+}
+
+// ensureReplyAttachmentsColumns (migration 26) adds reply_attachments to both
+// ends of a cross-machine ask (#1205): a JSON list of the asker machine's
+// attachment ids for the reply's files. Older rows keep NULL: no files.
+func ensureReplyAttachmentsColumns(tx *sql.Tx) error {
+	for _, table := range []string{"remote_inbound", "remote_outbound"} {
+		var count int
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = 'reply_attachments'`, table).Scan(&count); err != nil {
+			return fmt.Errorf("check %s reply_attachments column: %w", table, err)
+		}
+		if count == 0 {
+			if _, err := tx.Exec(`ALTER TABLE ` + table + ` ADD COLUMN reply_attachments TEXT`); err != nil {
+				return fmt.Errorf("add %s reply_attachments column: %w", table, err)
+			}
 		}
 	}
 	return nil

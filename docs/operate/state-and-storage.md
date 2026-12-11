@@ -26,6 +26,8 @@ Schema version 25 adds an internal `tracked_work.history_at` key and an index on
 
 This is a rollout boundary even though the data addition is compatible: a schema-24 binary refuses a database stamped 25. The earlier same-schema binary-only rollback procedure does not apply. Before deploying a schema-25 candidate, approve a separate migration and rollback plan that accounts for intervening writes. No automatic downgrade or snapshot restoration is supplied by the history endpoint. Migration tests use disposable databases and verify the existing pre-migration copy and restart behavior; they do not authorize a live migration.
 
+Schema version 26 adds `reply_attachments` to `remote_inbound` and `remote_outbound`: the attachment ids of a cross-machine ask's reply, in the asker machine's store ([a reply's attachments](../use/features/attachments.md#across-machines)). Existing rows keep `NULL`. A schema-25 binary refuses a database stamped 26, so rolling back restores the pre-migration copy.
+
 ## Attachments
 
 Uploaded files are stored locally and expire with other content (below). Dashboard uploads can be tunneled through relay, but the final readable path is local to the daemon machine.

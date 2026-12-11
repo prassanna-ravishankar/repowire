@@ -110,7 +110,7 @@ func (h *Hub) delegateRemote(ctx context.Context, ask *service.Ask, by proto.Pee
 		// Definite: nothing was created there. The ask goes back to its
 		// holder, and the row is settled with nothing owed to anyone.
 		h.ask.asks.UndoDelegation(ctx, cid, hop)
-		_, _ = h.store.SettleOutbound(ctx, row.ID, "refused", nil)
+		_, _ = h.store.SettleOutbound(ctx, row.ID, "refused", nil, nil)
 		_ = h.store.MarkOutboundDelivered(ctx, row.ID)
 		h.traceAsk(ctx, cid, "delegate_failed", "fail", ask, map[string]any{"to_peer_id": string(hop.ToPeerID), "error": err.Error()})
 		if status == 0 {
@@ -156,20 +156,21 @@ func (h *Hub) settleDelegated(ctx context.Context, row state.RemoteOutbound) {
 // row owed, for the next check.
 func (h *Hub) closeDelegated(ctx context.Context, row state.RemoteOutbound, ask *service.Ask) bool {
 	cid := ask.CorrelationID
-	body := derefOr(row.Reply, "")
+	files, missing := h.replyFiles(row.ReplyAttachments)
+	body := derefOr(row.Reply, "") + missingFilesNote(missing)
 	sender := row.ToName
 	var err error
 	switch row.CloseReason {
 	case "ack", "ack_with_msg":
-		if body == "" {
+		if body == "" && len(files) == 0 {
 			if _, closed := h.ask.asks.Close(ctx, cid, "ack"); closed {
 				h.recordAskClosed(ctx, ask, "ack", "", false, false)
 			}
 			return true
 		}
-		err = h.deliverResolution(ctx, ask, sender, ask.ReplyFrame("ack")+" "+body, body, "ack_with_msg", body, nil)
+		err = h.deliverResolution(ctx, ask, sender, ask.ReplyFrame("ack")+" "+body, body, "ack_with_msg", body, files)
 	case "declined":
-		err = h.deliverResolution(ctx, ask, sender, ask.ReplyFrame("declined")+" "+body, "Declined: "+body, "declined", body, nil)
+		err = h.deliverResolution(ctx, ask, sender, ask.ReplyFrame("declined")+" "+body, "Declined: "+body, "declined", body, files)
 	default:
 		// Expired, lost or refused there: the asker learns it closed, and
 		// why, as from the machine that held it.

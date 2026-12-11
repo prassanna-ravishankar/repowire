@@ -2,6 +2,7 @@ package state
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -111,10 +112,10 @@ func TestSettlementsAreFirstWins(t *testing.T) {
 		t.Fatal("advance")
 	}
 	reply := "42"
-	if ok, _ := s.SettleInbound(ctx, "ask-5", "ack_with_msg", &reply, 2000); !ok {
+	if ok, _ := s.SettleInbound(ctx, "ask-5", "ack_with_msg", &reply, nil, 2000); !ok {
 		t.Fatal("first settle")
 	}
-	if ok, _ := s.SettleInbound(ctx, "ask-5", "evicted", nil, 3000); ok {
+	if ok, _ := s.SettleInbound(ctx, "ask-5", "evicted", nil, nil, 3000); ok {
 		t.Fatal("second settle won")
 	}
 	if ok, _ := s.AdvanceInbound(ctx, "ask-5", RemoteDispatching, RemoteOpen); ok {
@@ -130,13 +131,13 @@ func TestSettlementsAreFirstWins(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The settlement push lands before the create response times out.
-	if ok, _ := s.SettleOutbound(ctx, "ask-6", "ack_with_msg", &reply); !ok {
+	if ok, _ := s.SettleOutbound(ctx, "ask-6", "ack_with_msg", &reply, nil); !ok {
 		t.Fatal("settle outbound")
 	}
 	if ok, _ := s.MarkOutboundUncertain(ctx, "ask-6"); ok {
 		t.Fatal("late uncertain overwrote a result")
 	}
-	if ok, _ := s.SettleOutbound(ctx, "ask-6", "not_delivered", nil); ok {
+	if ok, _ := s.SettleOutbound(ctx, "ask-6", "not_delivered", nil, nil); ok {
 		t.Fatal("second outbound settle won")
 	}
 	undelivered, _ := s.UndeliveredOutbound(ctx, "p1", 0, 8)
@@ -164,5 +165,74 @@ func TestOutboundChecksRotateAndRespectTheCutoff(t *testing.T) {
 	}
 	if old, _ := s.ClaimOutboundChecks(ctx, "p1", 1000, 5000, 103, 2); len(old) != 0 {
 		t.Fatalf("checked past retention: %v", old)
+	}
+}
+
+// Schema 26 (#1205): a v25 database with settled cross-machine asks on both
+// ends gains reply_attachments on open, and every row it had reads as it did,
+// with no files.
+func TestMigrateV25ToV26AddsReplyAttachmentsAndKeepsRows(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.db")
+	s, err := NewStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	reply := "done"
+	if _, _, err := s.CreateInbound(ctx, inbound("ask-in")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SettleInbound(ctx, "ask-in", "acked", &reply, nil, 2000); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.InsertOutbound(ctx, RemoteOutbound{ID: "ask-out", Machine: "beta", ToPeerID: "t1", From: RemotePrincipal{PeerID: "p1"}, Text: "q", CreatedAt: 1000}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SettleOutbound(ctx, "ask-out", "acked", &reply, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{
+		`ALTER TABLE remote_inbound DROP COLUMN reply_attachments`,
+		`ALTER TABLE remote_outbound DROP COLUMN reply_attachments`,
+		`DELETE FROM schema_migrations WHERE version = 26`, `PRAGMA user_version=25`,
+	} {
+		if _, err := s.db.Exec(stmt); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+	_ = s.Close()
+
+	s, err = NewStore(path)
+	if err != nil {
+		t.Fatalf("reopen v25: %v", err)
+	}
+	defer s.Close()
+	var version int
+	_ = s.db.QueryRow("PRAGMA user_version").Scan(&version)
+	if version != 26 {
+		t.Fatalf("user_version = %d", version)
+	}
+	in, err := s.GetInbound(ctx, "ask-in")
+	if err != nil || in.State != RemoteSettled || in.Reply == nil || *in.Reply != "done" || in.ReplyAttachments != nil {
+		t.Fatalf("inbound after migration: %+v %v", in, err)
+	}
+	out, err := s.GetOutbound(ctx, "ask-out")
+	if err != nil || out.State != "settled" || out.Reply == nil || *out.Reply != "done" || out.ReplyAttachments != nil {
+		t.Fatalf("outbound after migration: %+v %v", out, err)
+	}
+	// A reply with files keeps their ids on both ends; one without stores NULL.
+	if _, _, err := s.CreateInbound(ctx, inbound("ask-in2")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SettleInbound(ctx, "ask-in2", "acked", &reply, []string{"att-1", "att-2"}, 3000); err != nil {
+		t.Fatal(err)
+	}
+	if in, _ := s.GetInbound(ctx, "ask-in2"); len(in.ReplyAttachments) != 2 || in.ReplyAttachments[1] != "att-2" {
+		t.Fatalf("inbound files: %+v", in.ReplyAttachments)
+	}
+	var stored sql.NullString
+	_ = s.db.QueryRow(`SELECT reply_attachments FROM remote_inbound WHERE id = 'ask-in'`).Scan(&stored)
+	if stored.Valid {
+		t.Fatalf("a reply without files stored %q", stored.String)
 	}
 }

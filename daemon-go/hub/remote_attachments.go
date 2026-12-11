@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/repowire/repowire/daemon-go/proto"
@@ -43,6 +44,9 @@ type remoteAttachmentHeader struct {
 	ToPeer      string                `json:"to_peer"`
 	Filename    string                `json:"filename"`
 	ContentType string                `json:"content_type"`
+	// InReplyTo names this machine's ask that the file answers (#1205):
+	// the upload is authorized by that ask, not by reach.
+	InReplyTo string `json:"in_reply_to,omitempty"`
 }
 
 // remoteAttachmentRef names a file in the target's attachment store.
@@ -60,7 +64,11 @@ type remoteAttachmentReceipt struct {
 // remoteAttachment stores one file uploaded from another machine for one of
 // this machine's peers. The sender must be able to reach that peer, as its
 // ask or notify must, so a peer that could not write to it cannot fill its
-// store either. The store's limits are a local upload's.
+// store either. A file for a reply (in_reply_to) is authorized by the ask
+// instead: an unsettled ask this machine sent to the calling machine, for
+// its asker. An answer is owed to the asker whatever its circle is now, and
+// the calling machine already lets only the ask's current holder reply. The
+// store's limits are a local upload's.
 func (h *Hub) remoteAttachment(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxRemoteAttachmentHeader+maxAttachmentFileSize+1)
 	defer r.Body.Close()
@@ -75,7 +83,13 @@ func (h *Hub) remoteAttachment(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusForbidden, err.Error())
 		return
 	}
-	if target, found := h.reg.GetPeer(proto.PeerID(head.ToPeer)); !found || !h.remoteTarget(head.From, target) {
+	if head.InReplyTo != "" {
+		row, err := h.store.GetOutbound(r.Context(), head.InReplyTo)
+		if err != nil || row.Machine != relay.RemoteMachine(r.Context()) || row.State == state.RemoteSettled || row.From.PeerID != head.ToPeer {
+			writeJSONError(w, http.StatusNotFound, "no open ask "+head.InReplyTo+" from "+head.ToPeer+" held on your machine")
+			return
+		}
+	} else if target, found := h.reg.GetPeer(proto.PeerID(head.ToPeer)); !found || !h.remoteTarget(head.From, target) {
 		writeJSONError(w, http.StatusNotFound, "no reachable peer "+head.ToPeer+" for "+head.From.DisplayName)
 		return
 	}
@@ -193,33 +207,52 @@ func (h *Hub) attachmentsStay(ctx context.Context, home string, attachments []ma
 // notify goes out. Uploads that did land are unreferenced there and expire
 // with the target's retention. It returns the target's references.
 func (h *Hub) shipAttachments(ctx context.Context, from state.RemotePrincipal, machine string, target remotePeer, attachments []map[string]any) ([]remoteAttachmentRef, error) {
+	return h.shipFiles(ctx, machine, remoteAttachmentHeader{From: from, ToPeer: target.PeerID}, attachments, sendShipping)
+}
+
+// shipping is what a refused upload says: which capability the target
+// needs, and what was (not) done, for a send or for a reply.
+type shipping struct {
+	capability, cannot, nothing, instead string
+}
+
+var (
+	sendShipping  = shipping{RemoteAttachmentsCapability, "attachments", "Nothing was sent", "Send text only, or update it"}
+	replyShipping = shipping{RemoteReplyAttachmentsCapability, "a reply's attachments", "Nothing was sent and the ask stays open", "Reply without attachments, or update it"}
+)
+
+// shipFiles uploads attachments to machine, each under head (with its own
+// filename and type), all or nothing.
+func (h *Hub) shipFiles(ctx context.Context, machine string, head remoteAttachmentHeader, attachments []map[string]any, how shipping) ([]remoteAttachmentRef, error) {
 	if len(attachments) == 0 {
 		return nil, nil
 	}
-	if ok, err := h.remoteHas(ctx, machine, RemoteAttachmentsCapability); err != nil || !ok {
-		why := fmt.Sprintf("%s runs a version that cannot receive attachments", machine)
+	if ok, err := h.remoteHas(ctx, machine, how.capability); err != nil || !ok {
+		why := fmt.Sprintf("%s runs a version that cannot receive %s", machine, how.cannot)
 		if err != nil {
 			why = err.Error()
 		}
-		return nil, routeErr(http.StatusUnprocessableEntity, why+"; nothing was sent. Send text only, or update it")
+		return nil, routeErr(http.StatusUnprocessableEntity, why+"; "+strings.ToLower(how.nothing[:1])+how.nothing[1:]+". "+how.instead)
 	}
 	store, err := h.attachmentBindingStore(false)
 	if err != nil || store == nil {
-		return nil, routeErr(http.StatusUnprocessableEntity, "attachment "+attachmentLabel(attachments[0])+" is not in this machine's attachment store; upload it first (POST /attachments). Nothing was sent")
+		return nil, routeErr(http.StatusUnprocessableEntity, "attachment "+attachmentLabel(attachments[0])+" is not in this machine's attachment store; upload it first (POST /attachments). "+how.nothing)
 	}
 	// Every file is read before any leaves, so a missing one sends nothing.
 	files := make([]localAttachment, 0, len(attachments))
 	for _, a := range attachments {
 		data, record, err := store.verifiedBytes(attachmentInstance(a))
 		if err != nil {
-			return nil, routeErr(http.StatusUnprocessableEntity, "attachment "+attachmentLabel(a)+" is not in this machine's attachment store; upload it first (POST /attachments). Nothing was sent")
+			return nil, routeErr(http.StatusUnprocessableEntity, "attachment "+attachmentLabel(a)+" is not in this machine's attachment store; upload it first (POST /attachments). "+how.nothing)
 		}
 		files = append(files, localAttachment{record: record, data: data})
 	}
 	refs := make([]remoteAttachmentRef, 0, len(files))
 	for _, f := range files {
-		head, _ := json.Marshal(remoteAttachmentHeader{From: from, ToPeer: target.PeerID, Filename: f.record.Filename, ContentType: f.record.ContentType})
-		body := append(append(head, '\n'), f.data...)
+		one := head
+		one.Filename, one.ContentType = f.record.Filename, f.record.ContentType
+		line, _ := json.Marshal(one)
+		body := append(append(line, '\n'), f.data...)
 		var receipt remoteAttachmentReceipt
 		status, err := h.remote.machineRaw(ctx, machine, "/remote/attachments", body, &receipt)
 		if err != nil {
@@ -232,7 +265,7 @@ func (h *Hub) shipAttachments(ctx context.Context, from state.RemotePrincipal, m
 			default:
 				status = http.StatusBadGateway
 			}
-			return nil, routeErr(status, fmt.Sprintf("attachment %s (%d bytes) did not reach %s: %v. Nothing was sent", f.record.Filename, f.record.Size, machine, err))
+			return nil, routeErr(status, fmt.Sprintf("attachment %s (%d bytes) did not reach %s: %v. %s", f.record.Filename, f.record.Size, machine, err, how.nothing))
 		}
 		refs = append(refs, remoteAttachmentRef{ID: receipt.ID})
 	}
