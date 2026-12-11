@@ -22,10 +22,14 @@ or give it a real key: it rotates the keys it makes.
 import argparse
 import asyncio
 import base64
+import hashlib
+import html
 import json
+import re
 import secrets
 import sys
 import time
+import urllib.parse
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
@@ -296,6 +300,65 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
             check("oauth metadata", r.status_code == 200 and "registration_endpoint" in r.json(), str(r.status_code))
             r = await http.post("/oauth/register", json={"redirect_uris": ["https://client.example/callback"]})
             check("oauth DCR is 201", r.status_code == 201, str(r.status_code))
+
+        @section("oauth flow")
+        async def oauth_flow():
+            # The whole connector journey a client such as claude.ai takes: DCR,
+            # consent with the relay secret (its daemon online), PKCE code
+            # exchange, MCP tools/list, refresh, refresh-reuse revoking the
+            # family, and revoke. Each browser is its own cookie jar.
+            owner = new_key()
+            daemon = await Daemon(base, owner, "oauth-desk").connect()
+            await wait_listed(http, owner, "oauth-desk")
+            redirect = "https://client.example/callback"
+            resource = base + "/mcp"
+
+            async def grant() -> dict:
+                c = (await http.post("/oauth/register", json={"redirect_uris": [redirect], "client_name": "conformance", "token_endpoint_auth_method": "none"})).json()
+                verifier = secrets.token_urlsafe(48)
+                challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+                state = secrets.token_urlsafe(12)
+                async with httpx.AsyncClient(base_url=base, timeout=60, follow_redirects=False) as browser:
+                    q = {"response_type": "code", "client_id": c["client_id"], "redirect_uri": redirect, "code_challenge": challenge, "code_challenge_method": "S256", "scope": "agents:read agents:write", "state": state, "resource": resource}
+                    page = await browser.get("/oauth/authorize", params=q)
+                    request_id = re.search(r'name="request" value="([^"]+)"', page.text)
+                    if page.status_code != 200 or not request_id:
+                        raise RuntimeError(f"consent page {page.status_code}")
+                    r = await browser.post("/oauth/authorize", data={"request": html.unescape(request_id.group(1)), "decision": "allow", "relay_secret": owner})
+                back = urllib.parse.urlparse(r.headers.get("location", ""))
+                got = dict(urllib.parse.parse_qsl(back.query))
+                if r.status_code != 303 or got.get("state") != state or "code" not in got:
+                    raise RuntimeError(f"consent {r.status_code} {r.headers.get('location', '')[:80]}")
+                t = await http.post("/oauth/token", data={"grant_type": "authorization_code", "code": got["code"], "redirect_uri": redirect, "client_id": c["client_id"], "code_verifier": verifier, "resource": resource})
+                return {"client": c["client_id"], "status": t.status_code, **(t.json() if t.status_code == 200 else {})}
+
+            async def tools(access: str) -> tuple[int, list[str]]:
+                h = {"Authorization": f"Bearer {access}", "Accept": "application/json, text/event-stream", "Content-Type": "application/json"}
+                r = await http.post("/mcp", headers=h, json={"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})
+                names = [t["name"] for t in r.json().get("result", {}).get("tools", [])] if r.status_code == 200 else []
+                return r.status_code, names
+
+            def refresh(g: dict, token: str):
+                return http.post("/oauth/token", data={"grant_type": "refresh_token", "refresh_token": token, "client_id": g["client"], "resource": resource})
+
+            try:
+                g = await grant()
+                check("oauth flow: consent and PKCE exchange issue tokens", g["status"] == 200 and bool(g.get("access_token")) and bool(g.get("refresh_token")), str(g["status"]))
+                status, names = await tools(g["access_token"])
+                check("oauth flow: MCP tools/list with the access token", status == 200 and len(names) > 0, f"{status} {len(names)} tools")
+                r = await refresh(g, g["refresh_token"])
+                fresh = r.json() if r.status_code == 200 else {}
+                check("oauth flow: refresh issues new tokens", r.status_code == 200 and fresh.get("refresh_token") not in (None, g["refresh_token"]), str(r.status_code))
+                r = await refresh(g, g["refresh_token"])
+                check("oauth flow: a reused refresh token is refused", r.status_code == 400 and r.json().get("error") == "invalid_grant", f"{r.status_code} {r.text[:60]}")
+                status, _ = await tools(fresh.get("access_token", ""))
+                check("oauth flow: refresh reuse revokes the whole grant", status == 401, str(status))
+                g = await grant()
+                r = await http.post("/oauth/revoke", data={"token": g["refresh_token"], "client_id": g["client"]})
+                status, _ = await tools(g["access_token"])
+                check("oauth flow: revoke ends the grant", r.status_code == 200 and status == 401, f"revoke {r.status_code}, then MCP {status}")
+            finally:
+                await daemon.close()
 
         @section("pairing")
         async def pairing():
