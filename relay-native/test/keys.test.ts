@@ -139,6 +139,28 @@ describe("rotation", () => {
 		expect(r).toMatchObject({ shares_revoked: 2, grants_revoked: 0 });
 	});
 
+	it("refuses a body past 16 MiB as Go's decodeJSON does, without reading it whole", async () => {
+		// register decodes as rotate does but records no key, so it spends
+		// none of the relay-wide new-key ceiling later tests rely on.
+		const pad = (n: number) => '{"user_id":"u","pad":"' + "x".repeat(n) + '"}';
+		const post = (body: string) => call("/api/v1/register", { method: "POST", body });
+		// Just under the cap decodes; just over is refused.
+		expect((await post(pad((16 << 20) - 64))).status).toBe(200);
+		expect((await post(pad(16 << 20))).status).toBe(400);
+		// Streamed with no Content-Length, the cap still holds.
+		const chunks = new ReadableStream({
+			start(c) {
+				for (let i = 0; i < 17; i++) c.enqueue(new TextEncoder().encode("x".repeat(1 << 20)));
+				c.close();
+			},
+		});
+		const r = await worker.fetch(
+			new Request("https://relay.test/api/v1/register", { method: "POST", headers: { "CF-Connecting-IP": freshIP() }, body: chunks, duplex: "half" } as RequestInit),
+			E,
+		);
+		expect(r.status).toBe(400);
+	});
+
 	it("answers in Go's shape: map keys sorted, RFC 3339 seconds, a trailing newline", async () => {
 		const r = await rotate(newKey());
 		const text = await r.text();
