@@ -1,6 +1,7 @@
 """Migration drill, local and throwaway (relay-native plan, lane E).
 
     uv run --with httpx --with websockets python relay-native/migrate/drill.py [--keep]
+    ... drill.py --snapshot COPY.db [--bindings DB] [--issuer URL]   # on a given throwaway snapshot
 
 1. Runs a Go relay (built from this tree) on a fresh state DB and makes
    canaries through its API: a rotated key (K0 -> K1), a home, a share, a
@@ -82,14 +83,14 @@ def wait_health(base: str, proc: subprocess.Popen, log: Path) -> None:
     sys.exit(f"drill: {base} never became healthy:\n{log.read_text()[-3000:]}")
 
 
-def go_relay(binary: Path, db: Path, home: Path, log: Path) -> tuple[subprocess.Popen, str]:
+def go_relay(binary: Path, db: Path, home: Path, log: Path, issuer: str) -> tuple[subprocess.Popen, str]:
     port = ensure_free(free_port())
     # As the stage-1 image runs it (deploy/cloudflare/Dockerfile): state and
     # OAuth share one file, so the snapshot holds OAuth's tables too.
     env = {"PATH": "/usr/bin:/bin", "HOME": str(home), "REPOWIRE_RELAY_STATE_DB": str(db), "REPOWIRE_RELAY_OAUTH_DB": str(db),
            # One issuer for both relays: Go refuses an OAuth DB minted under
            # another issuer, so a rollback relay must keep the original's.
-           "REPOWIRE_RELAY_OAUTH_ISSUER": "http://127.0.0.1"}
+           "REPOWIRE_RELAY_OAUTH_ISSUER": issuer}
     proc = subprocess.Popen([str(binary), "advanced", "relay", "start", "--host", "127.0.0.1", "--port", str(port)], env=env, stdout=log.open("w"), stderr=subprocess.STDOUT)
     wait_health(f"http://127.0.0.1:{port}", proc, log)
     return proc, f"http://127.0.0.1:{port}"
@@ -202,6 +203,9 @@ def main() -> None:
     p = argparse.ArgumentParser()
     p.add_argument("--keep", action="store_true", help="keep the drill's directory")
     p.add_argument("--dir", help="work here (default: a new directory under relay-native/.wrangler)")
+    p.add_argument("--snapshot", help="drill on a copy of this Go relay DB (a throwaway, such as a restored shadow replica) instead of making one; no canaries, since its keys are unknown")
+    p.add_argument("--bindings", help="with --snapshot: its APNs bindings DB, if push was on")
+    p.add_argument("--issuer", default="http://127.0.0.1", help="the OAuth issuer the snapshot was made under (Go refuses an OAuth DB from another)")
     a = p.parse_args()
     work = Path(a.dir) if a.dir else RELAY_NATIVE / ".wrangler" / f"drill-{time.strftime('%Y%m%d-%H%M%S')}"
     work.mkdir(parents=True)
@@ -212,31 +216,42 @@ def main() -> None:
         binary = work / "repowire"
         run(["go", "build", "-o", str(binary), "."], cwd=REPO / "daemon-go")
 
-        step("1. a throwaway Go relay, and canaries through its API")
-        go, go_url = go_relay(binary, work / "relay.db", work / "home", work / "go.log")
-        procs.append(go)
-        c = asyncio.run(make_canaries(go_url))
-        (work / "canaries.json").write_text(json.dumps(c, indent=2))
-        synthetic_bindings(work / "bindings.db", c)
-        asyncio.run(canaries("go", go_url, c))
+        c = None
+        if a.snapshot:
+            step("1-2. a copy of the given snapshot (the original is only read)")
+            for given, name in [(a.snapshot, "relay.db"), (a.bindings, "bindings.db")]:
+                if given:
+                    src, dst = sqlite3.connect(f"file:{given}?mode=ro", uri=True), sqlite3.connect(work / f"snapshot-{name}")
+                    src.backup(dst)
+                    src.close(), dst.close()
+        else:
+            step("1. a throwaway Go relay, and canaries through its API")
+            go, go_url = go_relay(binary, work / "relay.db", work / "home", work / "go.log", a.issuer)
+            procs.append(go)
+            c = asyncio.run(make_canaries(go_url))
+            (work / "canaries.json").write_text(json.dumps(c, indent=2))
+            synthetic_bindings(work / "bindings.db", c)
+            asyncio.run(canaries("go", go_url, c))
 
-        step("2. freeze (stop the relay) and snapshot")
-        stop(go)
-        for name in ["relay.db", "bindings.db"]:
-            src, dst = sqlite3.connect(work / name), sqlite3.connect(work / f"snapshot-{name}")
-            src.backup(dst)
-            src.close(), dst.close()
-        # A litestream restore carries Litestream's own tables; so does this snapshot.
-        snap = sqlite3.connect(work / "snapshot-relay.db")
-        snap.execute("CREATE TABLE _litestream_seq (id INTEGER PRIMARY KEY, seq INTEGER)")
-        snap.execute("INSERT INTO _litestream_seq VALUES (1, 42)")
-        snap.execute("CREATE TABLE _litestream_lock (id INTEGER)")
-        snap.commit()
-        snap.close()
+            step("2. freeze (stop the relay) and snapshot")
+            stop(go)
+            for name in ["relay.db", "bindings.db"]:
+                src, dst = sqlite3.connect(work / name), sqlite3.connect(work / f"snapshot-{name}")
+                src.backup(dst)
+                src.close(), dst.close()
+            # A litestream restore carries Litestream's own tables; so does this snapshot.
+            snap = sqlite3.connect(work / "snapshot-relay.db")
+            snap.execute("CREATE TABLE _litestream_seq (id INTEGER PRIMARY KEY, seq INTEGER)")
+            snap.execute("INSERT INTO _litestream_seq VALUES (1, 42)")
+            snap.execute("CREATE TABLE _litestream_lock (id INTEGER)")
+            snap.commit()
+            snap.close()
 
         step("3. export, import into a fresh local D1, verify")
         d1 = ["--persist-to", str(work / "d1")]
-        run(MIGRATE + ["export", str(work / "snapshot-relay.db"), "--bindings", str(work / "snapshot-bindings.db"), "--out", str(work / "import.sql")])
+        has_bindings = (work / "snapshot-bindings.db").exists()
+        bindings = ["--bindings", str(work / "snapshot-bindings.db")] if has_bindings else []
+        run(MIGRATE + ["export", str(work / "snapshot-relay.db"), *bindings, "--out", str(work / "import.sql")])
         run(["npx", "wrangler", "d1", "migrations", "apply", "RELAY_DB", "--local", *d1], cwd=RELAY_NATIVE)
         run(MIGRATE + ["import", str(work / "import.sql"), *d1])
         run(MIGRATE + ["verify", str(work / "import.sql.manifest.json"), *d1])
@@ -247,13 +262,17 @@ def main() -> None:
         native = subprocess.Popen(["npx", "wrangler", "dev", "--ip", "127.0.0.1", "--port", str(NATIVE_PORT), "--inspector-port", str(INSPECTOR), *d1], cwd=RELAY_NATIVE, stdout=log.open("w"), stderr=subprocess.STDOUT)
         procs.append(native)
         wait_health(f"http://127.0.0.1:{NATIVE_PORT}", native, log)
-        asyncio.run(canaries("native", f"http://127.0.0.1:{NATIVE_PORT}", c))
+        if c:
+            asyncio.run(canaries("native", f"http://127.0.0.1:{NATIVE_PORT}", c))
+        else:
+            RESULTS.append(("native", "serves on the imported D1", True, ""))
+            print("PASS  [native] serves on the imported D1 (health)", flush=True)
         stop(native)
 
         step("5. reverse into a new Go DB, the Go relay on it, canaries again")
         run(MIGRATE + ["reverse", str(work / "snapshot-relay.db"), "--out", str(work / "rollback.db"), "--bindings-out", str(work / "rollback-bindings.db"), *d1])
         lossless = []
-        for db, back in [("relay.db", "rollback.db"), ("bindings.db", "rollback-bindings.db")]:
+        for db, back in [("relay.db", "rollback.db")] + ([("bindings.db", "rollback-bindings.db")] if has_bindings else []):
             snap = sqlite3.connect(work / f"snapshot-{db}")
             for (table,) in snap.execute("SELECT name FROM sqlite_master WHERE type='table' AND name <> 'sqlite_sequence' AND name NOT LIKE '\\_litestream%' ESCAPE '\\'"):
                 lossless.append((table, rows_of(work / f"snapshot-{db}", table) == rows_of(work / back, table)))
@@ -261,9 +280,13 @@ def main() -> None:
         for table, same in lossless:
             RESULTS.append(("round trip", f"{table} Go -> D1 -> Go unchanged", same, ""))
             print(f"{'PASS' if same else 'FAIL'}  [round trip] {table} Go -> D1 -> Go unchanged", flush=True)
-        back, back_url = go_relay(binary, work / "rollback.db", work / "home", work / "go-back.log")
+        back, back_url = go_relay(binary, work / "rollback.db", work / "home", work / "go-back.log", a.issuer)
         procs.append(back)
-        asyncio.run(canaries("go after rollback", back_url, c))
+        if c:
+            asyncio.run(canaries("go after rollback", back_url, c))
+        else:
+            RESULTS.append(("go after rollback", "serves on the rollback DB", True, back_url))
+            print("PASS  [go after rollback] serves on the rollback DB (health, same issuer)", flush=True)
     finally:
         for proc in procs:
             if proc.poll() is None:
