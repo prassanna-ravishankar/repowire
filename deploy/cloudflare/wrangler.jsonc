@@ -1,0 +1,42 @@
+// The relay shadow on Cloudflare (notes: relay-cloudflare-plan). One Worker,
+// one Durable Object owning one relay container, and the dashboard's static
+// files from web/out. Secrets (wrangler secret put): EDGE_SECRET,
+// LITESTREAM_ACCESS_KEY_ID, LITESTREAM_SECRET_ACCESS_KEY.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "repowire-relay-shadow",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "assets": {
+    // Build first: cd web && npm run build.
+    "directory": "../../web/out",
+    "binding": "ASSETS",
+    // Only the dashboard's paths are assets; the Worker decides (src/index.ts).
+    "run_worker_first": true
+  },
+  "vars": {
+    "OAUTH_ISSUER": "https://repowire-relay-shadow.example.workers.dev",
+    "REPLICA_URL": "s3://repowire-relay-shadow/relay?endpoint=ACCOUNT_ID.r2.cloudflarestorage.com"
+  },
+  "containers": [
+    {
+      "class_name": "Relay",
+      "scheduling_policy": "durable_object",
+      "images": {
+        "relay": {
+          "dockerfile": "./Dockerfile",
+          // The image compiles the relay from the repository.
+          "build_context": "../.."
+        }
+      }
+    }
+  ],
+  "durable_objects": {
+    "bindings": [{ "name": "RELAY", "class_name": "Relay" }]
+  },
+  "exports": {
+    "Relay": { "type": "durable-object", "storage": "sqlite" }
+  },
+  "observability": { "enabled": true }
+}
