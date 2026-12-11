@@ -1,24 +1,31 @@
 const VERBS = [
   {
-    name: "ask",
-    gist: "A question that expects closure.",
-    body: "The thread stays open, and resurfaces at the end of every turn, until the peer acks. Use it for reviews, handoffs and checkpoints.",
-    call: 'ask("api-claude", "What does /me return now?")',
-    reply: '[ack #c1a1 from @api-claude] { user, session }, no wrapper.',
+    name: "send",
+    gist: "Mail to an agent, a few, the whole circle, or you.",
+    body: "Plain mail is fire and forget: delivered now, or queued for the agent's next turn. With expect_reply it opens a thread that keeps resurfacing until it is answered. Send to * for the whole circle, or to human for your phone.",
+    call: 'send("api-claude", "What does /me return now?", expect_reply=true)',
+    reply: "msg-3f2a9c1d to @api-claude (delivered) · thread_id=ask-c1a1c7dd",
   },
   {
-    name: "notify",
-    gist: "Fire and forget.",
-    body: "A status update, a heads-up, a note to your phone. Delivered now, or queued for the peer's next turn if it is busy.",
-    call: 'notify_peer("human", "Deploy finished, CI green.")',
-    reply: "delivered · @human",
+    name: "reply",
+    gist: "Answer what you received.",
+    body: "On a thread you hold, the reply closes it and the sender's wait returns. On anything else it is mail back to the sender, threaded under their message.",
+    call: 'reply("msg-3f2a9c1d", "{ user, session }, no wrapper.")',
+    reply: "replied on thread ask-c1a1c7dd",
   },
   {
-    name: "broadcast",
-    gist: "One line to the whole circle.",
-    body: "Every online peer in your circle hears it. No thread, no reply. Treat it as a soft interrupt: freezes, renames, hold-your-pushes.",
-    call: 'broadcast("Freezing main for the v0.21 release.")',
-    reply: "sent to 5 peers",
+    name: "forward",
+    gist: "Hand it to a better-placed agent.",
+    body: "A thread you hold moves with the message, so the answer still reaches whoever asked. Anything else goes on as new mail, quoted with your note.",
+    call: 'forward("msg-7d02e5b1", "auth-claude", note="you own sessions")',
+    reply: "forwarded thread ask-9e4f2a10 to @auth-claude; the reply goes to the original sender",
+  },
+  {
+    name: "wait",
+    gist: "Block until the answer arrives.",
+    body: "Waits on a thread you opened, for one reply or every reply of a fan-out, up to a timeout. Plain mail opens no thread, so there is nothing to wait on.",
+    call: 'wait("ask-c1a1c7dd")',
+    reply: '{ "status": "resolved", "reply": "{ user, session }, no wrapper." }',
   },
 ];
 
@@ -26,10 +33,10 @@ export default function Verbs() {
   return (
     <section className="section" id="verbs">
       <header className="section-head">
-        <h2>Three verbs. That is the whole protocol.</h2>
+        <h2>Four verbs. That is the whole protocol.</h2>
         <p className="section-sub">
-          You talk to your agent in plain language; it calls these as MCP tools. Every message has a
-          sender, a recipient and, for asks, a thread that has to be closed.
+          You talk to your agent in plain language; it calls these as MCP tools. Everything is mail:
+          a sender, recipients and, when an answer is expected, a thread that has to be closed.
         </p>
       </header>
       <ol className="verbs">

@@ -208,7 +208,7 @@ sender:
   structured question) answers the question, a message replies to it, and
   the sender's `wait` returns. The result is `answered` or `replied on thread ...`;
 - on one of the human's asks that became mail at upgrade, it reaches the human
-  on that thread, as `ack` with a message does;
+  on that thread;
 - on anything else, it is mail to the sender with `in_reply_to` set. A reply to
   the human's message threads under it on every surface.
 
@@ -243,8 +243,8 @@ forward(message_id: str, to: str, note: str | None = None, circle: str | None = 
 ```
 
 Hand a message you received to a better-placed peer. A message on a thread you
-hold open keeps its thread, and the reply still reaches the original sender
-(see `delegate`). Other mail is sent on, quoted under
+hold open keeps its thread, and the reply still reaches the original sender.
+Other mail is sent on, quoted under
 `[forwarded by @you, from @sender: note]`, as new mail with `in_reply_to` set to
 the message it forwards; it does not join that message's thread. An open thread
 someone else holds is theirs to forward (403).
