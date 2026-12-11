@@ -1019,6 +1019,74 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
             statuses = [(await http.post("/api/v1/pair/claim", json={"code": "00000-00000"})).status_code for _ in range(12)]
             check("pairing claims past the limit are 429", 429 in statuses and set(statuses) <= {404, 429}, str(statuses))
 
+        @section("shares")
+        async def shares():
+            # A share link: created by the owner, viewed, streamed and asked
+            # through without a key, then revoked. The stream shows only the
+            # shared peer's events; an ask arrives at the daemon from "guest".
+            owner = new_key()
+            asked = []
+
+            async def serve(ws, msg):
+                rid = msg["request_id"]
+                if msg.get("type") == "http_stream_request":
+                    await ws.send(json.dumps({"type": "http_stream_start", "request_id": rid, "status": 200, "headers": {"Content-Type": "text/event-stream"}}))
+                    frames = b"".join(b"data: " + json.dumps(e).encode() + b"\n\n" for e in [{"type": "peer_online", "peer": "alice"}, {"type": "peer_online", "peer": "bob"}, {"type": "inbox_item", "peer": "alice"}])
+                    await ws.send(json.dumps({"type": "http_stream_chunk", "request_id": rid, "body": base64.b64encode(frames).decode()}))
+                    await ws.send(json.dumps({"type": "http_stream_end", "request_id": rid}))
+                else:
+                    asked.append((msg.get("method"), msg.get("path"), json.loads(base64.b64decode(msg.get("body") or "") or b"{}")))
+                    await reply(ws, msg, b'{"ok":true}')
+
+            daemon = await Daemon(base, owner, "sharer").connect()
+            daemon.handler = serve
+            headers = {"X-API-Key": owner}
+            for _ in range(50):
+                r = await http.post("/api/v1/share", headers=headers, json={"peer_name": "alice", "permissions": "rw", "ttl_secs": 300})
+                if r.status_code != 502:
+                    break
+                await asyncio.sleep(0.1)
+            sid = r.json().get("share_id", "") if r.status_code == 200 else ""
+            listed = [x.get("share_id") for x in (await http.get("/api/v1/share", headers=headers)).json()] if sid else []
+            page = await http.get(f"/s/{sid}")
+            check("share create, list and view", sid.startswith("sh_") and listed == [sid] and page.status_code == 200 and "@alice" in page.text, f"{r.status_code} {listed} {page.status_code}")
+            async with http.stream("GET", f"/s/{sid}/stream", timeout=30) as st:
+                text = (await st.aread()).decode()
+            check("share stream shows only the shared peer", '"alice"' in text and '"bob"' not in text and "inbox_item" not in text, text[:120])
+            r = await http.post(f"/s/{sid}/ask", json={"text": " hello "})
+            check("share ask reaches the daemon as guest", r.status_code == 200 and asked == [("POST", "/ask", {"from_peer": "guest", "text": "hello", "to_peer": "alice"})], f"{r.status_code} {asked}")
+            # A share header from a client is no credential: without a key the
+            # request is refused and never reaches the owner's daemon.
+            before = len(asked)
+            forged = [(await http.request(m, "/peers", headers={"X-Relay-Share": sid})).status_code for m in ("GET", "POST")]
+            check("a client-sent X-Relay-Share reaches no daemon", all(c in (302, 401) for c in forged) and len(asked) == before, f"{forged} {asked[before:]}")
+            r = await http.delete(f"/api/v1/share/{sid}", headers=headers)
+            gone = (await http.get(f"/s/{sid}")).status_code
+            check("revoked share link is 404", r.status_code == 200 and gone == 404, f"{r.status_code} then {gone}")
+            await daemon.close()
+
+        @section("legacy")
+        async def legacy():
+            # Old clients carry the key in the path: /d/{key}/{path...} goes to
+            # the key's daemon as /{path...}; a bad key is Go's 401.
+            owner, seen = new_key(), []
+
+            async def serve(ws, msg):
+                seen.append((msg.get("method"), msg.get("path")))
+                await reply(ws, msg, b'{"ok":true}')
+
+            daemon = await Daemon(base, owner, "legacy").connect()
+            daemon.handler = serve
+            for _ in range(50):
+                r = await http.get(f"/d/{owner}/peers")
+                if r.status_code not in (502, 503):
+                    break
+                await asyncio.sleep(0.1)
+            bad = await http.get("/d/rw_short/peers")
+            check("legacy /d/{key}/ path tunnels to the daemon", r.status_code == 200 and seen[:1] == [("GET", "/peers")] and bad.status_code == 401 and bad.json() == {"detail": "Invalid API key"},
+                  f"{r.status_code} {seen[:1]} {bad.status_code}")
+            await daemon.close()
+
         # ---- lane C (OAuth): new sections below this line ----
 
         @section("mcp")

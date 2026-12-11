@@ -38,3 +38,8 @@ export function pathSegment(url: URL, n: number): string | null {
 		return null;
 	}
 }
+
+// escapeHTML is Go's html.EscapeString.
+export function escapeHTML(s: string): string {
+	return s.replace(/[<>&'"]/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", "'": "&#39;", '"': "&#34;" })[c] as string);
+}

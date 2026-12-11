@@ -21,3 +21,9 @@ device revoke ends its key
 pairing refusals: spent 410, foreign 404, replay 404, denied 410
 device key cannot open or approve a pairing (403)
 pairing claims past the limit are 429
+share create, list and view
+share stream shows only the shared peer
+share ask reaches the daemon as guest
+a client-sent X-Relay-Share reaches no daemon
+revoked share link is 404
+legacy /d/{key}/ path tunnels to the daemon

@@ -1,8 +1,9 @@
 // Lane B: keys, pairing, devices and shares. A known path asked with another
 // method is 405, as Go's ServeMux answers it.
-import { type Handler, type Route, notBuilt, route } from "../route";
+import { type Handler, type Route, route } from "../route";
 import { methodNotAllowed } from "./http";
-import { listDevices, register, revokeDevice, revokePrevious, rotate } from "./keys";
+import { legacyTunnel, listDevices, register, revokeDevice, revokePrevious, rotate } from "./keys";
+import { createShare, listShares, revokeShare, shareAsk, shareStream, shareViewer } from "./shares";
 import { approvePairing, claimPairing, collectPairing, createPairing, readPairing } from "./pairing";
 
 // paths lists each path's handlers by method; the 405 for the rest follows.
@@ -36,8 +37,13 @@ export const apiRoutes: Route[] = [
 		"/api/v1/pair/collect": { POST: collectPairing },
 		"/api/v1/pair/:pair_id": { GET: readPairing },
 		"/api/v1/pair/:pair_id/approve": { POST: approvePairing },
+		"/api/v1/share": { POST: createShare, GET: listShares },
+		"/api/v1/share/:share_id": { DELETE: revokeShare },
+		"/s/:share_id": { GET: shareViewer },
+		"/s/:share_id/stream": { GET: shareStream },
+		"/s/:share_id/ask": { POST: shareAsk },
 	}),
-	route("*", "/api/v1/*", notBuilt("B (shares)")),
-	route("*", "/s/*", notBuilt("B (shares)")),
-	route("*", "/d/*", notBuilt("B (legacy token tunnel)")),
+	route("*", "/d/*", legacyTunnel),
+	// Any other /api/v1 path is Go's mux 404 (lane A's views come first).
+	route("*", "/api/v1/*", async () => new Response("404 page not found\n", { status: 404, headers: { "Content-Type": "text/plain; charset=utf-8", "X-Content-Type-Options": "nosniff" } })),
 ];
