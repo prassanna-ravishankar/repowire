@@ -6,12 +6,16 @@
 #
 #   relay-native/seams.sh [lane-branch ...]   (default: every open native/* PR into main)
 #   relay-native/seams.sh --base-only          (base alone: what main holds today)
-#   BASE=origin/main PORT=8790
+#   BASE=origin/main PORT=<port>  (default: a free ephemeral port)
 # A lane is taken from origin when it is pushed there, else from a local branch.
 set -euo pipefail
 
 base=${BASE:-origin/main}
-port=${PORT:-8790}
+# Free ephemeral ports by default: concurrent runs never share one, and none
+# falls in the lanes' assigned ranges (8791-8796, 9291-9296).
+free_port() { python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'; }
+port=${PORT:-$(free_port)}
+inspector_port=$(free_port)
 lanes=("$@")
 if [ "${1:-}" = --base-only ]; then
 	lanes=()
@@ -58,15 +62,15 @@ if [ ! -x conformance/dev-vars.sh ]; then
 	echo "SEAM FAIL: the composed tree has no relay-native/conformance/dev-vars.sh" >&2
 	exit 2
 fi
-stub_port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+stub_port=$(free_port)
 conformance/dev-vars.sh "$port" "$stub_port"
 stub=(--apns-stub "$stub_port" --apns-key apns-test.p8 --mcp-test-auth)
 # A relay already on the port would be tested in place of this one.
 if curl -s -o /dev/null "http://127.0.0.1:$port/"; then
-	echo "SEAM FAIL: port $port already answers (another seams run?); set PORT" >&2
+	echo "SEAM FAIL: port $port already answers (another seams run?); set PORT or leave it unset" >&2
 	exit 2
 fi
-npx wrangler dev --ip 127.0.0.1 --port "$port" --inspector-port $((port + 1000)) >"$work/dev.log" 2>&1 &
+npx wrangler dev --ip 127.0.0.1 --port "$port" --inspector-port "$inspector_port" >"$work/dev.log" 2>&1 &
 dev_pid=$!
 for _ in $(seq 1 90); do curl -sf "http://127.0.0.1:$port/health" >/dev/null && break; sleep 1; done
 if ! curl -sf "http://127.0.0.1:$port/health" >/dev/null; then
