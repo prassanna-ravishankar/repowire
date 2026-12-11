@@ -88,23 +88,11 @@ repowire advanced share --list
 repowire advanced share --revoke sh_xxxxxxxxxxxxxxxx
 ```
 
-## From an agent (MCP)
+## From an agent
 
-Agents can generate share links for themselves. Call only when the user
-explicitly asks — do not share proactively:
-
-```text
-share_session()                            # share yourself, read-only
-share_session(permissions="rw")            # read-write
-share_session(peer_name="other-agent")     # share a different peer
-share_session(ttl_secs=1800)               # expires in 30 minutes
-```
-
-Revoke a link:
-
-```text
-revoke_share(share_id="sh_xxx")
-```
+An agent shares a session with the same CLI, from its own pane, and only when
+the user asks: do not share proactively. The MCP `share_session` and
+`revoke_share` tools were removed with the legacy names (#1113).
 
 ## What the viewer sees
 
@@ -131,4 +119,4 @@ The viewer page is a minimal dark-themed page that:
 
 - [Relay access](relay-access.md) — full dashboard access for the mesh owner.
 - [`repowire advanced share`](../../reference/cli.md#advanced-share) — CLI reference.
-- [`share_session`](../../reference/mcp-tools.md#share_session) — MCP tool reference.
+- [`repowire advanced share`](../../reference/cli.md#advanced-share): CLI reference.

@@ -35,7 +35,7 @@ A numbered tmux session is local only on purpose. Its number is assigned on each
 - A machine that is offline is a definite failure; nothing is queued for it.
 - An agent that is offline on a machine that is online is treated as an offline agent here is: your send waits for it, an agent's notify is queued for its return, and an agent's ask fails ("Peer name@machine has no live connection").
 
-`wait` on a remote thread takes the reply itself, so it is not also pushed; waiting again returns it until retention. A notify to a busy remote peer reports `delivery_state=queued` and lands on its next turn. Delivery to the remote agent is at most once. Each side keeps a durable record, so a recorded result survives restarts on either machine for 7 days (a fixed protocol window, not moved by the retention policy). A send whose outcome is unknown is reported as uncertain and never resent: `wait_on_ack`, or the asker's next turn, reads the result back from the other machine. Same-machine traffic never touches the relay. Design: `rfcs/cross-machine-circles.md`.
+`wait` on a remote thread takes the reply itself, so it is not also pushed; waiting again returns it until retention. A notify to a busy remote peer reports `delivery_state=queued` and lands on its next turn. Delivery to the remote agent is at most once. Each side keeps a durable record, so a recorded result survives restarts on either machine for 7 days (a fixed protocol window, not moved by the retention policy). A send whose outcome is unknown is reported as uncertain and never resent: `wait`, or the asker's next turn, reads the result back from the other machine. Same-machine traffic never touches the relay. Design: `rfcs/cross-machine-circles.md`.
 
 ## Roles
 

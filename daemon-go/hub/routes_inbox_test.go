@@ -359,15 +359,14 @@ func TestHumanInboxEndToEnd(t *testing.T) {
 		t.Fatal("a plain notify opened an ask")
 	}
 
-	// 2. MCP notify_peer goes through the same traced path.
-	res, err := s.h.mcpNotifyPeer(context.Background(), s.mcpDel, mcpNotifyPeerArgs{PeerName: "telegram", Message: "via mcp"}, string(agent.id))
-	if err != nil {
-		t.Fatal(err)
+	// 2. MCP send goes through the same traced path.
+	sent, err := s.h.sendMail(context.Background(), s.mcpDel, SendRequest{FromPeer: string(agent.id), To: "telegram", Message: "via mcp"})
+	if err != nil || len(sent.Recipients) != 1 {
+		t.Fatalf("send = %+v %v", sent, err)
 	}
-	out := mcpText(t, res)
-	mcpDelivery := strings.Fields(out)[0]
-	if !strings.Contains(out, "inbox_item=inb-") || !strings.Contains(out, "surfaces=telegram") {
-		t.Fatalf("notify_peer result = %q", out)
+	mcpDelivery := sent.Recipients[0].DeliveryID
+	if !strings.HasPrefix(sent.Recipients[0].InboxItem, "inb-") {
+		t.Fatalf("send result = %+v", sent.Recipients[0])
 	}
 	s.waitStage(t, mcpDelivery, "created")
 	s.waitStage(t, mcpDelivery, "inbox_stored")

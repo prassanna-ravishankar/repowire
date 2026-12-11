@@ -306,7 +306,7 @@ repowire inbox forward ITEM_ID @PEER [NOTE]
 
 Your mail. The first line names whose it is (`Inbox: worker-claude-code`, or `Inbox: you`). In a tmux pane an agent registered, it is that agent's messages, addressed by its `peer_id`; `REPOWIRE_PEER_ID`, when set, names the agent first. At a plain terminal it is the [human inbox](../concepts/human-inbox.md). An agent runtime with no identity that resolves (it sets Claude Code's `CLAUDECODE`, Codex's `CODEX_CI`, `CODEX_THREAD_ID` or `CODEX_SESSION_ID`, OpenCode's `OPENCODE`, Pi's `PI_CODING_AGENT`, or `AI_AGENT`, which several runtimes set: a Codex App Server thread, an agent in a container, an agent in a pane nobody registered) is refused instead, unless `--peer` or `--human` says whose mail to use. In a tmux pane the daemon says no agent holds (a 404), it is also the human inbox, and stderr says `acting as you (human)`. Any other failure to look the pane up (the daemon down, an error) stops `inbox` and `reply` with a hint to pass `--peer NAME` or `--human`, so an agent never reads or answers your mail by accident. `--peer` and `--human` choose explicitly.
 
-- An agent's inbox takes `--unread`, `--from NAME`, `--limit N`, `--cursor C` and `--json`, and prints `older: --cursor C` when there are older messages. See [Messages](mcp-tools.md#messages).
+- An agent's inbox takes `--unread`, `--from NAME`, `--limit N`, `--cursor C` and `--json`, and prints `older: --cursor C` when there are older messages. See [`inbox` / `read`](mcp-tools.md#inbox-read).
 - Your inbox shows what needs you first (every open ask, unpaged), then what is unread. `--needs` shows only the open asks; `--all` lists everything, newest first, and pages with `--limit` and `--cursor`. A line ends with how the item closed when it closed without you (`[Withdrawn by @x: reason]`, `[Expired]`, ...). Read and replied state is shared with Telegram and every other surface.
 - `read ID` prints one message or item and marks it read; `--peek` leaves it unread. Your items also list each surface's push outcome.
 - `wait` blocks for the reply to a send that expects one.
@@ -484,7 +484,13 @@ repowire advanced wire ls [--stuck] [--circle C] [--peer P] [--kind ask|notify] 
 repowire advanced wire show THREAD_ID [--json]
 ```
 
-The operator's view of ask and notify threads across every circle, from `GET /wire/threads`: who asked whom, who holds each ask now, its state and stuck signals. Metadata only, like the orchestrator's [`wire_query`](mcp-tools.md#wire_query) and `wire_show`, which print the same text. `--since` takes a duration (`90m`, `24h`) or days (`7d`). For a thread's message text, the operator still has `repowire advanced trace`.
+The operator's view of ask and notify threads across every circle, from `GET /wire/threads`, newest activity first: who asked whom, who holds each ask now (and who held it before, after a delegation), its state, its age, the holder's assistant turns since it was assigned, and stuck signals. `--since` takes a duration (`90m`, `24h`) or days (`7d`). Pages follow latest activity, so a thread that gets new activity while you page can move ahead of the cursor (skipped) or show twice.
+
+It is metadata only: no message text, delegation notes or reasons. For a thread's message text, the operator still has `repowire advanced trace`. Display names are agent-chosen and printed with control characters removed. A party the daemon no longer knows is printed as `@name(gone)`, with the last display name its thread recorded, or its `peer_id`; that name is historical, not an address. A thread id that is not plainly printable is shown as an `h-` alias, which `wire show` accepts. `wire show` prints one thread's envelope and its stage timeline (`seq`, `at`, `stage`, `status`, `peer`, `close_reason`), oldest first.
+
+- **States** of an ask: `sent`, `queued`, `deferred`, `delivered` (to the current holder), `delegated`, a close reason when closed (`acked`, `declined`, `answered`, `cancelled`, `expired`, `send_failed`, ...), or `unknown` when the daemon lost the open ask without recording its close. A notify is `sent`, `queued` (waiting in the delivery queue for an offline recipient), `dequeued` (the queue handed it to the reconnected peer; not a receipt), `expired` or `dropped` (left the queue undelivered: its TTL passed, or the per-peer cap or a peer that cannot take input removed it), `delivered`, `failed`, `remote_<outcome>` across machines, or `unverified` (sent on a transport that returns no receipt, or queued before the queue recorded its outcomes).
+- **Stuck signals**, computed when read, never on a timer, with thresholds under [`wire.stuck`](configuration.md#wire): `ignored` (the holder is online and took `ignored_turns` turns since the ask was assigned to it), `slow` (no holder turn `slow_minutes` after assignment), `holder_offline`, and `undelivered` (a notify queued `undelivered_minutes` ago).
+- **`protected`** names why a thread is protected, or `-`: a party, now or as recorded when the thread was created or moved, is the `human`, a `service` surface, `private` (its wire visibility, below) or unknown to the daemon (`unknown_party`); or the thread was recorded without its parties (`no_provenance`).
 
 ```bash
 repowire advanced wire reassign THREAD_ID PEER --reason "better fit"   # move an open ask
@@ -495,6 +501,8 @@ repowire advanced wire cancel THREAD_ID --reason "no longer needed"   # close it
 ```bash
 repowire advanced wire visibility PEER visible|private               # set a peer's wire visibility
 ```
+
+A peer's wire visibility is `visible` by default. `private` protects every thread it takes part in, earlier ones included: the wire view still shows the envelope, never the text. It is kept per `peer_id` across daemon restarts, and dropped when the `peer_id` is closed for good; a session that comes back under a new `peer_id` sets it again. A closed peer's threads stay protected, since a party the daemon no longer knows protects them.
 
 These are the operator's actions ([HTTP API](http-api.md)). They need `daemon.auth_token`: the CLI sends it, and the daemon accepts nothing else for them. A reassign tells the old holder and the asker; a cancel tells the holder and gives the asker the reason as the ask's outcome.
 

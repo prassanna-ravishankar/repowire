@@ -429,11 +429,12 @@ func buildJobPrompt(work *state.TrackedWork, attemptID string) string {
 		"Job contract: you are running as a durable job — there is no human " +
 		"at this terminal. Your turn ending ends this fire: your final " +
 		"message is recorded as the job result, so end with a clear report. " +
-		"Never stop to ask permission; decide, or ask a peer and block on " +
-		"the reply with wait_on_ack (never end your turn to wait). Optional: " +
-		"job_update for progress or structured result_data; if you must " +
-		"wait on something outside the mesh, job_update state=running with " +
-		"an explicit phase to hold the fire open across turns."
+		"Never stop to ask permission; decide, or send a peer a message " +
+		"with expect_reply and block on the reply with wait (never end your " +
+		"turn to wait). Optional: `repowire advanced jobs update` for " +
+		"progress or structured result data; if you must wait on something " +
+		"outside the mesh, update it with state running and an explicit " +
+		"phase to hold the fire open across turns."
 }
 
 // --- runner-local helpers ---

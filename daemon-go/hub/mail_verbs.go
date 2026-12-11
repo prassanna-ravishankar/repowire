@@ -371,7 +371,7 @@ func (h *Hub) sendMail(ctx context.Context, delivery *service.PeerDelivery, req 
 	default:
 		thread := h.threadOf(ctx, req.InReplyTo)
 		for _, name := range names {
-			sent, _, err := h.notifyOne(ctx, delivery, mcpNotifyPeerArgs{PeerName: name, Message: req.Message, Attachments: req.Attachments, InReplyTo: req.InReplyTo, Circle: derefString(circles[name])}, req.FromPeer)
+			sent, _, err := h.notifyOne(ctx, delivery, notifyArgs{PeerName: name, Message: req.Message, Attachments: req.Attachments, InReplyTo: req.InReplyTo, Circle: derefString(circles[name])}, req.FromPeer)
 			if err != nil {
 				if len(names) == 1 {
 					return SendResult{}, err
@@ -403,7 +403,7 @@ func (h *Hub) sendMail(ctx context.Context, delivery *service.PeerDelivery, req 
 		}
 		head += ")\n"
 		for _, name := range cc {
-			sent, _, err := h.notifyOne(ctx, delivery, mcpNotifyPeerArgs{PeerName: name, Message: head + req.Message, Attachments: req.Attachments, InReplyTo: link, Circle: derefString(circle)}, req.FromPeer)
+			sent, _, err := h.notifyOne(ctx, delivery, notifyArgs{PeerName: name, Message: head + req.Message, Attachments: req.Attachments, InReplyTo: link, Circle: derefString(circle)}, req.FromPeer)
 			if err != nil {
 				sent = MailDelivery{To: name, Error: err.Error()}
 			}
@@ -584,7 +584,7 @@ func (h *Hub) replyMail(ctx context.Context, delivery *service.PeerDelivery, req
 	if text == "" {
 		return ReplyResult{}, routeErr(http.StatusUnprocessableEntity, "message is required")
 	}
-	sent, _, err := h.notifyOne(ctx, delivery, mcpNotifyPeerArgs{PeerName: ref.sender, Message: text, Attachments: req.Attachments, InReplyTo: ref.id}, from)
+	sent, _, err := h.notifyOne(ctx, delivery, notifyArgs{PeerName: ref.sender, Message: text, Attachments: req.Attachments, InReplyTo: ref.id}, from)
 	if err != nil {
 		return ReplyResult{}, err
 	}
@@ -623,7 +623,7 @@ func (h *Hub) forwardMail(ctx context.Context, delivery *service.PeerDelivery, r
 	}
 	// A quoted copy is new mail, linked to the message it forwards; it does
 	// not join that message's thread.
-	sent, _, err := h.notifyOne(ctx, delivery, mcpNotifyPeerArgs{PeerName: req.To, Message: head + "]\n" + ref.msg.Text, Attachments: ref.msg.Attachments, InReplyTo: ref.id, Circle: req.Circle}, from)
+	sent, _, err := h.notifyOne(ctx, delivery, notifyArgs{PeerName: req.To, Message: head + "]\n" + ref.msg.Text, Attachments: ref.msg.Attachments, InReplyTo: ref.id, Circle: req.Circle}, from)
 	if err != nil {
 		return ForwardResult{}, err
 	}

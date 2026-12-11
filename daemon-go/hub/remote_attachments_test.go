@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/repowire/repowire/daemon-go/state"
 )
@@ -337,12 +336,12 @@ func TestANoteThatCannotGoHomeStaysHereWithAWarning(t *testing.T) {
 			if code != http.StatusOK || out["warning"] != want {
 				t.Fatalf("/notify = %d warning %q, want %q", code, out["warning"], want)
 			}
-			res, err := beta.h.mcpNotifyPeer(context.Background(), beta.h.ask.delivery, mcpNotifyPeerArgs{PeerName: "human", Message: "over mcp", Attachments: []map[string]any{file}}, string(bob.id))
+			sent, err := beta.h.sendMail(context.Background(), beta.h.ask.delivery, SendRequest{FromPeer: string(bob.id), To: "human", Message: "over mcp", Attachments: []map[string]any{file}})
 			if err != nil {
 				t.Fatal(err)
 			}
-			if text, _ := res.Content[0].(*mcp.TextContent); text == nil || !strings.Contains(text.Text, "note: "+want) {
-				t.Fatalf("notify_peer = %+v", res.Content[0])
+			if text := sendToolResult(sent); !strings.Contains(text, ": "+want) {
+				t.Fatalf("send = %q", text)
 			}
 			for _, text := range []string{"over http", "over mcp"} {
 				waitInbox(t, beta, func(it state.InboxItem) bool { return it.Text == text && len(it.Attachments) == 1 })

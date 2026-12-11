@@ -131,16 +131,28 @@ func TestMessagesAndDelegationEndToEnd(t *testing.T) {
 	}
 
 	alpha, beta, gamma := connect("alpha"), connect("beta"), connect("gamma")
-	mustCall(gamma, "set_message_delivery", map[string]any{"mode": "pull"})
+	if _, err := h.setMessageDelivery(ctx, string(gamma.id), "pull"); err != nil {
+		t.Fatal(err)
+	}
+	inbox := func(p *e2ePeer, args map[string]any) MessageListResponse {
+		t.Helper()
+		var listed MessageListResponse
+		if err := json.Unmarshal([]byte(mustCall(p, "inbox", args)), &listed); err != nil {
+			t.Fatal(err)
+		}
+		return listed
+	}
 
-	cid := mustCall(alpha, "ask", map[string]any{"peer_name": beta.name, "query": "Review the parser change?\nThe diff touches the tokenizer."})
+	sent := mustCall(alpha, "send", map[string]any{"to": beta.name, "message": "Review the parser change?\nThe diff touches the tokenizer.", "expect_reply": true})
+	_, cid, _ := strings.Cut(sent, "thread_id=")
 	toBeta := beta.waitFrame(t, "ask", func(f map[string]any) bool { return f["correlation_id"] == cid })
-	if id, _ := toBeta["message_id"].(string); !strings.HasPrefix(id, "msg-") || !strings.Contains(toBeta["text"].(string), "The diff touches the tokenizer.") {
+	betaMsg, _ := toBeta["message_id"].(string)
+	if !strings.HasPrefix(betaMsg, "msg-") || !strings.Contains(toBeta["text"].(string), "The diff touches the tokenizer.") {
 		t.Fatalf("beta's push frame = %v", toBeta)
 	}
 
-	if out := mustCall(beta, "delegate", map[string]any{"correlation_id": cid, "peer_name": gamma.name, "note": "owns the tokenizer"}); !strings.Contains(out, "to @"+gamma.name) {
-		t.Fatalf("delegate result = %q", out)
+	if out := mustCall(beta, "forward", map[string]any{"message_id": betaMsg, "to": gamma.name, "note": "owns the tokenizer"}); !strings.Contains(out, "to @"+gamma.name) {
+		t.Fatalf("forward result = %q", out)
 	}
 	toGamma := gamma.waitFrame(t, "ask", func(f map[string]any) bool { return f["correlation_id"] == cid })
 	gammaMsg, _ := toGamma["message_id"].(string)
@@ -149,53 +161,53 @@ func TestMessagesAndDelegationEndToEnd(t *testing.T) {
 		t.Fatalf("gamma's pull frame = %v", toGamma)
 	}
 
-	var listed MessageListResponse
-	if err := json.Unmarshal([]byte(mustCall(gamma, "list_messages", map[string]any{"unread_only": true})), &listed); err != nil {
-		t.Fatal(err)
-	}
+	listed := inbox(gamma, map[string]any{"unread": true})
 	if listed.Delivery != "pull" || len(listed.Messages) != 1 || listed.Messages[0].MessageID != gammaMsg || listed.Messages[0].Text != nil ||
 		listed.Messages[0].Preview != "[delegated by @"+beta.name+" for @"+alpha.name+": owns the tokenizer]" {
 		t.Fatalf("gamma's list = %+v", listed)
 	}
-	if body, _ := call(alpha, "read_message", map[string]any{"message_id": gammaMsg}); !strings.Contains(body, "No message with id") {
+	if body, _ := call(alpha, "read", map[string]any{"message_id": gammaMsg}); !strings.Contains(body, "No message with id") {
 		t.Fatalf("alpha read gamma's message: %q", body)
 	}
-	body := mustCall(gamma, "read_message", map[string]any{"message_id": gammaMsg, "peek": true})
+	body := mustCall(gamma, "read", map[string]any{"message_id": gammaMsg, "peek": true})
 	if !strings.HasPrefix(body, `<peer-message from="@`+beta.name+`" to="@`+gamma.name+`" type="ask" correlation-id="`+cid+`" message-id="`+gammaMsg+`">`) ||
 		!strings.Contains(body, "The diff touches the tokenizer.") {
 		t.Fatalf("gamma's fetched body = %q", body)
 	}
-	if err := json.Unmarshal([]byte(mustCall(gamma, "list_messages", map[string]any{"unread_only": true})), &listed); err != nil || len(listed.Messages) != 1 {
-		t.Fatalf("a peek marked the message read: %+v %v", listed, err)
+	if listed := inbox(gamma, map[string]any{"unread": true}); len(listed.Messages) != 1 {
+		t.Fatalf("a peek marked the message read: %+v", listed)
 	}
-	mustCall(gamma, "read_message", map[string]any{"message_id": gammaMsg})
-	if err := json.Unmarshal([]byte(mustCall(gamma, "list_messages", map[string]any{"unread_only": true})), &listed); err != nil || len(listed.Messages) != 0 {
-		t.Fatalf("a fetch left the message unread: %+v %v", listed, err)
+	mustCall(gamma, "read", map[string]any{"message_id": gammaMsg})
+	if listed := inbox(gamma, map[string]any{"unread": true}); len(listed.Messages) != 0 {
+		t.Fatalf("a fetch left the message unread: %+v", listed)
 	}
 
-	if out, isErr := call(beta, "ack", map[string]any{"correlation_id": cid, "message": "mine after all"}); !isErr || !strings.Contains(out, "delegated") {
-		t.Fatalf("former holder's ack: %q (error=%v)", out, isErr)
+	// The former holder's reply is mail to the asker, not the answer: the
+	// ask stays with gamma.
+	if out := mustCall(beta, "reply", map[string]any{"message_id": betaMsg, "message": "mine after all"}); !strings.HasPrefix(out, "sent msg-") {
+		t.Fatalf("former holder's reply: %q", out)
 	}
-	mustCall(gamma, "ack", map[string]any{"correlation_id": cid, "message": "tokenizer change looks right"})
-	reply := alpha.waitFrame(t, "notify", func(f map[string]any) bool { return strings.Contains(f["text"].(string), "#"+cid) })
+	if ask, _ := asks.Get(cid); ask.Closed || ask.ToPeerID != gamma.id {
+		t.Fatalf("the ask after the former holder's reply = %+v", ask)
+	}
+	mustCall(gamma, "reply", map[string]any{"message_id": gammaMsg, "message": "tokenizer change looks right"})
+	reply := alpha.waitFrame(t, "notify", func(f map[string]any) bool { return strings.HasPrefix(f["text"].(string), "[ack #"+cid) })
 	if reply["text"] != "[ack #"+cid+" from @"+gamma.name+" via @"+beta.name+"] tokenizer change looks right" {
 		t.Fatalf("alpha's reply = %v", reply)
 	}
 	time.Sleep(200 * time.Millisecond)
 	replies := 0
 	for _, f := range alpha.received() {
-		if text, _ := f["text"].(string); strings.Contains(text, "#"+cid) {
+		if text, _ := f["text"].(string); strings.HasPrefix(text, "[ack #"+cid) {
 			replies++
 		}
 	}
 	if replies != 1 {
-		t.Fatalf("alpha received %d replies on #%s, want 1", replies, cid)
+		t.Fatalf("alpha received %d answers on #%s, want 1", replies, cid)
 	}
-	var alphaList MessageListResponse
-	if err := json.Unmarshal([]byte(mustCall(alpha, "list_messages", nil)), &alphaList); err != nil {
-		t.Fatal(err)
-	}
-	if len(alphaList.Messages) != 1 || alphaList.Messages[0].Kind != state.MessageReply || alphaList.Messages[0].CorrelationID != cid || alphaList.Messages[0].ReadAt == nil {
+	alphaList := inbox(alpha, nil)
+	// Newest first: gamma's answer, then beta's mail.
+	if len(alphaList.Messages) != 2 || alphaList.Messages[0].Kind != state.MessageReply || alphaList.Messages[0].CorrelationID != cid || alphaList.Messages[0].ReadAt == nil {
 		t.Fatalf("alpha's list = %+v (a confirmed push is read)", alphaList)
 	}
 }

@@ -81,4 +81,4 @@ When the schedule fires, a notify to an offline peer is queued like any notify a
 - [Jobs](jobs.md)
 - [Jobs and schedules](../../concepts/jobs-and-schedules.md)
 - [CLI reference](../../reference/cli.md#advanced-schedule)
-- [MCP tools](../../reference/mcp-tools.md#scheduling)
+- [CLI: `advanced schedule`](../../reference/cli.md#advanced-schedule)

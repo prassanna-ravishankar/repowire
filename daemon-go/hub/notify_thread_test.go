@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"strings"
 	"testing"
 
 	"github.com/repowire/repowire/daemon-go/state"
@@ -75,19 +74,6 @@ func TestNotifyProgressThreadsUnderTheHumansAsk(t *testing.T) {
 		t.Fatalf("a refused notify left %d records for beta", len(msgs))
 	}
 
-	// MCP notify_peer says where it landed; thread=none is an unthreaded one.
-	got, err := s.h.mcpNotifyPeer(ctx, s.mcpDel, mcpNotifyPeerArgs{PeerName: "prass", Message: "half way", CorrelationID: cid}, string(alpha.id))
-	if err != nil || !strings.HasSuffix(mcpText(t, got), " thread="+cid) {
-		t.Fatalf("mcp progress: %v %v", got, err)
-	}
-	got, err = s.h.mcpNotifyPeer(ctx, s.mcpDel, mcpNotifyPeerArgs{PeerName: "prass", Message: "me too", CorrelationID: cid}, string(beta.id))
-	if err != nil || !strings.HasSuffix(mcpText(t, got), " thread=none") {
-		t.Fatalf("mcp outsider: %v %v", got, err)
-	}
-	if _, err := s.h.mcpNotifyPeer(ctx, s.mcpDel, mcpNotifyPeerArgs{PeerName: string(beta.id), Message: "x", CorrelationID: cid}, string(alpha.id)); err == nil ||
-		!strings.Contains(err.Error(), "only to the human") {
-		t.Fatalf("mcp thread to an agent: %v", err)
-	}
 	if ask, _ := s.asks.Get(cid); ask.Closed {
 		t.Fatal("progress notifies closed the ask")
 	}
@@ -99,9 +85,5 @@ func TestNotifyProgressThreadsUnderTheHumansAsk(t *testing.T) {
 	}
 	if code, res := notify(string(alpha.id), "prass", cid); code != http.StatusOK || res["thread_id"] != nil {
 		t.Fatalf("progress on a closed ask: %d %+v", code, res)
-	}
-	got, err = s.h.mcpNotifyPeer(ctx, s.mcpDel, mcpNotifyPeerArgs{PeerName: "prass", Message: "done?", CorrelationID: cid}, string(alpha.id))
-	if err != nil || !strings.HasSuffix(mcpText(t, got), " thread=none") {
-		t.Fatalf("mcp progress on a closed ask: %v %v", got, err)
 	}
 }

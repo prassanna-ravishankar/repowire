@@ -406,14 +406,6 @@ func eventually(t *testing.T, ok func() bool) {
 	}
 }
 
-// The MCP ask result carries an uncertain send's warning, not just its id.
-func TestAskToolResultReportsUncertainDelivery(t *testing.T) {
-	detail := "delivery to bob@beta is uncertain"
-	if got := askToolResult(AskResponse{CorrelationID: "ask-1", Error: &detail}); !strings.Contains(got, "ask-1 delivery_state=uncertain") || !strings.Contains(got, detail) {
-		t.Fatalf("result %q", got)
-	}
-}
-
 func TestAmbiguousSendIsOnlyATimeoutOrCancel(t *testing.T) {
 	for err, want := range map[error]bool{
 		context.DeadlineExceeded:                                              true,
@@ -554,7 +546,7 @@ func TestRemoteDiscoveryNotifyAndBroadcast(t *testing.T) {
 	bob := beta.agent(t, "bob", "proj", nil)
 	beta.agent(t, "carol", "1", nil)
 
-	body := mcpText(t, textResult(alpha.h.mcpListPeersText(context.Background(), mcpListPeersArgs{}, string(asker.id))))
+	body := mcpText(t, textResult(alpha.h.mcpListPeersText(context.Background(), mcpPeersArgs{}, string(asker.id))))
 	if !strings.Contains(body, bob.name+"@beta") || strings.Contains(body, "carol") || !strings.Contains(body, "# partial: gamma") {
 		t.Fatalf("listing:\n%s", body)
 	}
@@ -565,16 +557,18 @@ func TestRemoteDiscoveryNotifyAndBroadcast(t *testing.T) {
 	}
 	bob.next(t, "fyi")
 
-	result, err := alpha.h.mcpBroadcast(context.Background(), alpha.h.ask.delivery, mcpBroadcastArgs{Message: "all hands"}, string(asker.id))
-	if err != nil || !strings.Contains(mcpText(t, result), "remote_sent=1") || !strings.Contains(mcpText(t, result), "partial=gamma") {
-		t.Fatalf("broadcast %v %v", mcpText(t, result), err)
+	broadcast := func(text string) (string, error) {
+		result, err := alpha.h.sendMail(context.Background(), alpha.h.ask.delivery, SendRequest{FromPeer: string(asker.id), To: "*", Message: text})
+		return sendToolResult(result), err
+	}
+	if text, err := broadcast("all hands"); err != nil || !strings.Contains(text, "remote_sent=1") || !strings.Contains(text, "partial=gamma") {
+		t.Fatalf("broadcast %v %v", text, err)
 	}
 	bob.next(t, "all hands")
 
 	// A busy peer is held for its next turn: queued, not failed.
 	_ = beta.h.reg.UpdateStatus(context.Background(), bob.id, proto.StatusBusy)
-	result, err = alpha.h.mcpBroadcast(context.Background(), alpha.h.ask.delivery, mcpBroadcastArgs{Message: "busy hands"}, string(asker.id))
-	if text := mcpText(t, result); err != nil || !strings.Contains(text, "remote_queued=1 remote_failed=0") || !strings.Contains(text, "queued_targets="+bob.name+"@beta") {
+	if text, err := broadcast("busy hands"); err != nil || !strings.Contains(text, "remote_queued=1 remote_failed=0") || !strings.Contains(text, "queued_targets="+bob.name+"@beta") {
 		t.Fatalf("busy broadcast %q %v", text, err)
 	}
 }
@@ -756,7 +750,7 @@ func TestRemoteHTTPNotifyAndBroadcast(t *testing.T) {
 	if res.StatusCode != http.StatusOK || !strings.Contains(string(trace), "remote_delivered") {
 		t.Fatalf("trace %d %s", res.StatusCode, trace)
 	}
-	if _, err := alpha.h.mcpNotifyPeer(context.Background(), alpha.h.ask.delivery, mcpNotifyPeerArgs{PeerName: bob.name + "@beta", Message: "f", Attachments: []map[string]any{{"name": "a"}}}, string(asker.id)); err == nil || !strings.Contains(err.Error(), "attachment a is not in this machine's attachment store") {
+	if _, err := alpha.h.sendMail(context.Background(), alpha.h.ask.delivery, SendRequest{FromPeer: string(asker.id), To: bob.name + "@beta", Message: "f", Attachments: []map[string]any{{"name": "a"}}}); err == nil || !strings.Contains(err.Error(), "attachment a is not in this machine's attachment store") {
 		t.Fatalf("MCP attachment error %v", err)
 	}
 
