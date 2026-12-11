@@ -51,16 +51,24 @@ fi
 cd "$wt/relay-native"
 npm ci --silent
 npx wrangler d1 migrations apply RELAY_DB --local >/dev/null
-# Lane D's push checks run against a stub APNs, on a free port (lanes hold 879x).
-stub=()
-if [ -x conformance/dev-vars.sh ]; then
-	stub_port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
-	conformance/dev-vars.sh "$port" "$stub_port"
-	stub=(--apns-stub "$stub_port" --apns-key apns-test.p8 --mcp-test-auth)
+# The composed tree's own .dev.vars: the stub APNs on a free port (lanes
+# hold 879x) and MCP test auth. Missing, the run would quietly skip lane D's
+# and lane C's checks and report them LOST: refuse instead.
+if [ ! -x conformance/dev-vars.sh ]; then
+	echo "SEAM FAIL: the composed tree has no relay-native/conformance/dev-vars.sh" >&2
+	exit 2
 fi
+stub_port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+conformance/dev-vars.sh "$port" "$stub_port"
+stub=(--apns-stub "$stub_port" --apns-key apns-test.p8 --mcp-test-auth)
 npx wrangler dev --ip 127.0.0.1 --port "$port" --inspector-port $((port + 1000)) >"$work/dev.log" 2>&1 &
 dev_pid=$!
 for _ in $(seq 1 90); do curl -sf "http://127.0.0.1:$port/health" >/dev/null && break; sleep 1; done
+if ! curl -sf "http://127.0.0.1:$port/health" >/dev/null; then
+	echo "SEAM FAIL: the composed relay never came up; see $work/dev.log" >&2
+	tail -20 "$work/dev.log" >&2
+	exit 2
+fi
 
 expect=$work/expect
 mkdir -p "$expect"
