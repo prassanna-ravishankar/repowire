@@ -66,6 +66,7 @@ jobs:
       - uses: astral-sh/setup-uv@v5
       - run: npm ci
       - run: npm run check
+      - run: npm test
       - run: npx wrangler d1 migrations apply RELAY_DB --local
       - name: conformance ratchet
         run: |

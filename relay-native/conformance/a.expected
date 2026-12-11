@@ -1,0 +1,6 @@
+# Lane A (tunnel and tenant): checks it turned green. The list only grows.
+dial as a taken id from another install is 409
+dial refusal 409 is Go's exact body
+daemons lists a replaced daemon once, Go's key order
+a request with no key redirects to /
+a request with no daemon connected is 502 with a detail

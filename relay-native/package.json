@@ -4,11 +4,14 @@
   "description": "The Repowire relay as a Worker on Durable Objects and D1 (relay-native plan)",
   "scripts": {
     "types": "wrangler types",
-    "check": "wrangler types && tsc",
-    "dev": "wrangler d1 migrations apply RELAY_DB --local && wrangler dev"
+    "check": "wrangler types && tsc && tsc -p test",
+    "dev": "wrangler d1 migrations apply RELAY_DB --local && wrangler dev",
+    "test": "vitest run"
   },
   "devDependencies": {
+    "@cloudflare/vitest-plugin": "^1.11.3",
     "typescript": "^5.9.0",
+    "vitest": "^5.1.2",
     "wrangler": "4.173.1"
   }
 }
