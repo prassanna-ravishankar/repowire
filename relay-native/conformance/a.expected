@@ -26,3 +26,4 @@ machine_request refuses itself, non-/remote/ paths and offline machines
 a small request is answered at once while they are in flight
 4 concurrent 10 MiB cross-machine requests, both ways
 a small cross-machine request is answered at once while they wait
+the body budget's edge (62.7 MiB of tunnel and cross-machine frames) never resets the Tenant

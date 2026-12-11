@@ -760,6 +760,62 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
             check("a small request is answered at once while they are in flight", quick and took < 2.0, f"{took:.2f}s")
             await d.close()
 
+        @section("budget edge")
+        async def budget_edge():
+            # The Tenant's body budget (64 MiB of waiting frames) filled to just
+            # under its edge with tunnel and cross-machine traffic at once, all
+            # held at the daemons: every request is answered and no daemon's
+            # socket drops, so the object did not reset. Frames are base64:
+            # 10 MiB of body is about 13.3 MiB waiting.
+            owner = new_key()  # its own tenant: earlier sections may have rotated theirs away
+            jar = {"rw_token": owner}
+            alpha = await Daemon(base, owner, "edge-alpha", "install-edge-alpha").connect()
+            beta = await Daemon(base, owner, "edge-beta", "install-edge-beta").connect()
+            held = asyncio.Event()
+
+            async def hold(ws, msg):
+                await held.wait()
+                body = base64.b64decode(msg.get("body", "")) if msg.get("body") else b""
+                await reply(ws, msg, str(len(body)).encode())
+
+            alpha.handler = hold
+            sizes = {"up-1": 10 << 20, "up-2": 10 << 20, "up-3": 7 << 20}  # 13.3 + 13.3 + 9.3 MiB of frames
+            crossing = 2 * (10 << 20)  # two cross-machine requests: 26.7 MiB of frames; 62.7 MiB in all
+
+            async def upload(name: str):
+                r = await http.post(f"/attachments/{name}?machine=edge-alpha", cookies=jar, content=b"u" * sizes[name], timeout=120)
+                return r.status_code, r.content
+
+            uploads = [asyncio.create_task(upload(n)) for n in sizes]
+            payload = base64.b64encode(b"m" * (crossing // 2)).decode()
+            for i in range(2):
+                await alpha.ws.send(json.dumps({"type": "machine_request", "id": f"edge-{i}", "machine": "edge-beta", "method": "POST", "path": "/remote/blob", "body": payload}))
+            for _ in range(600):
+                ups = sum(1 for m in alpha.seen if m.get("path", "").startswith("/attachments/up-"))
+                blobs = [m for m in beta.seen if m.get("type") == "remote_request"]
+                if ups == 3 and len(blobs) == 2:
+                    break
+                await asyncio.sleep(0.1)
+            in_flight = (ups, len(blobs))
+            held.set()
+            for m in blobs:
+                await beta.ws.send(json.dumps({"type": "http_response", "request_id": m["request_id"], "status": 200, "body": payload}))
+            done = await asyncio.gather(*uploads)
+            answers = []
+            for i in range(2):
+                for _ in range(300):
+                    got = [m for m in alpha.seen if m.get("type") == "machine_response" and m.get("id") == f"edge-{i}"]
+                    if got:
+                        answers.append((got[0].get("status"), len(base64.b64decode(got[0].get("body", "")))))
+                        break
+                    await asyncio.sleep(0.1)
+            alive = not alpha.task.done() and not beta.task.done()
+            check("the body budget's edge (62.7 MiB of tunnel and cross-machine frames) never resets the Tenant",
+                  in_flight == (3, 2) and alive and done == [(200, str(n).encode()) for n in sizes.values()] and answers == [(200, crossing // 2)] * 2,
+                  f"in flight {in_flight}, sockets {'open' if alive else 'dropped'}, uploads {[c for c, _ in done]}, crossed {answers}")
+            await alpha.close()
+            await beta.close()
+
         # ---- lane B (keys, pairing, shares): new sections below this line ----
 
         # ---- lane C (OAuth): new sections below this line ----

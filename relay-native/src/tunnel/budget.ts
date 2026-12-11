@@ -8,6 +8,14 @@
 // set from G1: four 10 MiB uploads at once (about 53 MiB of frames, beside
 // four 10 MiB downloads) ran without a reset, so 64 MiB admits those and
 // refuses a fifth large one with 429, which a caller retries.
+//
+// Headroom: each waiting frame also exists briefly as the raw message and
+// the parsed frame while it is handled. The conformance section "budget
+// edge" fills 62.7 MiB with tunnel and cross-machine frames at once and
+// checks the object does not reset. It passes under wrangler dev, which does
+// not enforce the 128 MB isolate limit, so the edge is proven only where
+// that section passes against a deployed relay (the native shadow); lower
+// this if it fails there.
 export const BODY_BUDGET = 64 << 20;
 
 export class Budget {
