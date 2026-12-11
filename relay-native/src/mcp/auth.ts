@@ -1,8 +1,5 @@
-// What an MCP request is allowed to do: the tenant it acts for, the scopes it
-// was granted, and the connection (one OAuth grant), which scopes the
-// daemon's threads to the app that started them (relayserver relaySender).
-// Lane C's OAuth layer produces one per request; MCP never reads a key or a
-// token itself.
+// What an MCP request is allowed to do. Lane C's OAuth layer produces one per
+// request; MCP never reads a key or a token itself.
 import type { Env } from "../env";
 import { validate } from "../keys";
 import { goError, goJSON } from "../wire";
@@ -12,7 +9,13 @@ export type McpScope = "read" | "write";
 export interface McpAuth {
 	tenant: string;
 	scopes: McpScope[];
-	connection: string;
+	// sender is the peer name this connection's messages go out under, and so
+	// the scope of its threads: inbox, wait and reply see only threads it
+	// started. Contract: for a grant the Go relay issued it is exactly Go's
+	// relaySender, "relay-mcp-" + grant.ID, so an app's open threads survive
+	// cutover (lane E migrates OAuth grants with their ids). A new grant gets
+	// a new sender, as in Go: reauthorizing starts a new set of threads.
+	sender: string;
 }
 
 // The relay's OAuth scope names (relayserver oauthRead, oauthWrite).
@@ -33,7 +36,7 @@ export async function testAuth(env: Env, request: Request): Promise<McpAuth | Re
 	const auth = request.headers.get("Authorization");
 	const key = await validate(env, auth?.startsWith("Bearer ") ? auth.slice(7) : null);
 	if (!key) return unauthorized(env.OAUTH_ISSUER);
-	return { tenant: key.tenant, scopes: ["read", "write"], connection: "test-" + key.hash.slice(0, 16) };
+	return { tenant: key.tenant, scopes: ["read", "write"], sender: "test-" + key.hash.slice(0, 16) };
 }
 
 // unauthorized is the Go relay's /mcp 401 (oauthError invalid_token), naming
