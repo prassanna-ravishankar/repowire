@@ -1,0 +1,9 @@
+# Lane C (OAuth, MCP). CI runs the relay with MCP test auth
+# (conformance/dev-vars.sh), so a relay key is the MCP bearer there.
+mcp without a valid bearer is 401 naming its resource metadata
+mcp initialize announces the relay
+mcp tools/list is the relay's six tools
+mcp tools/list matches the pinned schemas
+mcp machines lists the caller's daemon, as structured content and its JSON text
+# Shadow only (no test auth): "mcp refuses a relay key as the bearer". It
+# fails by design under CI's test auth, so it is not listed here.

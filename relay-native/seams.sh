@@ -53,9 +53,9 @@ npm ci --silent
 npx wrangler d1 migrations apply RELAY_DB --local >/dev/null
 # Lane D's push checks run against a stub APNs, on a free port (lanes hold 879x).
 stub=()
-if [ -x conformance/apns-stub.sh ]; then
+if [ -x conformance/dev-vars.sh ]; then
 	stub_port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
-	conformance/apns-stub.sh "$stub_port"
+	conformance/dev-vars.sh "$port" "$stub_port"
 	stub=(--apns-stub "$stub_port" --apns-key apns-test.p8)
 fi
 npx wrangler dev --ip 127.0.0.1 --port "$port" --inspector-port $((port + 1000)) >"$work/dev.log" 2>&1 &
