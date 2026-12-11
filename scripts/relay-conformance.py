@@ -640,6 +640,49 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
 
         # ---- lane A (tunnel, machines): new sections below this line ----
 
+        @section("cross-machine")
+        async def crossmachine():
+            # Cross-machine requests between two daemons of one owner: the relay
+            # re-issues machine_request as remote_request under its own id, with
+            # from_machine from the sending connection, and only /remote/ paths
+            # cross (rfcs/cross-machine-circles.md).
+            owner = new_key()  # its own tenant: earlier sections may have rotated theirs away
+            alpha = await Daemon(base, owner, "alpha", "install-alpha").connect()
+            beta = await Daemon(base, owner, "beta", "install-beta").connect()
+
+            async def frame_of(d: Daemon, kind: str, **match) -> dict:
+                for _ in range(100):
+                    for m in d.seen:
+                        if m.get("type") == kind and all(m.get(k) == v for k, v in match.items()):
+                            return m
+                    await asyncio.sleep(0.1)
+                raise RuntimeError(f"no {kind} {match}")
+
+            async def answer(mid: str) -> tuple[int, bytes]:
+                m = await frame_of(alpha, "machine_response", id=mid)
+                return m.get("status"), base64.b64decode(m.get("body", ""))
+
+            await alpha.ws.send(json.dumps({"type": "machine_list", "id": "list-1"}))
+            status, body = await answer("list-1")
+            listed = json.loads(body) if status == 200 else {}
+            check("machine_list names the other machines", listed.get("machines") == ["beta"] and [d.get("id") for d in listed.get("descriptors", [])] == ["alpha", "beta"], f"{status} {body[:80]!r}")
+            await alpha.ws.send(json.dumps({"type": "machine_request", "id": "req-1", "machine": "beta", "method": "POST", "path": "/remote/ping", "body": base64.b64encode(b"hi").decode()}))
+            remote = await frame_of(beta, "remote_request")
+            await beta.ws.send(json.dumps({"type": "http_response", "request_id": remote["request_id"], "status": 201, "body": base64.b64encode(b"pong").decode()}))
+            status, body = await answer("req-1")
+            check("machine_request reaches the machine as remote_request and its answer comes back", remote.get("from_machine") == "alpha" and remote.get("path") == "/remote/ping" and base64.b64decode(remote.get("body", "")) == b"hi" and remote.get("request_id") != "req-1" and status == 201 and body == b"pong", f"{status} {body[:40]!r} {remote.get('from_machine')}")
+            refusals = []
+            for mid, machine, route in (("self", "alpha", "/remote/x"), ("path", "beta", "/peers"), ("gone", "zz", "/remote/x")):
+                await alpha.ws.send(json.dumps({"type": "machine_request", "id": mid, "machine": machine, "method": "GET", "path": route}))
+                refusals.append(await answer(mid))
+            check("machine_request refuses itself, non-/remote/ paths and offline machines", refusals == [
+                (400, b'{"detail":"machine must name another machine"}'),
+                (403, b'{"detail":"only /remote/ paths cross machines"}'),
+                (404, b'{"detail":"machine offline"}'),
+            ], str(refusals))
+            await alpha.close()
+            await beta.close()
+
         # ---- lane B (keys, pairing, shares): new sections below this line ----
 
         # ---- lane C (OAuth): new sections below this line ----

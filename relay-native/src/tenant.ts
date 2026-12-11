@@ -13,6 +13,7 @@ import * as proto from "./proto.gen";
 import { type Conn, RELAY_KEY_ENDS, RELAY_KEY_HASH, keyTag, sameMachine } from "./tunnel/conn";
 import { handlePush, observeRegistration } from "./push";
 import { HomeStore, type HomeView, byString, descriptor, homeOfflineDetail, homeView, ownerOf, parseHello } from "./tunnel/machines";
+import { type Answer, MACHINE_DEADLINE_MS, MACHINE_INFLIGHT, answer, machineResponse, remotePath, stringValue } from "./tunnel/crossmachine";
 import { goError, goJSON, goMarshal, rfc3339Nano } from "./wire";
 import { encodeQuery, parseQuery } from "./tunnel/query";
 
@@ -68,6 +69,9 @@ export class Tenant extends DurableObject<Env> {
 	// pending is lost to hibernation.
 	private pending = new Map<string, Pending>();
 	private readonly alarms: Alarms;
+	// Each connection's machine_request ids in flight, so a duplicate is
+	// refused and the connection's share is bounded.
+	private crossing = new Map<string, Set<string>>();
 	private homes: HomeStore;
 
 	constructor(ctx: DurableObjectState, env: Env) {
@@ -422,11 +426,95 @@ export class Tenant extends DurableObject<Env> {
 		return new Response(body, { status, headers });
 	}
 
+	// onMachineList names the owner's other online machines (machines, the
+	// old shape) and describes every one, this one included (descriptors).
+	private onMachineList(ws: WebSocket, conn: Conn, frame: Frame): void {
+		const home = this.homes.get();
+		const conns = this.live()
+			.map((l) => l.conn)
+			.sort(byString((c) => c.daemon));
+		const body = {
+			machines: conns.filter((c) => c.daemon !== conn.daemon).map((c) => c.daemon),
+			descriptors: conns.map((c) => descriptor(c, ownerOf(this.ctx.id), home.machine)),
+			...homeView(home),
+		};
+		send(ws, {}, machineResponse(stringValue(frame.id), { status: 200, body: new TextEncoder().encode(goMarshal(body)) }));
+	}
+
+	// onMachineRequest admits a source's request (relayserver machineWork):
+	// a duplicate id in flight is 409, one past the connection's bound 429.
+	private async onMachineRequest(ws: WebSocket, conn: Conn, frame: Frame): Promise<void> {
+		const id = stringValue(frame.id);
+		if (!id) return;
+		let inflight = this.crossing.get(conn.id);
+		if (!inflight) this.crossing.set(conn.id, (inflight = new Set()));
+		if (inflight.has(id)) {
+			send(ws, {}, machineResponse(id, answer(409, "request id already in flight")));
+			return;
+		}
+		if (inflight.size >= MACHINE_INFLIGHT) {
+			send(ws, {}, machineResponse(id, answer(429, "overloaded, not processed")));
+			return;
+		}
+		inflight.add(id);
+		let result: Answer;
+		try {
+			result = await this.cross(conn, frame);
+		} finally {
+			inflight.delete(id);
+			if (!inflight.size) this.crossing.delete(conn.id);
+		}
+		send(ws, {}, machineResponse(id, result));
+	}
+
+	// cross re-issues a machine_request to the machine it names and waits for
+	// its answer, under one deadline.
+	private async cross(src: Conn, frame: Frame): Promise<Answer> {
+		const machine = stringValue(frame.machine);
+		const route = stringValue(frame.path);
+		if (!machine || machine === src.daemon) return answer(400, "machine must name another machine");
+		if (!remotePath(route)) return answer(403, "only /remote/ paths cross machines");
+		const to = this.connected(machine);
+		if (!to) return answer(404, "machine offline");
+		const deadline = Date.now() + MACHINE_DEADLINE_MS;
+		const id = "mreq_" + crypto.randomUUID().replaceAll("-", "");
+		const text = goMarshal({
+			type: proto.RelayRemoteRequest,
+			request_id: id,
+			from_machine: src.daemon,
+			method: stringValue(frame.method),
+			path: route,
+			body: stringValue(frame.body),
+			deadline,
+		});
+		if (text.length > proto.RelayFrameLimit) return answer(413, "request is larger than the tunnel carries");
+		const reply = new Promise<Frame>((resolve) => this.pending.set(id, { conn: to.conn.id, resolve }));
+		if (!send(to.ws, {}, text)) {
+			this.pending.delete(id);
+			return answer(502, "machine disconnected");
+		}
+		const response = await Promise.race([reply, scheduler.wait(deadline - Date.now()).then((): Frame => ({ type: "timeout" }))]);
+		this.pending.delete(id);
+		if (response.type === "timeout") return answer(504, "machine did not respond in time");
+		if (response.type !== proto.RelayHTTPResponse) return answer(502, "machine disconnected");
+		let body: Uint8Array;
+		try {
+			body = decodeBody(stringValue(response.body));
+		} catch {
+			body = new Uint8Array(); // Go's decoder leaves a bad body empty
+		}
+		return { status: typeof response.status === "number" ? Math.trunc(response.status) : 200, body };
+	}
+
 	async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
 		const conn = ws.deserializeAttachment() as Conn | null;
 		if (!conn) return; // replaced or ended: what it still sends is dropped
 		const frame = JSON.parse(typeof message === "string" ? message : new TextDecoder().decode(message)) as Frame;
 		if (frame.type === proto.RelayMachineHello) return this.onHello(ws, conn, frame);
+		if (frame.type === proto.RelayMachineList) return this.onMachineList(ws, conn, frame);
+		// Awaited, so the object stays awake for it; other frames, this
+		// socket's too, are delivered meanwhile.
+		if (frame.type === proto.RelayMachineRequest) return this.onMachineRequest(ws, conn, frame);
 		if (frame.type === proto.RelayPush) {
 			// Answered under its own id, never a pending request's (relayserver handlePush).
 			this.ctx.waitUntil(handlePush(this.env, frame, { tenant: this.ctx.id.name ?? "", daemonId: conn.daemon, send: (f) => send(ws, f) }));
@@ -435,7 +523,7 @@ export class Tenant extends DurableObject<Env> {
 		const id = String(frame.request_id);
 		const entry = this.pending.get(id);
 		// Only the connection a request went to may answer it.
-		if (!entry || entry.conn !== conn.id) return; // lane A: machine_list, machine_request
+		if (!entry || entry.conn !== conn.id) return; // a pong, or a reply that is not this connection's
 		switch (frame.type) {
 			case proto.RelayHTTPResponse:
 				this.pending.delete(id);
