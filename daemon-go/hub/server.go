@@ -391,6 +391,9 @@ func (h *Hub) health(w http.ResponseWriter, r *http.Request) {
 	if h.spawn != nil {
 		out["hook_proof"] = h.paneProofHealth()
 	}
+	if h.mcp != nil && h.mcp.toolSet.Hash != "" {
+		out["mcp_tools"] = h.mcp.toolSet
+	}
 	if h.relayStatus != nil {
 		out["relay"] = h.relayStatus() // also triggers relay lazy self-heal
 	}

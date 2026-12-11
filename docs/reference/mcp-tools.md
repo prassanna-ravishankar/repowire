@@ -13,7 +13,21 @@ Everything else a runtime and its user need (jobs, schedules, sharing, the wire)
 
 ### Removed names
 
-The tools before the cut to ten (#1016) were served under their old names for one release, unlisted, and are now removed (#1113). A call to one is refused as an unknown tool. A session started before the cut may still offer them, because its runtime listed the tools when it connected: reconnect its MCP server (in Claude Code, `/mcp`) or restart the session to get the ten.
+The tools before the cut to ten (#1016) were served under their old names for one release, unlisted, and are now removed (#1113).
+
+A runtime lists its tools once, when it starts its `repowire mcp` server. That process outlives daemon restarts and updates, so a session started before the cut can still offer the old names. Its first call to one is the repair. The call is refused with a tool error that names the replacement, and the daemon asks the runtime to list its tools again (`notifications/tools/list_changed`):
+
+```text
+whoami was renamed to peers; your tool list is being refreshed, call peers (its first line is you).
+```
+
+Claude Code re-lists at once and carries on with the ten. Codex does not re-list a running session, so its error ends differently:
+
+```text
+whoami was renamed to peers; restart this session to load the new tools, then call peers (its first line is you).
+```
+
+A call to any other tool the daemon does not serve is answered the same way. [`repowire doctor`](cli.md#repowire-status) counts the running sessions that listed their tools before the daemon's current set.
 
 | Removed name | Use instead |
 |---|---|

@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 
-	"github.com/modelcontextprotocol/go-sdk/mcp"
-
 	"github.com/repowire/repowire/daemon-go/config"
 )
 
@@ -20,24 +18,12 @@ type ManifestTool struct {
 // /mcp serves, so a client that cannot speak MCP itself (the OpenCode and Pi
 // plugins) can be given the exact tool surface to proxy at setup time.
 func AgentToolManifest(ctx context.Context) ([]ManifestTool, error) {
-	srv := (&Hub{}).newMCPServer(config.MCPHTTPConfig{}, nil)
-	serverSide, clientSide := mcp.NewInMemoryTransports()
-	session, err := srv.Connect(ctx, serverSide, nil)
+	listed, err := listedTools(ctx, (&Hub{}).newMCPServer(config.MCPHTTPConfig{}, nil))
 	if err != nil {
 		return nil, err
 	}
-	defer session.Close()
-	client, err := mcp.NewClient(&mcp.Implementation{Name: "repowire-manifest", Version: "0.1"}, nil).Connect(ctx, clientSide, nil)
-	if err != nil {
-		return nil, err
-	}
-	defer client.Close()
-	listed, err := client.ListTools(ctx, nil)
-	if err != nil {
-		return nil, err
-	}
-	tools := make([]ManifestTool, 0, len(listed.Tools))
-	for _, t := range listed.Tools {
+	tools := make([]ManifestTool, 0, len(listed))
+	for _, t := range listed {
 		var schema any
 		if raw, err := json.Marshal(t.InputSchema); err == nil {
 			_ = json.Unmarshal(raw, &schema)
