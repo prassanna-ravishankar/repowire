@@ -35,18 +35,18 @@ export async function daemonCall(env: Env, auth: McpAuth, machine: string | unde
 		(call.waitSeconds ?? 0) * 1000,
 	);
 	// request() answers the daemon's response and the machine that gave it;
-	// with no machine named, no home and several online, the online ids; any
-	// other refusal (the machine named or home is not connected) as the
-	// relay's answer.
+	// with no machine named, no home and several online, the online ids; or
+	// the relay's refusal (the machine named or home not connected, or a
+	// request its guards refuse).
 	if ("machineRequired" in answer) {
 		const ids = answer.machineRequired;
 		throw new ToolError(`name a machine: no home machine is set and ${ids.length} are online (${ids.join(", ")})`);
 	}
-	if (answer instanceof Response) throw new ToolError(machineRefusal(await answer.text()));
+	if ("refused" in answer) throw new ToolError(machineRefusal(await answer.refused.text()));
 	const { machine: served, response } = answer;
 	const text = await response.text();
 	if (response.status < 200 || response.status >= 300) {
-		throw new DaemonStatusError(response.status, text.trim());
+		throw new DaemonStatusError(response.status, text.trim(), served);
 	}
 	try {
 		const data = JSON.parse(text);
@@ -63,6 +63,7 @@ export class DaemonStatusError extends ToolError {
 	constructor(
 		readonly status: number,
 		body: string,
+		readonly machine: string, // the machine that answered
 	) {
 		super(`daemon request returned HTTP ${status}: ${body}. Delivery may be uncertain after a timeout; do not automatically resend`);
 	}
@@ -101,18 +102,12 @@ export async function validateMessage(env: Env, auth: McpAuth, machine: string |
 		peer = await daemonCall(env, auth, machine, { method: "GET", path: "/peers/" + pathEscape(to) });
 	} catch (error) {
 		if (error instanceof DaemonStatusError && error.status === 404) {
-			throw new ToolError(`no agent ${goQuote(to)} on machine ${await machineOf(env, auth, machine)}: use the exact peer_id from peers; nothing was sent`);
+			throw new ToolError(`no agent ${goQuote(to)} on machine ${error.machine}: use the exact peer_id from peers; nothing was sent`);
 		}
 		throw error;
 	}
 	if (peer.data.peer_id !== to) throw new ToolError("use the exact peer_id from peers, not a display name");
 	return peer.machine;
-}
-
-// machineOf is the machine a call reached, for an error raised before a
-// result could say: a cheap health call, as the next call would make.
-async function machineOf(env: Env, auth: McpAuth, machine: string | undefined): Promise<string> {
-	return (await daemonCall(env, auth, machine, { method: "GET", path: "/health" })).machine;
 }
 
 // hasCapability reads the daemon's advertised capabilities from /health.

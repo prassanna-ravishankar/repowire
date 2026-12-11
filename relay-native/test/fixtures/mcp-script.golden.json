@@ -1,0 +1,449 @@
+[
+  {
+    "name": "peers",
+    "requests": [
+      {
+        "body": "null",
+        "request": "GET /peers?listed=true\u0026status=online"
+      }
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "{\"machine\":\"desk\",\"peers\":[{\"addressable\":true,\"backend\":\"claude-code\",\"circle\":\"dev\",\"description\":\"API work\",\"display_name\":\"api\",\"model\":\"opus\",\"path\":\"/src/api\",\"peer_id\":\"repow-1-aa\",\"project\":\"api\",\"source\":\"hook\",\"status\":\"online\",\"turn_state\":\"idle\"},{\"peer_id\":\"repow-1-bb\"}]}",
+          "type": "text"
+        }
+      ],
+      "structuredContent": {
+        "machine": "desk",
+        "peers": [
+          {
+            "addressable": true,
+            "backend": "claude-code",
+            "circle": "dev",
+            "description": "API work",
+            "display_name": "api",
+            "model": "opus",
+            "path": "/src/api",
+            "peer_id": "repow-1-aa",
+            "project": "api",
+            "source": "hook",
+            "status": "online",
+            "turn_state": "idle"
+          },
+          {
+            "peer_id": "repow-1-bb"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "peers in a circle",
+    "requests": [
+      {
+        "body": "null",
+        "request": "GET /peers?circle=dev+team%2F%C3%A9\u0026listed=true\u0026status=online"
+      }
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "{\"machine\":\"desk\",\"peers\":[]}",
+          "type": "text"
+        }
+      ],
+      "structuredContent": {
+        "machine": "desk",
+        "peers": []
+      }
+    }
+  },
+  {
+    "name": "peers, daemon error",
+    "requests": [
+      {
+        "body": "null",
+        "request": "GET /peers?listed=true\u0026status=online"
+      }
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "daemon request returned HTTP 500: {\"detail\":\"boom\"}. Delivery may be uncertain after a timeout; do not automatically resend",
+          "type": "text"
+        }
+      ],
+      "isError": true
+    }
+  },
+  {
+    "name": "peers, machine offline",
+    "requests": [],
+    "result": {
+      "content": [
+        {
+          "text": "Machine nowhere is not connected. Call machines to see which are online",
+          "type": "text"
+        }
+      ],
+      "isError": true
+    }
+  },
+  {
+    "name": "peers, no home and two online",
+    "requests": [],
+    "result": {
+      "content": [
+        {
+          "text": "name a machine: no home machine is set and 2 are online (desk, laptop)",
+          "type": "text"
+        }
+      ],
+      "isError": true
+    }
+  },
+  {
+    "name": "send with expect_reply",
+    "requests": [
+      {
+        "body": "null",
+        "request": "GET /peers/repow-1-aa"
+      },
+      {
+        "body": "null",
+        "request": "GET /health"
+      },
+      {
+        "body": "{\"from_peer\":\"SENDER\",\"reply_delivery\":\"pull\",\"text\":\"run the tests\",\"to_peer\":\"repow-1-aa\"}",
+        "request": "POST /ask"
+      }
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "{\"machine\":\"desk\",\"message_id\":\"ask-1\",\"status\":\"pending\",\"to\":\"repow-1-aa\"}",
+          "type": "text"
+        }
+      ],
+      "structuredContent": {
+        "machine": "desk",
+        "message_id": "ask-1",
+        "status": "pending",
+        "to": "repow-1-aa"
+      }
+    }
+  },
+  {
+    "name": "send a note",
+    "requests": [
+      {
+        "body": "null",
+        "request": "GET /peers/repow-1-aa"
+      },
+      {
+        "body": "{\"from_peer\":\"SENDER\",\"text\":\"fyi\",\"to_peer\":\"repow-1-aa\"}",
+        "request": "POST /notify"
+      }
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "{\"delivered\":true,\"delivery_id\":\"d-1\",\"delivery_state\":\"delivered\",\"machine\":\"desk\",\"queued\":null,\"to\":\"repow-1-aa\"}",
+          "type": "text"
+        }
+      ],
+      "structuredContent": {
+        "delivered": true,
+        "delivery_id": "d-1",
+        "delivery_state": "delivered",
+        "machine": "desk",
+        "queued": null,
+        "to": "repow-1-aa"
+      }
+    }
+  },
+  {
+    "name": "send to an unknown peer",
+    "requests": [
+      {
+        "body": "null",
+        "request": "GET /peers/nobody%20here"
+      }
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "no agent \"nobody here\" on machine desk: use the exact peer_id from peers; nothing was sent",
+          "type": "text"
+        }
+      ],
+      "isError": true
+    }
+  },
+  {
+    "name": "send to a display name",
+    "requests": [
+      {
+        "body": "null",
+        "request": "GET /peers/api"
+      }
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "use the exact peer_id from peers, not a display name",
+          "type": "text"
+        }
+      ],
+      "isError": true
+    }
+  },
+  {
+    "name": "send, old daemon",
+    "requests": [
+      {
+        "body": "null",
+        "request": "GET /peers/repow-1-aa"
+      },
+      {
+        "body": "null",
+        "request": "GET /health"
+      }
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "update Repowire on machine desk: it does not support pull-delivery asks; no task was sent",
+          "type": "text"
+        }
+      ],
+      "isError": true
+    }
+  },
+  {
+    "name": "send, bad recipient",
+    "requests": [],
+    "result": {
+      "content": [
+        {
+          "text": "to (a peer_id) and a message of 1 to 64000 bytes are required",
+          "type": "text"
+        }
+      ],
+      "isError": true
+    }
+  },
+  {
+    "name": "send, blank message",
+    "requests": [],
+    "result": {
+      "content": [
+        {
+          "text": "to (a peer_id) and a message of 1 to 64000 bytes are required",
+          "type": "text"
+        }
+      ],
+      "isError": true
+    }
+  },
+  {
+    "name": "wait",
+    "requests": [
+      {
+        "body": "{\"peer_id\":\"SENDER\",\"timeout_seconds\":0.1}",
+        "request": "POST /asks/ask-1/wait"
+      }
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "{\"machine\":\"desk\",\"message_id\":\"ask-1\",\"nested\":{\"a\":2,\"b\":1},\"reply\":\"done\",\"status\":\"resolved\"}",
+          "type": "text"
+        }
+      ],
+      "structuredContent": {
+        "machine": "desk",
+        "message_id": "ask-1",
+        "nested": {
+          "a": 2,
+          "b": 1
+        },
+        "reply": "done",
+        "status": "resolved"
+      }
+    }
+  },
+  {
+    "name": "wait with a timeout",
+    "requests": [
+      {
+        "body": "{\"peer_id\":\"SENDER\",\"timeout_seconds\":2}",
+        "request": "POST /asks/ask%201/wait",
+        "timeout": "12"
+      }
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "{\"machine\":\"desk\",\"message_id\":\"ask 1\",\"status\":\"pending\"}",
+          "type": "text"
+        }
+      ],
+      "structuredContent": {
+        "machine": "desk",
+        "message_id": "ask 1",
+        "status": "pending"
+      }
+    }
+  },
+  {
+    "name": "wait out of range",
+    "requests": [],
+    "result": {
+      "content": [
+        {
+          "text": "message_id is required and timeout_seconds must be 0 to 20",
+          "type": "text"
+        }
+      ],
+      "isError": true
+    }
+  },
+  {
+    "name": "inbox",
+    "requests": [
+      {
+        "body": "null",
+        "request": "GET /health"
+      },
+      {
+        "body": "null",
+        "request": "GET /asks/pending?direction=outbound\u0026include=answered\u0026peer_id=SENDER"
+      }
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "{\"machine\":\"desk\",\"threads\":[{\"created_at\":\"2026-12-11T10:00:00Z\",\"message\":\"open one\",\"message_id\":\"ask-2\",\"status\":\"pending\",\"to\":\"repow-1-aa\"},{\"created_at\":\"2026-12-11T09:00:00Z\",\"message\":\"done one\",\"message_id\":\"ask-1\",\"reply_preview\":\"done\",\"responder\":\"repow-1-aa\",\"status\":\"answered\",\"to\":\"repow-1-aa\"},{\"close_reason\":\"peer offline\",\"created_at\":\"2026-12-11T08:00:00Z\",\"message\":\"closed\",\"message_id\":\"ask-0\",\"status\":\"closed\",\"to\":\"repow-1-bb\"}],\"truncated\":true}",
+          "type": "text"
+        }
+      ],
+      "structuredContent": {
+        "machine": "desk",
+        "threads": [
+          {
+            "created_at": "2026-12-11T10:00:00Z",
+            "message": "open one",
+            "message_id": "ask-2",
+            "status": "pending",
+            "to": "repow-1-aa"
+          },
+          {
+            "created_at": "2026-12-11T09:00:00Z",
+            "message": "done one",
+            "message_id": "ask-1",
+            "reply_preview": "done",
+            "responder": "repow-1-aa",
+            "status": "answered",
+            "to": "repow-1-aa"
+          },
+          {
+            "close_reason": "peer offline",
+            "created_at": "2026-12-11T08:00:00Z",
+            "message": "closed",
+            "message_id": "ask-0",
+            "status": "closed",
+            "to": "repow-1-bb"
+          }
+        ],
+        "truncated": true
+      }
+    }
+  },
+  {
+    "name": "inbox, old daemon",
+    "requests": [
+      {
+        "body": "null",
+        "request": "GET /health"
+      },
+      {
+        "body": "null",
+        "request": "GET /asks/pending?direction=outbound\u0026peer_id=SENDER"
+      }
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "{\"machine\":\"desk\",\"note\":\"This machine's Repowire lists open threads only; update it to also list answered ones.\",\"threads\":[]}",
+          "type": "text"
+        }
+      ],
+      "structuredContent": {
+        "machine": "desk",
+        "note": "This machine's Repowire lists open threads only; update it to also list answered ones.",
+        "threads": []
+      }
+    }
+  },
+  {
+    "name": "reply",
+    "requests": [
+      {
+        "body": "null",
+        "request": "GET /health"
+      },
+      {
+        "body": "{\"from_peer\":\"SENDER\",\"message\":\"and the docs\",\"message_id\":\"ask-1\"}",
+        "request": "POST /reply"
+      }
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "{\"delivery_state\":\"delivered\",\"machine\":\"desk\",\"message_id\":\"ask-1\",\"outcome\":\"sent\",\"to\":\"repow-1-aa\"}",
+          "type": "text"
+        }
+      ],
+      "structuredContent": {
+        "delivery_state": "delivered",
+        "machine": "desk",
+        "message_id": "ask-1",
+        "outcome": "sent",
+        "to": "repow-1-aa"
+      }
+    }
+  },
+  {
+    "name": "reply, old daemon",
+    "requests": [
+      {
+        "body": "null",
+        "request": "GET /health"
+      }
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "update Repowire on machine desk: it cannot add to a thread from a remote app; nothing was sent",
+          "type": "text"
+        }
+      ],
+      "isError": true
+    }
+  },
+  {
+    "name": "reply, bad id",
+    "requests": [],
+    "result": {
+      "content": [
+        {
+          "text": "message_id and a message of 1 to 64000 bytes are required",
+          "type": "text"
+        }
+      ],
+      "isError": true
+    }
+  }
+]
