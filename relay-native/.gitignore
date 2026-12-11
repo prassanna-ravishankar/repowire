@@ -3,3 +3,4 @@ node_modules/
 worker-configuration.d.ts
 .dev.vars
 apns-test.p8
+__pycache__/
