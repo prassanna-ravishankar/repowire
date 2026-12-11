@@ -111,7 +111,87 @@ async def dial_status(base: str, key: str | None, daemon_id: str, install: str =
         return e.response.status_code
 
 
-async def run(base: str, idle: float) -> None:
+class StubAPNs:
+    """A stand-in for Apple's push service, for a relay whose APNS_ENDPOINT
+    points here: records every push, and refuses a token with the (status,
+    reason) set for it in refuse."""
+
+    def __init__(self, port: int):
+        import http.server
+        import threading
+
+        self.requests: list[dict] = []
+        self.refuse: dict[str, tuple[int, str]] = {}
+        stub = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                token = self.path.rsplit("/", 1)[-1]
+                stub.requests.append({"path": self.path, "token": token, "headers": {k.lower(): v for k, v in self.headers.items()}, "body": json.loads(body or b"{}")})
+                status, reason = stub.refuse.get(token, (200, ""))
+                reply = {"reason": reason} if reason else None
+                self.send_response(status)
+                data = json.dumps(reply).encode() if reply else b""
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def log_message(self, *args):
+                pass
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def to(self, token: str, push_type: str) -> list[dict]:
+        return [r for r in self.requests if r["token"] == token and r["headers"].get("apns-push-type") == push_type]
+
+    async def wait_for(self, token: str, push_type: str, timeout: float = 10) -> dict | None:
+        for _ in range(int(timeout * 20)):
+            if found := self.to(token, push_type):
+                return found[-1]
+            await asyncio.sleep(0.05)
+        return None
+
+
+def es256_token_ok(bearer: str, key_pem: str | None) -> tuple[bool, str]:
+    """An APNs provider token: an ES256 JWT with kid and iss/iat, its
+    signature checked when the relay's throwaway key is given."""
+    def part(seg: str) -> bytes:
+        return base64.urlsafe_b64decode(seg + "=" * (-len(seg) % 4))
+
+    try:
+        h, c, sig = bearer.removeprefix("bearer ").split(".")
+        header, claims = json.loads(part(h)), json.loads(part(c))
+    except Exception as e:  # noqa: BLE001
+        return False, f"not a JWT: {e}"
+    if header.get("alg") != "ES256" or not header.get("kid") or not claims.get("iss") or not isinstance(claims.get("iat"), int):
+        return False, f"{header} {claims}"
+    if not key_pem:
+        return True, "shape only"
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec, utils
+
+    raw = part(sig)
+    if len(raw) != 64:
+        return False, f"signature is {len(raw)} bytes, not r||s"
+    der = utils.encode_dss_signature(int.from_bytes(raw[:32], "big"), int.from_bytes(raw[32:], "big"))
+    try:
+        serialization.load_pem_private_key(key_pem.encode(), None).public_key().verify(der, f"{h}.{c}".encode(), ec.ECDSA(hashes.SHA256()))
+    except Exception as e:  # noqa: BLE001
+        return False, f"bad signature: {type(e).__name__}"
+    return True, "signature verified"
+
+
+async def next_frame(daemon: "Daemon", match, timeout: float = 10) -> dict | None:
+    for _ in range(int(timeout * 20)):
+        if found := [m for m in daemon.seen if match(m)]:
+            return found[-1]
+        await asyncio.sleep(0.05)
+    return None
+
+
+async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: str | None = None) -> None:
     async with httpx.AsyncClient(base_url=base, timeout=60, follow_redirects=False) as http:
         key = desk = cookie = again = None
 
@@ -321,8 +401,154 @@ async def run(base: str, idle: float) -> None:
             check("home offline is 503 home_offline, never another machine", r.status_code == 503 and body.get("error") == "home_offline" and body.get("machines") == ["alpha"], f"{r.status_code} {r.text[:120]}")
             await alpha.close()
 
+        async def push():
+            # Push (lane D). Any relay: the verify endpoint's refusals, and a
+            # daemon's push frame answered under its id (with push off, the
+            # answer is an error). With --apns-stub (the relay's APNS_ENDPOINT
+            # pointing at it): the possession challenge, verify binding, delivery,
+            # tenant isolation, dead tokens, delete, and the rate limit.
+            pkey = new_key()
+            auth = {"X-API-Key": pkey}
+            r = await http.post("/push/devices/verify", json={"token": "ab" * 32, "nonce": "pv_x"})
+            check("push verify without key is 401", r.status_code == 401, str(r.status_code))
+            r = await http.post("/push/devices/verify", json={"token": "ab" * 32}, headers=auth)
+            check("push verify without nonce is 400", r.status_code == 400 and "detail" in r.json(), f"{r.status_code} {r.text[:80]}")
+            r = await http.post("/push/devices/verify", json={"token": "ab" * 32, "nonce": "pv_" + secrets.token_urlsafe(24)}, headers=auth)
+            check("push verify with no open challenge is 403", r.status_code == 403 and "detail" in r.json(), f"{r.status_code} {r.text[:80]}")
+
+            phone = await Daemon(base, pkey, "phone-host").connect()
+            registry: dict[str, str] = {}
+
+            async def devices(ws, msg):
+                body = json.loads(base64.b64decode(msg.get("body") or "") or b"{}")
+                if msg["method"] == "POST" and msg["path"] == "/push/devices":
+                    registry[body["token"]] = body.get("environment", "")
+                elif msg["method"] == "DELETE" and msg["path"].startswith("/push/devices/"):
+                    registry.pop(msg["path"].rsplit("/", 1)[-1], None)
+                await reply(ws, msg, b'{"ok":true}')
+
+            phone.handler = devices
+            pushes = iter(range(1, 1000))
+
+            async def push_frame(daemon, tokens, **extra):
+                pid = f"conformance-push-{next(pushes)}"
+                await daemon.ws.send(json.dumps({"type": "push", "id": pid, "push_id": pid, "title": "t", "body": "b", "thread_id": "th", "category": "cat",
+                                                 "data": {"k": "v"}, "devices": [{"token": t, "environment": "sandbox"} for t in tokens], **extra}))
+                return await next_frame(daemon, lambda m: m.get("type") == "push_result" and m.get("id") == pid)
+
+            token = secrets.token_hex(32)
+            result = await push_frame(phone, [token])
+            check("push frame from a daemon gets a push_result", result is not None, json.dumps(result)[:120] if result else "no answer in 10s")
+            if apns_stub is None:
+                print("SKIP  push via a stub APNs (no --apns-stub)", flush=True)
+                return
+            stub = StubAPNs(apns_stub)
+            try:
+                check("push to an unverified token comes back unbound", result is not None and result.get("unbound_tokens") == [token] and "invalid_tokens" not in result, json.dumps(result)[:160])
+
+                r = await http.post("/push/devices", json={"token": token, "environment": "sandbox"}, headers=auth)
+                challenge = await stub.wait_for(token, "background")
+                nonce = ((challenge or {}).get("body", {}).get("repowire") or {}).get("verify", "")
+                check("push device registration through the tunnel opens a possession challenge",
+                      r.status_code == 200 and challenge is not None and nonce.startswith("pv_") and challenge["headers"].get("apns-priority") == "5"
+                      and challenge["body"].get("aps") == {"content-available": 1} and challenge["path"] == f"/3/device/{token}",
+                      f"{r.status_code} {json.dumps(challenge)[:160] if challenge else 'no challenge push'}")
+                if challenge:
+                    ok, why = es256_token_ok(challenge["headers"].get("authorization", ""), apns_key)
+                    check("APNs requests carry an ES256 provider token", ok and challenge["headers"].get("authorization", "").startswith("bearer "), why)
+                other = new_key()
+                r = await http.post("/push/devices/verify", json={"token": token, "nonce": nonce}, headers={"X-API-Key": other})
+                check("push verify under another tenant's key is 403", r.status_code == 403, str(r.status_code))
+                r = await http.post("/push/devices/verify", json={"token": token.upper(), "nonce": "pv_wrong"}, headers=auth)
+                wrong = r.status_code
+                r = await http.post("/push/devices/verify", json={"token": token.upper(), "nonce": nonce}, headers=auth)
+                check("push device verify binds the token", wrong == 403 and r.status_code == 200 and r.json() == {"ok": True, "bound": True}, f"{wrong} then {r.status_code} {r.text[:80]}")
+                r = await http.post("/push/devices/verify", json={"token": token, "nonce": nonce}, headers=auth)
+                check("push challenge is spent once verified", r.status_code == 403, str(r.status_code))
+
+                result = await push_frame(phone, [token])
+                alert = await stub.wait_for(token, "alert")
+                want = {"aps": {"alert": {"title": "t", "body": "b"}, "sound": "default", "thread-id": "th", "category": "cat"}, "repowire": {"k": "v"}}
+                check("push reaches APNs for a bound token",
+                      result == {"type": "push_result", "id": result and result["id"]} and alert is not None and alert["body"] == want
+                      and alert["headers"].get("apns-collapse-id", "").startswith("conformance-push-") and alert["headers"].get("apns-topic"),
+                      f"{json.dumps(result)[:100]} {json.dumps(alert)[:160] if alert else 'no alert'}")
+
+                thief = await Daemon(base, other, "thief").connect()
+                before = len(stub.to(token, "alert"))
+                result = await push_frame(thief, [token])
+                await asyncio.sleep(0.5)
+                check("another tenant's push to a bound token comes back unbound", result is not None and result.get("unbound_tokens") == [token] and len(stub.to(token, "alert")) == before, json.dumps(result)[:160])
+                await thief.close()
+
+                stub.refuse[token] = (410, "Unregistered")
+                result = await push_frame(phone, [token])
+                again_result = await push_frame(phone, [token])
+                check("APNs-dead token comes back invalid and unbinds", result is not None and result.get("invalid_tokens") == [token] and "error" not in result
+                      and again_result is not None and again_result.get("unbound_tokens") == [token], f"{json.dumps(result)[:100]} then {json.dumps(again_result)[:100]}")
+                stub.refuse.pop(token)
+
+                # Bind a second token, delete it through the tunnel, and push.
+                gone = secrets.token_hex(32)
+                await http.post("/push/devices", json={"token": gone, "environment": "sandbox"}, headers=auth)
+                c = await stub.wait_for(gone, "background")
+                r = await http.post("/push/devices/verify", json={"token": gone, "nonce": (c or {}).get("body", {}).get("repowire", {}).get("verify", "")}, headers=auth)
+                bound = r.status_code
+                r = await http.delete(f"/push/devices/{gone}", headers=auth)
+                await asyncio.sleep(0.5)
+                result = await push_frame(phone, [gone])
+                check("push device delete through the tunnel unbinds the token", bound == 200 and r.status_code == 200 and result is not None and result.get("unbound_tokens") == [gone], f"{bound} {r.status_code} {json.dumps(result)[:100]}")
+
+                # Every reason APNs gives for a dead token unbinds it; any other
+                # refusal is an error and keeps the binding (a second tenant, so
+                # the first's rate window has room).
+                second = new_key()
+                desk2 = await Daemon(base, second, "phone-host-2").connect()
+                desk2.handler = devices
+
+                async def bind(t: str) -> int:
+                    await http.post("/push/devices", json={"token": t, "environment": "sandbox"}, headers={"X-API-Key": second})
+                    c = await stub.wait_for(t, "background")
+                    r = await http.post("/push/devices/verify", json={"token": t, "nonce": (c or {}).get("body", {}).get("repowire", {}).get("verify", "")}, headers={"X-API-Key": second})
+                    return r.status_code
+
+                reasons = [(400, "BadDeviceToken"), (410, "Unregistered"), (400, "DeviceTokenNotForTopic")]
+                dead = [secrets.token_hex(32) for _ in reasons]
+                binds = [await bind(t) for t in dead]
+                stub.refuse.update(zip(dead, reasons))
+                result = await push_frame(desk2, dead)
+                after = await push_frame(desk2, dead)
+                check("every dead-token reason comes back invalid and unbinds", binds == [200] * 3 and result is not None and sorted(result.get("invalid_tokens", [])) == sorted(dead)
+                      and "error" not in result and after is not None and sorted(after.get("unbound_tokens", [])) == sorted(dead), f"{binds} {json.dumps(result)[:120]}")
+
+                kept = secrets.token_hex(32)
+                bound = await bind(kept)
+                refusals = [(400, "BadTopic"), (403, "InvalidProviderToken"), (429, "TooManyRequests"), (500, "InternalServerError"), (503, "ServiceUnavailable")]
+                errors = []
+                for status, reason in refusals:
+                    stub.refuse[kept] = (status, reason)
+                    r = await push_frame(desk2, [kept])
+                    errors.append((r or {}).get("error") if r and "invalid_tokens" not in r and "unbound_tokens" not in r else json.dumps(r))
+                stub.refuse.pop(kept)
+                r = await push_frame(desk2, [kept])
+                check("APNs refusals other than a dead token keep the binding", bound == 200 and errors == [f"APNs {s} {why}" for s, why in refusals]
+                      and r is not None and set(r) == {"type", "id"}, f"{errors} then {json.dumps(r)[:80]}")
+                await desk2.close()
+
+                bearers = {q["headers"].get("authorization") for q in stub.requests}
+                check("APNs provider token is reused across pushes", len(bearers) == 1, f"{len(bearers)} distinct tokens over {len(stub.requests)} requests")
+
+                flood = await Daemon(base, new_key(), "flood").connect()
+                answers = [await push_frame(flood, [secrets.token_hex(32)]) for _ in range(31)]
+                errors = [(a or {}).get("error", "") for a in answers]
+                check("31st push in a minute is rate limited", errors[-1] == "push rate limit exceeded" and "push rate limit exceeded" not in errors[:30], errors[-1] or "no error")
+                await flood.close()
+            finally:
+                stub.server.shutdown()
+                await phone.close()
+
         # A section that cannot run (an endpoint missing, say) fails, and the next still runs.
-        for name, section in [("health", health), ("handshake", handshake), ("tunnel", tunnel), ("stream", stream), ("dashboard", dashboard), ("oauth", oauth), ("pairing", pairing), ("replace", replace), ("errors", errors), ("rotate", rotate), ("registry", registry), ("machines", machines)]:
+        for name, section in [("health", health), ("handshake", handshake), ("tunnel", tunnel), ("stream", stream), ("dashboard", dashboard), ("oauth", oauth), ("pairing", pairing), ("replace", replace), ("errors", errors), ("rotate", rotate), ("registry", registry), ("machines", machines), ("push", push)]:
             try:
                 await section()
             except Exception as e:  # noqa: BLE001
@@ -349,10 +575,13 @@ def main() -> None:
     p.add_argument("--idle", type=float, default=5, help="idle gap in the event stream; 110 proves the 100 s edge limit")
     p.add_argument("--held", action="store_true", help="the relay is held (RELAY_HOLD=1): run only the hold checks")
     p.add_argument("--expect", help="file, or directory of *.expected files, of check names that must pass (one per line, # comments); the rest are reported, not failed")
+    p.add_argument("--apns-stub", type=int, metavar="PORT", help="run a stub APNs on this port (the relay's APNS_ENDPOINT must point at it) for the push checks")
+    p.add_argument("--apns-key", metavar="PEM", help="the relay's throwaway APNs key, to verify its ES256 signature (needs --with cryptography)")
     a = p.parse_args()
     if "relay.repowire.io" in a.url:
         sys.exit("refusing: never run against the production relay")
-    asyncio.run(run_held(a.url.rstrip("/")) if a.held else run(a.url.rstrip("/"), a.idle))
+    url = a.url.rstrip("/")
+    asyncio.run(run_held(url) if a.held else run(url, a.idle, a.apns_stub, Path(a.apns_key).read_text() if a.apns_key else None))
     failed = [n for n, ok, _ in RESULTS if not ok]
     print(f"\n{len(RESULTS) - len(failed)}/{len(RESULTS)} passed")
     if not a.expect:

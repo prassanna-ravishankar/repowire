@@ -11,6 +11,7 @@ import { decodeBody, encodeBody } from "./codec";
 import type { Env } from "./env";
 import * as proto from "./proto.gen";
 import { type Conn, RELAY_KEY_ENDS, RELAY_KEY_HASH, RELAY_TENANT, keyTag, sameMachine } from "./tunnel/conn";
+import { handlePush, observeRegistration } from "./push";
 import { HomeStore, type HomeView, byString, descriptor, homeOfflineDetail, homeView, parseHello } from "./tunnel/machines";
 import { goError, goJSON, rfc3339Nano } from "./wire";
 
@@ -311,7 +312,10 @@ export class Tenant extends DurableObject<Env> {
 		if (response.type !== proto.RelayHTTPResponse) {
 			return goError(502, "Daemon disconnected");
 		}
-		return new Response(decodeBody(response.body as string | undefined), { status: Number(response.status ?? 200), headers: (response.headers as Record<string, string>) ?? {} });
+		const status = Number(response.status ?? 200);
+		// An app's push device registration or delete, seen on its way back (lane D).
+		this.ctx.waitUntil(observeRegistration(this.env, { method: request.method, path: url.pathname, body }, status, this.ctx.id.name ?? ""));
+		return new Response(decodeBody(response.body as string | undefined), { status, headers: (response.headers as Record<string, string>) ?? {} });
 	}
 
 	private async stream(to: Live, url: URL, keyHash: string): Promise<Response> {
@@ -355,10 +359,15 @@ export class Tenant extends DurableObject<Env> {
 		if (!conn) return; // replaced or ended: what it still sends is dropped
 		const frame = JSON.parse(typeof message === "string" ? message : new TextDecoder().decode(message)) as Frame;
 		if (frame.type === proto.RelayMachineHello) return this.onHello(ws, conn, frame);
+		if (frame.type === proto.RelayPush) {
+			// Answered under its own id, never a pending request's (relayserver handlePush).
+			this.ctx.waitUntil(handlePush(this.env, frame, { tenant: this.ctx.id.name ?? "", daemonId: conn.daemon, send: (f) => send(ws, f) }));
+			return;
+		}
 		const id = String(frame.request_id);
 		const entry = this.pending.get(id);
 		// Only the connection a request went to may answer it.
-		if (!entry || entry.conn !== conn.id) return; // lane A: machine_list, machine_request; lane D: push
+		if (!entry || entry.conn !== conn.id) return; // lane A: machine_list, machine_request
 		switch (frame.type) {
 			case proto.RelayHTTPResponse:
 				this.pending.delete(id);
