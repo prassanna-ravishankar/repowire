@@ -1,0 +1,26 @@
+// The native relay (relay-native plan, ~/notes-vault/.../relay-native-plan.md is
+// the design; docs land with lane F). Wrangler owns the Worker, its Durable
+// Objects and bindings. The D1 database itself is created by clusterkit
+// Terraform; its tables are the migrations in ./migrations.
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "repowire-relay-native-shadow",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "durable_objects": {
+    "bindings": [{ "name": "TENANT", "class_name": "Tenant" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Tenant"] }],
+  "d1_databases": [
+    {
+      "binding": "RELAY_DB",
+      "database_name": "repowire-relay-native-shadow",
+      // Set from clusterkit's Terraform output before the first remote deploy;
+      // `wrangler dev` uses a local database and ignores it.
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "observability": { "enabled": true }
+}
