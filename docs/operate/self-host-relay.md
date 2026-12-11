@@ -67,7 +67,7 @@ relay:
 repowire daemon restart
 ```
 
-The daemon generates its relay key on first connect, as it does with the hosted relay. `curl -s http://127.0.0.1:8377/health | jq .relay` shows `status: connected` once the tunnel is up. Sign in to `https://<your-relay-host>/` with the key from `relay.api_key`.
+The daemon generates its relay key (`relay.api_key`) on first run, as it does with the hosted relay. That key works on your relay as is: there is nothing to register or insert into the database. `curl -s http://127.0.0.1:8377/health | jq .relay` shows `status: connected` once the tunnel is up. Sign in to `https://<your-relay-host>/` with the key from `relay.api_key`.
 
 ## Upgrading
 
