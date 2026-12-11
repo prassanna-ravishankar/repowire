@@ -223,7 +223,7 @@ pane metadata that names the target `peer_id`.
 
 Display names are scoped and human-facing. A name can exist in multiple circles, so routing code must not silently choose among multiple viable matches.
 
-Use `peer_id` when exact routing matters. If you use a display name and more than one live candidate matches without an explicit `circle=`, the daemon returns a conflict instead of guessing. An authorized cross-circle caller can pass `circle="name"` to narrow the lookup; an ordinary peer cannot use that argument to escape its boundary. MCP `list_peers` and `repowire peers describe` expose both display names and peer ids so operators can disambiguate.
+Use `peer_id` when exact routing matters. If you use a display name and more than one live candidate matches without an explicit `circle=`, the daemon returns a conflict instead of guessing. An authorized cross-circle caller can pass `circle="name"` to narrow the lookup; an ordinary peer cannot use that argument to escape its boundary. MCP `peers` and `repowire peers describe` expose both display names and peer ids so operators can disambiguate.
 
 ## Descriptions and stale task state
 

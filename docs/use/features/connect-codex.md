@@ -37,9 +37,7 @@ approval_mode = "approve"
 
 Setup pre-approves replying, forwarding and reading the peer's own mail, so a
 non-interactive approval policy cannot stall a peer on its own housekeeping and
-pull delivery never waits on an approval prompt. While the legacy names are
-served, it also pre-approves `ack`, `answer`, `decline`, `delegate`,
-`list_messages` and `read_message`, with the same tables.
+pull delivery never waits on an approval prompt.
 
 Setup turns on Codex's shared App Server (`daemon_auto_start`) when it is off
 and Codex has it, unless `~/.codex/config.toml` sets it to `false`: that is your

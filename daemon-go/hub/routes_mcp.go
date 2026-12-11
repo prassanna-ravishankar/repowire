@@ -11,7 +11,6 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/repowire/repowire/daemon-go/config"
-	"github.com/repowire/repowire/daemon-go/mcpalias"
 	"github.com/repowire/repowire/daemon-go/proto"
 	"github.com/repowire/repowire/daemon-go/service"
 )
@@ -89,7 +88,7 @@ func (h *Hub) WithMCP(cfg config.MCPHTTPConfig, delivery *service.PeerDelivery) 
 func (h *Hub) newMCPServer(cfg config.MCPHTTPConfig, delivery *service.PeerDelivery) *mcp.Server {
 	srv := mcp.NewServer(&mcp.Implementation{Name: "repowire", Version: "0.1"}, nil)
 	registerMCPTools(srv, h, delivery, cfg)
-	srv.AddReceivingMiddleware(h.rejectUnprovenToolCalls, mcpalias.Hide(legacyTools))
+	srv.AddReceivingMiddleware(h.rejectUnprovenToolCalls)
 	return srv
 }
 
@@ -233,100 +232,46 @@ func textResult(text string) *mcp.CallToolResult {
 
 // ---- tool argument shapes ---------------------------------------------------
 
-type mcpListPeersArgs struct {
-	ShowOffline   bool   `json:"show_offline,omitempty" jsonschema:"Include offline peers"`
-	IncludeSelf   bool   `json:"include_self,omitempty" jsonschema:"Include the calling peer"`
-	Circle        string `json:"circle,omitempty" jsonschema:"Circle name or * for mesh-wide"`
-	IncludeHidden bool   `json:"include_hidden,omitempty" jsonschema:"Include peers hidden from the default view: ones that cannot receive direct input, runtime-internal (system) threads, and sub-agents whose parent is offline"`
-	Source        string `json:"source,omitempty" jsonschema:"Only peers from this source: hook, codex-app-server, or unknown"`
-}
-
 type mcpPeersArgs struct {
 	ShowOffline   bool   `json:"show_offline,omitempty" jsonschema:"Include offline agents"`
 	Circle        string `json:"circle,omitempty" jsonschema:"Circle name, or * for every circle"`
 	IncludeHidden bool   `json:"include_hidden,omitempty" jsonschema:"Include agents hidden by default: ones that cannot take direct input, runtime-internal threads, and sub-agents whose parent is offline"`
 }
 
-type mcpNotifyPeerArgs struct {
-	PeerName    string           `json:"peer_name" jsonschema:"Target peer display_name or peer_id"`
-	Message     string           `json:"message" jsonschema:"Message text to deliver"`
-	Circle      string           `json:"circle,omitempty" jsonschema:"Optional circle scope for resolving peer_name"`
-	Attachments []map[string]any `json:"attachments,omitempty"`
-	// CorrelationID threads a progress update under the human's ask (#477).
-	CorrelationID string `json:"correlation_id,omitempty" jsonschema:"An open ask between you and the human that this message reports progress on: the human sees it in that ask's thread. It does not answer or close the ask; ack does that. Only for a message to the human."`
-	InReplyTo     string `json:"in_reply_to,omitempty" jsonschema:"The message this replies to, by id (a message_id such as msg-..., or an ask's correlation_id). Shown as a reply link."`
-}
-
-type mcpBroadcastArgs struct {
-	Message string `json:"message" jsonschema:"Message text to broadcast"`
+// notifyArgs is one notify that send, reply and forward hand to notifyOne.
+type notifyArgs struct {
+	PeerName    string
+	Message     string
+	Circle      string // scope for resolving PeerName
+	Attachments []map[string]any
+	InReplyTo   string // the message this replies to, shown as a reply link
 }
 
 // registerMCPTools installs the complete MCP tool set onto srv. Read and
 // messaging tools are always present; lifecycle/admin tools enforce the
 // configured dangerous-tool gate in their handlers.
 func registerMCPTools(srv *mcp.Server, h *Hub, delivery *service.PeerDelivery, cfg config.MCPHTTPConfig) {
-	mcp.AddTool(srv, &mcp.Tool{
-		Name:        "whoami",
-		Description: "Return the caller's own peer identity (peer_id, display_name, circle, backend, status).",
-	}, func(_ context.Context, req *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
-		return h.mcpWhoami(callerIdentity(req)), nil, nil
-	})
 
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "peers",
 		Description: "List the agents you can reach, one row each (name, role, status, path, description). The first line is you. Online agents in your circle by default.",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, args mcpPeersArgs) (*mcp.CallToolResult, any, error) {
 		caller := callerIdentity(req)
-		list := h.mcpListPeersText(ctx, mcpListPeersArgs{ShowOffline: args.ShowOffline, Circle: args.Circle, IncludeHidden: args.IncludeHidden}, caller)
+		list := h.mcpListPeersText(ctx, args, caller)
 		return textResult(h.youLine(caller) + "\n" + list), nil, nil
-	})
-
-	mcp.AddTool(srv, &mcp.Tool{
-		Name:        "list_peers",
-		Description: "List peers in the mesh, optionally filtered by status, circle, or backend.",
-	}, func(ctx context.Context, req *mcp.CallToolRequest, args mcpListPeersArgs) (*mcp.CallToolResult, any, error) {
-		return textResult(h.mcpListPeersText(ctx, args, callerIdentity(req))), nil, nil
-	})
-
-	mcp.AddTool(srv, &mcp.Tool{
-		Name:        "notify_peer",
-		Description: "Deprecated: use send. Send a necessary fire-and-forget update to one peer. Do not notify peers reflexively; they may be occupied.",
-	}, func(ctx context.Context, req *mcp.CallToolRequest, args mcpNotifyPeerArgs) (*mcp.CallToolResult, any, error) {
-		res, err := h.mcpNotifyPeer(ctx, delivery, args, callerIdentity(req))
-		return res, nil, err
 	})
 
 	registerMCPParityTools(srv, h, cfg)
 	registerMCPMailTools(srv, h, delivery)
-	registerWireTools(srv, h)
 
-	mcp.AddTool(srv, &mcp.Tool{
-		Name:        "broadcast",
-		Description: "Deprecated: use send with to=\"*\". Broadcast only an announcement that materially affects every eligible peer in the caller's circle.",
-	}, func(ctx context.Context, req *mcp.CallToolRequest, args mcpBroadcastArgs) (*mcp.CallToolResult, any, error) {
-		res, err := h.mcpBroadcast(ctx, delivery, args, callerIdentity(req))
-		return res, nil, err
-	})
 }
 
 // ---- tool implementations ---------------------------------------------------
 
-// mcpWhoami resolves the caller's identity via the registry (the same lookup
-// GET /peers/{identifier} uses). An unresolved identity (including the default
-// mcp-http synthetic caller, which has no registry entry) is not an error —
-// it reports the bare identity instead, mirroring Python's HTTP-MCP default
-// caller shape (name/circle/role, no peer_id) rather than failing the call.
-func (h *Hub) mcpWhoami(fromPeer string) *mcp.CallToolResult {
-	if p, err := h.reg.GetPeerByName(fromPeer, nil); err == nil && p != nil {
-		return textResult(h.mcpPeerTSV([]*proto.Peer{p}))
-	}
-	return textResult(fmt.Sprintf("display_name=%s circle=global backend=mcp-http status=unregistered", fromPeer))
-}
-
 // mcpListPeers mirrors h.listPeers' status/circle/backend filters (see
 // routes_peer_read.go), rendered as a compact one-line-per-peer text block
 // instead of the JSON PeersResponse.
-func (h *Hub) mcpListPeersText(ctx context.Context, args mcpListPeersArgs, caller string) string {
+func (h *Hub) mcpListPeersText(ctx context.Context, args mcpPeersArgs, caller string) string {
 	h.reg.LazyRepair(ctx)
 	peers := h.reg.GetAllPeers()
 	me, _ := h.reg.ResolvePeer(caller, nil)
@@ -344,7 +289,7 @@ func (h *Hub) mcpListPeersText(ctx context.Context, args mcpListPeersArgs, calle
 			return p.Circle == effectiveCircle || p.Role.BypassesCircles()
 		})
 	}
-	if !args.IncludeSelf && me != nil {
+	if me != nil { // the caller is peers' first line, not a row
 		peers = filterPeers(peers, func(p *proto.Peer) bool {
 			return p.PeerID != me.PeerID
 		})
@@ -354,15 +299,10 @@ func (h *Hub) mcpListPeersText(ctx context.Context, args mcpListPeersArgs, calle
 	if !args.IncludeHidden {
 		peers = filterPeers(peers, h.listedByDefault)
 	}
-	if args.Source != "" {
-		peers = filterPeers(peers, func(p *proto.Peer) bool {
-			return string(p.Provenance.Normalized().Source) == args.Source
-		})
-	}
 	text := h.mcpPeerTSV(peers)
 	// Peers on the owner's other machines share only the caller's own shared
 	// circle; "*" and other circles stay local.
-	if h.remote != nil && me != nil && effectiveCircle == me.Circle && proto.SharedCircle(me.Circle) && !me.Role.BypassesCircles() && args.Source == "" {
+	if h.remote != nil && me != nil && effectiveCircle == me.Circle && proto.SharedCircle(me.Circle) && !me.Role.BypassesCircles() {
 		_, from, _ := h.remoteCaller(caller, false, false)
 		text += remotePeerTSV(h.discoverRemote(ctx, from))
 	}
@@ -430,28 +370,9 @@ func (h *Hub) mcpPeerTSV(peers []*proto.Peer) string {
 	return b.String()
 }
 
-// mcpNotifyPeer dispatches to service.PeerDelivery.Notify. A non-nil error
-// return is auto-packed into an isError CallToolResult by the AddTool wrapper
-// (see toolForErr in the SDK) — no manual CallToolResult.SetError needed here.
-func (h *Hub) mcpNotifyPeer(ctx context.Context, delivery *service.PeerDelivery, args mcpNotifyPeerArgs, fromPeer string) (*mcp.CallToolResult, error) {
-	sent, result, err := h.notifyOne(ctx, delivery, args, fromPeer)
-	if err != nil {
-		return nil, err
-	}
-	if sent.remote {
-		return textResult(fmt.Sprintf("%s delivery_state=%s", sent.DeliveryID, sent.State)), nil
-	}
-	out := notifyToolResult(sent.DeliveryID, result, args.CorrelationID)
-	if sent.Note != "" {
-		// As the mail verbs report it (mailLine).
-		out += " note: " + sent.Note
-	}
-	return textResult(out), nil
-}
-
 // notifyOne sends one notify, to a peer here, on another machine, or the
-// human: notify_peer's operation, shared with the mail verbs.
-func (h *Hub) notifyOne(ctx context.Context, delivery *service.PeerDelivery, args mcpNotifyPeerArgs, fromPeer string) (MailDelivery, service.NotifyResult, error) {
+// human: the operation behind send, reply and forward.
+func (h *Hub) notifyOne(ctx context.Context, delivery *service.PeerDelivery, args notifyArgs, fromPeer string) (MailDelivery, service.NotifyResult, error) {
 	if err := service.CheckMessage(args.Message); err != nil {
 		return MailDelivery{}, service.NotifyResult{}, err
 	}
@@ -464,9 +385,9 @@ func (h *Hub) notifyOne(ctx context.Context, delivery *service.PeerDelivery, arg
 		return MailDelivery{}, service.NotifyResult{}, err
 	}
 	if delivery == nil {
-		return MailDelivery{}, service.NotifyResult{}, fmt.Errorf("notify_peer is not wired (no delivery service configured)")
+		return MailDelivery{}, service.NotifyResult{}, fmt.Errorf("send is not wired (no delivery service configured)")
 	}
-	handled, id, state, kept, err := h.notifyAddress(ctx, fromPeer, args.PeerName, args.Message, args.Attachments, args.CorrelationID, args.InReplyTo)
+	handled, id, state, kept, err := h.notifyAddress(ctx, fromPeer, args.PeerName, args.Message, args.Attachments, "", args.InReplyTo)
 	if handled {
 		if err != nil {
 			return MailDelivery{}, service.NotifyResult{}, err
@@ -479,7 +400,6 @@ func (h *Hub) notifyOne(ctx context.Context, delivery *service.PeerDelivery, arg
 		Text:        args.Message,
 		Circle:      h.mcpSendCircle(fromPeer, args.Circle),
 		Attachments: args.Attachments,
-		ThreadID:    args.CorrelationID,
 		InReplyTo:   args.InReplyTo,
 	}
 	var result service.NotifyResult
@@ -510,27 +430,6 @@ func (h *Hub) notifyOne(ctx context.Context, delivery *service.PeerDelivery, arg
 	return sent, result, nil
 }
 
-// notifyToolResult is the delivery id, plus the inbox receipt when the
-// recipient is the human peer, and the thread when one was requested:
-// thread=none says the ask did not qualify and the message went unthreaded.
-func notifyToolResult(deliveryID string, result service.NotifyResult, thread string) string {
-	if result.Inbox == nil {
-		return deliveryID
-	}
-	out := fmt.Sprintf("%s inbox_item=%s surfaces=%s", deliveryID, result.Inbox.ItemID, surfaceList(result.Inbox.Surfaces))
-	if thread != "" {
-		out += " thread=" + firstNonempty(result.Inbox.Thread, "none")
-	}
-	return out
-}
-
-func surfaceList(surfaces []string) string {
-	if len(surfaces) == 0 {
-		return "none"
-	}
-	return strings.Join(surfaces, ",")
-}
-
 func (h *Hub) mcpSendCircle(caller, requested string) *string {
 	if requested != "" {
 		return &requested
@@ -539,24 +438,4 @@ func (h *Hub) mcpSendCircle(caller, requested string) *string {
 		return &peer.Circle
 	}
 	return nil
-}
-
-// mcpBroadcast dispatches to service.PeerDelivery.Broadcast, then to peers
-// in the caller's shared circle on the owner's other machines.
-func (h *Hub) mcpBroadcast(ctx context.Context, delivery *service.PeerDelivery, args mcpBroadcastArgs, fromPeer string) (*mcp.CallToolResult, error) {
-	if err := service.CheckMessage(args.Message); err != nil {
-		return nil, err
-	}
-	if args.Message == "" {
-		return nil, fmt.Errorf("message is required")
-	}
-	if delivery == nil {
-		return nil, fmt.Errorf("broadcast is not wired (no delivery service configured)")
-	}
-	sent, failed := delivery.Broadcast(ctx, fromPeer, args.Message, nil, false)
-	text := fmt.Sprintf("sent=%d failed=%d", len(sent), len(failed))
-	if remote := h.broadcastAcross(ctx, fromPeer, args.Message); remote != nil {
-		text += remote.String()
-	}
-	return textResult(text), nil
 }

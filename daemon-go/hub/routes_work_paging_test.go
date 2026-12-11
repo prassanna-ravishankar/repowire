@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -14,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/repowire/repowire/daemon-go/config"
 	"github.com/repowire/repowire/daemon-go/internal/statetest"
 	"github.com/repowire/repowire/daemon-go/state"
 )
@@ -238,61 +236,6 @@ func TestJobsPagedRequests(t *testing.T) {
 	// /work is the same route.
 	if code, body := getJobs(t, srv, "/work?limit=1"); code != 200 || body["next_cursor"] == nil {
 		t.Fatalf("/work?limit=1: %d %v", code, body)
-	}
-}
-
-// job_list over real MCP: an omitted limit is the complete list; any given
-// limit, 0 and negative included, pages (clamped to at least 1).
-func TestMCPJobListLimitIsOptIn(t *testing.T) {
-	h, _ := newMCPTestHub(t, config.MCPHTTPConfig{Enabled: true, RequireAuth: false, AllowUnauthenticatedLocalhost: true})
-	store := newWorkTestStore(t)
-	h.work = &workRoutes{store: store}
-	for i := 0; i < 3; i++ {
-		if _, err := store.CreateWork(context.Background(), state.WorkCreate{Title: fmt.Sprint(i), Kind: "general", Visibility: "circle"}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	mux := http.NewServeMux()
-	h.Routes(mux)
-	srv := httptest.NewServer(mux)
-	defer srv.Close()
-
-	call := func(args map[string]any) map[string]any {
-		t.Helper()
-		status, envelope := mcpRPC(t, srv.URL+"/mcp", map[string]any{
-			"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-			"params": map[string]any{"name": "job_list", "arguments": args},
-		}, nil)
-		if status != http.StatusOK {
-			t.Fatalf("%v: status %d", args, status)
-		}
-		var result mcpToolCallResult
-		decodeResult(t, envelope, &result)
-		if result.IsError || len(result.Content) == 0 {
-			t.Fatalf("%v: %+v", args, result.Content)
-		}
-		var body map[string]any
-		if err := json.Unmarshal([]byte(result.Content[0].Text), &body); err != nil {
-			t.Fatalf("%v: %v", args, err)
-		}
-		return body
-	}
-	for _, tc := range []struct {
-		args  map[string]any
-		work  int
-		paged bool
-	}{
-		{map[string]any{}, 3, false},
-		{map[string]any{"limit": 0}, 1, true},
-		{map[string]any{"limit": -4}, 1, true},
-		{map[string]any{"limit": 2}, 2, true},
-		{map[string]any{"limit": 2, "view": "summary", "group": "attention"}, 0, true},
-	} {
-		body := call(tc.args)
-		_, paged := body["next_cursor"]
-		if len(body["work"].([]any)) != tc.work || paged != tc.paged {
-			t.Fatalf("%v: %d work, paged %v; want %d, %v", tc.args, len(body["work"].([]any)), paged, tc.work, tc.paged)
-		}
 	}
 }
 

@@ -589,9 +589,8 @@ func installCodex() ([]string, error) {
 	content := string(raw)
 	var tomlChanges []tomlChange
 	// Replying to, handing on and reading one's own messages are the mesh's
-	// housekeeping; an approval prompt on each would stall a peer. The old
-	// names stay approved while they are aliases.
-	for _, tool := range []string{"reply", "forward", "inbox", "read", "ack", "answer", "decline", "delegate", "list_messages", "read_message"} {
+	// housekeeping; an approval prompt on each would stall a peer.
+	for _, tool := range []string{"reply", "forward", "inbox", "read"} {
 		change := tomlChange{table: []string{"mcp_servers", "repowire", "tools", tool}, kv: []tomlKV{{"approval_mode", `"approve"`}}}
 		content = setTomlKeys(content, change.table, change.kv)
 		tomlChanges = append(tomlChanges, change)

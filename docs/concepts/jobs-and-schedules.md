@@ -75,4 +75,4 @@ source of truth whenever someone comes asking.
 - [Scheduling](../use/features/scheduling.md)
 - [Jobs](../use/features/jobs.md)
 - [CLI reference](../reference/cli.md#advanced-jobs)
-- [MCP tools: scheduling](../reference/mcp-tools.md#scheduling)
+- [CLI: `advanced schedule`](../reference/cli.md#advanced-schedule)

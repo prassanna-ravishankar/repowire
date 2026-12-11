@@ -19,7 +19,6 @@ import (
 	"github.com/repowire/repowire/daemon-go/internal/statetest"
 	"github.com/repowire/repowire/daemon-go/peer"
 	"github.com/repowire/repowire/daemon-go/proto"
-	"github.com/repowire/repowire/daemon-go/routing"
 	"github.com/repowire/repowire/daemon-go/service"
 	"github.com/repowire/repowire/daemon-go/state"
 )
@@ -163,9 +162,10 @@ func TestMCPToolsList(t *testing.T) {
 	}
 }
 
-// A legacy name still runs its tool, and its result ends with a block of its
-// own naming the replacement; peers starts with the caller.
-func TestMCPLegacyNamesAndPeers(t *testing.T) {
+// The names before the cut to ten tools were served for one release (#1016)
+// and are gone (#1113): a call to one is refused as an unknown tool. peers
+// starts with the caller.
+func TestMCPLegacyNamesAreGoneAndPeersStartsWithYou(t *testing.T) {
 	h, reg := newMCPTestHub(t, config.MCPHTTPConfig{Enabled: true, RequireAuth: false, AllowUnauthenticatedLocalhost: true})
 	store := statetest.NewStore(t, filepath.Join(t.TempDir(), "state.db"))
 	h.store = store
@@ -193,9 +193,14 @@ func TestMCPLegacyNamesAndPeers(t *testing.T) {
 		decodeResult(t, envelope, &result)
 		return result
 	}
-	legacy := call("list_peers")
-	if len(legacy.Content) != 2 || !strings.HasPrefix(legacy.Content[0].Text, "peer_id\t") || legacy.Content[1].Text != "list_peers is now peers." {
-		t.Fatalf("list_peers = %+v", legacy.Content)
+	for _, old := range []string{"list_peers", "notify_peer", "ask", "ack", "wait_on_ack", "list_messages", "whoami", "job_list", "schedule_list", "wire_query", "nudge"} {
+		_, envelope := mcpRPC(t, srv.URL+"/mcp", map[string]any{
+			"jsonrpc": "2.0", "id": 4, "method": "tools/call",
+			"params": map[string]any{"name": old, "arguments": map[string]any{}},
+		}, map[string]string{"X-Repowire-Peer": string(name), "X-Repowire-Identity-Proof": cert.Nonce})
+		if envelope["error"] == nil || !strings.Contains(string(envelope["error"]), "unknown tool") {
+			t.Errorf("%s = %s", old, envelope["result"])
+		}
 	}
 	peers := call("peers")
 	if len(peers.Content) != 1 {
@@ -205,11 +210,7 @@ func TestMCPLegacyNamesAndPeers(t *testing.T) {
 	if first != "# you: "+string(name)+" ("+string(id)+"), circle default" || !strings.HasPrefix(rest, "peer_id\t") {
 		t.Fatalf("peers = %q", peers.Content[0].Text)
 	}
-	for name := range legacyTools {
-		if slices.Contains([]string{"describe", "forward", "inbox", "peers", "read", "reply", "send", "spawn", "stop", "wait"}, name) {
-			t.Errorf("%s is both a tool and a legacy name", name)
-		}
-	}
+
 }
 
 func TestMCPSpawnCirclePolicy(t *testing.T) {
@@ -294,9 +295,9 @@ type mcpToolCallResult struct {
 	IsError bool `json:"isError"`
 }
 
-// TestMCPToolsCallListPeersEmpty exercises tools/call -> list_peers against an
-// empty registry: a content array with isError:false.
-func TestMCPToolsCallListPeersEmpty(t *testing.T) {
+// TestMCPToolsCallPeersEmpty exercises tools/call -> peers against an empty
+// registry: a content array with isError:false.
+func TestMCPToolsCallPeersEmpty(t *testing.T) {
 	h, _ := newMCPTestHub(t, config.MCPHTTPConfig{Enabled: true, RequireAuth: false, AllowUnauthenticatedLocalhost: true})
 	mux := http.NewServeMux()
 	h.Routes(mux)
@@ -305,7 +306,7 @@ func TestMCPToolsCallListPeersEmpty(t *testing.T) {
 
 	status, envelope := mcpRPC(t, srv.URL+"/mcp", map[string]any{
 		"jsonrpc": "2.0", "id": 3, "method": "tools/call",
-		"params": map[string]any{"name": "list_peers", "arguments": map[string]any{}},
+		"params": map[string]any{"name": "peers", "arguments": map[string]any{}},
 	}, nil)
 	if status != http.StatusOK {
 		t.Fatalf("status = %d, want 200", status)
@@ -320,10 +321,10 @@ func TestMCPToolsCallListPeersEmpty(t *testing.T) {
 	}
 }
 
-// TestMCPToolsCallWhoamiIdentity asserts whoami reports the default mcp-http
-// identity with no header, and the real registered identity once a matching
-// peer is registered and the header is set.
-func TestMCPToolsCallWhoamiIdentity(t *testing.T) {
+// TestMCPToolsCallPeersIdentity asserts peers' first line (you) is the
+// default mcp-http identity with no header, and the real registered identity
+// once a matching peer is registered and its proof is sent.
+func TestMCPToolsCallPeersIdentity(t *testing.T) {
 	h, reg := newMCPTestHub(t, config.MCPHTTPConfig{Enabled: true, RequireAuth: false, AllowUnauthenticatedLocalhost: true})
 	store := statetest.NewStore(t, filepath.Join(t.TempDir(), "state.db"))
 	h.store = store
@@ -336,7 +337,7 @@ func TestMCPToolsCallWhoamiIdentity(t *testing.T) {
 	callWhoami := func(headers map[string]string) mcpToolCallResult {
 		_, envelope := mcpRPC(t, srv.URL+"/mcp", map[string]any{
 			"jsonrpc": "2.0", "id": 4, "method": "tools/call",
-			"params": map[string]any{"name": "whoami", "arguments": map[string]any{}},
+			"params": map[string]any{"name": "peers", "arguments": map[string]any{}},
 		}, headers)
 		var result mcpToolCallResult
 		decodeResult(t, envelope, &result)
@@ -347,7 +348,7 @@ func TestMCPToolsCallWhoamiIdentity(t *testing.T) {
 	}
 
 	if result := callWhoami(nil); !strings.Contains(result.Content[0].Text, "mcp-http") {
-		t.Errorf("whoami with no identity header = %q, want it to mention mcp-http", result.Content[0].Text)
+		t.Errorf("peers with no identity header = %q, want it to mention mcp-http", result.Content[0].Text)
 	}
 
 	path := "/work/alpha"
@@ -373,10 +374,10 @@ func TestMCPToolsCallWhoamiIdentity(t *testing.T) {
 	before, _ := reg.GetPeer(id)
 	result := callWhoami(map[string]string{"X-Repowire-Peer": string(name), "X-Repowire-Identity-Proof": cert.Nonce})
 	if result.IsError {
-		t.Errorf("whoami with valid identity: isError = true, text=%q", result.Content[0].Text)
+		t.Errorf("peers with valid identity: isError = true, text=%q", result.Content[0].Text)
 	}
-	if !strings.Contains(result.Content[0].Text, string(id)) {
-		t.Errorf("whoami text = %q, want it to contain peer_id %q", result.Content[0].Text, id)
+	if you, _, _ := strings.Cut(result.Content[0].Text, "\n"); !strings.Contains(you, string(id)) {
+		t.Errorf("peers text = %q, want it to contain peer_id %q", result.Content[0].Text, id)
 	}
 	after, _ := reg.GetPeer(id)
 	if before.LastSeen == nil || after.LastSeen == nil || !after.LastSeen.After(*before.LastSeen) {
@@ -458,63 +459,6 @@ func TestMCPDisabledNotRegistered(t *testing.T) {
 	}
 }
 
-// peer_name is optional on the ask tool: absent hands the ask to the routing
-// strategy (the default static strategy refuses it as no_target); present but
-// empty is still a missing name.
-func TestMCPAskPeerNameIsOptional(t *testing.T) {
-	h, reg := newMCPTestHub(t, config.MCPHTTPConfig{Enabled: true, RequireAuth: false, AllowUnauthenticatedLocalhost: true})
-	asks := service.NewAskTracker(0)
-	h.WithAskLifecycle(asks, service.NewPeerDelivery(reg, h.Router(), h.Transport(), asks, nil), reg)
-	mux := http.NewServeMux()
-	h.Routes(mux)
-	srv := httptest.NewServer(mux)
-	defer srv.Close()
-
-	call := func(args map[string]any) string {
-		_, envelope := mcpRPC(t, srv.URL+"/mcp", map[string]any{
-			"jsonrpc": "2.0", "id": 2, "method": "tools/call",
-			"params": map[string]any{"name": "ask", "arguments": args},
-		}, nil)
-		var result mcpToolCallResult
-		decodeResult(t, envelope, &result)
-		if !result.IsError || len(result.Content) == 0 {
-			t.Fatalf("ask %v: want an error result, got %+v", args, result)
-		}
-		return result.Content[0].Text
-	}
-	if text := call(map[string]any{"query": "who owns the lexer?"}); !strings.Contains(text, "no_target") {
-		t.Fatalf("absent peer_name under static: %q", text)
-	}
-	if text := call(map[string]any{"peer_name": "", "query": "x"}); !strings.Contains(text, "peer_name") {
-		t.Fatalf("empty peer_name: %q", text)
-	}
-	// null is not omission: it must never reach a strategy.
-	if text := call(map[string]any{"peer_name": nil, "query": "x"}); strings.Contains(text, "no_target") || !strings.Contains(text, "peer_name") {
-		t.Fatalf("null peer_name: %q", text)
-	}
-	// A key that only looks like peer_name is refused, never read as omitted.
-	if text := call(map[string]any{"peerName": "beta", "query": "x"}); strings.Contains(text, "no_target") {
-		t.Fatalf("peerName: %q", text)
-	}
-	if asks.OpenCount() != 0 {
-		t.Fatal("a refused ask was registered")
-	}
-
-	// Under a strategy that would pick a recipient, null and look-alike keys
-	// still never reach it.
-	arm := &stubArm{name: "stub", scores: []routing.Score{{PeerID: "repow-c", Score: 1}}}
-	router, err := routing.NewRouter(*liveCfg("stub"), map[string]routing.Arm{"stub": arm})
-	if err != nil {
-		t.Fatal(err)
-	}
-	h.WithRouting(router)
-	call(map[string]any{"peer_name": nil, "query": "x"})
-	call(map[string]any{"peerName": "beta", "query": "x"})
-	if arm.calls != 0 || asks.OpenCount() != 0 {
-		t.Fatalf("null or look-alike peer_name reached the strategy: calls %d open %d", arm.calls, asks.OpenCount())
-	}
-}
-
 // #494: a presented identity proof that fails is never downgraded to
 // mcp-http. Session setup still works, every tool call fails with the reason
 // and is journaled, and callers presenting no proof stay anonymous by design.
@@ -587,7 +531,7 @@ func TestMCPRejectedIdentityProofFailsLoud(t *testing.T) {
 		{map[string]string{"X-Repowire-Peer": string(id), "X-Repowire-Identity-Problem": "expired"}, "expired"},
 		{map[string]string{"X-Repowire-Peer": string(id), "X-Repowire-Identity-Problem": "anything"}, "invalid"},
 	} {
-		got := call(tc.headers, "set_description", map[string]any{"description": "should not land"})
+		got := call(tc.headers, "describe", map[string]any{"description": "should not land"})
 		if !got.IsError || !strings.Contains(got.Content[0].Text, "rejected ("+tc.reason+")") || strings.Contains(got.Content[0].Text, "mcp-http") {
 			t.Fatalf("reason %s: result = %+v", tc.reason, got)
 		}
@@ -604,7 +548,7 @@ func TestMCPRejectedIdentityProofFailsLoud(t *testing.T) {
 	if len(rejected) != 6 {
 		t.Fatalf("want 6 mcp_identity_proof_rejected events, got %d", len(rejected))
 	}
-	if raw, _ := json.Marshal(rejected); strings.Contains(string(raw), expired) || !strings.Contains(string(raw), `"expired"`) || !strings.Contains(string(raw), "set_description") {
+	if raw, _ := json.Marshal(rejected); strings.Contains(string(raw), expired) || !strings.Contains(string(raw), `"expired"`) || !strings.Contains(string(raw), "describe") {
 		t.Fatalf("rejection events must carry reason and tool, never the nonce: %s", raw)
 	}
 
@@ -616,8 +560,8 @@ func TestMCPRejectedIdentityProofFailsLoud(t *testing.T) {
 		{"X-Repowire-Identity-Rejected": "expired", "X-Repowire-Identity-Rejected-Claim": string(id)},
 		{"X-Repowire-Identity-Problem": "expired"},
 	} {
-		if got := call(headers, "whoami", map[string]any{}); got.IsError || !strings.Contains(got.Content[0].Text, "mcp-http") {
-			t.Fatalf("headers %v: whoami = %+v, want anonymous mcp-http", headers, got)
+		if got := call(headers, "peers", map[string]any{}); got.IsError || !strings.Contains(got.Content[0].Text, "mcp-http") {
+			t.Fatalf("headers %v: peers = %+v, want anonymous mcp-http", headers, got)
 		}
 	}
 }
@@ -695,12 +639,12 @@ func TestRenewRuntimeIdentityWhileConnected(t *testing.T) {
 		t.Fatalf("renewed proof does not validate: %q %v", problem, err)
 	}
 	_, env := mcpRPC(t, srv.URL+"/mcp", map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-		"params": map[string]any{"name": "set_description", "arguments": map[string]any{"description": "renewed"}}},
+		"params": map[string]any{"name": "describe", "arguments": map[string]any{"description": "renewed"}}},
 		map[string]string{"X-Repowire-Peer": string(id), "X-Repowire-Identity-Proof": nonce})
 	var result mcpToolCallResult
 	decodeResult(t, env, &result)
 	if p, _ := reg.GetPeer(id); result.IsError || p.Description != "renewed" {
-		t.Fatalf("set_description with the renewed proof: %+v (description %q)", result, p.Description)
+		t.Fatalf("describe with the renewed proof: %+v (description %q)", result, p.Description)
 	}
 
 	otherThread := "thread-2"

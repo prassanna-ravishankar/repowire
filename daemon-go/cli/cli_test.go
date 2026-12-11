@@ -895,9 +895,15 @@ func TestInstallCodexUsesNativeThreadsWhenCodexAutoStartsAppServer(t *testing.T)
 	if err != nil || !strings.Contains(config, "[mcp_servers.repowire]") || strings.Contains(config, "hooks.state.") {
 		t.Fatalf("Codex MCP config missing: %v %s", err, configRaw)
 	}
-	for _, tool := range []string{"reply", "forward", "inbox", "read", "ack", "answer", "decline", "delegate", "list_messages", "read_message"} {
+	for _, tool := range []string{"reply", "forward", "inbox", "read"} {
 		if !strings.Contains(config, "[mcp_servers.repowire.tools."+tool+"]\napproval_mode = \"approve\"") {
 			t.Fatalf("Codex %s tool is not pre-approved:\n%s", tool, config)
+		}
+	}
+	// The legacy names are gone from the daemon (#1113), so none is approved.
+	for _, tool := range []string{"ack", "answer", "decline", "delegate", "list_messages", "read_message"} {
+		if strings.Contains(config, "[mcp_servers.repowire.tools."+tool+"]") {
+			t.Fatalf("Codex legacy %s tool is still approved:\n%s", tool, config)
 		}
 	}
 }

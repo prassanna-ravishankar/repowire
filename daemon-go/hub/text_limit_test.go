@@ -132,13 +132,13 @@ func TestMCPMessageToolsRefuseLongText(t *testing.T) {
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 	for name, args := range map[string]map[string]any{
-		"notify_peer": {"peer_name": "beta", "message": overLimit},
-		"broadcast":   {"message": overLimit},
-		"ask":         {"peer_name": "beta", "query": overLimit},
+		"send":           {"to": "beta", "message": overLimit},
+		"send to *":      {"to": "*", "message": overLimit},
+		"send expecting": {"to": "beta", "message": overLimit, "expect_reply": true},
 	} {
 		status, envelope := mcpRPC(t, srv.URL+"/mcp", map[string]any{
 			"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-			"params": map[string]any{"name": name, "arguments": args},
+			"params": map[string]any{"name": "send", "arguments": args},
 		}, nil)
 		if status != http.StatusOK {
 			t.Fatalf("%s: status %d", name, status)
@@ -150,7 +150,7 @@ func TestMCPMessageToolsRefuseLongText(t *testing.T) {
 		}
 	}
 	// The /mcp body is limited like the HTTP routes.
-	big := map[string]any{"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": map[string]any{"name": "notify_peer", "arguments": map[string]any{"peer_name": "beta", "message": strings.Repeat("z", maxJSONBody+10)}}}
+	big := map[string]any{"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": map[string]any{"name": "send", "arguments": map[string]any{"to": "beta", "message": strings.Repeat("z", maxJSONBody+10)}}}
 	if status, _ := mcpRPC(t, srv.URL+"/mcp", big, nil); status != http.StatusRequestEntityTooLarge {
 		t.Fatalf("/mcp oversized body: %d, want 413", status)
 	}

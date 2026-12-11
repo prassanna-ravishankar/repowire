@@ -69,7 +69,7 @@ wire:
     undelivered_minutes: 10   # notify still queued
 ```
 
-Thresholds for the stuck signals of the orchestrator's wire view ([`wire_query`](mcp-tools.md#wire_query), `repowire advanced wire ls`). They are checked when a thread is read, never on a timer. A missing or non-positive value keeps its default.
+Thresholds for the stuck signals of the orchestrator's wire view ([`repowire advanced wire ls`](cli.md#advanced-wire)). They are checked when a thread is read, never on a timer. A missing or non-positive value keeps its default.
 
 ## `retention`
 
@@ -155,7 +155,7 @@ killing it would destroy the window before tmux could place its replacement.
 ## `daemon.message_delivery`
 
 The delivery mode of every agent and orchestrator peer that has not chosen one
-with `set_message_delivery`: `push` (the default) puts each message body in the
+with `repowire peers delivery`: `push` (the default) puts each message body in the
 peer's session, `pull` sends a one-line nudge naming the message instead. A
 peer's own choice, `push` included, always wins over this default, and changing
 the default applies to every peer that never chose. Service peers (bots and

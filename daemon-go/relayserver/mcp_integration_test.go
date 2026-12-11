@@ -1,7 +1,6 @@
 package relayserver
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -347,7 +346,7 @@ func TestRelayMCPLegacyNames(t *testing.T) {
 // That holds with home online, with home offline (both name it and when it
 // was last seen), and the daemon's tool alone says relay_error when the
 // relay does not answer.
-func TestListMachinesSameInDaemonAndRelay(t *testing.T) {
+func TestMachinesSameInDaemonAndRelay(t *testing.T) {
 	f := newAuthFixture(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
@@ -408,30 +407,29 @@ func TestListMachinesSameInDaemonAndRelay(t *testing.T) {
 		out, _ := result["result"].(map[string]any)["structuredContent"].(map[string]any)
 		return out
 	}
+	// The daemon's machine list, as `repowire machines` reads it (the MCP
+	// list_machines went with the legacy names, #1113), in tool rows.
 	daemonTool := func() map[string]any {
 		t.Helper()
-		body, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": "list_machines", "arguments": map[string]any{}}})
-		req, _ := http.NewRequest(http.MethodPost, local.URL+"/mcp", bytes.NewReader(body))
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Accept", "application/json, text/event-stream")
+		req, _ := http.NewRequest(http.MethodGet, local.URL+"/machines", nil)
+		req.Header.Set("Authorization", "Bearer local-secret")
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer resp.Body.Close()
-		var envelope struct {
-			Result struct {
-				Content []struct {
-					Text string `json:"text"`
-				} `json:"content"`
-			} `json:"result"`
-		}
-		if err := json.NewDecoder(resp.Body).Decode(&envelope); err != nil || len(envelope.Result.Content) == 0 {
-			t.Fatalf("daemon list_machines = %d %+v %v", resp.StatusCode, envelope, err)
-		}
 		var out map[string]any
-		if err := json.Unmarshal([]byte(envelope.Result.Content[0].Text), &out); err != nil {
-			t.Fatal(err)
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil || resp.StatusCode != http.StatusOK {
+			t.Fatalf("daemon machines = %d %v %v", resp.StatusCode, out, err)
+		}
+		// Rows as the relay's tool shows them, keeping the daemon's self mark.
+		for i, raw := range out["machines"].([]any) {
+			desc := raw.(map[string]any)
+			row := proto.MachineToolRow(desc)
+			if desc["self"] == true {
+				row["self"] = true
+			}
+			out["machines"].([]any)[i] = row
 		}
 		return out
 	}
@@ -468,8 +466,8 @@ func TestListMachinesSameInDaemonAndRelay(t *testing.T) {
 				t.Fatalf("%s: %s: daemon %v, relay %v", when, key, daemonOut[key], relayOut[key])
 			}
 		}
-		if _, ok := daemonOut["self"]; ok {
-			t.Fatalf("%s: the daemon tool answers top-level self: %v", when, daemonOut)
+		if daemonOut["self"] != "real-machine" {
+			t.Fatalf("%s: the daemon names itself %v", when, daemonOut["self"])
 		}
 		if _, ok := daemonOut["relay_error"]; ok {
 			t.Fatalf("%s: relay_error while the relay answers: %v", when, daemonOut)

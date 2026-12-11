@@ -113,9 +113,9 @@ func TestPeerProvenanceRegistrationListAndDemotion(t *testing.T) {
 	}
 }
 
-// MCP list_peers hides non-addressable peers unless asked, appends the
-// provenance columns after the historical thirteen, and filters by source.
-func TestMCPListPeersHidesNonAddressableByDefault(t *testing.T) {
+// MCP peers hides non-addressable peers unless asked, and appends the
+// provenance columns after the historical thirteen.
+func TestMCPPeersHidesNonAddressableByDefault(t *testing.T) {
 	h, _ := newMCPTestHub(t, config.MCPHTTPConfig{Enabled: true, RequireAuth: false, AllowUnauthenticatedLocalhost: true})
 	mux := http.NewServeMux()
 	h.Routes(mux)
@@ -146,14 +146,15 @@ func TestMCPListPeersHidesNonAddressableByDefault(t *testing.T) {
 	list := func(args map[string]any) []string {
 		_, envelope := mcpRPC(t, srv.URL+"/mcp", map[string]any{
 			"jsonrpc": "2.0", "id": 9, "method": "tools/call",
-			"params": map[string]any{"name": "list_peers", "arguments": args},
+			"params": map[string]any{"name": "peers", "arguments": args},
 		}, nil)
 		var result mcpToolCallResult
 		decodeResult(t, envelope, &result)
 		if result.IsError || len(result.Content) == 0 {
-			t.Fatalf("list_peers result = %+v", result)
+			t.Fatalf("peers result = %+v", result)
 		}
-		return strings.Split(result.Content[0].Text, "\n")
+		// The first line is the caller; the table follows.
+		return strings.Split(result.Content[0].Text, "\n")[1:]
 	}
 	rows := list(map[string]any{"circle": "*", "show_offline": true})
 	header := strings.Split(rows[0], "\t")
@@ -180,8 +181,5 @@ func TestMCPListPeersHidesNonAddressableByDefault(t *testing.T) {
 	}
 	if child == nil || child[13] != "codex-app-server" || child[14] != "agent" || child[15] != "false" || !strings.HasPrefix(child[16], "repow-") {
 		t.Fatalf("child row = %v", child)
-	}
-	if rows = list(map[string]any{"circle": "*", "show_offline": true, "source": "hook"}); len(rows) != 2 || !strings.Contains(rows[1], "claude-code") {
-		t.Fatalf("source=hook rows = %v", rows)
 	}
 }

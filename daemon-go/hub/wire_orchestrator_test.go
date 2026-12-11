@@ -74,10 +74,6 @@ func TestOrchestratorActionsFollowTheThreadRecords(t *testing.T) {
 	if th.Protected || th.Provenance[len(th.Provenance)-1].PeerID != orch.PeerID {
 		t.Fatalf("the acting orchestrator is not recorded: %q %+v", th.ProtectedBy, th.Provenance)
 	}
-	if a := th.ActionsText("default"); !strings.Contains(a, `cancel_ask	{"reason":"<why, at most 200 characters>","thread_id":"`+cid+`"}`) ||
-		!strings.Contains(a, `"to":"<an agent in circle default, not private>"`) {
-		t.Fatalf("actions:%s", a)
-	}
 
 	// A party's circle as the registry knows it now counts too: beta, a
 	// former holder, moves to ops under the same peer_id.
