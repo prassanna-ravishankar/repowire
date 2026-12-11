@@ -113,14 +113,15 @@ async def dial_status(base: str, key: str | None, daemon_id: str, install: str =
 
 class StubAPNs:
     """A stand-in for Apple's push service, for a relay whose APNS_ENDPOINT
-    points here: records every push, answers 410 Unregistered for dead tokens."""
+    points here: records every push, and refuses a token with the (status,
+    reason) set for it in refuse."""
 
     def __init__(self, port: int):
         import http.server
         import threading
 
         self.requests: list[dict] = []
-        self.dead: set[str] = set()
+        self.refuse: dict[str, tuple[int, str]] = {}
         stub = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -128,7 +129,8 @@ class StubAPNs:
                 body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
                 token = self.path.rsplit("/", 1)[-1]
                 stub.requests.append({"path": self.path, "token": token, "headers": {k.lower(): v for k, v in self.headers.items()}, "body": json.loads(body or b"{}")})
-                status, reply = (410, {"reason": "Unregistered"}) if token in stub.dead else (200, None)
+                status, reason = stub.refuse.get(token, (200, ""))
+                reply = {"reason": reason} if reason else None
                 self.send_response(status)
                 data = json.dumps(reply).encode() if reply else b""
                 self.send_header("Content-Length", str(len(data)))
@@ -479,12 +481,12 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
                 check("another tenant's push to a bound token comes back unbound", result is not None and result.get("unbound_tokens") == [token] and len(stub.to(token, "alert")) == before, json.dumps(result)[:160])
                 await thief.close()
 
-                stub.dead.add(token)
+                stub.refuse[token] = (410, "Unregistered")
                 result = await push_frame(phone, [token])
                 again_result = await push_frame(phone, [token])
                 check("APNs-dead token comes back invalid and unbinds", result is not None and result.get("invalid_tokens") == [token] and "error" not in result
                       and again_result is not None and again_result.get("unbound_tokens") == [token], f"{json.dumps(result)[:100]} then {json.dumps(again_result)[:100]}")
-                stub.dead.discard(token)
+                stub.refuse.pop(token)
 
                 # Bind a second token, delete it through the tunnel, and push.
                 gone = secrets.token_hex(32)
@@ -496,6 +498,45 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
                 await asyncio.sleep(0.5)
                 result = await push_frame(phone, [gone])
                 check("push device delete through the tunnel unbinds the token", bound == 200 and r.status_code == 200 and result is not None and result.get("unbound_tokens") == [gone], f"{bound} {r.status_code} {json.dumps(result)[:100]}")
+
+                # Every reason APNs gives for a dead token unbinds it; any other
+                # refusal is an error and keeps the binding (a second tenant, so
+                # the first's rate window has room).
+                second = new_key()
+                desk2 = await Daemon(base, second, "phone-host-2").connect()
+                desk2.handler = devices
+
+                async def bind(t: str) -> int:
+                    await http.post("/push/devices", json={"token": t, "environment": "sandbox"}, headers={"X-API-Key": second})
+                    c = await stub.wait_for(t, "background")
+                    r = await http.post("/push/devices/verify", json={"token": t, "nonce": (c or {}).get("body", {}).get("repowire", {}).get("verify", "")}, headers={"X-API-Key": second})
+                    return r.status_code
+
+                reasons = [(400, "BadDeviceToken"), (410, "Unregistered"), (400, "DeviceTokenNotForTopic")]
+                dead = [secrets.token_hex(32) for _ in reasons]
+                binds = [await bind(t) for t in dead]
+                stub.refuse.update(zip(dead, reasons))
+                result = await push_frame(desk2, dead)
+                after = await push_frame(desk2, dead)
+                check("every dead-token reason comes back invalid and unbinds", binds == [200] * 3 and result is not None and sorted(result.get("invalid_tokens", [])) == sorted(dead)
+                      and "error" not in result and after is not None and sorted(after.get("unbound_tokens", [])) == sorted(dead), f"{binds} {json.dumps(result)[:120]}")
+
+                kept = secrets.token_hex(32)
+                bound = await bind(kept)
+                refusals = [(400, "BadTopic"), (403, "InvalidProviderToken"), (429, "TooManyRequests"), (500, "InternalServerError"), (503, "ServiceUnavailable")]
+                errors = []
+                for status, reason in refusals:
+                    stub.refuse[kept] = (status, reason)
+                    r = await push_frame(desk2, [kept])
+                    errors.append((r or {}).get("error") if r and "invalid_tokens" not in r and "unbound_tokens" not in r else json.dumps(r))
+                stub.refuse.pop(kept)
+                r = await push_frame(desk2, [kept])
+                check("APNs refusals other than a dead token keep the binding", bound == 200 and errors == [f"APNs {s} {why}" for s, why in refusals]
+                      and r is not None and set(r) == {"type", "id"}, f"{errors} then {json.dumps(r)[:80]}")
+                await desk2.close()
+
+                bearers = {q["headers"].get("authorization") for q in stub.requests}
+                check("APNs provider token is reused across pushes", len(bearers) == 1, f"{len(bearers)} distinct tokens over {len(stub.requests)} requests")
 
                 flood = await Daemon(base, new_key(), "flood").connect()
                 answers = [await push_frame(flood, [secrets.token_hex(32)]) for _ in range(31)]

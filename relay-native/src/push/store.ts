@@ -75,22 +75,19 @@ export async function openChallenge(db: D1Database, token: string, user: string,
 }
 
 // verifyChallenge binds token to user, recording the verifying key's hash,
-// when user has a live challenge for token and nonce matches it. A matched
-// challenge is spent (one statement, so two echoes cannot both bind); a
-// mismatch leaves it open.
+// when user has a live challenge for token and nonce matches it. The bind,
+// the per-user trim (a no-op when nothing bound) and spending the challenge are one batch (a transaction),
+// so two echoes of one nonce cannot both bind; a mismatch leaves it open.
 export async function verifyChallenge(db: D1Database, token: string, nonce: string, user: string, keyHash: string, now = Date.now()): Promise<boolean> {
-	const spent = await db
-		.prepare(`DELETE FROM push_challenges WHERE token = ? AND user_id = ? AND nonce = ? AND expires_at > ? RETURNING token`)
-		.bind(token, user, nonce, now)
-		.first();
-	if (!spent) return false;
-	await db.batch([
+	const live = `FROM push_challenges WHERE token = ?1 AND user_id = ?2 AND nonce = ?3 AND expires_at > ?4`;
+	const [, , spent] = await db.batch([
 		db
-			.prepare(`INSERT INTO push_bindings(token, user_id, bound_at, key_hash) VALUES (?, ?, ?, ?) ON CONFLICT(token) DO UPDATE SET user_id = excluded.user_id, bound_at = excluded.bound_at, key_hash = excluded.key_hash`)
-			.bind(token, user, Math.floor(now / 1000), keyHash),
+			.prepare(`INSERT INTO push_bindings(token, user_id, bound_at, key_hash) SELECT token, user_id, ?5, ?6 ${live} ON CONFLICT(token) DO UPDATE SET user_id = excluded.user_id, bound_at = excluded.bound_at, key_hash = excluded.key_hash`)
+			.bind(token, user, nonce, now, Math.floor(now / 1000), keyHash),
 		db
 			.prepare(`DELETE FROM push_bindings WHERE user_id = ?1 AND token NOT IN (SELECT token FROM push_bindings WHERE user_id = ?1 ORDER BY bound_at DESC, rowid DESC LIMIT ?2)`)
 			.bind(user, MAX_TOKENS_PER_USER),
+		db.prepare(`DELETE ${live} RETURNING token`).bind(token, user, nonce, now),
 	]);
-	return true;
+	return spent.results.length > 0;
 }

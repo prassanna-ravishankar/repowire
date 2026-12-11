@@ -14,3 +14,12 @@ CREATE TABLE push_challenges (
 	PRIMARY KEY (token, user_id)
 );
 CREATE INDEX push_challenges_expiry ON push_challenges(expires_at);
+
+-- The relay's one APNs provider token (an ES256 JWT, minted_at in ms), shared
+-- by every isolate so Apple sees one token at a time, as from Go's one
+-- process. id is "team/key id".
+CREATE TABLE push_provider_tokens (
+	id TEXT PRIMARY KEY,
+	jwt TEXT NOT NULL,
+	minted_at INTEGER NOT NULL
+);
