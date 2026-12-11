@@ -242,7 +242,7 @@ async def mcp_bearer(http: httpx.AsyncClient, base: str, key: str) -> str:
     return g["access_token"]
 
 
-async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: str | None = None) -> None:
+async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: str | None = None, mcp_test_auth: bool = False) -> None:
     async with httpx.AsyncClient(base_url=base, timeout=60, follow_redirects=False) as http:
         key = desk = cookie = again = None
 
@@ -1022,10 +1022,16 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
             desk = await Daemon(base, owner, "mcp-desk").connect()
             try:
                 await wait_listed(http, owner, "mcp-desk")
-                # A relay key is not an MCP credential. Fails by design under
-                # MCP test auth (wrangler dev, CI); the shadow and Go pass it.
-                status, _ = await mcp_rpc(http, owner, "initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "conformance", "version": "1"}})
-                check("mcp refuses a relay key as the bearer", status == 401, str(status))
+                # A relay key is not an MCP credential. Under MCP test auth it
+                # is, by design, so the runner that turned test auth on says
+                # so with --mcp-test-auth and the check is skipped. Never
+                # decided from the relay's answers: a shadow left in test mode
+                # must fail here, not skip.
+                if mcp_test_auth:
+                    print("SKIP  mcp refuses a relay key as the bearer (--mcp-test-auth: this run turned test auth on)", flush=True)
+                else:
+                    status, _ = await mcp_rpc(http, owner, "initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "conformance", "version": "1"}})
+                    check("mcp refuses a relay key as the bearer", status == 401, str(status))
                 bearer = await mcp_bearer(http, base, owner)
                 # What a guest (no key) and a retired key reach: nothing. The
                 # rotate section leaves the shared key rotated away; reusing it
@@ -1094,11 +1100,12 @@ def main() -> None:
     p.add_argument("--expect", help="file, or directory of *.expected files, of check names that must pass (one per line, # comments); the rest are reported, not failed")
     p.add_argument("--apns-stub", type=int, metavar="PORT", help="run a stub APNs on this port (the relay's APNS_ENDPOINT must point at it) for the push checks")
     p.add_argument("--apns-key", metavar="PEM", help="the relay's throwaway APNs key, to verify its ES256 signature (needs --with cryptography)")
+    p.add_argument("--mcp-test-auth", action="store_true", help="this run started the relay with MCP test auth (conformance/dev-vars.sh): skip the check that a relay key is refused as the MCP bearer")
     a = p.parse_args()
     if "relay.repowire.io" in a.url:
         sys.exit("refusing: never run against the production relay")
     url = a.url.rstrip("/")
-    asyncio.run(run_held(url) if a.held else run(url, a.idle, a.apns_stub, Path(a.apns_key).read_text() if a.apns_key else None))
+    asyncio.run(run_held(url) if a.held else run(url, a.idle, a.apns_stub, Path(a.apns_key).read_text() if a.apns_key else None, a.mcp_test_auth))
     failed = [n for n, ok, _ in RESULTS if not ok]
     print(f"\n{len(RESULTS) - len(failed)}/{len(RESULTS)} passed")
     if not a.expect:
