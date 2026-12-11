@@ -48,7 +48,7 @@ const (
 	// matching relayserver's cap (#437): a relay can let a long-poll route
 	// finish, never hold a local connection open indefinitely.
 	maxTunnelTimeout = 90 * time.Second
-	readLimit        = 16 << 20 // 16 MiB; matches Python max_size (attachments)
+	readLimit        = proto.RelayFrameLimit // 16 MiB: attachments
 	// readBodyLimit bounds how much of a local response is read: its base64
 	// alone fills a readLimit frame, so a longer body can never be sent and
 	// sendHTTPResponse answers it 502.
@@ -505,7 +505,7 @@ func (c *Client) Push(ctx context.Context, frame map[string]any) (PushResult, er
 	for key, value := range frame {
 		out[key] = value
 	}
-	out["type"] = "push"
+	out["type"] = proto.RelayPush
 	r, err := c.roundTrip(ctx, out)
 	if err == nil {
 		err = r.err
@@ -658,7 +658,7 @@ func (c *Client) runLoop(ctx context.Context) {
 
 // keyEnded is the relay's close when the connection's key expired or was
 // revoked by a rotation (relayserver/rotation.go).
-const keyEnded websocket.StatusCode = 4001
+const keyEnded websocket.StatusCode = proto.RelayCloseKeyEnded
 
 // restartWindow is how long after the relay says it is restarting (close
 // status 1012) a daemon keeps redialling every second rather than backing off
@@ -773,7 +773,7 @@ func (c *Client) connectAndServe(ctx context.Context) (bool, error) {
 	log.Printf("relay: connected to %s", c.relayURL)
 	if c.hello != nil {
 		frame := c.hello()
-		frame["type"] = "machine_hello"
+		frame["type"] = proto.RelayMachineHello
 		if err := session.write(sessionCtx, frame); err != nil {
 			log.Printf("relay: machine_hello: %v", err)
 		}
@@ -810,9 +810,9 @@ func (c *Client) connectAndServe(ctx context.Context) (bool, error) {
 
 func (c *Client) handleMessage(ctx context.Context, session *relaySession, msg map[string]any) {
 	switch t, _ := msg["type"].(string); t {
-	case "ping":
-		_ = session.write(ctx, map[string]any{"type": "pong"})
-	case "http_request":
+	case proto.RelayPing:
+		_ = session.write(ctx, map[string]any{"type": proto.RelayPong})
+	case proto.RelayHTTPRequest:
 		// Off the reader, so a tunneled request that itself waits on the
 		// relay (a cross-machine ask) can still receive its answer.
 		// The deadline runs from now, not from when a worker is free: the
@@ -822,17 +822,17 @@ func (c *Client) handleMessage(ctx context.Context, session *relaySession, msg m
 		budget := tunnelDeadline(msg)
 		msg[deadlineKey] = time.Now().Add(budget - min(deadlineMargin, budget/10))
 		c.admit(ctx, session, session.httpWork, msg)
-	case "http_stream_request":
+	case proto.RelayStreamRequest:
 		c.startHTTPStream(ctx, session, msg)
-	case "http_stream_cancel":
+	case proto.RelayStreamCancel:
 		session.cancelStream(stringField(msg, "request_id"))
-	case "machine_response":
+	case proto.RelayMachineResponse:
 		session.deliverMachine(msg)
 	case "remote_request":
 		c.admit(ctx, session, session.remoteWork, msg)
-	case "push_result":
+	case proto.RelayPushResult:
 		session.deliverMachine(msg)
-	case "machine_hello_ack":
+	case proto.RelayMachineHelloAck:
 		home, _ := msg["home"].(bool)
 		homeID, _ := msg["home_id"].(string)
 		c.mu.Lock()
@@ -966,7 +966,7 @@ func httpResponseFrame(reqID string, status int, headers map[string]any, body []
 		headers = map[string]any{}
 	}
 	return json.Marshal(map[string]any{
-		"type":       "http_response",
+		"type":       proto.RelayHTTPResponse,
 		"request_id": reqID,
 		"status":     status,
 		"headers":    headers,
@@ -989,8 +989,8 @@ func (c *Client) handleHTTPStream(ctx context.Context, session *relaySession, ms
 	reqID := stringField(msg, "request_id")
 	path := requestPath(msg)
 	if path == "/mcp" || strings.HasPrefix(path, "/mcp/") {
-		_ = session.write(ctx, map[string]any{"type": "http_stream_start", "request_id": reqID, "status": http.StatusNotFound, "headers": map[string]any{}})
-		_ = session.write(ctx, map[string]any{"type": "http_stream_end", "request_id": reqID})
+		_ = session.write(ctx, map[string]any{"type": proto.RelayStreamStart, "request_id": reqID, "status": http.StatusNotFound, "headers": map[string]any{}})
+		_ = session.write(ctx, map[string]any{"type": proto.RelayStreamEnd, "request_id": reqID})
 		return
 	}
 	req, err := c.localRequest(ctx, msg, nil)
@@ -1007,14 +1007,14 @@ func (c *Client) handleHTTPStream(ctx context.Context, session *relaySession, ms
 		return
 	}
 	defer resp.Body.Close()
-	if err := session.write(ctx, map[string]any{"type": "http_stream_start", "request_id": reqID, "status": resp.StatusCode, "headers": responseHeaders(resp.Header)}); err != nil {
+	if err := session.write(ctx, map[string]any{"type": proto.RelayStreamStart, "request_id": reqID, "status": resp.StatusCode, "headers": responseHeaders(resp.Header)}); err != nil {
 		return
 	}
 	buf := make([]byte, 32<<10)
 	for {
 		n, readErr := resp.Body.Read(buf)
 		if n > 0 {
-			if err := session.write(ctx, map[string]any{"type": "http_stream_chunk", "request_id": reqID, "body": base64.StdEncoding.EncodeToString(buf[:n])}); err != nil {
+			if err := session.write(ctx, map[string]any{"type": proto.RelayStreamChunk, "request_id": reqID, "body": base64.StdEncoding.EncodeToString(buf[:n])}); err != nil {
 				return
 			}
 		}
@@ -1025,7 +1025,7 @@ func (c *Client) handleHTTPStream(ctx context.Context, session *relaySession, ms
 			break
 		}
 	}
-	_ = session.write(ctx, map[string]any{"type": "http_stream_end", "request_id": reqID})
+	_ = session.write(ctx, map[string]any{"type": proto.RelayStreamEnd, "request_id": reqID})
 }
 
 func requestPath(msg map[string]any) string {
@@ -1062,9 +1062,9 @@ func responseHeaders(header http.Header) map[string]any {
 }
 
 func (c *Client) sendStreamError(ctx context.Context, session *relaySession, reqID string, err error) {
-	_ = session.write(ctx, map[string]any{"type": "http_stream_start", "request_id": reqID, "status": http.StatusBadGateway, "headers": map[string]any{}})
-	_ = session.write(ctx, map[string]any{"type": "http_stream_chunk", "request_id": reqID, "body": base64.StdEncoding.EncodeToString([]byte(err.Error()))})
-	_ = session.write(ctx, map[string]any{"type": "http_stream_end", "request_id": reqID})
+	_ = session.write(ctx, map[string]any{"type": proto.RelayStreamStart, "request_id": reqID, "status": http.StatusBadGateway, "headers": map[string]any{}})
+	_ = session.write(ctx, map[string]any{"type": proto.RelayStreamChunk, "request_id": reqID, "body": base64.StdEncoding.EncodeToString([]byte(err.Error()))})
+	_ = session.write(ctx, map[string]any{"type": proto.RelayStreamEnd, "request_id": reqID})
 }
 
 func (c *Client) authorize(req *http.Request) {

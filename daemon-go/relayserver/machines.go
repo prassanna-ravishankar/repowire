@@ -135,14 +135,14 @@ func (s *Server) onMachineHello(ctx context.Context, conn *daemonConn, msg map[s
 	s.mu.Unlock()
 	home, moved, err := s.settleHome(conn, hello.Capabilities["inbox"])
 	if err != nil {
-		_ = conn.write(ctx, map[string]any{"type": "machine_hello_ack", "id": conn.daemonID, "home": false, "home_id": "", "error": "home unavailable"})
+		_ = conn.write(ctx, map[string]any{"type": proto.RelayMachineHelloAck, "id": conn.daemonID, "home": false, "home_id": "", "error": "home unavailable"})
 		return
 	}
 	if moved {
 		s.announceHome(conn.userID, home)
 		return
 	}
-	_ = conn.write(ctx, map[string]any{"type": "machine_hello_ack", "id": conn.daemonID, "home": home == conn.daemonID, "home_id": home})
+	_ = conn.write(ctx, map[string]any{"type": proto.RelayMachineHelloAck, "id": conn.daemonID, "home": home == conn.daemonID, "home_id": home})
 }
 
 // settleHome decides the owner's home on conn's hello. moved is true when
@@ -314,7 +314,7 @@ func (s *Server) setHomeMachine(w http.ResponseWriter, r *http.Request) {
 func (s *Server) announceHome(userID, home string) {
 	for _, conn := range s.allDaemons(userID) {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		_ = conn.write(ctx, map[string]any{"type": "machine_hello_ack", "id": conn.daemonID, "home": conn.daemonID == home, "home_id": home})
+		_ = conn.write(ctx, map[string]any{"type": proto.RelayMachineHelloAck, "id": conn.daemonID, "home": conn.daemonID == home, "home_id": home})
 		cancel()
 	}
 }

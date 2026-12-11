@@ -55,12 +55,12 @@ func WithRemoteMachine(ctx context.Context, machine string) context.Context {
 // answer. A transport error after the frame left means the outcome is
 // unknown; ErrRelayDown means it was never sent.
 func (c *Client) MachineRequest(ctx context.Context, machine, method, path string, body []byte) (int, []byte, error) {
-	return c.machineFrame(ctx, map[string]any{"type": "machine_request", "machine": machine, "method": method, "path": path, "body": base64.StdEncoding.EncodeToString(body)})
+	return c.machineFrame(ctx, map[string]any{"type": proto.RelayMachineRequest, "machine": machine, "method": method, "path": path, "body": base64.StdEncoding.EncodeToString(body)})
 }
 
 // Machines lists the owner's other online machines.
 func (c *Client) Machines(ctx context.Context) ([]string, error) {
-	status, body, err := c.machineFrame(ctx, map[string]any{"type": "machine_list"})
+	status, body, err := c.machineFrame(ctx, map[string]any{"type": proto.RelayMachineList})
 	if err != nil {
 		return nil, err
 	}
@@ -87,7 +87,7 @@ type machineList struct {
 
 func (c *Client) machineList(ctx context.Context) (machineList, error) {
 	var out machineList
-	status, body, err := c.machineFrame(ctx, map[string]any{"type": "machine_list"})
+	status, body, err := c.machineFrame(ctx, map[string]any{"type": proto.RelayMachineList})
 	if err != nil {
 		return out, err
 	}

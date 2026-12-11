@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/repowire/repowire/daemon-go/proto"
 	"io"
 	"log"
 	"math"
@@ -112,7 +113,7 @@ func (c *daemonConn) retire() {
 // (relay/client.go readLimit); a bigger one would make it close the whole
 // tunnel, failing every request in flight (#663). It also bounds what the
 // relay reads from a daemon.
-const daemonFrameLimit = 16 << 20
+const daemonFrameLimit = proto.RelayFrameLimit
 
 // errFrameTooLarge is a frame over daemonFrameLimit once encoded; it is
 // refused here and never reaches the socket.
@@ -830,7 +831,7 @@ func (s *Server) tunnel(w http.ResponseWriter, r *http.Request, conn *daemonConn
 		headers[name] = strings.Join(values, ", ")
 	}
 	deadline := s.tunnelDeadline(r)
-	msg := map[string]any{"type": "http_request", "request_id": id, "method": r.Method, "path": path, "headers": headers, "query_string": r.URL.RawQuery,
+	msg := map[string]any{"type": proto.RelayHTTPRequest, "request_id": id, "method": r.Method, "path": path, "headers": headers, "query_string": r.URL.RawQuery,
 		// The daemon's relay client bounds its local request by this, so both
 		// ends give up together (an older client ignores it and keeps 30s).
 		"timeout_ms": deadline.Milliseconds()}
@@ -938,21 +939,21 @@ func (s *Server) streamTunnel(w http.ResponseWriter, r *http.Request, conn *daem
 	}
 	defer s.removePending(id)
 	ctx := r.Context()
-	if err := conn.write(ctx, map[string]any{"type": "http_stream_request", "request_id": id, "method": "GET", "path": path, "headers": map[string]string{}, "query_string": query}); err != nil {
+	if err := conn.write(ctx, map[string]any{"type": proto.RelayStreamRequest, "request_id": id, "method": "GET", "path": path, "headers": map[string]string{}, "query_string": query}); err != nil {
 		writeError(w, http.StatusBadGateway, "Failed to reach daemon")
 		return
 	}
 	defer func() {
 		cancelCtx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
-		_ = conn.write(cancelCtx, map[string]any{"type": "http_stream_cancel", "request_id": id})
+		_ = conn.write(cancelCtx, map[string]any{"type": proto.RelayStreamCancel, "request_id": id})
 	}()
 
 	startTimer := time.NewTimer(streamStartTimeout)
 	defer startTimer.Stop()
 	select {
 	case start := <-ch:
-		if start["type"] != "http_stream_start" {
+		if start["type"] != proto.RelayStreamStart {
 			writeError(w, http.StatusBadGateway, "Daemon stream failed")
 			return
 		}
@@ -977,7 +978,7 @@ func (s *Server) streamTunnel(w http.ResponseWriter, r *http.Request, conn *daem
 		select {
 		case msg := <-ch:
 			switch msg["type"] {
-			case "http_stream_chunk":
+			case proto.RelayStreamChunk:
 				body, _ := base64.StdEncoding.DecodeString(stringValue(msg["body"]))
 				if share != nil {
 					body = filter.write(body)
@@ -1076,7 +1077,7 @@ func (s *Server) relayWebSocket(w http.ResponseWriter, r *http.Request) {
 	// let anyone grow the table. Every tenant that matters has a daemon.
 	s.tokens.record(r, secretHash(key.Key), keySeen)
 	if existing := s.daemon(key.UserID, daemonID); existing != nil && !sameMachine(existing.install, install) {
-		writeJSON(w, http.StatusConflict, map[string]any{"error": "machine_id_taken", "machine": daemonID,
+		writeJSON(w, http.StatusConflict, map[string]any{"error": proto.RelayMachineTaken, "machine": daemonID,
 			"detail": "Another machine is connected as " + daemonID + "; give this machine another name (its hostname)"})
 		return
 	}
@@ -1089,7 +1090,7 @@ func (s *Server) relayWebSocket(w http.ResponseWriter, r *http.Request) {
 	old, claimErr := s.claimConn(daemon)
 	if errors.Is(claimErr, errMachineTaken) {
 		// Another install took the id between the check above and here.
-		_ = conn.Close(websocket.StatusCode(4009), "machine_id_taken")
+		_ = conn.Close(websocket.StatusCode(proto.RelayCloseMachineTaken), proto.RelayMachineTaken)
 		return
 	}
 	if claimErr != nil {
@@ -1098,7 +1099,7 @@ func (s *Server) relayWebSocket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if old != nil {
-		_ = old.ws.Close(websocket.StatusCode(4000), "Replaced by new connection")
+		_ = old.ws.Close(websocket.StatusCode(proto.RelayCloseReplaced), "Replaced by new connection")
 	}
 	// A rotated key's end closes the connection, with 4001 saying why: a
 	// connected daemon never makes the next request validate would refuse.
@@ -1106,7 +1107,7 @@ func (s *Server) relayWebSocket(w http.ResponseWriter, r *http.Request) {
 	defer release()
 	stopKeyClose := context.AfterFunc(keyLife, func() {
 		if r.Context().Err() == nil {
-			_ = conn.Close(websocket.StatusCode(4001), "relay key expired or revoked")
+			_ = conn.Close(websocket.StatusCode(proto.RelayCloseKeyEnded), "relay key expired or revoked")
 		}
 	})
 	defer stopKeyClose()
@@ -1130,16 +1131,16 @@ func (s *Server) relayWebSocket(w http.ResponseWriter, r *http.Request) {
 		// relay re-issues under its own id (machines.go). Anything else a
 		// daemon sends is a response to the relay or is dropped.
 		switch stringValue(msg["type"]) {
-		case "pong":
-		case "http_response", "http_stream_start", "http_stream_chunk", "http_stream_end":
+		case proto.RelayPong:
+		case proto.RelayHTTPResponse, proto.RelayStreamStart, proto.RelayStreamChunk, proto.RelayStreamEnd:
 			s.deliverPending(daemon, msg)
-		case "machine_list":
+		case proto.RelayMachineList:
 			s.answerMachineList(ctx, daemon, msg)
-		case "machine_hello":
+		case proto.RelayMachineHello:
 			s.onMachineHello(ctx, daemon, msg)
-		case "machine_request":
+		case proto.RelayMachineRequest:
 			work.admit(ctx, msg)
-		case "push":
+		case proto.RelayPush:
 			pushes.admit(ctx, msg)
 		}
 	}
@@ -1230,7 +1231,7 @@ func (p *pushWork) send(ctx context.Context, msg map[string]any) {
 // answer replies under the frame's id; the daemon's inbox records it as the
 // push's receipt.
 func (p *pushWork) answer(ctx context.Context, msg map[string]any, invalid, unbound []string, errText string) {
-	result := map[string]any{"type": "push_result", "id": msg["id"]}
+	result := map[string]any{"type": proto.RelayPushResult, "id": msg["id"]}
 	if len(invalid) > 0 {
 		result["invalid_tokens"] = invalid
 	}
