@@ -277,6 +277,10 @@ def main() -> None:
         step("4. canaries against native (wrangler dev on that D1)")
         log = work / "native.log"
         ensure_free(NATIVE_PORT), ensure_free(INSPECTOR)
+        # wrangler dev refuses to start without the dashboard's assets directory
+        # (lane F's binding, ../web/out, a build output). The drill never asks
+        # for the dashboard, so an empty one stands in when it is not built.
+        (RELAY_NATIVE.parent / "web" / "out").mkdir(parents=True, exist_ok=True)
         native = subprocess.Popen(["npx", "wrangler", "dev", "--ip", "127.0.0.1", "--port", str(NATIVE_PORT), "--inspector-port", str(INSPECTOR), *d1], cwd=RELAY_NATIVE, stdout=log.open("w"), stderr=subprocess.STDOUT)
         procs.append(native)
         wait_health(f"http://127.0.0.1:{NATIVE_PORT}", native, log)
