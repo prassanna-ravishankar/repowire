@@ -10,3 +10,11 @@ a request naming no machine goes to home
 ?machine= names the machine and leaves the query
 moving home tells every machine
 home offline is 503 home_offline, never another machine
+a path outside the daemon's roots is 404
+a browser without a key is sent to sign in (302 /)
+an app with a bad key is 401 Invalid API key
+event stream without a key is 401
+the daemon's Content-Length never reaches the caller
+X-Repowire-Timeout sets the deadline, capped at 90s
+pane stream takes the cookie only
+pane stream reaches the daemon as one escaped segment

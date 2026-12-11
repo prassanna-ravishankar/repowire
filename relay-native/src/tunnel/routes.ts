@@ -1,14 +1,15 @@
 // Lane A: daemon dials, the tunnel and streams (Tenant DO in ../tenant.ts).
 import type { Env } from "../env";
-import { type APIKey, headerKey, requestKey, sendsHeaderKey, validKeyShape, validate } from "../keys";
-import { type Route, notBuilt, route } from "../route";
+import { type APIKey, cookieKey, headerKey, requestKey, sendsHeaderKey, validKeyShape, validate } from "../keys";
+import { type Route, route } from "../route";
 import { RELAY_KEY_ENDS, RELAY_KEY_HASH, RELAY_TENANT } from "./conn";
 import { goError, goJSON } from "../wire";
 
 // Lane A's REST views read the Tenant's live state, so they live here, ahead
 // of lane B's /api/v1/* (index.ts puts these first).
 export const tunnelRoutes: Route[] = [
-	route("GET", "/peers/:peer/pane/stream", notBuilt("A (pane stream)")),
+	route("GET", "/events/stream", eventsStream),
+	route("GET", "/peers/:peer/pane/stream", paneStream),
 	route("GET", "/api/v1/daemons", listDaemons),
 	route("GET", "/api/v1/machines", listMachines),
 	route("PUT", "/api/v1/machines/home", setHome),
@@ -18,8 +19,22 @@ export const tunnelRoutes: Route[] = [
 	route("*", "/api/v1/machines/home", notFound),
 ];
 
+// tunnelRoots are the daemon paths a client request may reach; any other
+// path is not the relay's, and not found (relayserver tunnelRoots).
+const tunnelRoots = [
+	"/ack", "/answer", "/ask", "/ask-many", "/asks", "/attachments",
+	"/broadcast", "/circles", "/conversation", "/conversations", "/deliveries", "/events", "/health", "/hooks", "/inbox",
+	"/jobs", "/kill-peer", "/machines", "/messages", "/notify", "/panes", "/peer", "/peers", "/push", "/query",
+	"/questions", "/reviews", "/schedules", "/session", "/sessions",
+	"/shares", "/spawn", "/traces", "/wire", "/work", "/ws",
+];
+
+function isTunnelPath(path: string): boolean {
+	return tunnelRoots.some((root) => path === root || path.startsWith(root + "/"));
+}
+
 // tunnel is the fallback: a daemon dialing, or a client request tunnelled to
-// its owner's daemon (relayserver relayWebSocket, cookieTunnel).
+// one of its owner's daemons (relayserver relayWebSocket, cookieTunnel).
 export async function tunnel(request: Request, env: Env, url: URL): Promise<Response> {
 	if (url.pathname === "/ws/relay") {
 		// A dial's key is a header key, or, when it sends none, the URL's
@@ -31,12 +46,40 @@ export async function tunnel(request: Request, env: Env, url: URL): Promise<Resp
 		// Lane B: a device key is refused here with 403.
 		return toTenant(env, request, valid);
 	}
+	if (!isTunnelPath(url.pathname)) return notFound();
 	const valid = await validate(env, requestKey(request));
 	if (!valid) {
 		// An app sent a key that does not work; a browser is sent to sign in.
 		return sendsHeaderKey(request) ? goError(401, "Invalid API key") : redirectHome(request.method);
 	}
 	return toTenant(env, request, valid);
+}
+
+// eventsStream is GET /events/stream: the owner's event stream, by header
+// key or cookie (relayserver eventsStream).
+async function eventsStream(request: Request, env: Env): Promise<Response> {
+	const valid = await validate(env, requestKey(request));
+	if (!valid) return goError(401, "Unauthorized");
+	return toTenant(env, request, valid);
+}
+
+// paneStream is GET /peers/:peer/pane/stream: a peer's read-only pane view,
+// for its owner's dashboard only (relayserver paneStream). The peer is one
+// path segment, literally: "." and ".." would resolve against the daemon's
+// path.
+async function paneStream(request: Request, env: Env, url: URL): Promise<Response> {
+	const valid = await validate(env, cookieKey(request));
+	if (!valid) return goError(401, "Unauthorized");
+	let peer: string;
+	try {
+		peer = decodeURIComponent(url.pathname.split("/")[2]);
+	} catch {
+		return new Response("400 Bad Request", { status: 400 });
+	}
+	if (peer === "" || peer === "." || peer === "..") return goError(404, "Peer not found");
+	const target = new URL(url);
+	target.pathname = `/peers/${goPathEscape(peer)}/pane/stream`;
+	return toTenant(env, new Request(target, request), valid);
 }
 
 // toTenant hands a request to its key's Tenant: the tenant validate() chose,
@@ -86,6 +129,13 @@ async function setHome(request: Request, env: Env): Promise<Response> {
 	if (!id.trim()) return goError(400, "id is required");
 	const answer = await env.TENANT.getByName(valid.tenant).setHome(id);
 	return goJSON(answer.status, answer.body);
+}
+
+// goPathEscape is Go's url.PathEscape: a path segment, "/" escaped too.
+function goPathEscape(segment: string): string {
+	return encodeURIComponent(segment)
+		.replace(/[!'()*]/g, (c) => "%" + c.charCodeAt(0).toString(16).toUpperCase())
+		.replace(/%(24|26|2B|2C|3A|3B|3D|40)/g, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)));
 }
 
 // notFound is Go's http.NotFound.

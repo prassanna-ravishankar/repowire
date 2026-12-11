@@ -18,6 +18,10 @@ import { goError, goJSON, rfc3339Nano } from "./wire";
 // The Go relay's default tunnel deadline (relayserver tunnelDeadline), and
 // how long a stream may take to start (streamStartTimeout).
 const TUNNEL_TIMEOUT_MS = 30_000;
+// The longest a caller may ask the tunnel to wait (maxTunnelTimeout), by the
+// header that asks (TunnelTimeoutHeader): long-polling routes outlast 30s.
+const TUNNEL_MAX_MS = 90_000;
+const TIMEOUT_HEADER = "X-Repowire-Timeout";
 const STREAM_START_MS = 10_000;
 // Go's StatusServiceRestart and its reason (relayserver restartCloseMsg).
 const CLOSE_RESTART = 1012;
@@ -81,7 +85,7 @@ export class Tenant extends DurableObject<Env> {
 		const to = this.requestTarget(request, url);
 		if (to instanceof Response) return to;
 		const keyHash = request.headers.get(RELAY_KEY_HASH) ?? "";
-		return url.pathname === "/events/stream" ? this.stream(to, url, keyHash) : this.tunnel(to, url, request);
+		return isStream(request.method, url.pathname) ? this.stream(to, url, keyHash) : this.tunnel(to, url, request);
 	}
 
 	// live is every connected daemon of the tenant, as its socket and Conn.
@@ -289,7 +293,11 @@ export class Tenant extends DurableObject<Env> {
 			if (!DROPPED_HEADERS.has(name)) headers[canonicalHeader(name)] = value;
 		}
 		const id = crypto.randomUUID();
-		const frame: Frame = { type: proto.RelayHTTPRequest, request_id: id, method: request.method, path: url.pathname, headers, query_string: url.search.slice(1), timeout_ms: TUNNEL_TIMEOUT_MS };
+		const frame: Frame = { type: proto.RelayHTTPRequest, request_id: id, method: request.method, path: url.pathname, headers, query_string: url.search.slice(1), timeout_ms: 0 };
+		// The daemon bounds its local request by the same deadline, so both ends
+		// give up together.
+		const deadline = tunnelDeadline(request.headers.get(TIMEOUT_HEADER));
+		frame.timeout_ms = deadline;
 		if (body.length) frame.body = encodeBody(body);
 		const text = JSON.stringify(frame);
 		if (text.length > proto.RelayFrameLimit) {
@@ -304,7 +312,7 @@ export class Tenant extends DurableObject<Env> {
 			this.pending.delete(id);
 			return goError(502, "Failed to reach daemon");
 		}
-		const response = await Promise.race([reply, scheduler.wait(TUNNEL_TIMEOUT_MS).then((): Frame => ({ type: "timeout" }))]);
+		const response = await Promise.race([reply, scheduler.wait(deadline).then((): Frame => ({ type: "timeout" }))]);
 		this.pending.delete(id);
 		if (response.type === "timeout") {
 			return goError(504, "Daemon did not respond in time");
@@ -312,10 +320,10 @@ export class Tenant extends DurableObject<Env> {
 		if (response.type !== proto.RelayHTTPResponse) {
 			return goError(502, "Daemon disconnected");
 		}
-		const status = Number(response.status ?? 200);
+		const status = statusOf(response.status);
 		// An app's push device registration or delete, seen on its way back (lane D).
 		this.ctx.waitUntil(observeRegistration(this.env, { method: request.method, path: url.pathname, body }, status, this.ctx.id.name ?? ""));
-		return new Response(decodeBody(response.body as string | undefined), { status, headers: (response.headers as Record<string, string>) ?? {} });
+		return new Response(decodeBody(response.body as string | undefined), { status, headers: daemonHeaders(response.headers) });
 	}
 
 	private async stream(to: Live, url: URL, keyHash: string): Promise<Response> {
@@ -347,8 +355,8 @@ export class Tenant extends DurableObject<Env> {
 			this.pending.delete(id);
 			return goError(502, "Daemon stream failed");
 		}
-		const status = Number(start.status ?? 200);
-		const headers = new Headers((start.headers as Record<string, string>) ?? {});
+		const status = statusOf(start.status);
+		const headers = daemonHeaders(start.headers);
 		if (status === 200) headers.set("Content-Type", "text/event-stream");
 		headers.set("Cache-Control", "no-cache");
 		return new Response(body, { status, headers });
@@ -435,4 +443,45 @@ function send(ws: WebSocket, frame: Frame, text = JSON.stringify(frame)): boolea
 // Go's map order.
 function helloAck(id: string, home: string): Frame {
 	return { home: id === home, home_id: home, id, type: proto.RelayMachineHelloAck };
+}
+
+// isStream reports whether a request is one the daemon answers as a stream:
+// the event stream, or an owner's pane view (relayserver eventsStream,
+// paneStream). The Worker has checked who may open each.
+function isStream(method: string, path: string): boolean {
+	return method === "GET" && (path === "/events/stream" || /^\/peers\/[^/]+\/pane\/stream$/.test(path));
+}
+
+// tunnelDeadline is how long the tunnel waits (relayserver tunnelDeadline):
+// the caller's X-Repowire-Timeout in seconds, capped, else the default.
+function tunnelDeadline(raw: string | null): number {
+	const text = (raw ?? "").trim();
+	if (!text) return TUNNEL_TIMEOUT_MS;
+	const secs = /^[+]?inf(inity)?$/i.test(text) ? Infinity : Number(text); // ParseFloat spells infinity so
+	if (Number.isNaN(secs) || secs <= 0) return TUNNEL_TIMEOUT_MS;
+	return secs * 1000 >= TUNNEL_MAX_MS ? TUNNEL_MAX_MS : Math.trunc(secs * 1000);
+}
+
+// statusOf is a daemon's status as Go reads it (intValue): a number, else
+// 200. One no HTTP response can carry is the daemon's fault: 502.
+function statusOf(value: unknown): number {
+	const status = typeof value === "number" ? Math.trunc(value) : 200;
+	return status >= 200 && status <= 599 ? status : 502;
+}
+
+// daemonHeaders are a daemon's response headers as Go copies them
+// (copyHeaders): every one but Content-Length, which the relay sets itself.
+function daemonHeaders(raw: unknown): Headers {
+	const headers = new Headers();
+	if (raw && typeof raw === "object") {
+		for (const [name, value] of Object.entries(raw)) {
+			if (name.toLowerCase() === "content-length") continue;
+			try {
+				headers.set(name, typeof value === "string" ? value : String(value));
+			} catch {
+				// a name or value no HTTP header can hold: Go would write it; the runtime cannot
+			}
+		}
+	}
+	return headers;
 }
