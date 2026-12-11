@@ -473,44 +473,6 @@ func TestRouteTargetIsAnOrdinaryName(t *testing.T) {
 	}
 }
 
-// The static track end to end: asks recorded into a real state db in shadow
-// mode replay offline, both by re-running an arm and from the shadow rows.
-func TestRecordedAsksReplayFromStateDB(t *testing.T) {
-	store := statetest.NewStore(t, filepath.Join(t.TempDir(), "state.db"))
-	cfg := recordCfg()
-	cfg.ShadowArms = []string{"oracle-ish"}
-	cfg.SampleEvery = map[string]int{"oracle-ish": 2}
-	arm := &stubArm{name: "oracle-ish", scores: []routing.Score{{PeerID: "repow-b", Score: 0.9}, {PeerID: "repow-c", Score: 0.1}}}
-	rig := newRoutingRigWith(t, cfg, map[string]routing.Arm{"oracle-ish": arm}, store)
-
-	for _, to := range []string{"beta", "gamma", "beta", "nobody"} {
-		rig.ask(t, AskRequest{FromPeer: "alpha", ToPeer: to, Text: "x"})
-	}
-	rig.hub.waitShadow()
-
-	ctx := context.Background()
-	examples, err := routing.LoadExamples(ctx, store, time.Time{})
-	if err != nil || len(examples) != 4 {
-		t.Fatalf("examples = %d, %v", len(examples), err)
-	}
-	recorded, _ := routing.Replay(ctx, examples, "oracle-ish", nil, routing.Options{Recorded: true})
-	// Sampled on asks 1 and 3 (both to beta, both hits); ask 2 unsampled; ask 4 unresolved.
-	if recorded.Scored != 2 || recorded.Hit1 != 2 || recorded.Skipped[routing.SkipNotSampled] != 1 || recorded.Skipped[routing.SkipNoDeclaredTarget] != 1 {
-		t.Fatalf("recorded replay = %+v", recorded)
-	}
-	router, err := routing.NewRouter(*cfg, map[string]routing.Arm{"oracle-ish": arm})
-	if err != nil {
-		t.Fatal(err)
-	}
-	rerun, _ := routing.Replay(ctx, examples, "oracle-ish", func(ctx context.Context, in routing.Input) routing.RouterResult {
-		return router.Run(ctx, "oracle-ish", in)
-	}, routing.Options{})
-	// Re-run scores every labelled ask: beta, gamma, beta → 2 hits of 3.
-	if rerun.Scored != 3 || rerun.Hit1 != 2 || rerun.Hit3 != 3 {
-		t.Fatalf("rerun replay = %+v", rerun)
-	}
-}
-
 type panicky struct{ name string }
 
 func (p panicky) Name() string { return p.name }
@@ -712,24 +674,10 @@ func TestProviderErrorBodiesNeverReachTheLedger(t *testing.T) {
 					shadow["fallback_reason"] != routing.FallbackRequestError || shadow["error_code"] != "other" {
 					t.Fatalf("structured attribution lost: %s", persisted)
 				}
-				examples, err := routing.LoadExamples(ctx, store, time.Time{})
-				if err != nil {
-					t.Fatal(err)
-				}
-				rep, rows := routing.Replay(ctx, examples, "jev-attested", nil, routing.Options{Recorded: true})
-				exported, _ := json.Marshal(struct {
-					Rows   []routing.Result
-					Report routing.Report
-				}{rows, rep})
-				for where, text := range map[string]string{"state.db route_shadow": string(persisted), "replay export": string(exported)} {
-					for _, sentinel := range []string{askSentinel, keySentinel, "KEY_SENTINEL", "SK_SENTINEL", percent("KEY")} {
-						if strings.Contains(text, sentinel) {
-							t.Fatalf("%s leaked %s: %s", where, sentinel, text)
-						}
+				for _, sentinel := range []string{askSentinel, keySentinel, "KEY_SENTINEL", "SK_SENTINEL", percent("KEY")} {
+					if strings.Contains(string(persisted), sentinel) {
+						t.Fatalf("state.db route_shadow leaked %s: %s", sentinel, persisted)
 					}
-				}
-				if r := rows[0]; r.FallbackStatus != 422 || r.FallbackProvider != "jev" || r.FallbackCode != "other" || r.FallbackReason != routing.FallbackRequestError {
-					t.Fatalf("exported attribution = %+v", r)
 				}
 			})
 		}

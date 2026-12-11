@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -640,7 +639,7 @@ const (
 )
 
 // An abstention is a recorded miss that leaves the breaker alone, so a run of
-// them cannot stop a replay.
+// them never gates the arm.
 func TestFrontierAbstentionIsAMissNotAProviderFailure(t *testing.T) {
 	abstain := breakerTrip + 1
 	r := frontierRouter(t, func(call int) string {
@@ -649,21 +648,14 @@ func TestFrontierAbstentionIsAMissNotAProviderFailure(t *testing.T) {
 		}
 		return frontierRanksC1
 	})
-	examples := []Example{}
-	for i := 0; i < abstain+2; i++ {
-		examples = append(examples, example(fmt.Sprintf("ask-%d", i), "repow-b", ArmExplicit, nil))
-	}
-	rep, rows := Replay(context.Background(), examples, "frontier-claimed", func(ctx context.Context, in Input) RouterResult {
-		return r.Run(ctx, "frontier-claimed", in)
-	}, Options{})
-	if rows[0].FallbackReason != FallbackAbstained {
-		t.Fatalf("row = %+v, want %s", rows[0], FallbackAbstained)
-	}
-	if len(rep.Skipped) != 0 || rep.Scored != abstain+2 || rep.Fallbacks != abstain || rep.Hit1 != 2 {
-		t.Fatalf("report = %+v", rep)
-	}
-	if n := rep.FallbackCodes[FallbackAbstained]; len(n) != 1 || n[""] != abstain {
-		t.Fatalf("fallback codes = %v", rep.FallbackCodes)
+	for i := 1; i <= abstain+2; i++ {
+		res := r.Run(context.Background(), "frontier-claimed", testInput())
+		if i <= abstain && (!res.Fallback || res.FallbackReason != FallbackAbstained) {
+			t.Fatalf("call %d = %+v, want %s", i, res, FallbackAbstained)
+		}
+		if i > abstain && (res.Fallback || len(res.Scores) == 0) {
+			t.Fatalf("call %d after %d abstentions was gated: %+v", i, abstain, res)
+		}
 	}
 }
 

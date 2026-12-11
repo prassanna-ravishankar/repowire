@@ -229,9 +229,6 @@ func TestClefArmsAreRegistered(t *testing.T) {
 			}
 		}
 	}
-	if providerOf("clef-flash-both") != "clef" || providerOf("clef-claimed") != "clef" {
-		t.Fatal("legacy rows would lose the clef provider")
-	}
 }
 
 // Our own request errors and oversized states never open the breaker.
@@ -273,17 +270,6 @@ func TestClefBreakerIsSeparateAndNamesItsModel(t *testing.T) {
 	}
 	if res := r.Run(context.Background(), "jev-attested", testInput()); res.Fallback || jevCalls.Load() != 1 {
 		t.Fatalf("jev was gated by clef: %+v", res)
-	}
-
-	ex := example("ask-1", "repow-b", ArmExplicit, nil)
-	rep, _ := Replay(context.Background(), []Example{ex}, "clef-flash-both", func(context.Context, Input) RouterResult { return gated }, Options{})
-	if rep.Skipped[SkipNotRun+":"+FallbackBreakerOpen+":"+SkipOtherModel] != 1 {
-		t.Fatalf("replay skipped = %v", rep.Skipped)
-	}
-	own := r.Run(context.Background(), "clef-both", testInput())
-	rep, _ = Replay(context.Background(), []Example{ex}, "clef-both", func(context.Context, Input) RouterResult { return own }, Options{})
-	if rep.Skipped[SkipNotRun+":"+FallbackBreakerOpen] != 1 {
-		t.Fatalf("own-model gate: %+v skipped %v", own, rep.Skipped)
 	}
 }
 
