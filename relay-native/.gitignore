@@ -2,3 +2,4 @@ node_modules/
 .wrangler/
 worker-configuration.d.ts
 .dev.vars
+apns-test.p8
