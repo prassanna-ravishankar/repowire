@@ -74,7 +74,7 @@ const signIn: Handler = async (request, env, url) => {
 // then the query string. null is ParseForm's error, such as a body over its
 // 10 MB cap.
 async function formValue(request: Request, url: URL, name: string): Promise<string | null> {
-	if ((request.headers.get("Content-Type") ?? "").startsWith("application/x-www-form-urlencoded")) {
+	if ((request.headers.get("Content-Type") ?? "").toLowerCase().startsWith("application/x-www-form-urlencoded")) {
 		const text = await readCapped(request, FORM_LIMIT);
 		if (text === null) return null;
 		const body = new URLSearchParams(text);
@@ -120,7 +120,9 @@ function asset(cache?: string): Handler {
 		const response = await env.ASSETS.fetch(new Request(url, request));
 		const served = new Response(response.body, response);
 		for (const [name, value] of Object.entries(SECURITY_HEADERS)) served.headers.set(name, value);
-		if (cache) served.headers.set("Cache-Control", cache);
+		// Only a file that exists gets its cache rule: a year-long immutable 404
+		// would pin a chunk missing mid-deploy in browsers for a year.
+		if (cache && response.ok) served.headers.set("Cache-Control", cache);
 		return served;
 	};
 }
@@ -131,6 +133,12 @@ const dashboardPage = asset("no-cache, must-revalidate");
 // cookie themselves. A browser without a valid cookie goes to sign in.
 const dashboard: Handler = async (request, env, url) =>
 	(await validKey(env, cookieKey(request))) ? dashboardPage(request, env, url) : redirect("/", 302);
+
+// notFound is Go's http.NotFound. The Go relay serves / to GET alone (not
+// HEAD), and anything else there is not a tunnel path, so it is a 404.
+function notFound(): Response {
+	return new Response("404 page not found\n", { status: 404, headers: { "Content-Type": "text/plain; charset=utf-8", "X-Content-Type-Options": "nosniff" } });
+}
 
 // methods answers a path for the methods it has, and 405 for the rest, as Go's
 // ServeMux does (GET includes HEAD).
@@ -144,7 +152,7 @@ function methods(handlers: Record<string, Handler>): Handler {
 }
 
 export const dashboardRoutes: Route[] = [
-	route("*", "/", methods({ GET: landing })),
+	route("*", "/", async (request, env, url) => (request.method === "GET" ? landing(request, env, url) : notFound())),
 	route("*", "/auth", methods({ POST: signIn })),
 	route("*", "/auth/check", methods({ GET: authCheck })),
 	route("*", "/dashboard", methods({ GET: dashboard })),

@@ -44,6 +44,20 @@ describe("landing page", () => {
 		expect(await (await get("/?error=<script>")).text()).not.toContain('class="error"');
 	});
 
+	it("still shows sign-in to a browser with an invalid cookie", async () => {
+		const r = await get("/", withCookie("bad"));
+		expect(r.status).toBe(200);
+		expect(await r.text()).toContain('name="token"');
+	});
+
+	it("answers anything but GET with Go's 404, HEAD included", async () => {
+		for (const method of ["POST", "HEAD", "PUT"]) {
+			const r = await get("/", { method });
+			expect(r.status).toBe(404);
+			expect(r.headers.get("Content-Type")).toBe("text/plain; charset=utf-8");
+		}
+	});
+
 	it("sends a signed-in browser to the dashboard", async () => {
 		const r = await get("/", withCookie(newKey()));
 		expect(r.status).toBe(302);
@@ -104,10 +118,22 @@ describe("sign-in", () => {
 		}
 	});
 
+	it("reads a form whose content type is upper case, as ParseForm does", async () => {
+		const r = await get("/auth", { method: "POST", headers: { "Content-Type": "Application/X-WWW-Form-URLEncoded" }, body: "token=" + newKey() });
+		expect(r.headers.get("Location")).toBe("/?error=no_daemon");
+	});
+
 	it("answers other methods 405, as Go's ServeMux does", async () => {
-		const r = await get("/auth");
-		expect(r.status).toBe(405);
-		expect(r.headers.get("Allow")).toBe("POST");
+		for (const [method, path, allow] of [
+			["GET", "/auth", "POST"],
+			["POST", "/auth/check", "GET, HEAD"],
+			["POST", "/dashboard", "GET, HEAD"],
+			["DELETE", "/favicon.ico", "GET, HEAD"],
+		]) {
+			const r = await get(path, { method });
+			expect(r.status, `${method} ${path}`).toBe(405);
+			expect(r.headers.get("Allow")).toBe(allow);
+		}
 	});
 });
 
@@ -142,11 +168,18 @@ describe("dashboard and assets", () => {
 		expect(r.headers.get("Content-Security-Policy")).toContain("frame-ancestors 'none'");
 	});
 
-	it("serves the favicon to GET and HEAD", async () => {
+	it("serves the favicon to GET and HEAD, as an icon", async () => {
 		for (const method of ["GET", "HEAD"]) {
 			const r = await get("/favicon.ico", { method });
 			expect(r.status).toBe(200);
+			expect(r.headers.get("Content-Type")).toBe("image/vnd.microsoft.icon");
 			expect(r.headers.get("X-Content-Type-Options")).toBe("nosniff");
 		}
+	});
+
+	it("never marks a missing chunk immutable, so a deploy cannot pin a 404", async () => {
+		const r = await get("/_next/static/chunks/missing-" + crypto.randomUUID() + ".js");
+		expect(r.status).toBe(404);
+		expect(r.headers.get("Cache-Control") ?? "").not.toContain("immutable");
 	});
 });
