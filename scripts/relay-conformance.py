@@ -243,8 +243,28 @@ async def run(base: str, idle: float) -> None:
             r = await http.post("/auth", data={"token": key})
             check("sign-in refuses a rotated-away key", r.status_code == 303 and r.headers.get("location") == "/?error=invalid_key", f"{r.status_code} {r.headers.get('location')}")
 
+        async def registry():
+            # The dial refusal and the daemons list, byte for byte as Go writes
+            # them: map keys sorted, HTML characters escaped, a trailing newline.
+            owner = new_key()  # its own tenant: earlier sections may have rotated theirs away
+            first = await Daemon(base, owner, "%3Cdesk%3E", "install-one").connect()  # the id is "<desk>"
+            try:
+                await websockets.connect(f"{base.replace('http', 'ws', 1)}/ws/relay?daemon_id=%3Cdesk%3E&install=install-two", additional_headers={"Authorization": f"Bearer {owner}"})
+                status, ctype, body = 101, "", b""
+            except websockets.InvalidStatus as e:
+                status, ctype, body = e.response.status_code, e.response.headers.get("content-type", ""), e.response.body
+            want = b'{"detail":"Another machine is connected as \\u003cdesk\\u003e; give this machine another name (its hostname)","error":"machine_id_taken","machine":"\\u003cdesk\\u003e"}\n'
+            check("dial refusal 409 is Go's exact body", status == 409 and ctype == "application/json" and body == want, f"{status} {ctype} {body[:60]!r}")
+            again = await Daemon(base, owner, "%3Cdesk%3E", "install-one").connect()
+            await first.closed(15)
+            r = await http.get("/api/v1/daemons", headers={"X-API-Key": owner})
+            raw = r.content
+            rows = r.json() if r.status_code == 200 else []
+            check("daemons lists a replaced daemon once, Go's key order", r.status_code == 200 and [d.get("daemon_id") for d in rows] == ["<desk>"] and raw.startswith(b'[{"connected_at":"') and raw.endswith(b'","daemon_id":"\\u003cdesk\\u003e"}]\n'), f"{r.status_code} {raw[:80]!r}")
+            await again.close()
+
         # A section that cannot run (an endpoint missing, say) fails, and the next still runs.
-        for name, section in [("health", health), ("handshake", handshake), ("tunnel", tunnel), ("stream", stream), ("dashboard", dashboard), ("oauth", oauth), ("pairing", pairing), ("replace", replace), ("errors", errors), ("rotate", rotate)]:
+        for name, section in [("health", health), ("handshake", handshake), ("tunnel", tunnel), ("stream", stream), ("dashboard", dashboard), ("oauth", oauth), ("pairing", pairing), ("replace", replace), ("errors", errors), ("rotate", rotate), ("registry", registry)]:
             try:
                 await section()
             except Exception as e:  # noqa: BLE001

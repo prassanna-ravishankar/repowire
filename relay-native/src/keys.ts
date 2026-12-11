@@ -40,11 +40,29 @@ export function cookieKey(request: Request): string | null {
 	return cookie(request, "rw_token");
 }
 
-// requestKey finds a request's key where clients send it: a bearer token, the
-// X-API-Key header, or the dashboard's rw_token cookie.
+// headerKey is the key an app or a daemon sends in a header, never the
+// cookie (relayserver headerKey): X-API-Key, else a bearer token, its scheme
+// in any case (RFC 7235).
+export function headerKey(request: Request): string | null {
+	const auth = request.headers.get("Authorization") ?? "";
+	const key = request.headers.get("X-API-Key") || (auth.slice(0, 7).toLowerCase() === "bearer " ? auth.slice(7).trim() : null);
+	return key && validKeyShape(key) ? key : null;
+}
+
+// requestKey is the one reader of a client request's key (relayserver
+// clientKey): a header key, else the dashboard's rw_token cookie.
 export function requestKey(request: Request): string | null {
-	const auth = request.headers.get("Authorization");
-	const key = auth?.startsWith("Bearer ") ? auth.slice(7) : (request.headers.get("X-API-Key") ?? cookie(request, "rw_token"));
+	return headerKey(request) ?? shaped(cookieKey(request));
+}
+
+// sendsHeaderKey reports whether a request carries a key in a header, valid
+// or not: such a request is refused, never redirected, and a dial that sends
+// one never falls back to the URL's.
+export function sendsHeaderKey(request: Request): boolean {
+	return !!request.headers.get("Authorization") || !!request.headers.get("X-API-Key");
+}
+
+function shaped(key: string | null): string | null {
 	return key && validKeyShape(key) ? key : null;
 }
 
