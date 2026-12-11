@@ -60,3 +60,4 @@ access: POST /push/devices/verify
 access: POST /s/{sid}/ask
 access: PUT /api/v1/machines/home
 access: nothing refused by Go is reachable with a device key, a dead key or as a guest
+access: POST /mcp
