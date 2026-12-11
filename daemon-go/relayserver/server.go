@@ -423,10 +423,35 @@ func (s *Server) landing(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	// The sign-in page is never framed: a framed form invites clickjacking.
+	w.Header().Set("X-Frame-Options", "DENY")
+	w.Header().Set("Content-Security-Policy", "frame-ancestors 'none'")
 	_, _ = io.WriteString(w, landingHTML(r.URL.Query().Get("error")))
 }
 
+// signInOrigin reports whether a sign-in may come from the request's Origin:
+// none (a client that sends none), the OAuth issuer (behind a proxy that
+// rewrites Host, as the Cloudflare Worker does), or the host the request was
+// sent to. Another site's form is refused: it would sign the browser in to the
+// attacker's key, so what the victim types reaches the attacker's agents
+// (login CSRF, #1261).
+func (s *Server) signInOrigin(r *http.Request) bool {
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		return true
+	}
+	if s.oauth != nil && origin == s.oauth.issuer {
+		return true
+	}
+	u, err := url.Parse(origin)
+	return err == nil && u.Host != "" && u.Host == r.Host
+}
+
 func (s *Server) auth(w http.ResponseWriter, r *http.Request) {
+	if !s.signInOrigin(r) {
+		http.Error(w, "Cross-origin sign-in refused", http.StatusForbidden)
+		return
+	}
 	if err := r.ParseForm(); err != nil {
 		http.Redirect(w, r, "/?error=missing_token", http.StatusSeeOther)
 		return

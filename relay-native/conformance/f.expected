@@ -5,3 +5,7 @@ auth/check without cookie is 401
 dashboard without cookie redirects to /
 dashboard with cookie serves the page
 favicon served
+# Login CSRF and framing (#1261), in both relays.
+sign-in from another origin is refused
+sign-in from the relay's own origin is not refused
+sign-in page cannot be framed

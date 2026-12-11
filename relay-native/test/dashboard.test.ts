@@ -40,6 +40,12 @@ describe("landing page", () => {
 		expect(html).not.toContain("{{ERROR}}");
 	});
 
+	it("cannot be framed", async () => {
+		const r = await get("/");
+		expect(r.headers.get("X-Frame-Options")).toBe("DENY");
+		expect(r.headers.get("Content-Security-Policy")).toBe("frame-ancestors 'none'");
+	});
+
 	it("shows no error for an unknown code", async () => {
 		expect(await (await get("/?error=<script>")).text()).not.toContain('class="error"');
 	});
@@ -121,6 +127,16 @@ describe("sign-in", () => {
 	it("reads a form whose content type is upper case, as ParseForm does", async () => {
 		const r = await get("/auth", { method: "POST", headers: { "Content-Type": "Application/X-WWW-Form-URLEncoded" }, body: "token=" + newKey() });
 		expect(r.headers.get("Location")).toBe("/?error=no_daemon");
+	});
+
+	it("refuses another site's form before reading the key (login CSRF, #1261)", async () => {
+		for (const origin of ["https://attacker.example", "null", "https://relay.test:8443"]) {
+			const r = await get("/auth", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded", Origin: origin }, body: "token=" + newKey() });
+			expect(r.status, origin).toBe(403);
+			expect(r.headers.get("Set-Cookie")).toBeNull();
+		}
+		const own = await get("/auth", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded", Origin: BASE }, body: "token=" + newKey() });
+		expect(own.headers.get("Location")).toBe("/?error=no_daemon");
 	});
 
 	it("answers other methods 405, as Go's ServeMux does", async () => {

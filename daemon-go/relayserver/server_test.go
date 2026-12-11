@@ -542,6 +542,48 @@ func TestAuthCheckMatchesTheDashboardGate(t *testing.T) {
 	}
 }
 
+// Another site's form must not sign a browser in to the attacker's key (login
+// CSRF, #1261): a sign-in whose Origin is present and not the relay's own is
+// refused before the key is read. The relay's own origin is the host the
+// request reached, or the OAuth issuer behind a proxy that rewrites Host (the
+// Cloudflare Worker sends Host "relay").
+func TestSignInRefusesAnotherOrigin(t *testing.T) {
+	s := New("")
+	s.oauth = &relayOAuth{issuer: "https://relay.example"}
+	for _, tc := range []struct {
+		name, host, origin string
+		want               int
+	}{
+		{"no origin", "relay.example", "", http.StatusSeeOther},
+		{"own host", "relay.example", "https://relay.example", http.StatusSeeOther},
+		{"issuer behind a proxy", "relay", "https://relay.example", http.StatusSeeOther},
+		{"another site", "relay.example", "https://attacker.example", http.StatusForbidden},
+		{"opaque origin", "relay.example", "null", http.StatusForbidden},
+		{"same host, other port", "relay.example", "https://relay.example:8443", http.StatusForbidden},
+	} {
+		req := httptest.NewRequest(http.MethodPost, "/auth", strings.NewReader("token=rw_test-origin-key"))
+		req.Host = tc.host
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		if tc.origin != "" {
+			req.Header.Set("Origin", tc.origin)
+		}
+		rec := httptest.NewRecorder()
+		s.auth(rec, req)
+		if rec.Code != tc.want || (tc.want == http.StatusForbidden && rec.Header().Get("Set-Cookie") != "") {
+			t.Fatalf("%s: %d %q, want %d", tc.name, rec.Code, rec.Header().Get("Location"), tc.want)
+		}
+	}
+}
+
+// The sign-in page is never framed (#1261).
+func TestLandingPageCannotBeFramed(t *testing.T) {
+	rec := httptest.NewRecorder()
+	New("").landing(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	if rec.Header().Get("X-Frame-Options") != "DENY" || rec.Header().Get("Content-Security-Policy") != "frame-ancestors 'none'" {
+		t.Fatalf("headers %v", rec.Header())
+	}
+}
+
 // A daemon's dial carries its key in a header. One that predates the header
 // still sends it in the URL, which works for this release. A header key never
 // falls back to the URL: a bad header is refused even with a good URL key.
