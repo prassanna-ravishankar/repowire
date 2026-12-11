@@ -1180,6 +1180,33 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
                 batch = [{"jsonrpc": "2.0", "id": i, "method": "tools/call", "params": {"name": "machines", "arguments": {}}} for i in (1, 2)]
                 r = await http.post("/mcp", json=batch, headers={"Authorization": f"Bearer {bearer}", "Accept": "application/json, text/event-stream", "MCP-Protocol-Version": "2025-06-18"})
                 check("mcp refuses a JSON-RPC batch", r.status_code == 400 and "batching is not supported" in r.text, f"{r.status_code} {r.text[:60]!r}")
+                # A read tool and a write tool, through a daemon that answers.
+                got = []
+
+                async def answer(ws, msg):
+                    path, body = msg.get("path", ""), base64.b64decode(msg.get("body") or "")
+                    got.append((msg.get("method"), path, body))
+                    if path == "/peers":
+                        out = {"peers": [{"peer_id": "repow-mcp-1", "display_name": "api", "status": "online"}]}
+                    elif path.startswith("/peers/"):
+                        out = {"peer_id": path.removeprefix("/peers/")}
+                    elif path == "/notify":
+                        out = {"delivery_id": "d-1", "delivery_state": "delivered", "delivered": True}
+                    else:
+                        out = {}
+                    await reply(ws, msg, json.dumps(out).encode())
+
+                desk.handler = answer
+                status, listed_peers = await mcp_rpc(http, bearer, "tools/call", {"name": "peers", "arguments": {"machine": "mcp-desk"}})
+                peers_out = (listed_peers.get("result") or {}).get("structuredContent") or {}
+                check("mcp peers lists the daemon's agents", status == 200 and peers_out.get("machine") == "mcp-desk" and [p.get("peer_id") for p in peers_out.get("peers", [])] == ["repow-mcp-1"], f"{status} {peers_out}")
+                status, sent = await mcp_rpc(http, bearer, "tools/call", {"name": "send", "arguments": {"machine": "mcp-desk", "to": "repow-mcp-1", "message": "conformance note"}})
+                sent_out = (sent.get("result") or {}).get("structuredContent") or {}
+                notes = [json.loads(b) for m, p, b in got if m == "POST" and p == "/notify"]
+                sender = notes[0].get("from_peer", "") if notes else ""
+                check("mcp send delivers a note through the daemon, from this connection", status == 200 and sent_out.get("delivery_state") == "delivered" and len(notes) == 1 and notes[0].get("to_peer") == "repow-mcp-1" and sender != "" and owner not in sender,
+                      f"{status} {sent_out} notes={len(notes)}")
+                desk.handler = None
                 status, called = await mcp_rpc(http, bearer, "tools/call", {"name": "machines", "arguments": {}})
                 result = called.get("result") or {}
                 listed_ids = [m.get("id") for m in (result.get("structuredContent") or {}).get("machines", [])]
