@@ -181,6 +181,7 @@ type Server struct {
 	pending     map[string]*pendingRequest
 	oauth       *relayOAuth
 	tokens      *tokenStore
+	proxy       clientProxy // what sits in front of the relay (oauth_client_ip.go)
 	apns        *apnsSender
 	pushOwners  *pushBindings // which relay user registered each APNs token
 	webOut      string
@@ -217,7 +218,24 @@ func New(webOut string) *Server {
 	return s
 }
 
-func (s *Server) Handler() http.Handler { return s.mux }
+// Handler serves every route, each request first through the proxy's door
+// check (clientProxy.atDoor).
+func (s *Server) Handler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.mux.ServeHTTP(w, s.proxy.atDoor(r))
+	})
+}
+
+// useProxy sets what sits in front of the relay, for the door check and for
+// every limit that reads a caller's address.
+func (s *Server) useProxy(p clientProxy) {
+	s.proxy = p
+	s.tokens.keyLimit.proxy = p
+	s.tokens.pairs.claims.proxy = p
+	if s.oauth != nil {
+		s.oauth.registrationLimit.proxy = p
+	}
+}
 
 func (s *Server) routes() {
 	s.mux.HandleFunc("POST /auth", s.auth)
@@ -1381,6 +1399,14 @@ func (s *Server) EnableShareStore(path string) error {
 }
 
 func ListenAndServe(ctx context.Context, addr, webOut string) error {
+	// Every limit that reads a caller's address (new keys, pairing claims,
+	// OAuth registration) and pairing's same-network check read it the same
+	// way. A mode that is set but unusable refuses to start: behind a proxy,
+	// falling back to socket addresses would put every caller in one bucket.
+	proxy, err := clientProxyFromEnv()
+	if err != nil {
+		return err
+	}
 	relay := New(webOut)
 	defer relay.Close()
 	// Shares live with the relay's other durable state: an explicit state file,
@@ -1409,25 +1435,13 @@ func ListenAndServe(ctx context.Context, addr, webOut string) error {
 		relay.apns, relay.pushOwners = apns, owners
 		log.Printf("relay APNs: enabled for topic %s", apns.topic)
 	}
-	// New relay keys are limited per client, which behind Google's load
-	// balancer needs the same forwarding setup as OAuth registration. A bad
-	// setting leaves that limit on the socket address instead of stopping a
-	// relay without OAuth from starting.
-	if err := relay.tokens.keyLimit.configureProxy(os.Getenv("REPOWIRE_RELAY_OAUTH_PROXY_MODE"), os.Getenv("REPOWIRE_RELAY_OAUTH_GCLB_FORWARDING_IP")); err != nil {
-		log.Printf("relay: key registry limit uses socket addresses: %v", err)
-	}
-	if err := relay.tokens.pairs.claims.configureProxy(os.Getenv("REPOWIRE_RELAY_OAUTH_PROXY_MODE"), os.Getenv("REPOWIRE_RELAY_OAUTH_GCLB_FORWARDING_IP")); err != nil {
-		log.Printf("relay: pairing claim limit uses socket addresses: %v", err)
-	}
+	relay.useProxy(proxy)
 	if issuer := os.Getenv("REPOWIRE_RELAY_OAUTH_ISSUER"); issuer != "" {
 		if err := relay.EnableMCP(issuer, os.Getenv("REPOWIRE_RELAY_OAUTH_DB")); err != nil {
 			return err
 		}
-		limit := relay.oauth.registrationLimit
-		if err := limit.configureProxy(os.Getenv("REPOWIRE_RELAY_OAUTH_PROXY_MODE"), os.Getenv("REPOWIRE_RELAY_OAUTH_GCLB_FORWARDING_IP")); err != nil {
-			return err
-		}
-		log.Printf("relay OAuth: registration proxy mode=%s", limit.proxyMode)
+		relay.oauth.registrationLimit.proxy = proxy
+		log.Printf("relay OAuth: registration proxy mode=%s", proxy.mode)
 	}
 	// Requests run under base, which is cancelled only after the daemons have
 	// been handed off: each daemon socket's handler reads under its request

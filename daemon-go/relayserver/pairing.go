@@ -514,7 +514,7 @@ func (s *Server) createPairing(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	l := s.tokens.pairs.claims
-	p, code, err := s.tokens.createPairing(r.Context(), key.UserID, registrationClientIP(r, l.proxyMode, l.gclbForwardingIP))
+	p, code, err := s.tokens.createPairing(r.Context(), key.UserID, l.proxy.clientIP(r))
 	if err != nil {
 		s.writePairError(w, err)
 		return
@@ -546,7 +546,7 @@ func (s *Server) claimPairing(w http.ResponseWriter, r *http.Request) {
 		name = string([]rune(name)[:64])
 	}
 	l := s.tokens.pairs.claims
-	p, secret, err := s.tokens.claimPairing(r.Context(), req.Code, name, registrationClientIP(r, l.proxyMode, l.gclbForwardingIP))
+	p, secret, err := s.tokens.claimPairing(r.Context(), req.Code, name, l.proxy.clientIP(r))
 	if err != nil {
 		s.writePairError(w, err)
 		return

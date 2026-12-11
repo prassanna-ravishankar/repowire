@@ -5,28 +5,56 @@ name: iOS
 # UI smoke test (launch, Chat, Agents) on an iPhone
 # pinned to iOS 26.5, the newest release of the deployment target's line and
 # what scripts/check.sh uses locally. The deep suite (every UI flow, the
-# accessibility audit and the screenshot tour) runs locally with
-# `check.sh --full`: see docs/contributing/ios-app.md.
+# accessibility audit and the screenshot tour) runs with `check.sh --full`
+# locally before a merge, and here on each merge to main that touches ios/: a
+# change that passed its PR check but breaks the deep suite (a hung audit got
+# through once, #1233) opens an issue naming the merge and the failing tests.
+# A full run is named for what it is, so the issue step can find the last
+# green one among older push runs of this workflow, which ran the smoke check.
+run-name: ${{ github.event_name == 'pull_request' && github.event.pull_request.title || 'iOS full check' }}
+
 on:
   pull_request:
     paths: ["ios/**", ".github/workflows/ios.yml"]
+  push:
+    branches: [main]
+    paths: ["ios/**", ".github/workflows/ios.yml"]
+  workflow_dispatch:
 
-# A new push makes the running check stale. Nothing reruns on main:
-# safe-merge requires a green run on the PR's head.
+# A PR's new push makes its running check stale. On main a run is never
+# cancelled: merges in a burst wait, and the waiting run checks the newest of
+# them, which carries the others.
 concurrency:
   group: ios-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
 
 jobs:
   pr:
+    # "pr" is the check safe-merge reads on a PR; on main it is the full run.
+    name: ${{ github.event_name == 'pull_request' && 'pr' || 'full' }}
+    # A standard runner: free on this public repo. A larger macOS runner is
+    # billed even on a public repo, so never swap this label for one.
     runs-on: macos-26
-    # A slow hosted runner takes ~12 min for this; a fast one ~6. Each test has
+    # The smoke check takes ~6 min on a fast hosted runner and ~12 on a slow
+    # one; the full run ~50 min locally, up to twice that here. Each test has
     # its own 300 s allowance (scripts/check.sh), so a stall still fails early.
-    timeout-minutes: 20
+    timeout-minutes: ${{ github.event_name == 'pull_request' && 20 || 180 }}
+    permissions:
+      contents: read
+      # Only the full run on main uses these: the last green full run, and the
+      # issue for a red one.
+      actions: read
+      issues: write
     env:
+      # The oldest Xcode the app must compile with: the newest on the macos-26
+      # image, which has no Xcode 27. The app ships (TestFlight) with Xcode
+      # 27.2, so code must compile on both: Xcode 27 accepted a main-actor
+      # reference that 26.6 refused (#1242). Only xcode-27 images carry 27,
+      # without this simulator (docs/contributing/ios-app.md).
+      XCODE_FLOOR: "26.6"
       IOS_SIM_DEVICE: iPhone 17 Pro
       IOS_SIM_OS: "26.5"
     steps:
@@ -34,11 +62,12 @@ jobs:
 
       # No build cache: a fresh checkout's new file times and inodes make the
       # build system recompile everything anyway, and the restore cost ~2 min.
-      - name: Select the newest Xcode and start booting the simulator
+      # The floor by name: an image without it fails here, loudly, rather
+      # than testing another Xcode.
+      - name: Select the floor Xcode and start booting the simulator
         run: |
           set -euo pipefail
-          xcode=$(ls -d /Applications/Xcode_2[6-9]*.app 2>/dev/null | sort -V | tail -1)
-          sudo xcode-select -s "$xcode"
+          sudo xcode-select -s "/Applications/Xcode_${XCODE_FLOOR}.app"
           xcodebuild -version
           udid=$(xcrun simctl list devices available -j | python3 -c '
           import json, os, sys
@@ -54,7 +83,17 @@ jobs:
 
 
       - name: Package tests, lint, build and UI smoke test
+        if: github.event_name == 'pull_request'
         run: cd ios && ./scripts/check.sh --smoke
+
+      # Every UI flow, the accessibility audit and the screenshot tour. Its log
+      # is kept for the issue: the FAILED and UNACCOUNTED lines name the tests.
+      - name: The full suite
+        if: github.event_name != 'pull_request'
+        # pipefail: without it the step takes tee's exit, and a red run reads green.
+        run: |
+          set -o pipefail
+          cd ios && ./scripts/check.sh --full 2>&1 | tee "$RUNNER_TEMP/full.log"
 
       # Cancelled too: a run stopped at its time limit still leaves its evidence.
       - name: Keep the test results on failure
@@ -64,3 +103,52 @@ jobs:
           name: ios-test-results
           path: ios/build/TestResults.xcresult
           if-no-files-found: ignore
+
+      - name: Keep the contact sheet
+        if: always() && github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-design-review
+          path: ios/build/design-review
+          if-no-files-found: ignore
+
+      # One open issue holds every red full run: a new one comments on it, so a
+      # red run on main never sits unread and never multiplies.
+      - name: Open or update the issue for a red full run
+        if: (failure() || cancelled()) && github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          title="iOS full check fails on main"
+          failed=$(grep -E "^(FAILED|UNACCOUNTED|[0-9]+ passed, )" "$RUNNER_TEMP/full.log" 2>/dev/null || true)
+          # A burst of merges collapses to its newest run, so a red run answers
+          # for every merge since the last green full run.
+          green=$(gh run list --workflow ios.yml --branch main --status success --limit 50 \
+            --json headSha,displayTitle -q 'first(.[] | select(.displayTitle == "iOS full check")) | .headSha')
+          {
+            echo "Run: $RUN_URL"
+            echo
+            if [ -n "$green" ]; then
+              echo "Merges since the last green full run (${green:0:8}):"
+              gh api "repos/$GITHUB_REPOSITORY/compare/$green...$GITHUB_SHA" \
+                -q '.commits | reverse | .[] | "- \(.sha[0:8]) \(.commit.message | split("\n")[0])"'
+            else
+              echo "No earlier green full run. This merge:"
+              echo "- ${GITHUB_SHA:0:8} $(git log -1 --format=%s "$GITHUB_SHA")"
+            fi
+            echo
+            if [ -n "$failed" ]; then
+              echo '```'; echo "$failed"; echo '```'
+            else
+              echo "No result line: the run stopped before its summary (time limit, build error or setup). See the run."
+            fi
+          } > "$RUNNER_TEMP/issue.md"
+          open=$(gh issue list --state open --search "in:title \"$title\"" --json number,title \
+            -q ".[] | select(.title == \"$title\") | .number" | head -1)
+          if [ -n "$open" ]; then
+            gh issue comment "$open" --body-file "$RUNNER_TEMP/issue.md"
+          else
+            gh issue create --title "$title" --label bug --body-file "$RUNNER_TEMP/issue.md"
+          fi

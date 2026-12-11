@@ -73,7 +73,9 @@ import RepowireKit
     }
 
     /// The page before the oldest loaded item.
-    func loadOlder(_ model: AppModel) async {
+    /// `landing` puts the page in: the thread keeps the reader's row in
+    /// place around it.
+    func loadOlder(_ model: AppModel, landing: (() -> Void) -> Void = { $0() }) async {
         guard let key, let cursor = older, !loadingOlder else { return }
         loadingOlder = true
         defer { loadingOlder = false }
@@ -81,8 +83,10 @@ import RepowireKit
             let page = try await model.conversationPage(key, cursor: .before(cursor))
             guard key == self.key, older == cursor else { return }
             let known = Set(items.map(\.id))
-            items = page.items.filter { !known.contains($0.id) } + items
-            older = page.older
+            landing {
+                items = page.items.filter { !known.contains($0.id) } + items
+                older = page.older
+            }
             let loaded = Set(items.map(\.id))
             pinned.removeAll { loaded.contains($0.id) }
         } catch {
