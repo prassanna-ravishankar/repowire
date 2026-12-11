@@ -246,22 +246,25 @@ func (h *Hub) registerOutboundAsk(ctx context.Context, row state.RemoteOutbound)
 // push is false when the caller is the asker taking the reply itself.
 func (h *Hub) applyReceipt(ctx context.Context, row state.RemoteOutbound, receipt remoteReceipt, push bool) {
 	if receipt.StoreEpoch != "" && receipt.StoreEpoch != row.StoreEpoch {
-		h.settleOutboundPush(ctx, row, "result_lost", nil, push)
+		h.settleOutboundPush(ctx, row, "result_lost", nil, nil, push)
 		return
 	}
 	if receipt.State == state.RemoteSettled {
-		h.settleOutboundPush(ctx, row, receipt.CloseReason, receipt.Reply, push)
+		h.settleOutboundPush(ctx, row, receipt.CloseReason, receipt.Reply, refIDs(receipt.ReplyAttachments), push)
 	}
 }
 
 // settleOutbound writes the first result and, when this call wins, tries to
 // deliver the reply to the asker.
 func (h *Hub) settleOutbound(ctx context.Context, row state.RemoteOutbound, reason string, reply *string) {
-	h.settleOutboundPush(ctx, row, reason, reply, true)
+	h.settleOutboundPush(ctx, row, reason, reply, nil, true)
 }
 
-func (h *Hub) settleOutboundPush(ctx context.Context, row state.RemoteOutbound, reason string, reply *string, push bool) {
-	won, err := h.store.SettleOutbound(ctx, row.ID, reason, reply)
+// settleOutboundPush is settleOutbound with the reply's files (this
+// machine's attachment ids, #1205); push is false when the asker takes the
+// reply itself.
+func (h *Hub) settleOutboundPush(ctx context.Context, row state.RemoteOutbound, reason string, reply *string, files []string, push bool) {
+	won, err := h.store.SettleOutbound(ctx, row.ID, reason, reply, files)
 	if err != nil {
 		log.Printf("remote %s: settle: %v", row.ID, err)
 		return
@@ -297,7 +300,12 @@ func (h *Hub) deliverOutbound(ctx context.Context, row state.RemoteOutbound) {
 		return
 	}
 	reason := row.CloseReason
-	body := derefOr(row.Reply, "")
+	files, missing := h.replyFiles(row.ReplyAttachments)
+	body := derefOr(row.Reply, "") + missingFilesNote(missing)
+	reply := row.Reply
+	if missing > 0 {
+		reply = &body
+	}
 	var framed string
 	switch reason {
 	case "ack", "ack_with_msg":
@@ -321,25 +329,25 @@ func (h *Hub) deliverOutbound(ctx context.Context, row state.RemoteOutbound) {
 		}
 	}
 	if pull || (reason == "ack" && row.Reply == nil) {
-		if pull && row.Reply != nil && h.messages != nil {
+		if pull && (row.Reply != nil || len(files) > 0) && h.messages != nil {
 			h.messages.Record(ctx, state.PeerMessage{
 				Kind: state.MessageReply, PeerID: row.From.PeerID, PeerName: row.From.DisplayName,
 				FromPeerID: string(proto.RemotePeerID(row.Machine, row.ToPeerID)), FromName: row.ToName, CorrelationID: row.ID,
-				TraceID: row.ID, Text: threadText(reason, body),
+				TraceID: row.ID, Text: threadText(reason, body), Attachments: files,
 			})
 		}
-		_, _ = h.ask.asks.Resolve(ctx, row.ID, reason, row.Reply, nil)
+		_, _ = h.ask.asks.Resolve(ctx, row.ID, reason, reply, files)
 		_ = h.store.MarkOutboundDelivered(ctx, row.ID)
 		return
 	}
 	res, err := h.ask.delivery.Notify(ctx, service.NotifyParams{
 		FromPeer: row.ToName, ToPeer: row.From.PeerID, Text: framed, BypassCircle: true,
-		CorrelationID: row.ID, ThreadText: threadText(reason, body),
+		CorrelationID: row.ID, ThreadText: threadText(reason, body), Attachments: files,
 	})
 	if err != nil || (!res.Delivered() && !res.Queued()) {
 		return // stays undelivered; the asker's next hook request retries
 	}
-	_, _ = h.ask.asks.Resolve(ctx, row.ID, reason, row.Reply, nil)
+	_, _ = h.ask.asks.Resolve(ctx, row.ID, reason, reply, files)
 	_ = h.store.MarkOutboundDelivered(ctx, row.ID)
 }
 
@@ -369,7 +377,7 @@ func (h *Hub) remoteSettled(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 		return
 	}
-	h.settleOutbound(ctx, row, req.CloseReason, req.Reply)
+	h.settleOutboundPush(ctx, row, req.CloseReason, req.Reply, refIDs(req.ReplyAttachments), true)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
@@ -412,7 +420,7 @@ func (h *Hub) readOutbound(ctx context.Context, row state.RemoteOutbound, wait t
 	case err == nil:
 		h.applyReceipt(ctx, row, receipt, push)
 	case status == http.StatusGone:
-		h.settleOutboundPush(ctx, row, "result_lost", nil, push)
+		h.settleOutboundPush(ctx, row, "result_lost", nil, nil, push)
 	}
 }
 
@@ -499,8 +507,13 @@ func (h *Hub) waitRemote(ctx context.Context, row state.RemoteOutbound, caller s
 	// This wait returns the reply, so no push is owed for it. If this response is lost, the reply is not: wait_on_ack
 	// answers from the durable row again until retention.
 	_ = h.store.MarkOutboundDelivered(ctx, row.ID)
-	_, _ = h.ask.asks.Resolve(ctx, row.ID, row.CloseReason, row.Reply, nil)
-	return AskWaitResponse{CorrelationID: row.ID, Status: "resolved", Reply: row.Reply, CloseReason: strPtr(row.CloseReason), Responder: strPtr(row.ToName)}, nil
+	files, missing := h.replyFiles(row.ReplyAttachments)
+	reply := row.Reply
+	if missing > 0 {
+		reply = strPtr(derefOr(row.Reply, "") + missingFilesNote(missing))
+	}
+	_, _ = h.ask.asks.Resolve(ctx, row.ID, row.CloseReason, reply, files)
+	return AskWaitResponse{CorrelationID: row.ID, Status: "resolved", Reply: reply, CloseReason: strPtr(row.CloseReason), Responder: strPtr(row.ToName), Attachments: files}, nil
 }
 
 // homeReplyRef is what a note to the human at home replies to, in home's

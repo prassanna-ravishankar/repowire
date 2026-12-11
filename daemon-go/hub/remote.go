@@ -54,6 +54,11 @@ type remoteMesh struct {
 	// memory only, so a wait never outlives the daemon.
 	waitMu  sync.Mutex
 	waiters map[string]int
+
+	// replyRefs are the files a holder's reply uploaded to the asker's
+	// machine, per ask, while that reply closes it (#1205).
+	refsMu    sync.Mutex
+	replyRefs map[string][]remoteAttachmentRef
 }
 
 // wait registers a waiter on outbound ask id; leave ends it (once).
@@ -127,8 +132,10 @@ type remoteReceipt struct {
 	State       string  `json:"state"`
 	CloseReason string  `json:"close_reason,omitempty"`
 	Reply       *string `json:"reply,omitempty"`
-	Responder   string  `json:"responder,omitempty"`
-	StoreEpoch  string  `json:"store_epoch"`
+	// ReplyAttachments name the reply's files in the asker machine's store.
+	ReplyAttachments []remoteAttachmentRef `json:"reply_attachments,omitempty"`
+	Responder        string                `json:"responder,omitempty"`
+	StoreEpoch       string                `json:"store_epoch"`
 	// Read: a note from the human that its agent read while it was being
 	// delivered (#1137).
 	Read bool `json:"read,omitempty"`
@@ -171,14 +178,15 @@ type remoteReadRequest struct {
 }
 
 type remoteSettledRequest struct {
-	ID          string  `json:"id"`
-	CloseReason string  `json:"close_reason"`
-	Reply       *string `json:"reply,omitempty"`
-	StoreEpoch  string  `json:"store_epoch"`
+	ID               string                `json:"id"`
+	CloseReason      string                `json:"close_reason"`
+	Reply            *string               `json:"reply,omitempty"`
+	ReplyAttachments []remoteAttachmentRef `json:"reply_attachments,omitempty"`
+	StoreEpoch       string                `json:"store_epoch"`
 }
 
 func (m *remoteMesh) receipt(r state.RemoteInbound, responder string) remoteReceipt {
-	return remoteReceipt{ID: r.ID, State: r.State, CloseReason: r.CloseReason, Reply: r.Reply, Responder: responder, StoreEpoch: m.epoch}
+	return remoteReceipt{ID: r.ID, State: r.State, CloseReason: r.CloseReason, Reply: r.Reply, ReplyAttachments: idRefs(r.ReplyAttachments), Responder: responder, StoreEpoch: m.epoch}
 }
 
 // remoteTarget is a local peer a remote principal may reach: in the
@@ -393,7 +401,7 @@ func (h *Hub) dispatchRemote(ctx context.Context, record state.RemoteInbound, ta
 		switch {
 		case err == nil && res.Queued():
 			// Held for a busy recipient's next turn: accepted here, not yet seen.
-			if _, err := h.store.SettleInbound(ctx, record.ID, "queued", nil, time.Now().Unix()); err != nil {
+			if _, err := h.store.SettleInbound(ctx, record.ID, "queued", nil, nil, time.Now().Unix()); err != nil {
 				return record, false, err
 			}
 		case err == nil && res.Delivered():
@@ -401,11 +409,11 @@ func (h *Hub) dispatchRemote(ctx context.Context, record state.RemoteInbound, ta
 				return record, false, err
 			}
 		case err != nil && ambiguousSend(err):
-			if _, err := h.store.SettleInbound(ctx, record.ID, "uncertain", nil, time.Now().Unix()); err != nil {
+			if _, err := h.store.SettleInbound(ctx, record.ID, "uncertain", nil, nil, time.Now().Unix()); err != nil {
 				return record, false, err
 			}
 		default:
-			if _, err := h.store.SettleInbound(ctx, record.ID, "not_delivered", nil, time.Now().Unix()); err != nil {
+			if _, err := h.store.SettleInbound(ctx, record.ID, "not_delivered", nil, nil, time.Now().Unix()); err != nil {
 				return record, false, err
 			}
 		}
@@ -416,7 +424,7 @@ func (h *Hub) dispatchRemote(ctx context.Context, record state.RemoteInbound, ta
 		return got, read, err
 	}
 	if _, err := h.registerRemoteAsk(ctx, record, target.DisplayName, attachments); err != nil {
-		if _, serr := h.store.SettleInbound(ctx, record.ID, "not_delivered", nil, time.Now().Unix()); serr != nil {
+		if _, serr := h.store.SettleInbound(ctx, record.ID, "not_delivered", nil, nil, time.Now().Unix()); serr != nil {
 			return record, false, serr
 		}
 		got, err := h.store.GetInbound(ctx, record.ID)
@@ -500,12 +508,15 @@ func (h *Hub) guardRemoteClose(ask *service.Ask, reason string) error {
 		return nil
 	}
 	ctx := context.Background()
-	won, err := h.store.SettleInbound(ctx, ask.CorrelationID, reason, ask.ReplyText, time.Now().Unix())
+	// The reply's files, uploaded to the asker's machine before this close
+	// (shipReplyAttachments), settle with it.
+	refs := h.remote.takeReplyRefs(ask.CorrelationID)
+	won, err := h.store.SettleInbound(ctx, ask.CorrelationID, reason, ask.ReplyText, refIDs(refs), time.Now().Unix())
 	if err != nil {
 		return err
 	}
 	if won && h.remote != nil {
-		go h.pushSettled(machine, remoteSettledRequest{ID: ask.CorrelationID, CloseReason: reason, Reply: ask.ReplyText, StoreEpoch: h.remote.epoch})
+		go h.pushSettled(machine, remoteSettledRequest{ID: ask.CorrelationID, CloseReason: reason, Reply: ask.ReplyText, ReplyAttachments: refs, StoreEpoch: h.remote.epoch})
 	}
 	return nil
 }
@@ -589,7 +600,7 @@ func (h *Hub) recoverRemote(ctx context.Context) error {
 	}
 	for _, record := range inbound {
 		if record.Kind == "notify" {
-			_, _ = h.store.SettleInbound(ctx, record.ID, "uncertain", nil, time.Now().Unix())
+			_, _ = h.store.SettleInbound(ctx, record.ID, "uncertain", nil, nil, time.Now().Unix())
 			continue
 		}
 		name := proto.DisplayName(record.ToPeerID)

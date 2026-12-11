@@ -260,7 +260,7 @@ func (h *Hub) settlePulled(ctx context.Context, row state.RemoteOutbound, reason
 	if note != "" {
 		reply = &note
 	}
-	_, _ = h.store.SettleOutbound(ctx, row.ID, reason, reply)
+	_, _ = h.store.SettleOutbound(ctx, row.ID, reason, reply, nil)
 	_ = h.store.MarkOutboundDelivered(ctx, row.ID)
 }
 
@@ -280,14 +280,15 @@ func (h *Hub) pulledHere(ctx context.Context, row state.RemoteOutbound) {
 	h.ask.asks.RunClaimed(cid, func(ask *service.Ask) {
 		heldThere := proto.IsRemotePeerID(ask.ToPeerID) && (ask.RemoteRow() == row.ID || ask.CorrelationID == row.ID && ask.RemoteRow() == "")
 		if heldThere {
+			files, missing := h.replyFiles(row.ReplyAttachments)
 			if row.CloseReason == pullWithdrawn {
-				if _, closed := h.ask.asks.Resolve(ctx, cid, pullCancelled, row.Reply, nil); closed {
+				if _, closed := h.ask.asks.Resolve(ctx, cid, pullCancelled, row.Reply, files); closed {
 					h.recordAskClosed(ctx, ask, pullCancelled, derefOr(row.Reply, ""), true, false)
 				}
 			} else {
-				body := derefOr(row.Reply, "")
+				body := derefOr(row.Reply, "") + missingFilesNote(missing)
 				framed := fmt.Sprintf("[closed #%s @%s: %s] %s", cid, ask.ToPeerName, row.CloseReason, body)
-				if err := h.deliverResolution(ctx, ask, row.ToName, framed, threadText(row.CloseReason, body), row.CloseReason, body, nil); err != nil {
+				if err := h.deliverResolution(ctx, ask, row.ToName, framed, threadText(row.CloseReason, body), row.CloseReason, body, files); err != nil {
 					return // stays owed: the next check retries
 				}
 			}

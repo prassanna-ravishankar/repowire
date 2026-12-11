@@ -1128,9 +1128,13 @@ func (h *Hub) deliverAskResolution(ctx context.Context, ask *service.Ask, frameK
 // text chosen by the caller: the holder for a reply, the operator for a
 // cancel.
 func (h *Hub) deliverResolution(ctx context.Context, ask *service.Ask, sender, framed, threadText, closeReason, message string, attachments []map[string]any, cancellation ...service.CancelAttribution) error {
-	if err := remoteReplyAttachmentsRefused(ask, attachments); err != nil {
+	// A reply's files go to an asker on another machine before the close,
+	// all or nothing (#1205).
+	shipped, err := h.shipReplyAttachments(ctx, ask, attachments)
+	if err != nil {
 		return err
 	}
+	defer shipped()
 	if ask.ReplyDelivery == "pull" {
 		resolved, closed := h.ask.asks.Resolve(ctx, ask.CorrelationID, closeReason, &message, attachments, cancellation...)
 		if !closed {
@@ -1172,20 +1176,6 @@ func (h *Hub) deliverResolution(ctx context.Context, ask *service.Ask, sender, f
 	_, _ = h.ask.asks.Close(ctx, ask.CorrelationID, closeReason, cancellation...)
 	h.recordAskClosed(ctx, ask, closeReason, message, res.Delivered(), len(attachments) > 0)
 	return nil
-}
-
-// remoteReplyAttachmentsRefused refuses a reply with attachments to an ask
-// from another machine: only its text would cross, so the files would be
-// dropped without a word (#1205). The ask stays open for a reply without
-// them; a notify to the asker carries files across (#1134).
-func remoteReplyAttachmentsRefused(ask *service.Ask, attachments []map[string]any) error {
-	machine, _, ok := proto.ParseRemotePeerID(ask.FromPeerID)
-	if !ok || len(attachments) == 0 {
-		return nil
-	}
-	return routeErr(http.StatusUnprocessableEntity, fmt.Sprintf(
-		"Ask %s came from %s on %s, and a reply's attachments cannot cross machines yet (#1205). Nothing was sent and the ask stays open: reply without attachments, or send the files to %s with notify, which carries them.",
-		ask.CorrelationID, ask.FromPeerName, machine, ask.FromPeerName))
 }
 
 // recordPulledReply stores a pull-mode ask's reply for the asker

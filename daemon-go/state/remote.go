@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 )
 
@@ -61,7 +62,10 @@ type RemoteInbound struct {
 	State       string
 	CloseReason string
 	Reply       *string
-	SettledAt   *int64
+	// ReplyAttachments are the asker machine's attachment ids for the
+	// reply's files, uploaded there before the ask settled (#1205).
+	ReplyAttachments []string
+	SettledAt        *int64
 }
 
 func (r RemoteInbound) sameEnvelope(o RemoteInbound) bool {
@@ -83,13 +87,15 @@ func (s *Store) StoreEpoch(ctx context.Context) (string, error) {
 	return epoch, err
 }
 
-const inboundColumns = `id, kind, from_machine, from_peer_id, from_name, from_circle, to_peer_id, text, created_at, state, close_reason, reply, settled_at`
+const inboundColumns = `id, kind, from_machine, from_peer_id, from_name, from_circle, to_peer_id, text, created_at, state, close_reason, reply, settled_at, reply_attachments`
 
 func scanInbound(row rowScanner) (RemoteInbound, error) {
 	var r RemoteInbound
 	var reply sql.NullString
 	var settled sql.NullInt64
-	err := row.Scan(&r.ID, &r.Kind, &r.FromMachine, &r.From.PeerID, &r.From.DisplayName, &r.From.Circle, &r.ToPeerID, &r.Text, &r.CreatedAt, &r.State, &r.CloseReason, &reply, &settled)
+	var files sql.NullString
+	err := row.Scan(&r.ID, &r.Kind, &r.FromMachine, &r.From.PeerID, &r.From.DisplayName, &r.From.Circle, &r.ToPeerID, &r.Text, &r.CreatedAt, &r.State, &r.CloseReason, &reply, &settled, &files)
+	r.ReplyAttachments = attachmentIDs(files)
 	if reply.Valid {
 		r.Reply = &reply.String
 	}
@@ -134,7 +140,7 @@ func (s *Store) CreateInbound(ctx context.Context, r RemoteInbound) (RemoteInbou
 		return RemoteInbound{}, false, err
 	}
 	r.State = RemoteDispatching
-	if _, err := tx.ExecContext(ctx, `INSERT INTO remote_inbound(`+inboundColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', NULL, NULL)`,
+	if _, err := tx.ExecContext(ctx, `INSERT INTO remote_inbound(`+inboundColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', NULL, NULL, NULL)`,
 		r.ID, r.Kind, r.FromMachine, r.From.PeerID, r.From.DisplayName, r.From.Circle, r.ToPeerID, r.Text, r.CreatedAt, r.State); err != nil {
 		return RemoteInbound{}, false, err
 	}
@@ -199,8 +205,8 @@ func (s *Store) AdvanceInbound(ctx context.Context, id, from, to string) (bool, 
 
 // SettleInbound writes a record's result. The first settlement wins; a later
 // one reports false and changes nothing.
-func (s *Store) SettleInbound(ctx context.Context, id, closeReason string, reply *string, now int64) (bool, error) {
-	res, err := s.db.ExecContext(ctx, `UPDATE remote_inbound SET state = 'settled', close_reason = ?, reply = ?, settled_at = ? WHERE id = ? AND state != 'settled'`, closeReason, reply, now, id)
+func (s *Store) SettleInbound(ctx context.Context, id, closeReason string, reply *string, files []string, now int64) (bool, error) {
+	res, err := s.db.ExecContext(ctx, `UPDATE remote_inbound SET state = 'settled', close_reason = ?, reply = ?, reply_attachments = ?, settled_at = ? WHERE id = ? AND state != 'settled'`, closeReason, reply, attachmentIDsValue(files), now, id)
 	return changed(res, err)
 }
 
@@ -235,6 +241,9 @@ type RemoteOutbound struct {
 	State       string
 	CloseReason string
 	Reply       *string
+	// ReplyAttachments are this machine's attachment ids for the reply's
+	// files, uploaded by the holder's machine before it settled (#1205).
+	ReplyAttachments []string
 	// Delivered means no push is owed: the reply reached the asker, or the
 	// asker reads it itself (ReplyDelivery pull, or a wait that returned it).
 	Delivered     bool
@@ -242,12 +251,13 @@ type RemoteOutbound struct {
 	ReplyDelivery string // push | pull
 }
 
-const outboundColumns = `id, machine, store_epoch, to_peer_id, to_name, from_peer_id, from_name, from_circle, text, created_at, state, close_reason, reply, delivered, checked_at, reply_delivery`
+const outboundColumns = `id, machine, store_epoch, to_peer_id, to_name, from_peer_id, from_name, from_circle, text, created_at, state, close_reason, reply, delivered, checked_at, reply_delivery, reply_attachments`
 
 func scanOutbound(row rowScanner) (RemoteOutbound, error) {
 	var r RemoteOutbound
-	var reply sql.NullString
-	err := row.Scan(&r.ID, &r.Machine, &r.StoreEpoch, &r.ToPeerID, &r.ToName, &r.From.PeerID, &r.From.DisplayName, &r.From.Circle, &r.Text, &r.CreatedAt, &r.State, &r.CloseReason, &reply, &r.Delivered, &r.CheckedAt, &r.ReplyDelivery)
+	var reply, files sql.NullString
+	err := row.Scan(&r.ID, &r.Machine, &r.StoreEpoch, &r.ToPeerID, &r.ToName, &r.From.PeerID, &r.From.DisplayName, &r.From.Circle, &r.Text, &r.CreatedAt, &r.State, &r.CloseReason, &reply, &r.Delivered, &r.CheckedAt, &r.ReplyDelivery, &files)
+	r.ReplyAttachments = attachmentIDs(files)
 	if reply.Valid {
 		r.Reply = &reply.String
 	}
@@ -260,7 +270,7 @@ func (s *Store) InsertOutbound(ctx context.Context, r RemoteOutbound) error {
 	if delivery == "" {
 		delivery = "push"
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO remote_outbound(`+outboundColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', NULL, 0, 0, ?)`,
+	_, err := s.db.ExecContext(ctx, `INSERT INTO remote_outbound(`+outboundColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', NULL, 0, 0, ?, NULL)`,
 		r.ID, r.Machine, r.StoreEpoch, r.ToPeerID, r.ToName, r.From.PeerID, r.From.DisplayName, r.From.Circle, r.Text, r.CreatedAt, RemoteSent, delivery)
 	return err
 }
@@ -283,8 +293,8 @@ func (s *Store) MarkOutboundUncertain(ctx context.Context, id string) (bool, err
 
 // SettleOutbound writes a request's result. Push, read and create response
 // all come through here; the first wins.
-func (s *Store) SettleOutbound(ctx context.Context, id, closeReason string, reply *string) (bool, error) {
-	res, err := s.db.ExecContext(ctx, `UPDATE remote_outbound SET state = 'settled', close_reason = ?, reply = ? WHERE id = ? AND state IN ('sent', 'uncertain')`, closeReason, reply, id)
+func (s *Store) SettleOutbound(ctx context.Context, id, closeReason string, reply *string, files []string) (bool, error) {
+	res, err := s.db.ExecContext(ctx, `UPDATE remote_outbound SET state = 'settled', close_reason = ?, reply = ?, reply_attachments = ? WHERE id = ? AND state IN ('sent', 'uncertain')`, closeReason, reply, attachmentIDsValue(files), id)
 	return changed(res, err)
 }
 
@@ -381,3 +391,22 @@ var (
 	}
 	daemonMetaRetention = tableRetention{tables: []string{"daemon_meta"}, exempt: "store facts: the epoch other machines know it by, and the pre-retention backup's path"}
 )
+
+// attachmentIDs reads a reply_attachments column: NULL or a JSON id list.
+func attachmentIDs(v sql.NullString) []string {
+	var ids []string
+	if v.Valid {
+		_ = json.Unmarshal([]byte(v.String), &ids)
+	}
+	return ids
+}
+
+// attachmentIDsValue is what a reply_attachments column stores: NULL for
+// none, so a reply without files reads as every row before #1205 does.
+func attachmentIDsValue(ids []string) any {
+	if len(ids) == 0 {
+		return nil
+	}
+	raw, _ := json.Marshal(ids)
+	return string(raw)
+}
