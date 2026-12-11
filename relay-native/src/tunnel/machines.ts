@@ -87,6 +87,15 @@ export class HomeStore {
 	}
 }
 
+// ownerOf is the tenant id: the name the Worker addressed the Tenant by,
+// which is the tenant validate() chose. An object reached any other way
+// (idFromString) has none, and fails loudly rather than describe machines as
+// no one's.
+export function ownerOf(id: DurableObjectId): string {
+	if (!id.name) throw new Error("Tenant addressed without a name");
+	return id.name;
+}
+
 // descriptor is a connection as a GET /api/v1/machines row, in Go's field
 // order (MachineDescriptor); version and schema are omitted when empty.
 export function descriptor(conn: Conn, owner: string, home: string): Record<string, unknown> {

@@ -547,8 +547,58 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
                 stub.server.shutdown()
                 await phone.close()
 
+        async def tunnel_rules():
+            # Who reaches the tunnel and how: paths outside the daemon's roots,
+            # a browser without a key, an app with a bad one, the caller's
+            # deadline, and the owner-only pane view.
+            owner = new_key()  # its own tenant: earlier sections may have rotated theirs away
+            jar = {"rw_token": owner}
+            seen: list = []
+
+            async def handler(ws, msg):
+                seen.append(msg)
+                if msg["type"] == "http_stream_request":
+                    rid = msg["request_id"]
+                    await ws.send(json.dumps({"type": "http_stream_start", "request_id": rid, "status": 200, "headers": {}}))
+                    await ws.send(json.dumps({"type": "http_stream_end", "request_id": rid}))
+                    return
+                await ws.send(json.dumps({"type": "http_response", "request_id": msg["request_id"], "status": 200,
+                                          "headers": {"Content-Type": "text/plain", "Content-Length": "999"}, "body": base64.b64encode(b"ok").decode()}))
+
+            d = await Daemon(base, owner, "rules").connect()
+            d.handler = handler
+            r = await http.get("/not-a-daemon-path", cookies=jar)
+            check("a path outside the daemon's roots is 404", r.status_code == 404 and r.text == "404 page not found\n", f"{r.status_code} {r.text[:40]!r}")
+            r = await http.get("/peers")
+            check("a browser without a key is sent to sign in (302 /)", r.status_code == 302 and r.headers.get("location") == "/", f"{r.status_code} {r.headers.get('location')}")
+            r = await http.get("/peers", headers={"Authorization": "Bearer not-a-key"})
+            check("an app with a bad key is 401 Invalid API key", r.status_code == 401 and r.text == '{"detail":"Invalid API key"}\n', f"{r.status_code} {r.text[:60]!r}")
+            r = await http.get("/events/stream")
+            check("event stream without a key is 401", r.status_code == 401 and r.text == '{"detail":"Unauthorized"}\n', f"{r.status_code} {r.text[:60]!r}")
+            r = await http.get("/peers", cookies=jar)
+            check("the daemon's Content-Length never reaches the caller", r.status_code == 200 and r.content == b"ok", f"{r.status_code} {r.content[:20]!r}")
+            deadlines = []
+            for asked in ("45", "500", "soon"):
+                seen.clear()
+                await http.get("/peers", cookies=jar, headers={"X-Repowire-Timeout": asked})
+                deadlines.append(seen[-1].get("timeout_ms") if seen else None)
+            check("X-Repowire-Timeout sets the deadline, capped at 90s", deadlines == [45000, 90000, 30000], str(deadlines))
+            r = await http.get("/peers/a%20b/pane/stream", headers={"Authorization": f"Bearer {owner}"})
+            check("pane stream takes the cookie only", r.status_code == 401, str(r.status_code))
+            seen.clear()
+            r = await http.get("/peers/a%20b/pane/stream?rows=5", cookies=jar)
+            req = seen[-1] if seen else {}
+            check("pane stream reaches the daemon as one escaped segment", r.status_code == 200 and req.get("type") == "http_stream_request" and req.get("path") == "/peers/a%20b/pane/stream" and req.get("query_string") == "rows=5", f"{r.status_code} {req.get('path')} {req.get('query_string')}")
+            # A dial that is not a WebSocket handshake is refused before it
+            # can replace the connected daemon.
+            r = await http.get("/ws/relay?daemon_id=rules&install=conformance", headers={"Authorization": f"Bearer {owner}"})
+            seen.clear()
+            r2 = await http.get("/peers", cookies=jar)
+            check("a dial without Upgrade is 426 and leaves the daemon connected", r.status_code == 426 and r2.status_code == 200 and any(m.get("path") == "/peers" for m in seen), f"{r.status_code} {r2.status_code}")
+            await d.close()
+
         # A section that cannot run (an endpoint missing, say) fails, and the next still runs.
-        for name, section in [("health", health), ("handshake", handshake), ("tunnel", tunnel), ("stream", stream), ("dashboard", dashboard), ("oauth", oauth), ("pairing", pairing), ("replace", replace), ("errors", errors), ("rotate", rotate), ("registry", registry), ("machines", machines), ("push", push)]:
+        for name, section in [("health", health), ("handshake", handshake), ("tunnel", tunnel), ("stream", stream), ("dashboard", dashboard), ("oauth", oauth), ("pairing", pairing), ("replace", replace), ("errors", errors), ("rotate", rotate), ("registry", registry), ("machines", machines), ("push", push), ("tunnel rules", tunnel_rules)]:
             try:
                 await section()
             except Exception as e:  # noqa: BLE001

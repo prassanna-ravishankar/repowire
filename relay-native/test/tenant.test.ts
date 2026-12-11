@@ -102,6 +102,42 @@ describe("registry", () => {
 	});
 });
 
+describe("keysInUse", () => {
+	it("names the hashes with a live socket or stream", async () => {
+		const stub = tenant();
+		const desk = await dial(stub, "desk", "", "daemon-key");
+		const answer = stub.fetch("https://relay/events/stream", { headers: { [RELAY_KEY_HASH]: "phone-key" } });
+		const request = await frame(desk, "http_stream_request");
+		desk.ws.send(JSON.stringify({ type: "http_stream_start", request_id: request.request_id, status: 200, headers: {} }));
+		await answer;
+		expect(await stub.keysInUse(["phone-key", "daemon-key", "idle-key"])).toEqual(["phone-key", "daemon-key"]);
+		desk.ws.close(1000);
+		await desk.closed;
+		await scheduler.wait(50);
+		expect(await stub.keysInUse(["phone-key", "daemon-key"])).toEqual([]);
+	});
+});
+
+describe("hasTarget", () => {
+	it("is Go's target: named, else home, never past an offline home", async () => {
+		const stub = tenant();
+		expect(await stub.hasTarget("")).toBe(false);
+		const desk = await dial(stub, "desk", "one");
+		const laptop = await dial(stub, "laptop", "two");
+		expect(await stub.hasTarget("")).toBe(true); // no home yet: the earliest connected
+		expect(await stub.hasTarget("laptop")).toBe(true);
+		expect(await stub.hasTarget("zz")).toBe(false);
+		desk.ws.send(JSON.stringify({ type: "machine_hello", capabilities: { inbox: true } }));
+		await frame(desk, "machine_hello_ack");
+		desk.ws.close();
+		await desk.closed;
+		await scheduler.wait(50);
+		expect(await stub.hasTarget("")).toBe(false); // home is offline
+		expect(await stub.hasTarget(" laptop ")).toBe(true);
+		laptop.ws.close();
+	});
+});
+
 describe("endKey", () => {
 	it("ends the key's event streams and cancels them at the daemon", async () => {
 		const stub = tenant();

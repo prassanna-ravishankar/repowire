@@ -33,7 +33,7 @@ export default {
 			return mark(new Response("relay held\n", { status: 503, headers: { "Retry-After": "30" } }));
 		}
 		const url = new URL(request.url);
-		const match = ROUTES.find((r) => (r.method === "*" || r.method === request.method) && r.pattern.test(url));
+		const match = ROUTES.find((r) => (r.method === "*" || r.method === request.method || (r.method === "GET" && request.method === "HEAD")) && r.pattern.test(url));
 		return mark(await (match?.handle ?? tunnel)(request, env, url));
 	},
 } satisfies ExportedHandler<Env>;
