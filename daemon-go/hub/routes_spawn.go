@@ -221,6 +221,10 @@ type SpawnRequest struct {
 	// FromPeer is the spawner's identity, used as the sender of the opening
 	// message once the new peer registers. Empty → the daemon's MCP identity.
 	FromPeer string `json:"from_peer,omitempty"`
+	// SessionID adopts a conversation the runtime already has, started
+	// outside the mesh, instead of opening a new one: ACP backends only
+	// (antigravity), in the conversation's own directory (#1197).
+	SessionID string `json:"session_id,omitempty"`
 }
 
 // SpawnResponse mirrors spawn.py SpawnResponse.
@@ -313,6 +317,16 @@ func (h *Hub) spawnPeer(ctx context.Context, req SpawnRequest) (SpawnResponse, e
 			"error": "unsupported_backend", "backend": string(backend),
 			"hint": "Supported runtimes are claude-code, codex, opencode, pi, and antigravity.",
 		}}
+	}
+
+	if req.SessionID != "" && !acpBackend(backend) {
+		return SpawnResponse{}, &service.SpawnError{Status: http.StatusUnprocessableEntity, Detail: map[string]any{
+			"error": "session_id_unsupported", "backend": string(backend),
+			"hint": "session_id adopts an existing conversation, which only the antigravity backend supports; for the others, resume a session with `repowire session resume`.",
+		}}
+	}
+	if len(req.SessionID) > 256 || strings.ContainsAny(req.SessionID, "\x00\n\r") {
+		return SpawnResponse{}, &service.SpawnError{Status: http.StatusUnprocessableEntity, Detail: map[string]any{"error": "invalid_session_id"}}
 	}
 
 	svc := h.spawn.svc

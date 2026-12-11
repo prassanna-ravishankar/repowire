@@ -155,6 +155,47 @@ func (c *Client) LoadSession(ctx context.Context, sessionID, cwd string, servers
 	return c.conn.call(ctx, "session/load", map[string]any{"sessionId": sessionID, "cwd": cwd, "mcpServers": normalize(servers)}, nil)
 }
 
+// SessionInfo is one session the agent knows (session/list).
+type SessionInfo struct {
+	SessionID string `json:"sessionId"`
+	CWD       string `json:"cwd"`
+	Title     string `json:"title,omitempty"`
+	UpdatedAt string `json:"updatedAt,omitempty"`
+}
+
+// maxSessionPages bounds FindSession against an agent whose cursor never ends.
+const maxSessionPages = 100
+
+// FindSession looks sessionID up in the agent's own list (session/list,
+// every page), so a caller can refuse an id the agent does not know before
+// loading it.
+func (c *Client) FindSession(ctx context.Context, sessionID string) (SessionInfo, bool, error) {
+	cursor := ""
+	for page := 0; page < maxSessionPages; page++ {
+		params := map[string]any{}
+		if cursor != "" {
+			params["cursor"] = cursor
+		}
+		var out struct {
+			Sessions   []SessionInfo `json:"sessions"`
+			NextCursor string        `json:"nextCursor"`
+		}
+		if err := c.conn.call(ctx, "session/list", params, &out); err != nil {
+			return SessionInfo{}, false, err
+		}
+		for _, s := range out.Sessions {
+			if s.SessionID == sessionID {
+				return s, true, nil
+			}
+		}
+		if out.NextCursor == "" || out.NextCursor == cursor {
+			return SessionInfo{}, false, nil
+		}
+		cursor = out.NextCursor
+	}
+	return SessionInfo{}, false, nil
+}
+
 // Prompt sends one user turn and waits for it to end. It returns the stop
 // reason: end_turn, max_tokens, max_turn_requests, refusal or cancelled.
 func (c *Client) Prompt(ctx context.Context, sessionID, text string) (string, error) {

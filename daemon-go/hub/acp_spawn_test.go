@@ -2,6 +2,8 @@ package hub
 
 import (
 	"context"
+	"crypto/sha256"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -393,5 +395,66 @@ func TestAnAgySessionWithAProfileIsTakenBack(t *testing.T) {
 	s.h.AdoptACPPeers(ctx)
 	if p, _ := s.reg.GetPeer(id); !next.Owns(p) {
 		t.Fatalf("profiled peer %+v not taken back", p)
+	}
+}
+
+// #1197: an agy conversation started outside the mesh is adopted by id under
+// a new peer_id, in its own directory; an unknown id, another directory, a
+// conversation the mesh runs and a non-ACP backend are refused, loudly.
+func TestAdoptingAnOutsideAgyConversation(t *testing.T) {
+	s := newACPStack(t)
+	ctx := context.Background()
+	backend := proto.AgentAntigravity
+	t.Setenv(acptest.SessionsEnv, "s-outside="+s.root)
+	memory := filepath.Join(s.root, acptest.MemoryFile+"-"+fmt.Sprintf("%x", sha256.Sum256([]byte("s-outside")))[:16])
+	if err := os.WriteFile(memory, []byte("told-before-the-adopt\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	resp, err := s.h.spawnPeer(ctx, SpawnRequest{Path: s.root, Backend: &backend, Circle: "dev", SessionID: "s-outside"})
+	if err != nil || resp.PeerID == nil || len(resp.Warnings) != 1 {
+		t.Fatalf("adopt: %+v %v", resp, err)
+	}
+	if _, session, ok := s.plug.Spec(proto.PeerID(*resp.PeerID)); !ok || session != "s-outside" {
+		t.Fatalf("the peer runs %q, want s-outside", session)
+	}
+	// The conversation goes on: what it was told before the adopt, outside
+	// the mesh, the adopted peer still knows.
+	s.prompt(t, proto.PeerID(*resp.PeerID), "recall")
+	if turns := s.chatTurns(t, proto.PeerID(*resp.PeerID), 2); !strings.Contains(turns[len(turns)-1], "told-before-the-adopt") {
+		t.Fatalf("recall after the adopt: %q", turns)
+	}
+	status := func(err error) int {
+		var se *service.SpawnError
+		if !errors.As(err, &se) {
+			return 0
+		}
+		return se.Status
+	}
+	code := func(err error) any {
+		var se *service.SpawnError
+		if !errors.As(err, &se) {
+			return nil
+		}
+		detail, _ := se.Detail.(map[string]any)
+		return detail["error"]
+	}
+	if _, err := s.h.spawnPeer(ctx, SpawnRequest{Path: s.root, Backend: &backend, Circle: "dev", SessionID: "s-outside"}); status(err) != 409 {
+		t.Fatalf("a second adopt of a live peer's conversation: %v", err)
+	}
+	if _, err := s.h.spawnPeer(ctx, SpawnRequest{Path: s.root, Backend: &backend, Circle: "dev", SessionID: "s-nope"}); status(err) != 404 {
+		t.Fatalf("an unknown id: %v", err)
+	}
+	other := filepath.Join(s.root, "other")
+	_ = os.MkdirAll(other, 0o755)
+	if _, err := s.h.spawnPeer(ctx, SpawnRequest{Path: other, Backend: &backend, Circle: "dev", SessionID: "s-outside-2"}); status(err) != 404 {
+		t.Fatalf("an id the agent lists nowhere: %v", err)
+	}
+	t.Setenv(acptest.SessionsEnv, "s-elsewhere="+s.root)
+	if _, err := s.h.spawnPeer(ctx, SpawnRequest{Path: other, Backend: &backend, Circle: "dev", SessionID: "s-elsewhere"}); status(err) != 422 || !strings.Contains(err.Error(), s.root) {
+		t.Fatalf("another directory: %v", err)
+	}
+	claude := proto.AgentClaudeCode
+	if _, err := s.h.spawnPeer(ctx, SpawnRequest{Path: s.root, Backend: &claude, Circle: "dev", SessionID: "x"}); status(err) != 422 || code(err) != "session_id_unsupported" {
+		t.Fatalf("a non-ACP backend: %v", err)
 	}
 }

@@ -272,6 +272,9 @@ func peerCommand(c *client, argv []string) int {
 				body[key] = value
 			}
 		}
+		if session := a.string("session", ""); session != "" {
+			body["session_id"] = session
+		}
 		if body["message"] != nil {
 			if from, ferr := cliPeerIdentity(c); ferr == nil && from != "" {
 				body["from_peer"] = from // the opening message is sent from the spawner once the peer registers

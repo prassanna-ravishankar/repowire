@@ -18,6 +18,12 @@ import (
 // Env names the fake agent mode a re-executed test binary runs.
 const Env = "ACP_FAKE_AGENT"
 
+// SessionsEnv lists sessions the agent knows without having opened them in
+// this process, as "id=cwd" pairs separated by ";": a conversation started
+// in another client. session/list returns them, one per page, after the
+// sessions this process opened.
+const SessionsEnv = "ACP_FAKE_SESSIONS"
+
 // MemoryFile, suffixed with a hash of the session id, in the session's cwd,
 // holds the plain prompts that session was sent.
 const MemoryFile = ".acp-fake-memory"
@@ -50,6 +56,8 @@ func RunIfAgent() {
 //   - session/new answers auth_required in a cwd ending "/needs-auth";
 //   - session/load replays one agent_message_chunk, then answers; in a cwd
 //     ending "/lost" the session is gone and it answers an error;
+//   - session/list pages, one session per page, through the sessions this
+//     process opened and those in SessionsEnv;
 //   - a prompt streams its text back as two chunks and ends end_turn, and
 //     is remembered in the cwd's MemoryFile, across processes;
 //   - a prompt "recall" answers with what the cwd remembers;
@@ -137,6 +145,28 @@ func Agent(r io.Reader, w io.Writer) {
 			cwds[session] = cwd
 			chunk(session, "history")
 			send(map[string]any{"id": id, "result": map[string]any{}})
+		case "session/list":
+			var known []map[string]any
+			for sid, cwd := range cwds {
+				known = append(known, map[string]any{"sessionId": sid, "cwd": cwd})
+			}
+			for _, pair := range strings.Split(os.Getenv(SessionsEnv), ";") {
+				if sid, cwd, ok := strings.Cut(pair, "="); ok && sid != "" {
+					known = append(known, map[string]any{"sessionId": sid, "cwd": cwd, "title": "outside " + sid})
+				}
+			}
+			page := 0
+			if cursor, _ := m.Params["cursor"].(string); cursor != "" {
+				_, _ = fmt.Sscanf(cursor, "page-%d", &page)
+			}
+			result := map[string]any{"sessions": []any{}}
+			if page < len(known) {
+				result["sessions"] = []any{known[page]}
+			}
+			if page+1 < len(known) {
+				result["nextCursor"] = fmt.Sprintf("page-%d", page+1)
+			}
+			send(map[string]any{"id": id, "result": result})
 		case "session/close":
 			send(map[string]any{"id": id, "result": map[string]any{}})
 		case "session/cancel":
