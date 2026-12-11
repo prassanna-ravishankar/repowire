@@ -19,7 +19,9 @@
   },
   "vars": {
     "OAUTH_ISSUER": "https://repowire-relay-shadow.example.workers.dev",
-    "REPLICA_URL": "s3://repowire-relay-shadow/relay?endpoint=ACCOUNT_ID.r2.cloudflarestorage.com"
+    "REPLICA_URL": "s3://repowire-relay-shadow/relay?endpoint=ACCOUNT_ID.r2.cloudflarestorage.com",
+    // Bump (or pass --var RESTART_GENERATION:n) to roll the relay: drain, restore from the replica, restart.
+    "RESTART_GENERATION": "1"
   },
   "containers": [
     {

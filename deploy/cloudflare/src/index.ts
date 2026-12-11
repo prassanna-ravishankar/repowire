@@ -12,6 +12,7 @@ interface Env {
 	// Vars.
 	OAUTH_ISSUER: string; // this relay's own URL, e.g. https://<name>.<sub>.workers.dev
 	REPLICA_URL: string; // s3://<bucket>/<path>?endpoint=<account>.r2.cloudflarestorage.com
+	RESTART_GENERATION: string; // change it to roll the relay with no image or config change
 	// Secrets.
 	EDGE_SECRET: string; // shared with the relay; 32 bytes or more
 	LITESTREAM_ACCESS_KEY_ID?: string;
@@ -179,6 +180,7 @@ export class Relay extends DurableObject<Env> {
 			REPOWIRE_RELAY_OAUTH_ISSUER: this.env.OAUTH_ISSUER,
 			REPOWIRE_RELAY_OAUTH_PROXY_MODE: "cloudflare-worker",
 			REPOWIRE_RELAY_EDGE_SECRET: this.env.EDGE_SECRET,
+			RESTART_GENERATION: this.env.RESTART_GENERATION,
 		};
 		if (this.env.LITESTREAM_ACCESS_KEY_ID && this.env.LITESTREAM_SECRET_ACCESS_KEY) {
 			env.LITESTREAM_ACCESS_KEY_ID = this.env.LITESTREAM_ACCESS_KEY_ID;
