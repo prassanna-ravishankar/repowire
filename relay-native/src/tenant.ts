@@ -10,7 +10,8 @@ import { Alarms } from "./alarms";
 import { decodeBody, encodeBody } from "./codec";
 import type { Env } from "./env";
 import * as proto from "./proto.gen";
-import { type Conn, RELAY_KEY_ENDS, RELAY_KEY_HASH, keyTag, sameMachine } from "./tunnel/conn";
+import { type Conn, RELAY_KEY_ENDS, RELAY_KEY_HASH, RELAY_TENANT, keyTag, sameMachine } from "./tunnel/conn";
+import { HomeStore, type HomeView, byString, descriptor, homeOfflineDetail, homeView, parseHello } from "./tunnel/machines";
 import { goError, goJSON, rfc3339Nano } from "./wire";
 
 // The Go relay's default tunnel deadline (relayserver tunnelDeadline), and
@@ -21,7 +22,8 @@ const STREAM_START_MS = 10_000;
 const CLOSE_RESTART = 1012;
 // Headers that never reach a daemon: hop-by-hop, the caller's credentials,
 // and the Go relay's edge secret, which it drops at its door in every mode.
-// The Worker's own headers to the Tenant never pass either.
+// The Worker's own headers to the Tenant never pass either, nor the machine
+// a request names, which is the relay's to read.
 const DROPPED_HEADERS = new Set([
 	"host",
 	"connection",
@@ -30,9 +32,14 @@ const DROPPED_HEADERS = new Set([
 	"authorization",
 	"x-api-key",
 	"x-repowire-edge-secret",
+	"x-repowire-machine",
+	RELAY_TENANT.toLowerCase(),
 	RELAY_KEY_HASH.toLowerCase(),
 	RELAY_KEY_ENDS.toLowerCase(),
 ]);
+// The header naming the machine a client request is for. EventSource cannot
+// send headers, so ?machine= does the same; the header wins.
+const MACHINE_HEADER = "X-Repowire-Machine";
 
 // canonicalHeader spells a name as Go's textproto.CanonicalMIMEHeaderKey
 // does, which is how the Go relay sends them: the runtime lowercases names,
@@ -56,9 +63,11 @@ export class Tenant extends DurableObject<Env> {
 	// pending is lost to hibernation.
 	private pending = new Map<string, Pending>();
 	private readonly alarms: Alarms;
+	private homes: HomeStore;
 
 	constructor(ctx: DurableObjectState, env: Env) {
 		super(ctx, env);
+		this.homes = new HomeStore(ctx.storage.sql);
 		// When each key stops working, for the alarm that closes its sockets.
 		this.alarms = new Alarms(ctx);
 	}
@@ -68,10 +77,8 @@ export class Tenant extends DurableObject<Env> {
 		if (url.pathname === "/ws/relay") {
 			return this.dial(request, url);
 		}
-		const to = this.target(url);
-		if (!to) {
-			return goError(502, "No daemon connected");
-		}
+		const to = this.requestTarget(request, url);
+		if (to instanceof Response) return to;
 		const keyHash = request.headers.get(RELAY_KEY_HASH) ?? "";
 		return url.pathname === "/events/stream" ? this.stream(to, url, keyHash) : this.tunnel(to, url, request);
 	}
@@ -114,6 +121,7 @@ export class Tenant extends DurableObject<Env> {
 		const daemon = url.searchParams.get("daemon_id") ?? "";
 		const install = url.searchParams.get("install") ?? "";
 		const keyHash = request.headers.get(RELAY_KEY_HASH) ?? "";
+		const tenant = request.headers.get(RELAY_TENANT) ?? "";
 		const ends = Number(request.headers.get(RELAY_KEY_ENDS) ?? 0);
 		// A key still in its rotation overlap closes the socket when it ends.
 		// Armed first, so a failure leaves no socket accepted without it; an
@@ -128,7 +136,7 @@ export class Tenant extends DurableObject<Env> {
 			});
 		}
 		const [client, server] = Object.values(new WebSocketPair());
-		const conn: Conn = { id: crypto.randomUUID(), daemon, install, connectedAt: Date.now(), keyHash };
+		const conn: Conn = { id: crypto.randomUUID(), daemon, install, connectedAt: Date.now(), keyHash, tenant };
 		this.ctx.acceptWebSocket(server, [keyTag(keyHash)]);
 		server.serializeAttachment(conn);
 		if (existing) {
@@ -181,11 +189,93 @@ export class Tenant extends DurableObject<Env> {
 		}
 	}
 
-	// target is the daemon a request goes to: ?machine= names one; otherwise
-	// the first connected (lane A: the tenant's home).
-	private target(url: URL): Live | null {
-		const named = url.searchParams.get("machine");
-		return (named ? this.connected(named) : this.live()[0]) ?? null;
+	// machines is GET /api/v1/machines: the tenant's online machines by id,
+	// home marked, and home_id naming home even while it is offline.
+	async machines(): Promise<{ machines: Record<string, unknown>[] } & HomeView> {
+		const home = this.homes.get();
+		const rows = this.live()
+			.map((l) => l.conn)
+			.sort(byString((c) => c.daemon))
+			.map((c) => descriptor(c, c.tenant, home.machine));
+		return { machines: rows, ...homeView(home) };
+	}
+
+	// setHome is PUT /api/v1/machines/home: the human moves home on purpose,
+	// to an online machine with an inbox (one too old to say hello may still
+	// be home: capabilities are advice). Answers status and body.
+	async setHome(id: string): Promise<{ status: number; body: Record<string, string | boolean> }> {
+		const to = this.connected(id);
+		if (!to) {
+			return { status: 404, body: { detail: `Machine ${id} is not connected`, error: "machine_offline", machine: id } };
+		}
+		if (to.conn.hello && !to.conn.hello.capabilities.includes("inbox")) {
+			return { status: 409, body: { detail: `Machine ${id} has no inbox, so it cannot be home` } };
+		}
+		this.homes.put({ machine: id, install: to.conn.install, seenAt: Math.floor(Date.now() / 1000) });
+		this.announceHome(id);
+		return { status: 200, body: { home_id: id, ok: true } };
+	}
+
+	// onHello records a daemon's descriptor, settles home and tells the daemon
+	// whether it is home; when home moved, every machine is told.
+	private onHello(ws: WebSocket, conn: Conn, frame: Frame): void {
+		const hello = parseHello(frame);
+		conn.hello = hello;
+		try {
+			ws.serializeAttachment(conn);
+		} catch (err) {
+			// An attachment holds 2 KiB; a hello that large is not a daemon's.
+			// The machine stays listed as one too old to say hello.
+			console.error(`relay: machine_hello from ${conn.daemon} not kept: ${err}`);
+			conn.hello = undefined;
+		}
+		const { home, moved } = this.homes.settle(conn, hello.capabilities.includes("inbox"));
+		if (moved) {
+			this.announceHome(home);
+		} else {
+			send(ws, helloAck(conn.daemon, home));
+		}
+	}
+
+	// announceHome tells each machine whether it is home now.
+	private announceHome(home: string): void {
+		for (const { ws, conn } of this.live()) {
+			send(ws, helloAck(conn.daemon, home));
+		}
+	}
+
+	// requestTarget is the daemon a client request goes to (relayserver
+	// requestTarget, target): the machine it names, else home, else (no home
+	// yet, as with daemons too old to say hello) the earliest connected. It
+	// never falls back from an offline home to another machine: a write there
+	// would land in an inbox that is not the human's. ?machine= is the
+	// relay's, so it leaves the URL before the request is tunnelled.
+	private requestTarget(request: Request, url: URL): Live | Response {
+		let named = (request.headers.get(MACHINE_HEADER) ?? "").trim();
+		if (url.searchParams.has("machine")) {
+			if (!named) named = (url.searchParams.get("machine") ?? "").trim();
+			url.searchParams.delete("machine");
+			url.searchParams.sort(); // Go's Values.Encode sorts by key
+		}
+		const live = this.live();
+		if (named) {
+			return live.find((l) => l.conn.daemon === named) ?? goJSON(404, { detail: `Machine ${named} is not connected`, error: "machine_offline", machine: named });
+		}
+		if (!live.length) return goError(502, "No daemon connected");
+		const home = this.homes.get();
+		if (!home.machine) {
+			return live.reduce((first, l) => (l.conn.connectedAt < first.conn.connectedAt || (l.conn.connectedAt === first.conn.connectedAt && l.conn.daemon < first.conn.daemon) ? l : first));
+		}
+		const at = live.find((l) => l.conn.daemon === home.machine);
+		if (at) return at;
+		const seen = homeView(home).home_seen_at ?? "";
+		return goJSON(503, {
+			detail: `${homeOfflineDetail(home.machine, seen)} Name one of the online machines, or move home (repowire machines home MACHINE_ID).`,
+			error: "home_offline",
+			home_id: home.machine,
+			...(seen ? { home_seen_at: seen } : {}),
+			machines: live.map((l) => l.conn.daemon).sort(),
+		});
 	}
 
 	private async tunnel(to: Live, url: URL, request: Request): Promise<Response> {
@@ -264,10 +354,11 @@ export class Tenant extends DurableObject<Env> {
 		const conn = ws.deserializeAttachment() as Conn | null;
 		if (!conn) return; // replaced or ended: what it still sends is dropped
 		const frame = JSON.parse(typeof message === "string" ? message : new TextDecoder().decode(message)) as Frame;
+		if (frame.type === proto.RelayMachineHello) return this.onHello(ws, conn, frame);
 		const id = String(frame.request_id);
 		const entry = this.pending.get(id);
 		// Only the connection a request went to may answer it.
-		if (!entry || entry.conn !== conn.id) return; // lane A: machine_*; lane D: push
+		if (!entry || entry.conn !== conn.id) return; // lane A: machine_list, machine_request; lane D: push
 		switch (frame.type) {
 			case proto.RelayHTTPResponse:
 				this.pending.delete(id);
@@ -305,6 +396,7 @@ export class Tenant extends DurableObject<Env> {
 		if (!conn) return;
 		ws.serializeAttachment(null);
 		this.failPending(conn.id);
+		this.homes.left(conn);
 	}
 
 	// failPending ends every request waiting on a connection.
@@ -328,4 +420,10 @@ function send(ws: WebSocket, frame: Frame, text = JSON.stringify(frame)): boolea
 	} catch {
 		return false;
 	}
+}
+
+// helloAck tells a machine whether it is home (machine_hello_ack), keys in
+// Go's map order.
+function helloAck(id: string, home: string): Frame {
+	return { home: id === home, home_id: home, id, type: proto.RelayMachineHelloAck };
 }

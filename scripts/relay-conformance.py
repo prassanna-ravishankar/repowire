@@ -273,8 +273,56 @@ async def run(base: str, idle: float) -> None:
             check("daemons lists a replaced daemon once, Go's key order", r.status_code == 200 and [d.get("daemon_id") for d in rows] == ["<desk>"] and raw.startswith(b'[{"connected_at":"') and raw.endswith(b'","daemon_id":"\\u003cdesk\\u003e"}]\n'), f"{r.status_code} {raw[:80]!r}")
             await again.close()
 
+        async def machines():
+            # Home election and targeting (rfcs/machines.md): the first machine
+            # with an inbox becomes home, requests naming no machine go there,
+            # ?machine= names another, and an offline home is never replaced.
+            owner = new_key()  # its own tenant: earlier sections may have rotated theirs away
+            auth = {"Authorization": f"Bearer {owner}"}
+
+            async def acked(d: Daemon, n: int) -> dict:
+                for _ in range(50):
+                    acks = [m for m in d.seen if m.get("type") == "machine_hello_ack"]
+                    if len(acks) >= n:
+                        return acks[n - 1]
+                    await asyncio.sleep(0.1)
+                raise RuntimeError(f"no machine_hello_ack #{n}")
+
+            async def answer_as(name: str):
+                async def handler(ws, msg):
+                    await reply(ws, msg, json.dumps({"machine": name, "query": msg.get("query_string", "")}).encode())
+                return handler
+
+            hello = {"type": "machine_hello", "kind": "daemon", "backends": ["claude-code"], "capabilities": {"inbox": True}, "version": "conformance", "schema": 1}
+            alpha = await Daemon(base, owner, "alpha", "install-alpha").connect()
+            alpha.handler = await answer_as("alpha")
+            await alpha.ws.send(json.dumps(hello))
+            ack = await acked(alpha, 1)
+            beta = await Daemon(base, owner, "beta", "install-beta").connect()
+            beta.handler = await answer_as("beta")
+            await beta.ws.send(json.dumps(hello))
+            back = await acked(beta, 1)
+            check("first machine with an inbox becomes home", ack.get("home") is True and back.get("home") is False and back.get("home_id") == "alpha", f"{ack} {back}")
+            r = await http.get("/api/v1/machines", headers=auth)
+            rows = {m["id"]: m for m in r.json().get("machines", [])} if r.status_code == 200 else {}
+            check("machines lists each machine, home marked", r.json().get("home_id") == "alpha" and rows.get("alpha", {}).get("home") is True and rows.get("beta", {}).get("capabilities") == {"inbox": True}, f"{r.status_code} {sorted(rows)}")
+            r = await http.get("/peers", headers=auth)
+            check("a request naming no machine goes to home", r.status_code == 200 and r.json().get("machine") == "alpha", f"{r.status_code} {r.text[:80]}")
+            r = await http.get("/peers?machine=beta&b=2&a=1", headers=auth)
+            got = r.json() if r.status_code == 200 else {}
+            check("?machine= names the machine and leaves the query", got.get("machine") == "beta" and got.get("query") == "a=1&b=2", f"{r.status_code} {got}")
+            r = await http.put("/api/v1/machines/home", headers=auth, json={"id": "beta"})
+            moved = r.status_code == 200 and (await acked(alpha, 2)).get("home_id") == "beta" and (await acked(beta, 2)).get("home") is True
+            check("moving home tells every machine", moved, f"{r.status_code} {r.text.strip()}")
+            await beta.close()
+            await asyncio.sleep(0.5)
+            r = await http.get("/peers", headers=auth)
+            body = r.json() if r.headers.get("content-type", "").startswith("application/json") else {}
+            check("home offline is 503 home_offline, never another machine", r.status_code == 503 and body.get("error") == "home_offline" and body.get("machines") == ["alpha"], f"{r.status_code} {r.text[:120]}")
+            await alpha.close()
+
         # A section that cannot run (an endpoint missing, say) fails, and the next still runs.
-        for name, section in [("health", health), ("handshake", handshake), ("tunnel", tunnel), ("stream", stream), ("dashboard", dashboard), ("oauth", oauth), ("pairing", pairing), ("replace", replace), ("errors", errors), ("rotate", rotate), ("registry", registry)]:
+        for name, section in [("health", health), ("handshake", handshake), ("tunnel", tunnel), ("stream", stream), ("dashboard", dashboard), ("oauth", oauth), ("pairing", pairing), ("replace", replace), ("errors", errors), ("rotate", rotate), ("registry", registry), ("machines", machines)]:
             try:
                 await section()
             except Exception as e:  # noqa: BLE001

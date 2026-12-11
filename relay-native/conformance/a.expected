@@ -4,3 +4,9 @@ dial refusal 409 is Go's exact body
 daemons lists a replaced daemon once, Go's key order
 a request with no key redirects to /
 a request with no daemon connected is 502 with a detail
+first machine with an inbox becomes home
+machines lists each machine, home marked
+a request naming no machine goes to home
+?machine= names the machine and leaves the query
+moving home tells every machine
+home offline is 503 home_offline, never another machine
