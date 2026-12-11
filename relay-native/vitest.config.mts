@@ -1,8 +1,16 @@
-import { cloudflareTest } from "@cloudflare/vitest-plugin";
+import path from "node:path";
+import { cloudflareTest, readD1Migrations } from "@cloudflare/vitest-plugin";
 import { defineConfig } from "vitest/config";
 
 // Unit tests run in workerd with the Worker's own wrangler config; the
 // conformance suite (scripts/relay-conformance.py) checks the relay from outside.
-export default defineConfig({
-	plugins: [cloudflareTest({ wrangler: { configPath: "./wrangler.jsonc" } })],
+// Every test file starts on the real D1 schema: test/setup.ts applies all of
+// migrations/ in order, the same set `wrangler d1 migrations apply` does, so a
+// lane's migration that clashes with another's fails here first.
+export default defineConfig(async () => {
+	const migrations = await readD1Migrations(path.join(import.meta.dirname, "migrations"));
+	return {
+		plugins: [cloudflareTest({ wrangler: { configPath: "./wrangler.jsonc" }, miniflare: { bindings: { TEST_MIGRATIONS: migrations } } })],
+		test: { setupFiles: ["./test/setup.ts"] },
+	};
 });

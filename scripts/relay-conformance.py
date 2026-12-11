@@ -71,7 +71,16 @@ class Daemon:
             pass
 
     async def closed(self, timeout: float):
-        await asyncio.wait_for(self.task, timeout)
+        # The relay's close frame is its answer; the TCP teardown after it is
+        # the runtime's (workerd's local one takes 10 s or more, Go's 0.05 s).
+        deadline = asyncio.get_running_loop().time() + timeout
+        while not self.task.done():
+            rcvd = self.ws.protocol.close_rcvd
+            if rcvd is not None:
+                return rcvd.code, rcvd.reason
+            if asyncio.get_running_loop().time() >= deadline:
+                raise TimeoutError(f"no close within {timeout}s")
+            await asyncio.sleep(0.05)
         return self.ws.close_code, self.ws.close_reason
 
     async def close(self):
