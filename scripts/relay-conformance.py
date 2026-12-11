@@ -161,6 +161,26 @@ async def run(base: str, idle: float) -> None:
         r = await http.post("/oauth/register", json={"redirect_uris": ["https://client.example/callback"]})
         check("oauth DCR is 201", r.status_code == 201, str(r.status_code))
 
+        # Pairing records the claimant's address (rate limits and the owner's
+        # same-network hint read it). A caller must not choose it, neither
+        # with its own edge secret nor its own CF-Connecting-IP.
+        owner = new_key()
+
+        async def claim(extra: dict) -> tuple[int, str]:
+            p = (await http.post("/api/v1/pair", headers={"Authorization": f"Bearer {owner}"})).json()
+            r = await http.post("/api/v1/pair/claim", json={"code": p["code"], "device_name": "conformance"}, headers=extra)
+            v = (await http.get(f"/api/v1/pair/{p['pair_id']}", headers={"Authorization": f"Bearer {owner}"})).json()
+            return r.status_code, v.get("claim_ip", "")
+
+        status, real_ip = await claim({})
+        check("pairing claim records an address", status == 200 and real_ip != "", f"{status}")
+        status, ip = await claim({"X-Repowire-Edge-Secret": "forged-" + "x" * 40, "CF-Connecting-IP": "203.0.113.77"})
+        # Cloudflare's edge refuses a client-supplied CF-Connecting-IP itself
+        # (403, error code 1000); elsewhere the relay must ignore it.
+        check("forged CF-Connecting-IP never chooses the address", status == 403 or ip == real_ip, f"{status} {'same' if ip == real_ip else 'differs'}")
+        status, ip = await claim({"X-Repowire-Edge-Secret": "forged-" + "x" * 40})
+        check("forged edge secret never chooses the address", status == 200 and ip == real_ip, f"{status} {'same' if ip == real_ip else 'differs'}")
+
         # Same install replaces itself: the old socket closes 4000.
         again = await Daemon(base, key, "desk").connect()
         code, reason = await desk.closed(10)
