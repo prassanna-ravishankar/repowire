@@ -828,7 +828,7 @@ func (c *Client) handleMessage(ctx context.Context, session *relaySession, msg m
 		session.cancelStream(stringField(msg, "request_id"))
 	case proto.RelayMachineResponse:
 		session.deliverMachine(msg)
-	case "remote_request":
+	case proto.RelayRemoteRequest:
 		c.admit(ctx, session, session.remoteWork, msg)
 	case proto.RelayPushResult:
 		session.deliverMachine(msg)

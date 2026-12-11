@@ -124,7 +124,7 @@ func (w *machineWork) forward(ctx context.Context, msg map[string]any) (int, []b
 	}
 	defer w.s.removePending(id)
 	out := map[string]any{
-		"type": "remote_request", "request_id": id, "from_machine": w.src.daemonID,
+		"type": proto.RelayRemoteRequest, "request_id": id, "from_machine": w.src.daemonID,
 		"method": stringValue(msg["method"]), "path": route, "body": stringValue(msg["body"]),
 		"deadline": deadline.UnixMilli(),
 	}
