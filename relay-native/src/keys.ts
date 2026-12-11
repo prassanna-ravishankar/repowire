@@ -133,8 +133,23 @@ export async function validate(env: Env, key: string | null, request?: Request):
 	return { key, tenant: row.tenant_id, hash, keyId: row.key_id, device: row.origin === KEY_DEVICE, ends };
 }
 
-function keyRow(env: Env, hash: string): Promise<KeyRow | null> {
-	return env.RELAY_DB.prepare(`SELECT ${KEY_COLUMNS} FROM relay_keys WHERE key_hash=?`).bind(hash).first<KeyRow>();
+// RegistryUnavailable is the one error a key check throws: the registry
+// could not be read. The Worker answers it 503 "key registry unavailable"
+// wherever it surfaces (index.ts), never 401, so a daemon or app does not
+// drop a good key over an outage.
+export class RegistryUnavailable extends Error {
+	constructor(cause: unknown) {
+		super(`key registry unavailable: ${cause}`, { cause });
+		this.name = "RegistryUnavailable";
+	}
+}
+
+async function keyRow(env: Env, hash: string): Promise<KeyRow | null> {
+	try {
+		return await env.RELAY_DB.prepare(`SELECT ${KEY_COLUMNS} FROM relay_keys WHERE key_hash=?`).bind(hash).first<KeyRow>();
+	} catch (e) {
+		throw new RegistryUnavailable(e);
+	}
 }
 
 // keyState is a key's life by hash, the same primary read validate makes:

@@ -33,17 +33,11 @@ import { isObject, pathSegment, readJSON, sorted } from "./http";
 // successor when the rotation names no overlap, and the longest it may name.
 const KEY_OVERLAP_S = 24 * 60 * 60;
 
-// clientKey is a valid header key, or the 401 the Go relay answers.
+// clientKey is a valid header key, or the 401 the Go relay answers. A
+// registry outage throws RegistryUnavailable, which the Worker answers 503.
 export async function clientKey(env: Env, request: Request): Promise<APIKey | Response> {
 	const raw = headerKey(request);
-	try {
-		const key = raw === null ? null : await validate(env, raw, request);
-		return key ?? goError(401, "Invalid API key");
-	} catch (e) {
-		// An outage is 503, never 401: a client must not drop a good key.
-		console.error(`relay: key registry: ${e}`);
-		return goError(503, "key registry unavailable");
-	}
+	return (raw === null ? null : await validate(env, raw, request)) ?? goError(401, "Invalid API key");
 }
 
 // ownerKey is a header key that may manage keys and pairing: not a device's.
