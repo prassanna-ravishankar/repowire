@@ -233,6 +233,9 @@ async def run(base: str, idle: float) -> None:
             check("rotate", rotated, str(r.status_code) + (" (new-key limit: 3 a minute per client; rerun later)" if r.status_code == 429 else ""))
             if not rotated:
                 return
+            # The successor key belongs to its predecessor's tenant: it sees the daemon the old key dialed.
+            r = await http.get("/api/v1/daemons", headers={"X-API-Key": r.json()["api_key"]})
+            check("a rotated key's successor sees its predecessor's daemons", r.status_code == 200 and any(d.get("daemon_id") == "desk" for d in r.json()), f"{r.status_code} {r.text[:80]}")
             code, reason = await again.closed(15)
             check("rotated key's socket closes 4001 at overlap end", code == 4001, f"{code} {reason}")
             check("rotated-away key now refused 401", await dial_status(base, key, "desk2") == 401)
