@@ -10,10 +10,11 @@ import { Alarms } from "./alarms";
 import { decodeBody, encodeBody } from "./codec";
 import type { Env } from "./env";
 import * as proto from "./proto.gen";
-import { type Conn, RELAY_KEY_ENDS, RELAY_KEY_HASH, RELAY_SHARE, RELAY_TENANT, keyTag, sameMachine } from "./tunnel/conn";
+import { type Conn, RELAY_KEY_ENDS, RELAY_KEY_HASH, RELAY_SHARE, keyTag, sameMachine } from "./tunnel/conn";
 import { handlePush, observeRegistration } from "./push";
-import { HomeStore, type HomeView, byString, descriptor, homeOfflineDetail, homeView, parseHello } from "./tunnel/machines";
-import { goError, goJSON, rfc3339Nano } from "./wire";
+import { HomeStore, type HomeView, byString, descriptor, homeOfflineDetail, homeView, ownerOf, parseHello } from "./tunnel/machines";
+import { goError, goJSON, goMarshal, rfc3339Nano } from "./wire";
+import { encodeQuery, parseQuery } from "./tunnel/query";
 
 // The Go relay's default tunnel deadline (relayserver tunnelDeadline), and
 // how long a stream may take to start (streamStartTimeout).
@@ -38,7 +39,6 @@ const DROPPED_HEADERS = new Set([
 	"x-api-key",
 	"x-repowire-edge-secret",
 	"x-repowire-machine",
-	RELAY_TENANT.toLowerCase(),
 	RELAY_KEY_HASH.toLowerCase(),
 	RELAY_KEY_ENDS.toLowerCase(),
 	RELAY_SHARE.toLowerCase(),
@@ -127,7 +127,6 @@ export class Tenant extends DurableObject<Env> {
 		const daemon = url.searchParams.get("daemon_id") ?? "";
 		const install = url.searchParams.get("install") ?? "";
 		const keyHash = request.headers.get(RELAY_KEY_HASH) ?? "";
-		const tenant = request.headers.get(RELAY_TENANT) ?? "";
 		const ends = Number(request.headers.get(RELAY_KEY_ENDS) ?? 0);
 		// A key still in its rotation overlap closes the socket when it ends.
 		// Armed first, so a failure leaves no socket accepted without it; an
@@ -142,13 +141,13 @@ export class Tenant extends DurableObject<Env> {
 			});
 		}
 		const [client, server] = Object.values(new WebSocketPair());
-		const conn: Conn = { id: crypto.randomUUID(), daemon, install, connectedAt: Date.now(), keyHash, tenant };
+		const conn: Conn = { id: crypto.randomUUID(), daemon, install, connectedAt: Date.now(), keyHash };
 		this.ctx.acceptWebSocket(server, [keyTag(keyHash)]);
 		server.serializeAttachment(conn);
 		if (existing) {
-			// Work sent to the replaced socket fails now, not at its deadline.
-			this.failPending(existing.conn.id);
-			existing.ws.serializeAttachment(null); // no longer the daemon's, even before its close lands
+			// Work sent to the replaced socket fails now, not at its deadline,
+			// and it is no longer the daemon's, even before its close lands.
+			this.gone(existing.ws);
 			existing.ws.close(proto.RelayCloseReplaced, "Replaced by new connection");
 		}
 		return new Response(null, { status: 101, webSocket: client });
@@ -181,8 +180,7 @@ export class Tenant extends DurableObject<Env> {
 		for (const ws of this.ctx.getWebSockets(keyTag(keyHash))) {
 			const conn = ws.deserializeAttachment() as Conn | null;
 			if (!conn) continue; // already replaced or gone
-			this.failPending(conn.id);
-			ws.serializeAttachment(null);
+			this.gone(ws);
 			ws.close(proto.RelayCloseKeyEnded, "relay key expired or revoked");
 		}
 		for (const [id, entry] of this.pending) {
@@ -202,7 +200,7 @@ export class Tenant extends DurableObject<Env> {
 		const rows = this.live()
 			.map((l) => l.conn)
 			.sort(byString((c) => c.daemon))
-			.map((c) => descriptor(c, c.tenant, home.machine));
+			.map((c) => descriptor(c, ownerOf(this.ctx.id), home.machine));
 		return { machines: rows, ...homeView(home) };
 	}
 
@@ -273,10 +271,12 @@ export class Tenant extends DurableObject<Env> {
 	// the request is tunnelled.
 	private requestTarget(request: Request, url: URL): Live | Response {
 		let named = (request.headers.get(MACHINE_HEADER) ?? "").trim();
-		if (url.searchParams.has("machine")) {
-			if (!named) named = (url.searchParams.get("machine") ?? "").trim();
-			url.searchParams.delete("machine");
-			url.searchParams.sort(); // Go's Values.Encode sorts by key
+		const query = parseQuery(url.search.slice(1));
+		const machine = query.get("machine");
+		if (machine) {
+			if (!named) named = machine[0].trim();
+			query.delete("machine");
+			url.search = encodeQuery(query); // Go re-encodes the rest: sorted, QueryEscape'd
 		}
 		return this.target(named);
 	}
@@ -324,7 +324,7 @@ export class Tenant extends DurableObject<Env> {
 		const deadline = tunnelDeadline(request.headers.get(TIMEOUT_HEADER));
 		frame.timeout_ms = deadline;
 		if (body.length) frame.body = encodeBody(body);
-		const text = JSON.stringify(frame);
+		const text = goMarshal(frame);
 		if (text.length > proto.RelayFrameLimit) {
 			// Base64 grows a body by a third: about 12 MiB is the most a request carries.
 			return goError(413, `Request is larger than the tunnel carries (${proto.RelayFrameLimit}-byte frames once encoded); send less, such as a smaller attachment`);
@@ -434,7 +434,8 @@ export class Tenant extends DurableObject<Env> {
 		this.gone(ws);
 	}
 
-	// gone forgets a socket that closed: its requests fail at once.
+	// gone is a daemon connection ending, however it ends (relayserver's
+	// unregisterConn and leftHome): its work fails and home notes when it left.
 	private gone(ws: WebSocket): void {
 		const conn = ws.deserializeAttachment() as Conn | null;
 		if (!conn) return;
@@ -457,7 +458,7 @@ export class Tenant extends DurableObject<Env> {
 // send writes a frame to a daemon's socket, reporting whether it went: a
 // socket closing under a replace or a key's end throws, and that is the
 // caller's 502, never a 500.
-function send(ws: WebSocket, frame: Frame, text = JSON.stringify(frame)): boolean {
+function send(ws: WebSocket, frame: Frame, text = goMarshal(frame)): boolean {
 	try {
 		ws.send(text);
 		return true;

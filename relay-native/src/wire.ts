@@ -8,13 +8,18 @@
 // "cloudflare").
 export const RELAY = "native";
 
-// goJSON is writeJSON. Go encodes a map with its keys sorted and a struct in
-// field order, so callers build each object in the order Go would emit it.
-// Go also escapes <, >, & and U+2028/U+2029 inside strings (they appear
-// nowhere else in JSON), and so does this.
+// goMarshal is json.Marshal, for frames as well as bodies. Go encodes a map
+// with its keys sorted and a struct in field order, so callers build each
+// object in the order Go would emit it. Go also escapes <, >, & and
+// U+2028/U+2029 inside strings (they appear nowhere else in JSON), and so
+// does this.
+export function goMarshal(value: unknown): string {
+	return JSON.stringify(value).replace(/[<>&\u2028\u2029]/g, (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"));
+}
+
+// goJSON is writeJSON: goMarshal and json.Encoder's newline.
 export function goJSON(status: number, value: unknown): Response {
-	const text = JSON.stringify(value).replace(/[<>&\u2028\u2029]/g, (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"));
-	return new Response(text + "\n", { status, headers: { "Content-Type": "application/json" } });
+	return new Response(goMarshal(value) + "\n", { status, headers: { "Content-Type": "application/json" } });
 }
 
 // goError is writeError: {"detail": ...}.

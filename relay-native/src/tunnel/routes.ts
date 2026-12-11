@@ -2,7 +2,7 @@
 import type { Env } from "../env";
 import { type APIKey, cookieKey, headerKey, requestKey, sendsHeaderKey, validKeyShape, validate } from "../keys";
 import { type Route, route } from "../route";
-import { RELAY_KEY_ENDS, RELAY_KEY_HASH, RELAY_TENANT } from "./conn";
+import { RELAY_KEY_ENDS, RELAY_KEY_HASH } from "./conn";
 import { goError, goJSON } from "../wire";
 
 // Lane A's REST views read the Tenant's live state, so they live here, ahead
@@ -83,13 +83,11 @@ async function paneStream(request: Request, env: Env, url: URL): Promise<Respons
 }
 
 // toTenant hands a request to its key's Tenant (lane B's /d/ legacy tunnel
-// calls it too): the tenant validate() chose,
-// named again for the machine descriptors' owner, and the key by its hash and by when it stops working, in headers the
-// Worker sets over any a caller sent (the Tenant drops them before a daemon
+// calls it too): the tenant validate() chose, with the key by its hash and by
+// when it stops working, in headers the Worker sets over any a caller sent (the Tenant drops them before a daemon
 // sees the request).
 export async function toTenant(env: Env, request: Request, valid: APIKey): Promise<Response> {
 	const headers = new Headers(request.headers);
-	headers.set(RELAY_TENANT, valid.tenant);
 	headers.set(RELAY_KEY_HASH, valid.hash);
 	const ends = (valid as APIKey & { ends?: number | null }).ends; // lane B fills it
 	if (ends) headers.set(RELAY_KEY_ENDS, String(ends));
