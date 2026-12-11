@@ -46,13 +46,14 @@ export async function unbind(db: D1Database, token: string, user: string): Promi
 	await db.prepare(`DELETE FROM push_bindings WHERE token = ? AND user_id = ?`).bind(token, user).run();
 }
 
-// dropKeyBindings forgets every token the key with this hash bound, and
-// returns how many: revoking a paired device drops its tokens (#1143). Lane B
-// calls it on device revoke and reports the count as push_tokens_dropped.
-export async function dropKeyBindings(db: D1Database, keyHash: string): Promise<number> {
-	if (!keyHash) return 0;
-	const result = await db.prepare(`DELETE FROM push_bindings WHERE key_hash = ?`).bind(keyHash).run();
-	return result.meta.changes;
+// dropKeyBindings is the statement that forgets every token bound by the keys
+// keyHashes selects (SQL returning key hashes, with its params): revoking a
+// paired device, or rotating its key away, drops the tokens it bound (#1143).
+// It is a statement, not a call, so lane B runs it in the same batch as the
+// revoke: a revoked phone never keeps its pushes because a second write
+// failed. Its meta.changes is push_tokens_dropped.
+export function dropKeyBindings(db: D1Database, keyHashes: string, ...params: unknown[]): D1PreparedStatement {
+	return db.prepare(`DELETE FROM push_bindings WHERE key_hash != '' AND key_hash IN (${keyHashes})`).bind(...params);
 }
 
 // openChallenge starts a challenge for token on behalf of user and returns
