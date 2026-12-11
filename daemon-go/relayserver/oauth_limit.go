@@ -1,7 +1,6 @@
 package relayserver
 
 import (
-	"fmt"
 	"net/http"
 	"net/netip"
 	"sync"
@@ -16,13 +15,12 @@ import (
 // every slot. No timers or sweeper. OAuth client registration and the key
 // registry's new keys each have one.
 type clientLimit struct {
-	mu               sync.Mutex
-	clients          *lru.Cache[string, *rate.Limiter]
-	perClient        rate.Limit
-	clientBurst      int
-	global           *rate.Limiter
-	proxyMode        string
-	gclbForwardingIP netip.Addr
+	mu          sync.Mutex
+	clients     *lru.Cache[string, *rate.Limiter]
+	perClient   rate.Limit
+	clientBurst int
+	global      *rate.Limiter
+	proxy       clientProxy
 }
 
 func newClientLimit(perClient rate.Limit, clientBurst int, global rate.Limit, globalBurst int) *clientLimit {
@@ -43,7 +41,7 @@ func newKeyRecordLimit() *clientLimit {
 }
 
 func (l *clientLimit) allow(r *http.Request) bool {
-	host := registrationClientIP(r, l.proxyMode, l.gclbForwardingIP)
+	host := l.proxy.clientIP(r)
 	// Keep IPv6 privacy-address rotation within one network bucket.
 	if ip, ok := plainIP(host); ok && ip.Is6() {
 		host = netip.PrefixFrom(ip, 64).Masked().String()
@@ -66,22 +64,4 @@ func (l *clientLimit) allow(r *http.Request) bool {
 		return false
 	}
 	return true
-}
-
-func (l *clientLimit) configureProxy(mode, forwardingIP string) error {
-	if mode == "" {
-		mode = "direct"
-	}
-	if mode != "direct" && mode != "gclb" {
-		return fmt.Errorf("REPOWIRE_RELAY_OAUTH_PROXY_MODE must be direct or gclb")
-	}
-	if mode == "gclb" {
-		ip, ok := plainIP(forwardingIP)
-		if !ok {
-			return fmt.Errorf("gclb OAuth proxy mode requires REPOWIRE_RELAY_OAUTH_GCLB_FORWARDING_IP")
-		}
-		l.gclbForwardingIP = ip
-	}
-	l.proxyMode = mode
-	return nil
 }
