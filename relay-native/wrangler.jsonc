@@ -19,12 +19,15 @@
     "bindings": [
       { "name": "TENANT", "class_name": "Tenant" },
       // Lane B: exact abuse limits, one object per client network (src/limiter.ts).
-      { "name": "LIMITER", "class_name": "Limiter" }
+      { "name": "LIMITER", "class_name": "Limiter" },
+      // Lane B: wakes a pairing's long-polls, one object per pairing (src/api/bell.ts).
+      { "name": "BELL", "class_name": "Bell" }
     ]
   },
   "migrations": [
     { "tag": "v1", "new_sqlite_classes": ["Tenant"] },
-    { "tag": "v2", "new_sqlite_classes": ["Limiter"] }
+    { "tag": "v2", "new_sqlite_classes": ["Limiter"] },
+    { "tag": "v3", "new_sqlite_classes": ["Bell"] }
   ],
   "d1_databases": [
     {

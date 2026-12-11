@@ -684,6 +684,33 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
             check("revoke-previous: the old key's dial is 401, the successor's 101", minted and r.status_code == 200 and r.json().get("revoked") == minted and old == 401 and new == 101,
                   f"{r.status_code} {r.text.strip()[:40]}, dials {old} and {new}")
 
+        @section("devices")
+        async def devices():
+            # A device pairs end to end: the owner opens a code, the device
+            # claims it and long-polls collect, the owner's approval wakes it
+            # with a device key. Device keys mint no new-key limit rows.
+            owner = {"Authorization": f"Bearer {new_key()}"}
+            p = (await http.post("/api/v1/pair", headers=owner)).json()
+            c = (await http.post("/api/v1/pair/claim", json={"code": p["code"].lower(), "device_name": "conformance phone"})).json()
+            collect = asyncio.create_task(http.post("/api/v1/pair/collect", json={"claim_secret": c["claim_secret"], "wait": 20}))
+            await asyncio.sleep(1)
+            t0 = time.monotonic()
+            await http.post(f"/api/v1/pair/{p['pair_id']}/approve", headers=owner, json={"approve": True})
+            r = await collect
+            got = r.json() if r.status_code == 200 else {}
+            check("pairing collect wakes on approval", got.get("state") == "collected" and got.get("api_key", "").startswith("rw_") and time.monotonic() - t0 < 5,
+                  f"{r.status_code} {got.get('state')} {time.monotonic() - t0:.1f}s")
+            device = {"Authorization": f"Bearer {got.get('api_key', '')}"}
+            listed = (await http.get("/api/v1/devices", headers=owner)).json().get("devices", [])
+            check("device list shows the paired device", [(d["key_id"], d["label"]) for d in listed] == [(got.get("key_id"), "conformance phone")], str(listed)[:120])
+            r = await http.post("/api/v1/keys/rotate", headers=device)
+            check("device key cannot rotate (403)", r.status_code == 403, str(r.status_code))
+            status = await dial_status(base, got.get("api_key"), "phone")
+            check("device key cannot dial (403)", status == 403, str(status))
+            r = await http.delete(f"/api/v1/devices/{got.get('key_id')}", headers=device)
+            gone = (await http.get("/api/v1/devices", headers=device)).status_code
+            left = (await http.get("/api/v1/devices", headers=owner)).json().get("devices")
+            check("device revoke ends its key", r.status_code == 200 and r.json().get("revoked") == 1 and gone == 401 and left == [], f"{r.status_code} then {gone}, {left}")
 
         # ---- lane C (OAuth): new sections below this line ----
 
