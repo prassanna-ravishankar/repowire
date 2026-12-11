@@ -102,6 +102,26 @@ describe("registry", () => {
 	});
 });
 
+describe("hasTarget", () => {
+	it("is Go's target: named, else home, never past an offline home", async () => {
+		const stub = tenant();
+		expect(await stub.hasTarget("")).toBe(false);
+		const desk = await dial(stub, "desk", "one");
+		const laptop = await dial(stub, "laptop", "two");
+		expect(await stub.hasTarget("")).toBe(true); // no home yet: the earliest connected
+		expect(await stub.hasTarget("laptop")).toBe(true);
+		expect(await stub.hasTarget("zz")).toBe(false);
+		desk.ws.send(JSON.stringify({ type: "machine_hello", capabilities: { inbox: true } }));
+		await frame(desk, "machine_hello_ack");
+		desk.ws.close();
+		await desk.closed;
+		await scheduler.wait(50);
+		expect(await stub.hasTarget("")).toBe(false); // home is offline
+		expect(await stub.hasTarget(" laptop ")).toBe(true);
+		laptop.ws.close();
+	});
+});
+
 describe("endKey", () => {
 	it("ends the key's event streams and cancels them at the daemon", async () => {
 		const stub = tenant();

@@ -10,7 +10,7 @@ import { Alarms } from "./alarms";
 import { decodeBody, encodeBody } from "./codec";
 import type { Env } from "./env";
 import * as proto from "./proto.gen";
-import { type Conn, RELAY_KEY_ENDS, RELAY_KEY_HASH, RELAY_TENANT, keyTag, sameMachine } from "./tunnel/conn";
+import { type Conn, RELAY_KEY_ENDS, RELAY_KEY_HASH, RELAY_SHARE, RELAY_TENANT, keyTag, sameMachine } from "./tunnel/conn";
 import { handlePush, observeRegistration } from "./push";
 import { HomeStore, type HomeView, byString, descriptor, homeOfflineDetail, homeView, parseHello } from "./tunnel/machines";
 import { goError, goJSON, rfc3339Nano } from "./wire";
@@ -41,6 +41,7 @@ const DROPPED_HEADERS = new Set([
 	RELAY_TENANT.toLowerCase(),
 	RELAY_KEY_HASH.toLowerCase(),
 	RELAY_KEY_ENDS.toLowerCase(),
+	RELAY_SHARE.toLowerCase(),
 ]);
 // The header naming the machine a client request is for. EventSource cannot
 // send headers, so ?machine= does the same; the header wins.
@@ -249,12 +250,16 @@ export class Tenant extends DurableObject<Env> {
 		}
 	}
 
-	// requestTarget is the daemon a client request goes to (relayserver
-	// requestTarget, target): the machine it names, else home, else (no home
-	// yet, as with daemons too old to say hello) the earliest connected. It
-	// never falls back from an offline home to another machine: a write there
-	// would land in an inbox that is not the human's. ?machine= is the
-	// relay's, so it leaves the URL before the request is tunnelled.
+	// hasTarget reports whether a request naming machine ("" for none) has a
+	// daemon to go to (relayserver target != nil). Lane B's share viewer and
+	// ask answer for an owner that is not connected before they tunnel.
+	async hasTarget(machine: string): Promise<boolean> {
+		return !(this.target(machine.trim()) instanceof Response);
+	}
+
+	// requestTarget is target for a client request: the machine it names by
+	// header or ?machine=, which is the relay's, so it leaves the URL before
+	// the request is tunnelled.
 	private requestTarget(request: Request, url: URL): Live | Response {
 		let named = (request.headers.get(MACHINE_HEADER) ?? "").trim();
 		if (url.searchParams.has("machine")) {
@@ -262,6 +267,15 @@ export class Tenant extends DurableObject<Env> {
 			url.searchParams.delete("machine");
 			url.searchParams.sort(); // Go's Values.Encode sorts by key
 		}
+		return this.target(named);
+	}
+
+	// target is the daemon a request goes to (relayserver target): the machine
+	// named, else home, else (no home yet, as with daemons too old to say
+	// hello) the earliest connected. It never falls back from an offline home
+	// to another machine: a write there would land in an inbox that is not the
+	// human's. A refusal is the answer to send.
+	private target(named: string): Live | Response {
 		const live = this.live();
 		if (named) {
 			return live.find((l) => l.conn.daemon === named) ?? goJSON(404, { detail: `Machine ${named} is not connected`, error: "machine_offline", machine: named });
@@ -397,7 +411,9 @@ export class Tenant extends DurableObject<Env> {
 	async webSocketClose(ws: WebSocket, code: number, reason: string): Promise<void> {
 		this.gone(ws);
 		try {
-			ws.close(code, reason);
+			// Echo the daemon's close. 1005 (no code sent) and the other
+			// reserved codes cannot be sent back, so those echo 1000.
+			ws.close(sendableClose(code) ? code : 1000, sendableClose(code) ? reason : "");
 		} catch {
 			// already closed from this side (replaced, or its key ended)
 		}
@@ -484,4 +500,10 @@ function daemonHeaders(raw: unknown): Headers {
 		}
 	}
 	return headers;
+}
+
+// sendableClose reports whether a close code may be sent in a close frame
+// (RFC 6455 7.4): 1000-1003, 1007-1014, and 3000-4999.
+function sendableClose(code: number): boolean {
+	return (code >= 1000 && code <= 1003) || (code >= 1007 && code <= 1014) || (code >= 3000 && code <= 4999);
 }

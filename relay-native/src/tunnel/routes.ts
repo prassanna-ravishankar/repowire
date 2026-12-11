@@ -82,11 +82,12 @@ async function paneStream(request: Request, env: Env, url: URL): Promise<Respons
 	return toTenant(env, new Request(target, request), valid);
 }
 
-// toTenant hands a request to its key's Tenant: the tenant validate() chose,
+// toTenant hands a request to its key's Tenant (lane B's /d/ legacy tunnel
+// calls it too): the tenant validate() chose,
 // named again for the machine descriptors' owner, and the key by its hash and by when it stops working, in headers the
 // Worker sets over any a caller sent (the Tenant drops them before a daemon
 // sees the request).
-async function toTenant(env: Env, request: Request, valid: APIKey): Promise<Response> {
+export async function toTenant(env: Env, request: Request, valid: APIKey): Promise<Response> {
 	const headers = new Headers(request.headers);
 	headers.set(RELAY_TENANT, valid.tenant);
 	headers.set(RELAY_KEY_HASH, valid.hash);
