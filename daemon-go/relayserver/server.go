@@ -1399,6 +1399,14 @@ func (s *Server) EnableShareStore(path string) error {
 }
 
 func ListenAndServe(ctx context.Context, addr, webOut string) error {
+	// Every limit that reads a caller's address (new keys, pairing claims,
+	// OAuth registration) and pairing's same-network check read it the same
+	// way. A mode that is set but unusable refuses to start: behind a proxy,
+	// falling back to socket addresses would put every caller in one bucket.
+	proxy, err := clientProxyFromEnv()
+	if err != nil {
+		return err
+	}
 	relay := New(webOut)
 	defer relay.Close()
 	// Shares live with the relay's other durable state: an explicit state file,
@@ -1427,19 +1435,8 @@ func ListenAndServe(ctx context.Context, addr, webOut string) error {
 		relay.apns, relay.pushOwners = apns, owners
 		log.Printf("relay APNs: enabled for topic %s", apns.topic)
 	}
-	// Every limit that reads a caller's address (new keys, pairing claims,
-	// OAuth registration) reads it the same way. A bad setting leaves them on
-	// socket addresses instead of stopping a relay without OAuth from
-	// starting; a relay with OAuth refuses to start on it.
-	proxy, proxyErr := clientProxyFromEnv()
-	if proxyErr != nil {
-		log.Printf("relay: client limits use socket addresses: %v", proxyErr)
-	}
 	relay.useProxy(proxy)
 	if issuer := os.Getenv("REPOWIRE_RELAY_OAUTH_ISSUER"); issuer != "" {
-		if proxyErr != nil {
-			return proxyErr
-		}
 		if err := relay.EnableMCP(issuer, os.Getenv("REPOWIRE_RELAY_OAUTH_DB")); err != nil {
 			return err
 		}

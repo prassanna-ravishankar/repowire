@@ -212,8 +212,13 @@ also holds. The Worker sends it in `X-Repowire-Edge-Secret` with each request.
 Only when that header matches does the relay take the caller's address from a
 single `CF-Connecting-IP`; otherwise it uses the socket address. The relay
 removes `X-Repowire-Edge-Secret` before any route runs, in every mode, so it is
-never tunnelled to a daemon. Without a valid secret the relay falls back to
-`direct`, and a relay with OAuth enabled refuses to start.
+never tunnelled to a daemon.
+
+A proxy mode that is set but unusable stops the relay from starting, with or
+without OAuth: an unknown mode, `gclb` without a valid forwarding IP, or
+`cloudflare-worker` without a secret of at least 32 printable ASCII characters
+and no spaces. Falling back to socket addresses behind a proxy would put every
+caller in one rate-limit bucket. With no mode set the relay uses `direct`.
 
 The same setting decides the address for the new-key limit, pairing claims and
 the network shown in refused-key logs.

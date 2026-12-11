@@ -83,12 +83,25 @@ func newClientProxy(mode, forwardingIP, edgeSecret string) (clientProxy, error) 
 		}
 		return clientProxy{mode: proxyGCLB, forwardingIP: ip}, nil
 	case proxyWorker:
-		if len(edgeSecret) < minEdgeSecret {
-			return clientProxy{mode: proxyDirect}, fmt.Errorf("cloudflare-worker proxy mode requires REPOWIRE_RELAY_EDGE_SECRET of at least %d bytes", minEdgeSecret)
+		if len(edgeSecret) < minEdgeSecret || !headerToken(edgeSecret) {
+			return clientProxy{mode: proxyDirect}, fmt.Errorf("cloudflare-worker proxy mode requires REPOWIRE_RELAY_EDGE_SECRET: at least %d printable ASCII characters, no spaces", minEdgeSecret)
 		}
 		return clientProxy{mode: proxyWorker, edgeSecret: edgeSecret}, nil
 	}
 	return clientProxy{mode: proxyDirect}, fmt.Errorf("REPOWIRE_RELAY_OAUTH_PROXY_MODE must be direct, gclb or cloudflare-worker")
+}
+
+// headerToken reports whether s survives as a header value unchanged:
+// printable ASCII with no spaces. A secret with surrounding space or a
+// control character would pass the length check and then never match the
+// trimmed header, leaving every caller in one bucket.
+func headerToken(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] <= ' ' || s[i] > '~' {
+			return false
+		}
+	}
+	return true
 }
 
 func clientProxyFromEnv() (clientProxy, error) {

@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/coder/websocket/wsjson"
 )
@@ -151,5 +152,42 @@ func TestWorkerProxyRegistrationBudgets(t *testing.T) {
 	}
 	if !limited {
 		t.Fatal("a rotating CF-Connecting-IP without the secret escaped the socket's budget")
+	}
+}
+
+// TestUnusableProxyModeRefusesToStart: a proxy mode that is set but cannot
+// work stops the relay, OAuth or not. Behind the Worker, a fallback to socket
+// addresses would put every caller in one rate-limit bucket and make every
+// pairing claim look like the owner's network.
+func TestUnusableProxyModeRefusesToStart(t *testing.T) {
+	for _, env := range []string{"REPOWIRE_RELAY_OAUTH_ISSUER", "REPOWIRE_RELAY_STATE_DB", "REPOWIRE_RELAY_OAUTH_DB", "REPOWIRE_RELAY_APNS_TEAM_ID", "REPOWIRE_RELAY_APNS_KEY_ID", "REPOWIRE_RELAY_APNS_TOPIC", "REPOWIRE_RELAY_APNS_KEY_PATH"} {
+		t.Setenv(env, "")
+	}
+	for _, tt := range []struct{ name, mode, ip, secret string }{
+		{"worker without secret", proxyWorker, "", ""},
+		{"worker with short secret", proxyWorker, "", testEdgeSecret[1:]},
+		{"worker with padded secret", proxyWorker, "", " " + testEdgeSecret},
+		{"gclb without forwarding IP", proxyGCLB, "", ""},
+		{"unknown mode", "cloudflare", "", testEdgeSecret},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("REPOWIRE_RELAY_OAUTH_PROXY_MODE", tt.mode)
+			t.Setenv("REPOWIRE_RELAY_OAUTH_GCLB_FORWARDING_IP", tt.ip)
+			t.Setenv("REPOWIRE_RELAY_EDGE_SECRET", tt.secret)
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if err := ListenAndServe(ctx, "127.0.0.1:0", ""); err == nil || !strings.Contains(err.Error(), "PROXY_MODE") && !strings.Contains(err.Error(), "requires") {
+				t.Fatalf("relay started, or failed for another reason: %v", err)
+			}
+		})
+	}
+	// Control: the same relay with a usable worker setting starts and serves
+	// until cancelled, so the refusals above are the proxy check's.
+	t.Setenv("REPOWIRE_RELAY_OAUTH_PROXY_MODE", proxyWorker)
+	t.Setenv("REPOWIRE_RELAY_EDGE_SECRET", testEdgeSecret)
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	if err := ListenAndServe(ctx, "127.0.0.1:0", ""); err != nil {
+		t.Fatalf("a usable worker setting did not start: %v", err)
 	}
 }

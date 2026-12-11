@@ -63,7 +63,10 @@ func TestOAuthProxyConfigurationAndIPv6Budgets(t *testing.T) {
 		mode, ip, secret string
 		valid            bool
 	}{{"", "", "", true}, {"direct", "", "", true}, {"gclb", "192.0.2.10", "", true}, {"gclb", "", "", false}, {"gclb", "garbage", "", false}, {"gclb", "192.0.2.10:443", "", false}, {"anything", "", "", false},
-		{"cloudflare-worker", "", secret, true}, {"cloudflare-worker", "", "", false}, {"cloudflare-worker", "", secret[1:], false}} {
+		{"cloudflare-worker", "", secret, true}, {"cloudflare-worker", "", "", false}, {"cloudflare-worker", "", secret[1:], false},
+		// A secret the header can't carry unchanged would never match.
+		{"cloudflare-worker", "", " " + secret, false}, {"cloudflare-worker", "", secret + "\n", false}, {"cloudflare-worker", "", secret[:10] + " " + secret[10:], false},
+		{"cloudflare-worker", "", secret + "\x00", false}, {"cloudflare-worker", "", secret + "\u00e9", false}} {
 		p, err := newClientProxy(tt.mode, tt.ip, tt.secret)
 		if (err == nil) != tt.valid {
 			t.Fatalf("mode=%q ip=%q err=%v", tt.mode, tt.ip, err)
