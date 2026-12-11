@@ -152,12 +152,28 @@ async function keyRow(env: Env, hash: string): Promise<KeyRow | null> {
 	}
 }
 
-// keyState is a key's life by hash, the same primary read validate makes:
-// the Tenant's lazy re-check of a socket's key (lane A). null is a key with
-// no record: a plain key, valid with no end. ends is epoch ms.
-export async function keyState(env: Env, hash: string): Promise<{ ends: number | null; revoked: boolean } | null> {
-	const row = await keyRow(env, hash);
-	return row && { ends: rowEnds(row), revoked: row.revoked_at !== null };
+// KeyState is a key's life: when it stops working (epoch ms, or null), and
+// whether it was revoked.
+export type KeyState = { ends: number | null; revoked: boolean };
+
+// keyStates is the life of each key by hash, the same primary read validate
+// makes, in as few reads as D1's 100 bound values allow: the Tenant's sweep
+// of the keys its sockets and streams use (lane A). A key with no record is
+// absent: a plain key, valid with no end.
+export async function keyStates(env: Env, hashes: string[]): Promise<Map<string, KeyState>> {
+	const out = new Map<string, KeyState>();
+	for (let i = 0; i < hashes.length; i += 100) {
+		const chunk = hashes.slice(i, i + 100);
+		let rows: KeyRow[];
+		try {
+			const q = `SELECT ${KEY_COLUMNS} FROM relay_keys WHERE key_hash IN (${chunk.map(() => "?").join(",")})`;
+			rows = (await env.RELAY_DB.prepare(q).bind(...chunk).all<KeyRow>()).results;
+		} catch (e) {
+			throw new RegistryUnavailable(e);
+		}
+		for (const row of rows) out.set(row.key_hash, { ends: rowEnds(row), revoked: row.revoked_at !== null });
+	}
+	return out;
 }
 
 // A dial with a retired key is the best sign that a key leaked, or that a
@@ -220,8 +236,8 @@ export function ipv6Groups(ip: string): string[] | null {
 // validate would refuse (lane A's Tenant.endKey). It reports whether the
 // first try worked; after a failure it retries in the background (it is
 // idempotent, and only ever moves an end earlier), the caller says so in its
-// response, and lane A's lazy re-check of a socket's key (keyState, at most
-// a minute stale) is the backstop.
+// response, and lane A's sweep of the keys a tenant's sockets and streams
+// use (keyStates, once a minute) is the backstop.
 export async function endKey(env: Env, tenant: string, hash: string, at: number): Promise<boolean> {
 	const stub = env.TENANT.getByName(tenant) as unknown as { endKey(hash: string, at: number): Promise<void> };
 	const attempt = async (n: number): Promise<boolean> => {

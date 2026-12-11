@@ -234,7 +234,10 @@ describe("endKey", () => {
 		expect(await a.closed).toEqual({ code: 4001, reason: "relay key expired or revoked" });
 		expect(await b.closed).toEqual({ code: 4001, reason: "relay key expired or revoked" });
 		expect((await stub.daemons()).map((r) => r.daemon_id)).toEqual(["c"]);
-		expect(await runDurableObjectAlarm(stub)).toBe(false); // nothing left to fire
+		// No key end is left to fire (c's connection keeps only the sweep armed).
+		await runInDurableObject(stub, async (_, state) => {
+			expect(state.storage.sql.exec("SELECT kind FROM alarms").toArray()).toEqual([{ kind: "sweep" }]);
+		});
 		c.ws.close();
 	});
 
