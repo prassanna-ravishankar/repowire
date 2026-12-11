@@ -16,6 +16,7 @@ import { handlePush, observeRegistration } from "./push";
 import { HomeStore, type HomeView, byString, descriptor, homeOfflineDetail, homeView, ownerOf, parseHello } from "./tunnel/machines";
 import { type Answer, MACHINE_DEADLINE_MS, MACHINE_QUEUE, MACHINE_WORKERS, answer, machineResponse, passBody, remotePath, remoteRequest, stringValue } from "./tunnel/crossmachine";
 import { Budget } from "./tunnel/budget";
+import { RegistryUnavailable, keyStates } from "./keys";
 import { byteLength, goError, goJSON, goMarshal, rfc3339Nano } from "./wire";
 import { encodeQuery, parseQuery } from "./tunnel/query";
 
@@ -26,6 +27,8 @@ const TUNNEL_TIMEOUT_MS = 30_000;
 // header that asks (TunnelTimeoutHeader): long-polling routes outlast 30s.
 const TUNNEL_MAX_MS = 90_000;
 const TIMEOUT_HEADER = "X-Repowire-Timeout";
+// How stale a socket's or stream's view of its key may get (sweep).
+const KEY_SWEEP_MS = 60_000;
 // What an MCP tool that asks the daemon to wait adds to the tunnel's wait
 // (relayserver tunnelWaitMargin).
 const TUNNEL_WAIT_MARGIN_MS = 10_000;
@@ -206,6 +209,7 @@ export class Tenant extends DurableObject<Env> {
 		const conn: Conn = { id: crypto.randomUUID(), daemon, install, connectedAt: Date.now(), keyHash };
 		this.ctx.acceptWebSocket(server, [keyTag(keyHash)]);
 		server.serializeAttachment(conn);
+		await this.keepSweeping();
 		if (existing) {
 			// Work sent to the replaced socket fails now, not at its deadline,
 			// and it is no longer the daemon's, even before its close lands.
@@ -233,7 +237,44 @@ export class Tenant extends DurableObject<Env> {
 	}
 
 	async alarm(): Promise<void> {
-		await this.alarms.run({ endKey: (keyHash) => this.closeKey(keyHash) });
+		await this.alarms.run({ endKey: (keyHash) => this.closeKey(keyHash), sweep: () => this.sweep() });
+	}
+
+	// sweep is the backstop for a key end that never reached this object
+	// (keys.ts endKey failed every try): once a minute while any key is in use
+	// here, every key a socket or a client's stream uses is read again, in one
+	// batched read. A revoked or ended key's sockets close 4001 and its streams
+	// end; a key that has gained an end gets it armed. A registry that cannot
+	// answer ends nothing and the next sweep tries again, since a 4001 for an
+	// outage would make a daemon drop a good key. With no key in use it is not
+	// re-armed; the next dial or keyed stream starts it again.
+	private async sweep(): Promise<void> {
+		const used = new Set<string>();
+		for (const l of this.live()) if (l.conn.keyHash) used.add(l.conn.keyHash);
+		for (const entry of this.pending.values()) if (entry.keyHash) used.add(entry.keyHash);
+		if (!used.size) return;
+		// Re-armed by replacing its own row: arm only ever moves a time earlier,
+		// and run keeps a row whose time its handler changed.
+		await this.alarms.cancel("sweep", "");
+		await this.keepSweeping();
+		try {
+			const now = Date.now();
+			for (const [hash, state] of await keyStates(this.env, [...used])) {
+				if (state.revoked || (state.ends !== null && state.ends <= now)) {
+					console.log(`relay: key sweep: ${hash.slice(0, 8)} ${state.revoked ? "revoked" : "ended"}, its sockets and streams end`);
+					this.closeKey(hash);
+				} else if (state.ends !== null) {
+					await this.endKey(hash, state.ends);
+				}
+			}
+		} catch (e) {
+			console.error(`relay: key sweep: ${e instanceof RegistryUnavailable ? "registry unavailable, every use kept" : "failed"}: ${e}`);
+		}
+	}
+
+	// keepSweeping arms the next sweep a minute on, unless one is due sooner.
+	private keepSweeping(): Promise<void> {
+		return this.alarms.arm("sweep", "", Date.now() + KEY_SWEEP_MS);
 	}
 
 	// closeKey ends a key now: its sockets close 4001 and its streams end,
@@ -487,6 +528,7 @@ export class Tenant extends DurableObject<Env> {
 			entry.resolve = resolve;
 		});
 		this.pending.set(id, entry);
+		if (keyHash) await this.keepSweeping();
 		const body = new ReadableStream<Uint8Array>({
 			start: (controller) => {
 				entry.stream = controller;

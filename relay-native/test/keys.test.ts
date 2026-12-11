@@ -6,7 +6,7 @@ import { env } from "cloudflare:workers";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Env } from "../src/env";
 import worker from "../src/index";
-import { keyState, secretHash, validKeyShape, validate } from "../src/keys";
+import { RegistryUnavailable, keyStates, secretHash, validKeyShape, validate } from "../src/keys";
 import type { Limiter } from "../src/limiter";
 
 const E = env as unknown as Env;
@@ -49,7 +49,7 @@ describe("validate", () => {
 		const key = newKey();
 		const v = await validate(E, key);
 		expect(v).toMatchObject({ key, tenant: "token-" + (await secretHash(key)), device: false, ends: null, keyId: "" });
-		expect(await keyState(E, v!.hash)).toBeNull();
+		expect((await keyStates(E, [v!.hash])).has(v!.hash)).toBe(false);
 	});
 
 	it("refuses a malformed key, counting bytes as Go's len does", async () => {
@@ -69,7 +69,7 @@ describe("register", () => {
 		const out = (await r.json()) as { api_key: string; user_id: string };
 		expect(out.api_key).toMatch(/^rw_[A-Za-z0-9_-]{32}$/);
 		expect(out.user_id).toBe("token-" + (await secretHash(out.api_key)));
-		expect(await keyState(E, await secretHash(out.api_key))).toBeNull();
+		expect((await keyStates(E, [await secretHash(out.api_key)])).size).toBe(0);
 		expect((await call("/api/v1/register", { method: "POST", body: "{}" })).status).toBe(400);
 		expect((await call("/api/v1/register", { method: "GET" })).status).toBe(405);
 	});
@@ -111,7 +111,7 @@ describe("rotation", () => {
 		expect(await validate(E, first)).toBeNull();
 		expect(await validate(E, second)).toBeNull();
 		expect(await validate(E, third)).not.toBeNull();
-		expect(await keyState(E, await secretHash(first))).toMatchObject({ revoked: true });
+		expect([...(await keyStates(E, [await secretHash(first)])).values()]).toMatchObject([{ revoked: true }]);
 	});
 
 	it("names its overlap within 1 s to 24 h, and refuses a body Go would not decode", async () => {
@@ -261,5 +261,26 @@ describe("devices", () => {
 		expect(await validate(E, device)).toBeNull();
 		expect((await call("/api/v1/devices/key_phone", { method: "DELETE", key: owner })).status).toBe(404);
 		expect((await call("/api/v1/devices/%E0%A4%A", { method: "DELETE", key: owner })).status).toBe(404);
+	});
+});
+
+describe("keyStates", () => {
+	it("reads past D1's 100 bound values: recorded keys either side of a chunk boundary, plain ones absent", async () => {
+		const hashes = Array.from({ length: 150 }, (_, i) => `chunk-${i}`);
+		const tenant = "token-chunks";
+		for (const [i, revoked] of [[0, true], [120, false]] as const) {
+			await E.RELAY_DB.prepare("INSERT INTO relay_keys(key_hash,tenant_id,key_id,origin,label,created_at,revoked_at) VALUES(?,?,?,?,?,?,?)")
+				.bind(hashes[i], tenant, `key_chunk_${i}`, "rotation", "desk", Date.now() * 1e6, revoked ? Date.now() * 1e6 : null)
+				.run();
+		}
+		const states = await keyStates(E, hashes);
+		expect([...states.keys()].sort()).toEqual(["chunk-0", "chunk-120"]);
+		expect([states.get("chunk-0")?.revoked, states.get("chunk-120")]).toEqual([true, { ends: null, revoked: false }]);
+	});
+
+	it("names a registry that cannot answer RegistryUnavailable", async () => {
+		const failing = { prepare: () => ({ bind: () => ({ all: async () => Promise.reject(new Error("D1_ERROR: unavailable")) }) }) } as unknown as D1Database;
+		await expect(keyStates({ ...E, RELAY_DB: failing }, ["k"])).rejects.toBeInstanceOf(RegistryUnavailable);
+		expect((await keyStates(E, [])).size).toBe(0);
 	});
 });
