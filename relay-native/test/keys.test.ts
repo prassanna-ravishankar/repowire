@@ -6,7 +6,7 @@ import { env } from "cloudflare:workers";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Env } from "../src/env";
 import worker from "../src/index";
-import { keyStates, secretHash, validKeyShape, validate } from "../src/keys";
+import { RegistryUnavailable, keyStates, secretHash, validKeyShape, validate } from "../src/keys";
 import type { Limiter } from "../src/limiter";
 
 const E = env as unknown as Env;
@@ -261,5 +261,26 @@ describe("devices", () => {
 		expect(await validate(E, device)).toBeNull();
 		expect((await call("/api/v1/devices/key_phone", { method: "DELETE", key: owner })).status).toBe(404);
 		expect((await call("/api/v1/devices/%E0%A4%A", { method: "DELETE", key: owner })).status).toBe(404);
+	});
+});
+
+describe("keyStates", () => {
+	it("reads past D1's 100 bound values: recorded keys either side of a chunk boundary, plain ones absent", async () => {
+		const hashes = Array.from({ length: 150 }, (_, i) => `chunk-${i}`);
+		const tenant = "token-chunks";
+		for (const [i, revoked] of [[0, true], [120, false]] as const) {
+			await E.RELAY_DB.prepare("INSERT INTO relay_keys(key_hash,tenant_id,key_id,origin,label,created_at,revoked_at) VALUES(?,?,?,?,?,?,?)")
+				.bind(hashes[i], tenant, `key_chunk_${i}`, "rotation", "desk", Date.now() * 1e6, revoked ? Date.now() * 1e6 : null)
+				.run();
+		}
+		const states = await keyStates(E, hashes);
+		expect([...states.keys()].sort()).toEqual(["chunk-0", "chunk-120"]);
+		expect([states.get("chunk-0")?.revoked, states.get("chunk-120")]).toEqual([true, { ends: null, revoked: false }]);
+	});
+
+	it("names a registry that cannot answer RegistryUnavailable", async () => {
+		const failing = { prepare: () => ({ bind: () => ({ all: async () => Promise.reject(new Error("D1_ERROR: unavailable")) }) }) } as unknown as D1Database;
+		await expect(keyStates({ ...E, RELAY_DB: failing }, ["k"])).rejects.toBeInstanceOf(RegistryUnavailable);
+		expect((await keyStates(E, [])).size).toBe(0);
 	});
 });

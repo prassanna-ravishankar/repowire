@@ -159,7 +159,9 @@ export type KeyState = { ends: number | null; revoked: boolean };
 // keyStates is the life of each key by hash, the same primary read validate
 // makes, in as few reads as D1's 100 bound values allow: the Tenant's sweep
 // of the keys its sockets and streams use (lane A). A key with no record is
-// absent: a plain key, valid with no end.
+// absent: a plain key, valid with no end. One failed read fails the whole
+// call, chunks already read included: the sweep then ends nothing and tries
+// again a minute on (only a tenant with over 100 keys in use has chunks).
 export async function keyStates(env: Env, hashes: string[]): Promise<Map<string, KeyState>> {
 	const out = new Map<string, KeyState>();
 	for (let i = 0; i < hashes.length; i += 100) {
