@@ -31,7 +31,7 @@ struct AgentView: View {
     @State private var window = TimelineWindow()
     @State private var loaded = false
     @State private var loadingOlder = false
-    @State private var keep = Keep()
+    @State private var place = ThreadPlace()
     /// What the reader opened in the rows, and the tool call whose sheet is
     /// up: the thread's, so a row rebuilt under them keeps them (#1007).
     @State private var reading = ThreadReading()
@@ -70,7 +70,7 @@ struct AgentView: View {
 
     private func work(_ peer: Peer) -> some View {
         ScrollView {
-            ThreadStack(items: shown, spacing: Theme.Space.l) {
+            ThreadStack(items: shown, spacing: Theme.Space.l, place: place) {
                 // Older work on request, as on the web: the row in view stays put.
                 if window.older != nil {
                     VStack(spacing: Theme.Space.xxs) {
@@ -104,9 +104,9 @@ struct AgentView: View {
                             .padding(-Theme.Space.s)
                     }
                     .animation(Theme.Motion.standard, value: opened)
-                    .modifier(KeepPlace(id: item.id, first: item.id == shown.first?.id, keep: keep, position: $position))
             }
             .padding(.vertical, Theme.Space.m)
+            .placeContent()
         }
         .contentMargins(.horizontal, Theme.Space.l, for: .scrollContent)
         .environment(\.toolCallReader, reader(peer))
@@ -121,13 +121,9 @@ struct AgentView: View {
         // At the bottom, stay there as the work grows, the text size changes
         // or the composer and keyboard take room, as Chat does; scrolled up,
         // stay put. Not while older work lands above the reader's row.
-        .restsAtEnd(end, follow: $follow, position: $position) { keep.held != nil || shown.isEmpty || placed }
+        .restsAtEnd(end, follow: $follow, position: $position) { place.holding || shown.isEmpty || placed }
         .onChange(of: follow.moving) { if follow.moving { placed = false } }
-        .onScrollGeometryChange(for: CGFloat.self) { geometry in
-            geometry.contentOffset.y + geometry.contentInsets.top
-        } action: { _, offset in
-            keep.offset = offset
-        }
+        .keepsPlace(place, position: $position)
         .refreshable {
             refetch.read(at: .now)
             await reload(peer)
@@ -280,60 +276,12 @@ struct AgentView: View {
                 let page = try await model.timeline(of: peer, limit: TimelineWindow.page, before: cursor)
                 guard window.older == cursor else { return }
                 // The row first loaded is the one under the control, where
-                // the reader is: it goes back to the top it had.
-                let held = keep.first
-                keep.held = held
-                window.prepend(page)
-                loadingOlder = false
-                // The row lets go once it is back (KeepPlace); this only
-                // covers a row that never reports again.
-                try? await Task.sleep(for: .seconds(2))
-                if keep.held?.id == held?.id { keep.held = nil }
+                // the reader is: it stays where it is on screen.
+                place.keep(shown.first?.id) { window.prepend(page) }
             } catch is CancellationError {
                 return
             } catch {
                 olderError = error as? MeshError ?? .server(status: 0, message: error.localizedDescription)
-            }
-        }
-    }
-}
-
-/// Keeps the reader's row where it was while an older page lands above it,
-/// as the web's keep() does: by that row's own top on screen, since the
-/// content's height counts estimates for rows not yet drawn. Kept outside the
-/// view's state, so scrolling never redraws the screen.
-private final class Keep {
-    /// The scroll offset from the content's top.
-    var offset: CGFloat = 0
-    /// The first loaded row and its top on screen.
-    var first: (id: String, top: CGFloat)?
-    /// The row an older page keeps in place while it lands.
-    var held: (id: String, top: CGFloat)?
-}
-
-/// Reports the first row's top, and moves the scroll by however far the held
-/// row is from where it was.
-private struct KeepPlace: ViewModifier {
-    let id: String
-    let first: Bool
-    let keep: Keep
-    @Binding var position: ScrollPosition
-
-    func body(content: Content) -> some View {
-        content.onGeometryChange(for: CGFloat.self) {
-            $0.frame(in: .scrollView).minY
-        } action: { top in
-            if let held = keep.held, held.id == id {
-                // Rows above settle their heights over a few layouts, and a
-                // scroll lands a layout or more later: correct until it is
-                // back, then let go.
-                if abs(top - held.top) > 0.5 {
-                    position.scrollTo(y: keep.offset + top - held.top)
-                } else {
-                    keep.held = nil
-                }
-            } else if first, keep.held == nil {
-                keep.first = (id, top)
             }
         }
     }

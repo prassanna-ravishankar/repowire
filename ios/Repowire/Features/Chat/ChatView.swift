@@ -32,6 +32,7 @@ struct ChatView: View {
     /// An older page is going in above: the size-change anchor lets go, so
     /// the rows on screen stay where they are, even on a thread that fits.
     @State private var prepending = false
+    @State private var place = ThreadPlace()
     /// The open ask the open pill went to last, so the next tap goes on.
     @State private var lastOpen: String?
 
@@ -93,7 +94,7 @@ struct ChatView: View {
 
     private var thread: some View {
         ScrollView {
-            ThreadStack(items: rows, spacing: Theme.Space.s) {
+            ThreadStack(items: rows, spacing: Theme.Space.s, place: place) {
                 if feed.older != nil, landed {
                     ProgressView()
                         .frame(maxWidth: .infinity, minHeight: Theme.Size.tapTarget)
@@ -111,13 +112,15 @@ struct ChatView: View {
             // the thread is empty and keeps it for frames after the rows land,
             // so the thread read as scrolled up and the jump button flashed.
             .frame(minHeight: rows.isEmpty ? 0 : viewport, alignment: .bottom)
+            .placeContent()
         }
         .contentMargins(.horizontal, Theme.Space.l, for: .scrollContent)
         .scrollPosition($position)
         // Opens at the newest message.
         .defaultScrollAnchor(.bottom, for: .initialOffset)
         .defaultScrollAnchor(.top, for: .alignment)
-        .restsAtEnd(end, follow: $follow, position: $position) { prepending || rows.isEmpty }
+        .keepsPlace(place, position: $position)
+        .restsAtEnd(end, follow: $follow, position: $position) { prepending || place.holding || rows.isEmpty }
         .onScrollGeometryChange(for: CGFloat.self, of: \.containerSize.height) { _, height in viewport = height }
         .onScrollTargetVisibilityChange(idType: String.self) { visible = $0 }
         .onChange(of: rows.map(\.id)) { old, new in arrived(old: old, new: new) }
@@ -212,13 +215,12 @@ struct ChatView: View {
 
     /// The page above, keeping the reader's place on the row they were reading.
     private func loadOlder() {
-        // The first row on screen, else the first row there is: never nothing.
-        let anchor = visible.first ?? rows.first?.id
         prepending = true
         Task {
             defer { prepending = false }
-            await feed.loadOlder(model)
-            if let anchor { position.scrollTo(id: anchor, anchor: .top) }
+            // The first row on screen as the page lands, else the first row
+            // there is: never nothing.
+            await feed.loadOlder(model) { land in place.keep(visible.first ?? rows.first?.id, land: land) }
         }
     }
 
