@@ -1012,6 +1012,19 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
 
         # ---- lane C (OAuth): new sections below this line ----
 
+        @section("consent")
+        async def consent():
+            # The consent POST's front, in relayserver oauthConsent's order:
+            # the form, the origin, the decision. (What follows needs a
+            # sealed request from the consent GET.)
+            async with httpx.AsyncClient(base_url=base, timeout=30, follow_redirects=False) as browser:
+                r = await browser.post("/oauth/authorize", data={"decision": "allow", "request": "x"}, headers={"Origin": "https://evil.example"})
+                check("consent POST from another origin is refused", r.status_code == 403 and r.json().get("error") == "access_denied", f"{r.status_code} {r.text[:60]}")
+                r = await browser.post("/oauth/authorize", data={"request": "x"})
+                check("consent POST without a decision is 400", r.status_code == 400 and r.json().get("error_description") == "Choose allow or deny", f"{r.status_code} {r.text[:60]}")
+                r = await browser.post("/oauth/authorize?decision=allow", data={"decision": "allow"})
+                check("consent POST with a query string is an invalid form", r.status_code == 400 and r.json().get("error_description") == "Invalid form", f"{r.status_code} {r.text[:60]}")
+
         @section("mcp")
         async def mcp():
             # The relay's MCP surface (relayserver registerRelayMCP): the server
