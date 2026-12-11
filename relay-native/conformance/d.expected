@@ -1,7 +1,7 @@
-# Lane D (push). The checks that need only lane D. The push frame and
-# registration checks need lane A's two calls into src/push/index.ts, so they
-# are listed in seams.expected; the rest of the push section also needs a stub
-# APNs (--apns-stub, with the relay's APNS_ENDPOINT pointing at it).
+# Lane D (push). The checks that run on any relay with push off. The rest of
+# the push section needs a stub APNs (--apns-stub, with the relay's
+# APNS_ENDPOINT pointing at it); they join this list once CI runs the stub.
 push verify without key is 401
 push verify without nonce is 400
 push verify with no open challenge is 403
+push frame from a daemon gets a push_result
