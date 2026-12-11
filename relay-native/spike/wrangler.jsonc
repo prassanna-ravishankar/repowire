@@ -1,0 +1,11 @@
+// G1 spike for the native relay (relay-native-plan.md). Throwaway: workers.dev only, no routes.
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "repowire-relay-native-spike",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "durable_objects": { "bindings": [{ "name": "TENANT", "class_name": "Tenant" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Tenant"] }],
+  "observability": { "enabled": true }
+}
