@@ -1,12 +1,17 @@
+// Relay keys, as the Go relay reads them (relayserver/tokens.go, keys.go,
+// rotation.go). Any well-formed key is valid, and its tenant is
+// "token-" + sha256(key). relay_keys (D1) records only keys whose life
+// changed: a rotated key (with its expiry or revocation), its successor
+// (under the tenant it replaced), and paired devices' keys. A key absent
+// there is a plain key under its own hash, so validate is one point read.
+import { waitUntil } from "cloudflare:workers";
 import type { Env } from "./env";
 
-// Relay keys, as the Go relay reads them (relayserver/tokens.go). A key is
-// minted by its owner; any well-formed key is valid, and its tenant is
-// "token-" + sha256(key). relay_keys (D1) records only keys whose life changed:
-// rotation lineage, expiry and revocation arrive with lane B.
-
+// validKeyShape: a relay key is rw_ and 10 to 512 bytes (Go's len).
 export function validKeyShape(key: string): boolean {
-	return key.startsWith("rw_") && key.length >= 10 && key.length <= 512;
+	if (!key.startsWith("rw_")) return false;
+	const bytes = new TextEncoder().encode(key).length;
+	return bytes >= 10 && bytes <= 512;
 }
 
 export async function secretHash(value: string): Promise<string> {
@@ -18,26 +23,10 @@ export async function tenantOf(key: string): Promise<string> {
 	return "token-" + (await secretHash(key));
 }
 
-export interface APIKey {
-	key: string;
-	hash: string; // sha256(key): what relay_keys and endKey name it by
-	tenant: string; // a rotated key keeps its predecessor's tenant (lane B)
-}
-
-// validate is the one decision on a key, used by every route that reads one
-// (relayserver keyFor): the dial, the tunnel, sign-in, the API. L0 checks the
-// shape; lane B adds relay_keys (rotation lineage, expiry, revocation), so a
-// caller must take the tenant from here, never compute it from the key.
-export async function validate(_env: Env, key: string | null): Promise<APIKey | null> {
-	if (!key || !validKeyShape(key)) return null;
-	const hash = await secretHash(key);
-	return { key, hash, tenant: "token-" + hash };
-}
-
-// cookieKey reads only the dashboard's rw_token cookie, never a header, as
-// the Go relay's cookieKey does for /auth/check, /dashboard and /.
-export function cookieKey(request: Request): string | null {
-	return cookie(request, "rw_token");
+// randomID is the Go relay's randomID: prefix + base64url of n random bytes.
+export function randomID(prefix: string, bytes: number): string {
+	const raw = crypto.getRandomValues(new Uint8Array(bytes));
+	return prefix + (raw as unknown as { toBase64(o: object): string }).toBase64({ alphabet: "base64url", omitPadding: true });
 }
 
 // headerKey is the key an app or a daemon sends in a header, never the
@@ -66,10 +55,196 @@ function shaped(key: string | null): string | null {
 	return key && validKeyShape(key) ? key : null;
 }
 
+// cookieKey reads only the dashboard's rw_token cookie, never a header, as
+// the Go relay's cookieKey does for /auth/check, /dashboard and /.
+export function cookieKey(request: Request): string | null {
+	return cookie(request, "rw_token");
+}
+
 function cookie(request: Request, name: string): string | null {
 	for (const part of (request.headers.get("Cookie") ?? "").split(";")) {
 		const [k, ...v] = part.trim().split("=");
 		if (k === name) return v.join("=");
 	}
 	return null;
+}
+
+export const KEY_MINTED = "minted";
+export const KEY_SEEN = "seen";
+// A paired device's key (#1143): a client of its owner's tenant, never a
+// daemon, and never one that rotates the tenant's key or pairs a device.
+export const KEY_DEVICE = "device";
+export const DEVICE_KEY_ERROR = "a device key cannot do this; use the key of the computer it was paired from";
+
+// A key that validate accepted: the one decision on a key, used by every
+// route that reads one (relayserver keyFor), so a caller takes the tenant
+// from here, never computes it from the key. ends is when it stops working (epoch ms), a
+// rotated key's expiry or revocation; null while it has neither. keyId is
+// "" for a key relay_keys does not record.
+export interface APIKey {
+	key: string;
+	tenant: string;
+	hash: string;
+	keyId: string;
+	device: boolean;
+	ends: number | null;
+}
+
+// One relay_keys row. Times are Unix nanoseconds, as the Go relay stores
+// them, so a snapshot migrates row for row. D1 reads them back as doubles,
+// so they keep about 0.25 µs of precision: far below anything compared.
+export interface KeyRow {
+	key_hash: string;
+	tenant_id: string;
+	key_id: string;
+	origin: string;
+	label: string;
+	created_at: number;
+	expires_at: number | null;
+	revoked_at: number | null;
+}
+
+export const KEY_COLUMNS = "key_hash,tenant_id,key_id,origin,label,created_at,expires_at,revoked_at";
+
+export const nanos = (ms: number): number => ms * 1_000_000;
+export const millis = (ns: number): number => Math.floor(ns / 1_000_000);
+
+// rowEnds is when a recorded key stops working (epoch ms): its revocation or
+// its expiry, whichever comes first.
+export function rowEnds(row: KeyRow): number | null {
+	const ends = [row.expires_at, row.revoked_at].filter((t): t is number => t !== null);
+	return ends.length ? millis(Math.min(...ends)) : null;
+}
+
+// validate accepts a well-formed key under its tenant: its own hash's, or
+// for a successor or device key the tenant recorded for it. A rotated key
+// works until its expiry or revocation, then never again. One D1 read.
+// With the request, a refused retired key is logged (relayserver noteRetired).
+//
+// The read goes to the D1 primary, never a replica or a Sessions read: a
+// replica that lags a rotation would take a fresh successor for a plain key
+// under the wrong tenant, and would let a revoked key work.
+export async function validate(env: Env, key: string | null, request?: Request): Promise<APIKey | null> {
+	if (!key || !validKeyShape(key)) return null;
+	const hash = await secretHash(key);
+	const row = await keyRow(env, hash);
+	if (!row) return { key, tenant: "token-" + hash, hash, keyId: "", device: false, ends: null };
+	const ends = rowEnds(row);
+	if (ends !== null && Date.now() >= ends) {
+		if (request) noteRetired(request, row);
+		return null;
+	}
+	return { key, tenant: row.tenant_id, hash, keyId: row.key_id, device: row.origin === KEY_DEVICE, ends };
+}
+
+function keyRow(env: Env, hash: string): Promise<KeyRow | null> {
+	return env.RELAY_DB.prepare(`SELECT ${KEY_COLUMNS} FROM relay_keys WHERE key_hash=?`).bind(hash).first<KeyRow>();
+}
+
+// keyState is a key's life by hash, the same primary read validate makes:
+// the Tenant's lazy re-check of a socket's key (lane A). null is a key with
+// no record: a plain key, valid with no end. ends is epoch ms.
+export async function keyState(env: Env, hash: string): Promise<{ ends: number | null; revoked: boolean } | null> {
+	const row = await keyRow(env, hash);
+	return row && { ends: rowEnds(row), revoked: row.revoked_at !== null };
+}
+
+// A dial with a retired key is the best sign that a key leaked, or that a
+// machine was left on the old one (#1087): log it, at most once a minute per
+// key in this isolate, naming the key's public id and the caller's network,
+// never the key or the path (a legacy tunnel's path holds the key).
+const retiredSeen = new Map<string, { at: number; suppressed: number }>();
+const RETIRED_LOG_EVERY_MS = 60_000;
+
+function noteRetired(request: Request, row: KeyRow): void {
+	const now = Date.now();
+	const last = retiredSeen.get(row.key_id);
+	if (last && now - last.at < RETIRED_LOG_EVERY_MS) {
+		last.suppressed++;
+		return;
+	}
+	if (retiredSeen.size >= 1024) retiredSeen.clear();
+	retiredSeen.set(row.key_id, { at: now, suppressed: 0 });
+	const how = row.revoked_at !== null && (row.expires_at === null || row.expires_at >= row.revoked_at) ? "a revoked" : "an expired";
+	const more = last?.suppressed ? `; refused ${last.suppressed} more times since the last line` : "";
+	console.log(`relay: refused ${how} key: key ${row.key_id} of ${row.tenant_id}, on "${request.method}", from ${clientNetwork(request, true)}${more}`);
+}
+
+// clientIP is the caller's address as Cloudflare's edge saw it. The Worker
+// is the edge, so CF-Connecting-IP is the edge's own: no proxy to trust.
+// For abuse limits and a pairing's network, never an identity.
+export function clientIP(request: Request): string {
+	return request.headers.get("CF-Connecting-IP") ?? "";
+}
+
+// clientNetwork is the caller's network: for IPv4 the address itself (a
+// limit's bucket) or with logging its /24; for IPv6 its /64, so
+// privacy-address rotation stays in one bucket.
+export function clientNetwork(request: Request, logging = false): string {
+	const raw = clientIP(request);
+	// An IPv4-mapped IPv6 address is its IPv4 address (Go's Unmap).
+	const ip = raw.toLowerCase().startsWith("::ffff:") && raw.includes(".") ? raw.slice(7) : raw;
+	if (!ip.includes(":")) {
+		if (!ip) return "an unknown address";
+		return logging ? ip.split(".").slice(0, 3).join(".") + ".0/24" : ip;
+	}
+	return ipv6Groups(ip)?.slice(0, 4).join(":").concat("::/64") ?? "an unknown address";
+}
+
+// ipv6Groups expands an IPv6 address into its 8 groups, lowercased, without
+// leading zeros; null when it is not one.
+export function ipv6Groups(ip: string): string[] | null {
+	const [head, tail, extra] = ip.toLowerCase().split("::");
+	if (extra !== undefined) return null;
+	const left = head ? head.split(":") : [];
+	const right = tail ? tail.split(":") : [];
+	const missing = 8 - left.length - right.length;
+	if (tail === undefined ? missing !== 0 : missing < 1) return null;
+	const groups = [...left, ...Array(tail === undefined ? 0 : missing).fill("0"), ...right];
+	return groups.every((g) => /^[0-9a-f]{1,4}$/.test(g)) ? groups.map((g) => parseInt(g, 16).toString(16)) : null;
+}
+
+// endKey asks the tenant's object to close every socket dialled with the
+// key at `at` (4001), since a connected daemon never makes the request
+// validate would refuse (lane A's Tenant.endKey). It reports whether the
+// first try worked; after a failure it retries in the background (it is
+// idempotent, and only ever moves an end earlier), the caller says so in its
+// response, and lane A's lazy re-check of a socket's key (keyState, at most
+// a minute stale) is the backstop.
+export async function endKey(env: Env, tenant: string, hash: string, at: number): Promise<boolean> {
+	const stub = env.TENANT.getByName(tenant) as unknown as { endKey(hash: string, at: number): Promise<void> };
+	const attempt = async (n: number): Promise<boolean> => {
+		try {
+			await stub.endKey(hash, at);
+			return true;
+		} catch (e) {
+			console.error(`relay: could not end key uses for ${shortTenant(tenant)} (try ${n} of 3): ${e}`);
+			return false;
+		}
+	};
+	if (await attempt(1)) return true;
+	waitUntil((async () => (await attempt(2)) || (await attempt(3)))());
+	return false;
+}
+
+// END_ERROR is a response's note that a key ended in the registry but some
+// of its live connections may stay up until the tenant re-checks them.
+export const END_ERROR = "the key was ended, but not every live connection using it was cut; they are cut within a minute";
+
+// keysInUse is which of hashes hold a live use (a stream or a connection) in
+// the tenant's object: a device's "connected". Lane A's Tenant.keysInUse;
+// until it lands, none, and it says so.
+export async function keysInUse(env: Env, tenant: string, hashes: string[]): Promise<Set<string>> {
+	if (!hashes.length) return new Set();
+	const stub = env.TENANT.getByName(tenant) as unknown as { keysInUse(hashes: string[]): Promise<string[]> };
+	try {
+		return new Set(await stub.keysInUse(hashes));
+	} catch (e) {
+		console.error(`relay: could not read key uses for ${shortTenant(tenant)}: ${e}`);
+		return new Set();
+	}
+}
+
+export function shortTenant(tenant: string): string {
+	return tenant.length > 14 ? tenant.slice(0, 14) + "…" : tenant;
 }

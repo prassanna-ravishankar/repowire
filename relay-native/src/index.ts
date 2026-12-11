@@ -3,6 +3,7 @@
 // naming its lane, and conformance/*.expected is the ratchet.
 import { apiRoutes } from "./api/routes";
 import { dashboardRoutes } from "./dashboard/routes";
+import { Limiter } from "./limiter";
 import { oauthRoutes } from "./oauth/routes";
 import { pushRoutes } from "./push/routes";
 import type { Route } from "./route";
@@ -13,7 +14,7 @@ import { RELAY } from "./wire";
 
 // Only handlers and Durable Object classes may be exported from here: workerd
 // takes every export as an entrypoint.
-export { Tenant };
+export { Limiter, Tenant };
 
 const ROUTES: Route[] = [
 	{ method: "GET", pattern: new URLPattern({ pathname: "/health" }), handle: async () => Response.json({ status: "ok" }) },

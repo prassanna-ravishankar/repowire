@@ -661,6 +661,29 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
         # ---- lane A (tunnel, machines): new sections below this line ----
 
         # ---- lane B (keys, pairing, shares): new sections below this line ----
+        @section("limits")
+        async def limits():
+            # New relay_keys rows are limited per client: 3, then one a minute.
+            # Rotate a fresh chain until refused; earlier sections may have
+            # spent some of this minute's keys, so at most 3 succeed.
+            # At least one must succeed, or a limiter refusing everything passes.
+            first = chain = new_key()
+            minted, status = 0, 0
+            for _ in range(4):
+                r = await http.post("/api/v1/keys/rotate", headers={"Authorization": f"Bearer {chain}"}, json={"keep_shares": True})
+                status = r.status_code
+                if status != 200:
+                    break
+                chain, minted = r.json()["api_key"], minted + 1
+            check("new-key limit: the 4th key in a minute is 429", status == 429 and 1 <= minted <= 3 and "too many new keys" in r.text, f"{minted} minted, then {status}")
+            # The chain's rotated keys are in their 24h overlap; revoke-previous
+            # from the newest ends them now. The dial must consult the registry:
+            # the first key is refused, the newest dials into the same tenant.
+            r = await http.post("/api/v1/keys/revoke-previous", headers={"Authorization": f"Bearer {chain}"})
+            old, new = await dial_status(base, first, "revoked"), await dial_status(base, chain, "successor")
+            check("revoke-previous: the old key's dial is 401, the successor's 101", minted and r.status_code == 200 and r.json().get("revoked") == minted and old == 401 and new == 101,
+                  f"{r.status_code} {r.text.strip()[:40]}, dials {old} and {new}")
+
 
         # ---- lane C (OAuth): new sections below this line ----
 

@@ -1,0 +1,10 @@
+# Lane B's checks (keys, pairing, shares, limits); the list only grows.
+# "rotated-away key now refused 401" runs after the 4001 wait in the rotate
+# section, so it joins once lane A's Tenant.endKey lands (the dial refusal
+# itself is in place: validate in src/keys.ts).
+rotate
+new-key limit: the 4th key in a minute is 429
+revoke-previous: the old key's dial is 401, the successor's 101
+a rotated key's successor sees its predecessor's daemons
+rotated key's socket closes 4001 at overlap end
+rotated-away key now refused 401

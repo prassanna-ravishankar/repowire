@@ -16,9 +16,16 @@
     "run_worker_first": true
   },
   "durable_objects": {
-    "bindings": [{ "name": "TENANT", "class_name": "Tenant" }]
+    "bindings": [
+      { "name": "TENANT", "class_name": "Tenant" },
+      // Lane B: exact abuse limits, one object per client network (src/limiter.ts).
+      { "name": "LIMITER", "class_name": "Limiter" }
+    ]
   },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Tenant"] }],
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["Tenant"] },
+    { "tag": "v2", "new_sqlite_classes": ["Limiter"] }
+  ],
   "d1_databases": [
     {
       "binding": "RELAY_DB",
