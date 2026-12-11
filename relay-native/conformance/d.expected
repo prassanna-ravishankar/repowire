@@ -5,3 +5,16 @@ push verify without key is 401
 push verify without nonce is 400
 push verify with no open challenge is 403
 push frame from a daemon gets a push_result
+# Needs the stub APNs (conformance/apns-stub.sh), as CI and seams.sh run it.
+31st push in a minute is rate limited
+APNs provider token is reused across pushes
+APNs refusals other than a dead token keep the binding
+APNs requests carry an ES256 provider token
+APNs-dead token comes back invalid and unbinds
+another tenant's push to a bound token comes back unbound
+every dead-token reason comes back invalid and unbinds
+push challenge is spent once verified
+push device verify binds the token
+push reaches APNs for a bound token
+push to an unverified token comes back unbound
+push verify under another tenant's key is 403

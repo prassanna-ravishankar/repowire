@@ -44,6 +44,12 @@ fi
 cd "$wt/relay-native"
 npm ci --silent
 npx wrangler d1 migrations apply RELAY_DB --local >/dev/null
+# Lane D's push checks run against a stub APNs, beside the relay's ports.
+stub=()
+if [ -x conformance/apns-stub.sh ]; then
+	conformance/apns-stub.sh $((port + 2))
+	stub=(--apns-stub $((port + 2)) --apns-key apns-test.p8)
+fi
 npx wrangler dev --ip 127.0.0.1 --port "$port" --inspector-port $((port + 1000)) >"$work/dev.log" 2>&1 &
 dev_pid=$!
 for _ in $(seq 1 90); do curl -sf "http://127.0.0.1:$port/health" >/dev/null && break; sleep 1; done
@@ -53,6 +59,6 @@ mkdir -p "$expect"
 cp conformance/*.expected "$expect/"
 cp "$seams" "$expect/seams.expected"
 status=0
-uv run -q --with websockets --with httpx python "$wt/scripts/relay-conformance.py" "http://127.0.0.1:$port" --expect "$expect" || status=$?
+uv run -q --with websockets --with httpx --with cryptography python "$wt/scripts/relay-conformance.py" "http://127.0.0.1:$port" --expect "$expect" "${stub[@]}" || status=$?
 [ $status -eq 0 ] || tail -30 "$work/dev.log" >&2
 exit $status
