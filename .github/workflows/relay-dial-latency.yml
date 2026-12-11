@@ -1,0 +1,45 @@
+# G1 dial-auth latency from a second region (relay-native plan): the same
+# script, back to back, against a build and its baseline from one runner. The
+# difference in p95 is what the build adds per dial; the gate is under 20 ms.
+# Manual only, workers.dev targets only, a throwaway key, no secrets.
+name: relay dial latency
+
+on:
+  workflow_dispatch:
+    inputs:
+      targets:
+        description: "workers.dev URLs, space-separated, baseline first (e.g. stage-1 shadow, then native shadow)"
+        required: true
+      dials:
+        description: "dials per target, after 20 warm-up dials"
+        default: "500"
+
+permissions:
+  contents: read
+
+jobs:
+  latency:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v5
+      - name: dial each target
+        env:
+          TARGETS: ${{ inputs.targets }}
+          DIALS: ${{ inputs.dials }}
+        run: |
+          set -euo pipefail
+          [[ "$DIALS" =~ ^[0-9]+$ ]] || { echo "dials must be a number" >&2; exit 2; }
+          for url in $TARGETS; do
+            if [[ ! "$url" =~ ^https://[a-z0-9.-]+\.workers\.dev$ ]]; then
+              echo "refusing $url: only https://*.workers.dev targets" >&2
+              exit 2
+            fi
+          done
+          for url in $TARGETS; do
+            colo=$(curl -sf "$url/cdn-cgi/trace" | sed -n 's/^colo=//p')
+            loc=$(curl -sf "$url/cdn-cgi/trace" | sed -n 's/^loc=//p')
+            echo "== $url  (runner: GitHub $RUNNER_OS, egress loc=$loc, Cloudflare colo=$colo)"
+            uv run -q --with websockets python scripts/relay-dial-latency.py "$url" "$DIALS"
+          done
