@@ -69,6 +69,17 @@ repowire daemon restart
 
 The daemon generates its relay key (`relay.api_key`) on first run, as it does with the hosted relay. That key works on your relay as is: there is nothing to register or insert into the database. `curl -s http://127.0.0.1:8377/health | jq .relay` shows `status: connected` once the tunnel is up. Sign in to `https://<your-relay-host>/` with the key from `relay.api_key`.
 
+## Who can use it
+
+Like the hosted relay, a self-hosted relay accepts any well-formed relay key. Each key is its own tenant, isolated from the others, so nobody can see your machines without your key. But anyone who finds the URL can connect daemons of their own, and their traffic counts against your Cloudflare account's limits and bill.
+
+The relay has no allowlist of keys. To restrict who reaches it, do it in Cloudflare:
+
+- Serve the relay on a custom domain in your own zone, and set `"workers_dev": false` and `"preview_urls": false` in `wrangler.jsonc` so the `workers.dev` and preview URLs stop answering.
+- Add a WAF custom rule on that hostname, for example one that blocks every source address outside your own networks. A phone on mobile data changes address, so an address rule also locks out the iOS app and the dashboard away from home.
+
+Cloudflare Access does not fit in front of the whole relay: it admits a signed-in browser or a request carrying a service token, and daemons and the iOS app send neither.
+
 ## Upgrading
 
 Upgrade the relay before its daemons. From the new tag, apply any new migrations and deploy:
