@@ -1,0 +1,13 @@
+# Checks relay-native must pass (scripts/relay-conformance.py --expect). A lane
+# adds the checks it turns green; the list only grows. Native is done when this
+# is the whole suite (and the rig, OAuth flow and soak pass).
+health
+dial without key is 401
+tunnel round trip
+edge secret never reaches the daemon
+key and cookie never reach the daemon
+daemon to caller 11 MiB body (14.7 MiB frame)
+caller to daemon 11 MiB body (14.7 MiB frame)
+over-limit body refused with 413
+event stream survives 5s idle
+same install reconnecting closes the old socket 4000

@@ -47,6 +47,34 @@ jobs:
       - run: npm test -- --run
       - run: npm run build
 
+  # The native relay (relay-native/): typecheck, then the conformance ratchet
+  # against it under `wrangler dev` (local D1 and Durable Objects, no account).
+  relay-native:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: relay-native
+    env:
+      WRANGLER_SEND_METRICS: "false"
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: relay-native/package-lock.json
+      - uses: astral-sh/setup-uv@v5
+      - run: npm ci
+      - run: npm run check
+      - run: npx wrangler d1 migrations apply RELAY_DB --local
+      - name: conformance ratchet
+        run: |
+          npx wrangler dev --ip 127.0.0.1 --port 8788 > wrangler-dev.log 2>&1 &
+          for i in $(seq 1 90); do curl -sf http://127.0.0.1:8788/health && break; sleep 1; done
+          uv run --with websockets --with httpx python ../scripts/relay-conformance.py http://127.0.0.1:8788 --expect conformance.expected
+      - if: failure()
+        run: tail -50 wrangler-dev.log
+
   # The experimental channel's client (embedded in the binary by cli/install.go):
   # its tests and a strict typecheck of the shipped sources.
   channel:
