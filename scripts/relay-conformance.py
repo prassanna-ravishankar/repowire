@@ -712,6 +712,36 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
             left = (await http.get("/api/v1/devices", headers=owner)).json().get("devices")
             check("device revoke ends its key", r.status_code == 200 and r.json().get("revoked") == 1 and gone == 401 and left == [], f"{r.status_code} then {gone}, {left}")
 
+            # Refusals: a collected pairing is spent, another tenant's is
+            # unknown, a used code is unknown, a denied claim ends, and a
+            # device key may not pair. Statuses as Go's writePairError.
+            second = (await http.post("/api/v1/pair/collect", json={"claim_secret": c["claim_secret"]})).status_code
+            stranger = {"Authorization": f"Bearer {new_key()}"}
+            foreign = [(await http.get(f"/api/v1/pair/{p['pair_id']}", headers=stranger)).status_code,
+                       (await http.post(f"/api/v1/pair/{p['pair_id']}/approve", headers=stranger, json={"approve": True})).status_code]
+            replay = (await http.post("/api/v1/pair/claim", json={"code": p["code"], "device_name": "again"})).status_code
+            q = (await http.post("/api/v1/pair", headers=owner)).json()
+            d = (await http.post("/api/v1/pair/claim", json={"code": q["code"]})).json()
+            await http.post(f"/api/v1/pair/{q['pair_id']}/approve", headers=owner, json={"approve": False})
+            denied = await http.post("/api/v1/pair/collect", json={"claim_secret": d["claim_secret"]})
+            check("pairing refusals: spent 410, foreign 404, replay 404, denied 410",
+                  second == 410 and foreign == [404, 404] and replay == 404 and denied.status_code == 410 and denied.json().get("state") == "denied",
+                  f"{second} {foreign} {replay} {denied.status_code}")
+            # A device key (a fresh pairing's) may neither open nor approve one.
+            q = (await http.post("/api/v1/pair", headers=owner)).json()
+            d = (await http.post("/api/v1/pair/claim", json={"code": q["code"]})).json()
+            await http.post(f"/api/v1/pair/{q['pair_id']}/approve", headers=owner, json={"approve": True})
+            collected = (await http.post("/api/v1/pair/collect", json={"claim_secret": d["claim_secret"]})).json()
+            phone = {"Authorization": "Bearer " + collected.get("api_key", "")}
+            q = (await http.post("/api/v1/pair", headers=owner)).json()
+            refused = [(await http.post("/api/v1/pair", headers=phone)).status_code,
+                       (await http.post(f"/api/v1/pair/{q['pair_id']}/approve", headers=phone, json={"approve": True})).status_code]
+            check("device key cannot open or approve a pairing (403)", refused == [403, 403], str(refused))
+            await http.delete(f"/api/v1/devices/{collected.get('key_id', 'x')}", headers=owner)
+            # Claims are limited per client: 10, then one every 6 s.
+            statuses = [(await http.post("/api/v1/pair/claim", json={"code": "00000-00000"})).status_code for _ in range(12)]
+            check("pairing claims past the limit are 429", 429 in statuses and set(statuses) <= {404, 429}, str(statuses))
+
         # ---- lane C (OAuth): new sections below this line ----
 
         # ---- lane D (push): new sections below this line ----

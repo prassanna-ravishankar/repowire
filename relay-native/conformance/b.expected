@@ -18,3 +18,6 @@ device list shows the paired device
 device key cannot rotate (403)
 device key cannot dial (403)
 device revoke ends its key
+pairing refusals: spent 410, foreign 404, replay 404, denied 410
+device key cannot open or approve a pairing (403)
+pairing claims past the limit are 429

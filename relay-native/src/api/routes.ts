@@ -8,15 +8,19 @@ import { approvePairing, claimPairing, collectPairing, createPairing, readPairin
 // paths lists each path's handlers by method; the 405 for the rest follows.
 // Every served route comes before every 405, as Go's mux prefers a pattern
 // that matches the method: GET /api/v1/pair/claim reads a pairing "claim".
+// A 405's Allow lists the methods of every pattern matching the path, as
+// Go's does (PUT /api/v1/pair/claim: GET, HEAD, POST).
 function paths(table: Record<string, Record<string, Handler>>): Route[] {
-	const entries = Object.entries(table);
-	const served = entries.flatMap(([pathname, methods]) =>
+	const entries = Object.entries(table).map(([pathname, methods]) => ({ pattern: new URLPattern({ pathname }), pathname, methods }));
+	const served = entries.flatMap(({ pathname, methods }) =>
 		Object.entries(methods).flatMap(([method, handle]) => (method === "GET" ? ["GET", "HEAD"] : [method]).map((m) => route(m, pathname, handle))),
 	);
-	const refused = entries.map(([pathname, methods]) => {
-		const allow = Object.keys(methods).flatMap((m) => (m === "GET" ? ["GET", "HEAD"] : [m])).join(", ");
-		return route("*", pathname, async () => methodNotAllowed(allow));
-	});
+	const refused = entries.map(({ pathname }) =>
+		route("*", pathname, async (_request, _env, url) => {
+			const methods = entries.filter((e) => e.pattern.test(url)).flatMap((e) => Object.keys(e.methods).flatMap((m) => (m === "GET" ? ["GET", "HEAD"] : [m])));
+			return methodNotAllowed([...new Set(methods)].sort().join(", "));
+		}),
+	);
 	return [...served, ...refused];
 }
 

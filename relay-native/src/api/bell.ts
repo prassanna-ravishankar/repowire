@@ -7,15 +7,23 @@
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "../env";
 
+// A count is the object instance's nonce and its rings: a count taken from an
+// earlier instance (evicted, or reset) never matches, so a waiter holding
+// one reads again at once instead of missing a wake-up.
+export interface Count {
+	nonce: string;
+	rings: number;
+}
+
 export class Bell extends DurableObject<Env> {
 	// In memory only: a waiting request keeps the object awake, and an
-	// object that was evicted has no waiters, so a fresh count of 0 only
-	// makes a stale waiter read again.
+	// object that was evicted has no waiters.
+	private readonly nonce = crypto.randomUUID();
 	private rings = 0;
 	private waiters = new Set<() => void>();
 
-	count(): number {
-		return this.rings;
+	count(): Count {
+		return { nonce: this.nonce, rings: this.rings };
 	}
 
 	ring(): void {
@@ -25,8 +33,8 @@ export class Bell extends DurableObject<Env> {
 	}
 
 	// wait returns once the count is not seen, or after ms.
-	async wait(seen: number, ms: number): Promise<void> {
-		if (this.rings !== seen || ms <= 0) return;
+	async wait(seen: Count, ms: number): Promise<void> {
+		if (seen.nonce !== this.nonce || seen.rings !== this.rings || ms <= 0) return;
 		let wake!: () => void;
 		const rung = new Promise<void>((resolve) => {
 			wake = resolve;

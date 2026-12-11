@@ -15,7 +15,8 @@
 // its long-polls. Every state change is one conditional UPDATE, so two
 // requests at once cannot both move it (Go's pairs.mu).
 import { KEY_COLUMNS, KEY_DEVICE, clientIP, ipv6Groups, millis, nanos, randomID, secretHash, shortTenant } from "../keys";
-import { PAIR_CLAIMS, allow } from "../limiter";
+import { PAIR_CLAIMS, PAIR_CODES, allow, allowFor } from "../limiter";
+import type { Count } from "./bell";
 import type { Env } from "../env";
 import { goError, goJSON, rfc3339 } from "../wire";
 import { isObject, pathSegment, readJSON, sorted } from "./http";
@@ -118,19 +119,44 @@ function bell(env: Env, id: string) {
 	return env.BELL.getByName(id);
 }
 
+// ring wakes the pairings' long-polls, after their change committed. It is
+// best effort: a bell that fails must not turn a committed change into an
+// error (a collect would lose its key), and a waiter it missed still
+// returns at its own deadline.
 async function ring(env: Env, ids: string[]): Promise<void> {
-	await Promise.all(ids.map((id) => bell(env, id).ring()));
+	await Promise.all(
+		ids.map((id) =>
+			bell(env, id)
+				.ring()
+				.catch((e: unknown) => console.error(`relay: pairing ${id}: bell: ${e}`)),
+		),
+	);
 }
 
 // waitPairing returns read's pairing once its state is not seen, it ends, or
 // waitMs passes. A change rings the pairing's bell; nothing polls.
+//
+// An ended pairing never changes again, so a wait on its state needs no
+// bell: the Worker sleeps to the deadline, as Go's wait would, and no object
+// stays awake for it. A bell that fails ends the wait with the pairing as it
+// is, as Go's wait returns the current pairing when it ends.
 async function waitPairing(env: Env, waitMs: number, seen: string, read: () => Promise<Pairing>): Promise<Pairing> {
 	const deadline = Date.now() + Math.min(waitMs, PAIR_WAIT_CAP_MS);
 	for (;;) {
 		let p = await read();
 		if (seen === "") return p;
+		if (![OPEN, CLAIMED, APPROVED].includes(live(p))) {
+			if (live(p) === seen && Date.now() < deadline) await scheduler.wait(deadline - Date.now());
+			return p;
+		}
 		const b = bell(env, p.pair_id);
-		const rings = await b.count();
+		let count: Count;
+		try {
+			count = await b.count();
+		} catch (e) {
+			console.error(`relay: pairing ${p.pair_id}: bell: ${e}`);
+			return p;
+		}
 		// Read again after counting: a change between the two reads has
 		// already moved the count, so the wait below returns at once.
 		p = await read();
@@ -138,7 +164,12 @@ async function waitPairing(env: Env, waitMs: number, seen: string, read: () => P
 		const state = live(p, now);
 		if (state !== seen || now >= deadline) return p;
 		const until = [OPEN, CLAIMED, APPROVED].includes(state) ? Math.min(deadline, millis(p.expires_at)) : deadline;
-		await b.wait(rings, until - now);
+		try {
+			await b.wait(count, until - now);
+		} catch (e) {
+			console.error(`relay: pairing ${p.pair_id}: bell: ${e}`);
+			return read();
+		}
 	}
 }
 
@@ -163,6 +194,14 @@ const LIVE_DEVICES = `(SELECT count(*) FROM relay_keys WHERE tenant_id=? AND ori
 export async function createPairing(request: Request, env: Env): Promise<Response> {
 	const key = await ownerKey(env, request);
 	if (key instanceof Response) return key;
+	// Each code opens a pairing row and its bell. Go has no limit here; keys
+	// are free, so native bounds codes per tenant (10, then one every 6 s),
+	// far above an owner pairing a phone.
+	try {
+		if (!(await allowFor(env, `tenant:${key.tenant}`, PAIR_CODES))) return goError(429, "too many pairing codes; wait a minute");
+	} catch (e) {
+		return pairError(e);
+	}
 	const now = Date.now();
 	const code = newPairCode();
 	const p: Pairing = {
@@ -200,7 +239,11 @@ export async function createPairing(request: Request, env: Env): Promise<Respons
 // unknown code is refused alike. It returns the secret the device collects
 // its key with.
 export async function claimPairing(request: Request, env: Env): Promise<Response> {
-	if (!(await allow(env, request, PAIR_CLAIMS))) return goError(429, "too many pairing attempts; wait a minute");
+	try {
+		if (!(await allow(env, request, PAIR_CLAIMS))) return goError(429, "too many pairing attempts; wait a minute");
+	} catch (e) {
+		return pairError(e);
+	}
 	const body = await readJSON(request);
 	const req = isObject(body) ? (body ?? {}) : null;
 	if (!req || typeof req.code !== "string" || !req.code || !(req.device_name == null || typeof req.device_name === "string")) {
@@ -227,7 +270,7 @@ export async function claimPairing(request: Request, env: Env): Promise<Response
 // waitParam is Go's strconv.Atoi of ?wait=, in ms: a bad or negative value
 // is no wait.
 function waitParam(raw: string | null): number {
-	const n = /^[+-]?\d+$/.test(raw ?? "") ? Number(raw) : 0;
+	const n = /^[+-]?\d{1,18}$/.test(raw ?? "") ? Number(raw) : 0; // past int64, Atoi errs
 	return n > 0 ? n * 1000 : 0;
 }
 
@@ -286,7 +329,7 @@ export async function approvePairing(request: Request, env: Env, url: URL): Prom
 export async function collectPairing(request: Request, env: Env): Promise<Response> {
 	const body = await readJSON(request);
 	const req = isObject(body) ? (body ?? {}) : null;
-	if (!req || typeof req.claim_secret !== "string" || !req.claim_secret || !(req.wait == null || Number.isInteger(req.wait))) {
+	if (!req || typeof req.claim_secret !== "string" || !req.claim_secret || !(req.wait == null || Number.isSafeInteger(req.wait))) {
 		return goError(400, "claim_secret is required");
 	}
 	const secret = req.claim_secret;
