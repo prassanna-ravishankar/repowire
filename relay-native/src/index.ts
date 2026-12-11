@@ -10,9 +10,10 @@ import { oauthRoutes } from "./oauth/routes";
 import { pushRoutes } from "./push/routes";
 import type { Route } from "./route";
 import type { Env } from "./env";
+import { RegistryUnavailable } from "./keys";
 import { Tenant } from "./tenant";
 import { tunnel, tunnelRoutes } from "./tunnel/routes";
-import { RELAY } from "./wire";
+import { goError, RELAY } from "./wire";
 
 // Only handlers and Durable Object classes may be exported from here: workerd
 // takes every export as an entrypoint.
@@ -38,7 +39,15 @@ export default {
 		}
 		const url = new URL(request.url);
 		const match = ROUTES.find((r) => (r.method === "*" || r.method === request.method || (r.method === "GET" && request.method === "HEAD")) && r.pattern.test(url));
-		return mark(await (match?.handle ?? tunnel)(request, env, url));
+		try {
+			return mark(await (match?.handle ?? tunnel)(request, env, url));
+		} catch (e) {
+			// A key decision that could not be made is 503 on every route, so a
+			// client keeps its key; anything else stays the runtime's 500.
+			if (!(e instanceof RegistryUnavailable)) throw e;
+			console.error(`relay: ${e.message}`);
+			return mark(goError(503, "key registry unavailable"));
+		}
 	},
 } satisfies ExportedHandler<Env>;
 
