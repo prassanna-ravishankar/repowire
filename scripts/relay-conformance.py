@@ -903,17 +903,26 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
         @section("limits")
         async def limits():
             # New relay_keys rows are limited per client: 3, then one a minute.
-            # Rotate a fresh chain until refused; earlier sections may have
-            # spent some of this minute's keys, so at most 3 succeed.
-            # At least one must succeed, or a limiter refusing everything passes.
+            # Rotate a fresh chain until refused. Earlier sections may have
+            # spent this client's allowance (the Go relay records every new key
+            # a dial sends, native only rotated ones), so the section cannot
+            # count on any being left: when the first rotation is refused it
+            # waits for the one-a-minute refill, then rotates on. At least one
+            # must succeed, or a limiter refusing everything passes; at most 3.
             first = chain = new_key()
             minted, status = 0, 0
+            rotate = lambda: http.post("/api/v1/keys/rotate", headers={"Authorization": f"Bearer {chain}"}, json={"keep_shares": True})
+            r = await rotate()
+            deadline = time.monotonic() + 75
+            while r.status_code == 429 and time.monotonic() < deadline:
+                await asyncio.sleep(5)
+                r = await rotate()
             for _ in range(4):
-                r = await http.post("/api/v1/keys/rotate", headers={"Authorization": f"Bearer {chain}"}, json={"keep_shares": True})
                 status = r.status_code
                 if status != 200:
                     break
                 chain, minted = r.json()["api_key"], minted + 1
+                r = await rotate()
             check("new-key limit: the 4th key in a minute is 429", status == 429 and 1 <= minted <= 3 and "too many new keys" in r.text, f"{minted} minted, then {status}")
             # The chain's rotated keys are in their 24h overlap; revoke-previous
             # from the newest ends them now. The dial must consult the registry:
