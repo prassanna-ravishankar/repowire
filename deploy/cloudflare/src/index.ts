@@ -80,7 +80,9 @@ async function dashboardAsset(request: Request, env: Env): Promise<Response | nu
 	for (const [name, value] of Object.entries(SECURITY_HEADERS)) {
 		response.headers.set(name, value);
 	}
-	if (cache) {
+	// Only a file that exists gets its cache rule: a year-long immutable 404
+	// would pin a chunk missing mid-deploy in browsers for a year.
+	if (cache && asset.ok) {
 		response.headers.set("Cache-Control", cache);
 	}
 	return response;
