@@ -1,0 +1,55 @@
+{
+  "_doc": "Scripted daemon answers for the relay's MCP tools. relayserver TestRelayMCPScript replays each scenario through the Go relay and writes what the daemon received and what the tool returned to mcp-script.golden.json; relay-native's test/mcp-tools.test.ts replays the same scenarios and must match both. Daemon answers are keyed by 'METHOD path?query'; SENDER stands for the connection's sender. An unscripted request answers 599.",
+  "scenarios": [
+    {"name": "peers", "tool": "peers", "args": {"machine": "desk"}, "daemon": {
+      "GET /peers?listed=true&status=online": {"status": 200, "body": {"peers": [{"peer_id": "repow-1-aa", "display_name": "api", "circle": "dev", "backend": "claude-code", "status": "online", "description": "API work", "model": "opus", "path": "/src/api", "addressable": true, "source": "hook", "turn_state": "idle", "metadata": {"project": "api", "token": "not shown"}, "extra": "not shown"}, "not a peer", {"peer_id": "repow-1-bb"}]}}}},
+    {"name": "peers in a circle", "tool": "peers", "args": {"machine": "desk", "circle": "dev team/é"}, "daemon": {
+      "GET /peers?circle=dev+team%2F%C3%A9&listed=true&status=online": {"status": 200, "body": {"peers": []}}}},
+    {"name": "peers, daemon error", "tool": "peers", "args": {"machine": "desk"}, "daemon": {
+      "GET /peers?listed=true&status=online": {"status": 500, "body": {"detail": "boom"}}}},
+    {"name": "peers, machine offline", "tool": "peers", "args": {"machine": "nowhere"}, "daemon": {}},
+    {"name": "peers, no home and two online", "tool": "peers", "args": {}, "daemon": {}},
+    {"name": "send with expect_reply", "tool": "send", "args": {"machine": "desk", "to": "repow-1-aa", "message": "run the tests", "expect_reply": true}, "daemon": {
+      "GET /peers/repow-1-aa": {"status": 200, "body": {"peer_id": "repow-1-aa"}},
+      "GET /health": {"status": 200, "body": {"capabilities": {"ask_pull_delivery": true}}},
+      "POST /ask": {"status": 200, "body": {"correlation_id": "ask-1", "extra": 1}}}},
+    {"name": "send a note", "tool": "send", "args": {"machine": "desk", "to": "repow-1-aa", "message": "fyi"}, "daemon": {
+      "GET /peers/repow-1-aa": {"status": 200, "body": {"peer_id": "repow-1-aa"}},
+      "POST /notify": {"status": 200, "body": {"delivery_id": "d-1", "delivery_state": "delivered", "delivered": true, "other": "x"}}}},
+    {"name": "send to an unknown peer", "tool": "send", "args": {"machine": "desk", "to": "nobody here", "message": "hi"}, "daemon": {
+      "GET /peers/nobody%20here": {"status": 404, "body": {"detail": "no peer"}},
+      "GET /health": {"status": 200, "body": {"capabilities": {}}}}},
+    {"name": "send to a display name", "tool": "send", "args": {"machine": "desk", "to": "api", "message": "hi"}, "daemon": {
+      "GET /peers/api": {"status": 200, "body": {"peer_id": "repow-1-aa"}}}},
+    {"name": "send, old daemon", "tool": "send", "args": {"machine": "desk", "to": "repow-1-aa", "message": "hi", "expect_reply": true}, "daemon": {
+      "GET /peers/repow-1-aa": {"status": 200, "body": {"peer_id": "repow-1-aa"}},
+      "GET /health": {"status": 200, "body": {"capabilities": {"ask_pull_delivery": false}}}}},
+    {"name": "send, bad recipient", "tool": "send", "args": {"machine": "desk", "to": "a/b", "message": "hi"}, "daemon": {
+      "GET /health": {"status": 200, "body": {}}}},
+    {"name": "send, blank message", "tool": "send", "args": {"machine": "desk", "to": "repow-1-aa", "message": " \n\t"}, "daemon": {
+      "GET /health": {"status": 200, "body": {}}}},
+    {"name": "wait", "tool": "wait", "args": {"machine": "desk", "message_id": "ask-1"}, "daemon": {
+      "POST /asks/ask-1/wait": {"status": 200, "body": {"correlation_id": "ask-1", "status": "resolved", "reply": "done", "nested": {"b": 1, "a": 2}}}}},
+    {"name": "wait with a timeout", "tool": "wait", "args": {"machine": "desk", "message_id": "ask 1", "timeout_seconds": 2}, "daemon": {
+      "POST /asks/ask%201/wait": {"status": 200, "body": {"status": "pending"}}}},
+    {"name": "wait out of range", "tool": "wait", "args": {"machine": "desk", "message_id": "ask-1", "timeout_seconds": 21}, "daemon": {
+      "GET /health": {"status": 200, "body": {}}}},
+    {"name": "inbox", "tool": "inbox", "args": {"machine": "desk"}, "daemon": {
+      "GET /health": {"status": 200, "body": {"capabilities": {"ask_answered_listing": true}}},
+      "GET /asks/pending?direction=outbound&include=answered&peer_id=SENDER": {"status": 200, "body": {"truncated": true, "asks": [
+        {"correlation_id": "ask-2", "to_peer": "repow-1-aa", "text": "open one", "created_at": "2026-12-11T10:00:00Z", "status": "pending"},
+        {"correlation_id": "ask-1", "to_peer": "repow-1-aa", "text": "done one", "created_at": "2026-12-11T09:00:00Z", "status": "answered", "responder": "repow-1-aa", "reply_preview": "done", "close_reason": ""},
+        {"correlation_id": "ask-0", "to_peer": "repow-1-bb", "text": "closed", "created_at": "2026-12-11T08:00:00Z", "status": "closed", "close_reason": "peer offline"},
+        "not an ask"]}}}},
+    {"name": "inbox, old daemon", "tool": "inbox", "args": {"machine": "desk"}, "daemon": {
+      "GET /health": {"status": 200, "body": {"capabilities": {}}},
+      "GET /asks/pending?direction=outbound&peer_id=SENDER": {"status": 200, "body": {"asks": []}}}},
+    {"name": "reply", "tool": "reply", "args": {"machine": "desk", "message_id": "ask-1", "message": "and the docs"}, "daemon": {
+      "GET /health": {"status": 200, "body": {"capabilities": {"asker_follow_up": true}}},
+      "POST /reply": {"status": 200, "body": {"outcome": "sent", "sent": {"to": "repow-1-aa", "state": "delivered"}}}}},
+    {"name": "reply, old daemon", "tool": "reply", "args": {"machine": "desk", "message_id": "ask-1", "message": "more"}, "daemon": {
+      "GET /health": {"status": 200, "body": {"capabilities": {}}}}},
+    {"name": "reply, bad id", "tool": "reply", "args": {"machine": "desk", "message_id": "a?b", "message": "more"}, "daemon": {
+      "GET /health": {"status": 200, "body": {}}}}
+  ]
+}
