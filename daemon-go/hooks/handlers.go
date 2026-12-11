@@ -444,7 +444,7 @@ func runPreToolUse(backend string) int {
 		"options": options,
 		"scope":   "tool_permission", "timeout_seconds": int(timeout.Seconds()),
 		"correlation_id": cid, "origin": "pretooluse", "from_peer": getDisplayName(),
-		"metadata": map[string]any{"tool_name": tool, "tool_input": summary, "session_id": stringValue(raw, "session_id"), "cwd": stringValue(raw, "cwd"), "pane_id": getPaneID(), "tmux_socket": proto.EnvTmuxSocket()},
+		"metadata": map[string]any{"tool_name": tool, "tool_input": summary, "session_id": stringValue(raw, "session_id"), "cwd": stringValue(raw, "cwd"), "pane_id": getPaneID(), "tmux_socket": tmuxSocket()},
 	}, timeout+5*time.Second)
 	if status != http.StatusOK || body == nil {
 		printJSON(denyDecision("approval unavailable (status=" + strconv.Itoa(status) + ")"))

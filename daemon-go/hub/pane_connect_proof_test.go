@@ -64,7 +64,7 @@ func (p paneProcs) PIDAlive(pid int) bool { return p.alive[pid] }
 
 // connect sends a ws-hook connect frame for pane, claiming id when given, and
 // returns the daemon's reply and the socket.
-func (s *paneConnectHub) connect(t *testing.T, pane string, agentPID int, id string) (map[string]any, *websocket.Conn) {
+func (s *paneConnectHub) connect(t *testing.T, pane string, agentPID int, id string, extra ...map[string]any) (map[string]any, *websocket.Conn) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -80,6 +80,11 @@ func (s *paneConnectHub) connect(t *testing.T, pane string, agentPID int, id str
 	}
 	if id != "" {
 		frame["peer_id"] = id
+	}
+	for _, fields := range extra {
+		for k, v := range fields {
+			frame[k] = v
+		}
 	}
 	if err := wsjson.Write(ctx, conn, frame); err != nil {
 		t.Fatal(err)
@@ -245,5 +250,25 @@ func TestEnforcedRefusalLeavesThePeerOfflineWithAReason(t *testing.T) {
 	s.h.getPeerDoctor(rec, req)
 	if body := rec.Body.String(); !strings.Contains(body, "HOOK_REFUSED") || !strings.Contains(body, codeAgentNotInPane) {
 		t.Fatalf("peers doctor = %s", body)
+	}
+}
+
+// The live symptom of #1231: a peer whose hook named its tmux server is
+// rehooked, and the new hook (spawned from the daemon, with no $TMUX, by a
+// build before the fix) connects without a socket. The peer keeps its socket.
+func TestAfterARehookThePeerKeepsItsSocket(t *testing.T) {
+	s := newPaneConnectHub(t, paneProcs{alive: map[int]bool{901: true}, root: map[int]int{901: 900}})
+	resp, conn := s.connect(t, "%40", 901, "", map[string]any{"tmux_socket": "/srv/live"})
+	id, _ := resp["session_id"].(string)
+	if resp["type"] != "connected" || id == "" {
+		t.Fatalf("connect = %v", resp)
+	}
+	_ = conn.Close(websocket.StatusNormalClosure, "rehook")
+	if again, _ := s.connect(t, "%40", 901, id); again["type"] != "connected" || again["session_id"] != id {
+		t.Fatalf("rehooked connect = %v", again)
+	}
+	p, ok := s.h.reg.GetPeer(proto.PeerID(id))
+	if !ok || p.TmuxSocket == nil || *p.TmuxSocket != proto.CanonicalSocket("/srv/live") {
+		t.Fatalf("after the rehook the peer's socket is %v", p.TmuxSocket)
 	}
 }
