@@ -41,7 +41,7 @@ func TestDoctorCountsSessionsHoldingAnOlderToolList(t *testing.T) {
 		t.Fatalf("got %q\nwant %q", got, want)
 	}
 	// Before a switch: this build lists other tools, so every session will.
-	if got, want := staleListText(current, "h2", proxies), "warn: this build lists other tools than the running daemon; after a switch to it, these sessions hold an older list: 2 Claude Code (each refreshes on its first call to a removed tool), 1 Codex (restart each to load the new tools), 1 other (restart each to load the new tools)"; got != want {
+	if got, want := staleListText(current, "h2", proxies), "warn: this build lists other tools than the running daemon; after a switch to it, these sessions hold an older list: 2 Claude Code (each refreshes on its first call to a removed tool), 1 Codex (each keeps the mesh through the repowire CLI until it restarts: quit it, wait a minute for its thread to close, then resume it), 1 other (restart each to load the new tools)"; got != want {
 		t.Fatalf("got %q\nwant %q", got, want)
 	}
 	if got := staleListText(map[string]any{"hash": "h1", "since": float64(0)}, "h1", proxies); got != "mcp sessions: 4 running, every one listed the current tools" {

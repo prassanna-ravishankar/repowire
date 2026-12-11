@@ -11,7 +11,10 @@ package hub
 // followed by notifications/tools/list_changed: the proxy writes the body's
 // lines to the runtime as they are, so the runtime gets both messages.
 // Claude Code re-lists on that notification; Codex does not, and nothing
-// reaches a running Codex thread's list, so its text says to restart.
+// reaches a loaded Codex thread's list (it re-lists only when resumed after
+// every client left it), so its text says to restart and, meanwhile, to use
+// the repowire CLI from its shell. Each answer is logged and counted by
+// runtime (/health mcp_tools.stale_calls, doctor).
 
 import (
 	"bytes"
@@ -21,12 +24,16 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/repowire/repowire/daemon-go/state"
 )
 
 // removedTool says what replaced a tool the agent surface no longer serves:
@@ -87,7 +94,61 @@ var removedTools = map[string]removedTool{
 const (
 	refreshingList = "your tool list is being refreshed"
 	restartSession = "restart this session to load the new tools"
+	// codexMeanwhile keeps a stale Codex session on the mesh until its
+	// restart: the CLI in its shell acts as its thread's peer.
+	codexMeanwhile = " Until then you still have the mesh through the repowire CLI in your shell, which acts as you: `repowire peers`, `repowire send TO MESSAGE`, `repowire inbox`, `repowire reply MESSAGE_ID MESSAGE`."
 )
+
+// The runtimes a stale call is told apart by, from its _meta.
+const (
+	staleClaude = "claude-code"
+	staleCodex  = "codex"
+	staleOther  = "other"
+)
+
+// staleRuntime is the runtime that made a tools/call: Claude Code sends
+// claudecode/ metadata, Codex its threadId.
+func staleRuntime(meta map[string]any) string {
+	runtime := staleOther
+	for key := range meta {
+		switch {
+		case strings.HasPrefix(key, "claudecode/"):
+			return staleClaude
+		case key == "threadId":
+			runtime = staleCodex
+		}
+	}
+	return runtime
+}
+
+// staleCalls counts the stale calls answered since the daemon started, by
+// runtime.
+type staleCalls struct {
+	mu sync.Mutex
+	n  map[string]int
+}
+
+func (s *staleCalls) add(runtime string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.n == nil {
+		s.n = map[string]int{}
+	}
+	s.n[runtime]++
+}
+
+func (s *staleCalls) counts() map[string]int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.n) == 0 {
+		return nil
+	}
+	out := make(map[string]int, len(s.n))
+	for k, v := range s.n {
+		out[k] = v
+	}
+	return out
+}
 
 // staleToolText is what a call to a tool this daemon does not serve reads.
 // refreshing says the runtime was sent list_changed and re-lists on it.
@@ -111,6 +172,13 @@ func staleToolText(name string, refreshing bool) string {
 		return what + " Your tool list is being refreshed."
 	}
 	return what + " Restart this session to load the new tools."
+}
+
+// mcpToolsHealth is /health's mcp_tools: the tool set this daemon lists,
+// since when, and the stale calls it answered since it started.
+type mcpToolsHealth struct {
+	state.MCPToolSet
+	StaleCalls map[string]int `json:"stale_calls,omitempty"`
 }
 
 // toolListChanged is the notification a stale caller's runtime re-lists on.
@@ -151,15 +219,26 @@ func (h *Hub) answerStaleToolCall(w http.ResponseWriter, r *http.Request) bool {
 		return false
 	}
 	proxy := fromStdioProxy(r)
-	// Only Claude Code is known to re-list on list_changed; its calls carry
-	// claudecode/ metadata. Any other runtime is told to restart.
-	refreshing := false
-	for key := range call.Params.Meta {
-		refreshing = refreshing || (proxy && strings.HasPrefix(key, "claudecode/"))
+	// Only Claude Code is known to re-list on list_changed. Any other runtime
+	// is told to restart, and Codex how to reach the mesh until it does.
+	runtime := staleRuntime(call.Params.Meta)
+	refreshing := proxy && runtime == staleClaude
+	text, told := staleToolText(call.Params.Name, refreshing), "restart"
+	switch {
+	case refreshing:
+		told = "list refreshed"
+	case runtime == staleCodex:
+		text, told = text+codexMeanwhile, "restart, the CLI meanwhile"
 	}
+	h.mcp.stale.add(runtime)
+	caller := r.Header.Get("X-Repowire-Peer")
+	if caller == "" {
+		caller = "an unidentified caller"
+	}
+	log.Printf("mcp: stale tool list: %s called %q (%s); told %s", caller, call.Params.Name, runtime, told)
 	answer, _ := json.Marshal(map[string]any{
 		"jsonrpc": "2.0", "id": call.ID,
-		"result": mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: staleToolText(call.Params.Name, refreshing)}}},
+		"result": mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: text}}},
 	})
 	if proxy {
 		answer = append(append(answer, '\n'), toolListChanged...)

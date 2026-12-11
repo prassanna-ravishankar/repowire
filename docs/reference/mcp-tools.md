@@ -21,13 +21,15 @@ A runtime lists its tools once, when it starts its `repowire mcp` server. That p
 whoami was renamed to peers; your tool list is being refreshed, call peers (its first line is you).
 ```
 
-Claude Code re-lists at once and carries on with the ten. Codex does not re-list a running session, so its error ends differently:
+Claude Code re-lists at once and carries on with the ten. Codex does not re-list a loaded thread: neither `list_changed` nor the App Server's `config/mcpServer/reload` reaches it, and a resume while it is loaded keeps the old list. It lists again only when resumed after every client has left it, which takes about a minute after the last one goes. Until then the session still reaches the mesh through the repowire CLI in its shell, which acts as that thread's peer ([sender](cli.md#repowire-send)), so its error says both:
 
 ```text
-whoami was renamed to peers; restart this session to load the new tools, then call peers (its first line is you).
+whoami was renamed to peers; restart this session to load the new tools, then call peers (its first line is you). Until then you still have the mesh through the repowire CLI in your shell, which acts as you: `repowire peers`, `repowire send TO MESSAGE`, `repowire inbox`, `repowire reply MESSAGE_ID MESSAGE`.
 ```
 
-A call to any other tool the daemon does not serve is answered the same way. [`repowire doctor`](cli.md#repowire-status) counts the running sessions that listed their tools before the daemon's current set.
+To restart a Codex session: quit it, wait a minute for its thread to close, then resume it (`codex resume <id>`).
+
+A call to any other tool the daemon does not serve is answered the same way. The daemon logs each answer (`mcp: stale tool list: <peer> called "<tool>" (<runtime>); told ...`) and counts them by runtime in `mcp_tools.stale_calls` on `/health`. [`repowire doctor`](cli.md#repowire-status) counts the running sessions that listed their tools before the daemon's current set, and the stale calls answered since the daemon started.
 
 | Removed name | Use instead |
 |---|---|

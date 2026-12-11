@@ -792,3 +792,16 @@ func paneQuery(pane string) url.Values {
 	}
 	return q
 }
+
+// CodexThreadPeerID is the mesh peer the bridge recorded for Codex thread
+// threadID ("" for none, or for a thread closed on the mesh). A shell a
+// Codex App Server thread runs has no pane of its own, only
+// CODEX_THREAD_ID, so this is how the CLI there knows whose it is.
+func CodexThreadPeerID(threadID string) string {
+	identity := ReadRuntimeIdentity("codex", threadID)
+	if closed, _ := identity["mesh_closed"].(bool); closed {
+		return ""
+	}
+	cert, _ := identity["birth_certificate"].(map[string]any)
+	return stringValue(cert, "peer_id")
+}

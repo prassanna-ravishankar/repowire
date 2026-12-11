@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/repowire/repowire/daemon-go/config"
+	"github.com/repowire/repowire/daemon-go/hooks"
 	"github.com/repowire/repowire/daemon-go/proto"
 	"github.com/repowire/repowire/daemon-go/service"
 	"gopkg.in/yaml.v3"
@@ -474,7 +475,7 @@ func peerCommand(c *client, argv []string) int {
 			printJSON(result)
 			return 0
 		}
-		id := first(a.string("peer-id", ""), a.string("name", ""))
+		id := first(a.string("peer-id", ""), a.string("name", ""), codexThreadPeer(c))
 		lookup := ""
 		if pane := os.Getenv("TMUX_PANE"); pane != "" && id == "" {
 			lookup = proto.PaneLookupPath(pane)
@@ -595,7 +596,24 @@ func peerPoll(c *client, a args, path, key string) int {
 	return 0
 }
 
+// codexThreadPeer is the peer of the Codex thread this shell runs in, when
+// the daemon knows it: a Codex App Server thread has no pane, and a pane it
+// inherited may be another agent's, so the thread comes first.
+func codexThreadPeer(c *client) string {
+	id := hooks.CodexThreadPeerID(os.Getenv("CODEX_THREAD_ID"))
+	if id == "" {
+		return ""
+	}
+	if _, err := c.request(http.MethodGet, "/peers/"+url.PathEscape(id), nil); err != nil {
+		return ""
+	}
+	return id
+}
+
 func cliPeerIdentity(c *client) (string, error) {
+	if id := codexThreadPeer(c); id != "" {
+		return id, nil
+	}
 	pane := os.Getenv("TMUX_PANE")
 	if pane == "" {
 		return "repowire-cli", nil

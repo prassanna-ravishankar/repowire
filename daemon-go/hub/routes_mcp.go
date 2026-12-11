@@ -64,6 +64,8 @@ type mcpDeps struct {
 	// tools and toolSet are what tools/list serves (recordToolSet).
 	tools   map[string]bool
 	toolSet state.MCPToolSet
+	// stale counts the stale calls answered (answerStaleToolCall).
+	stale staleCalls
 }
 
 // WithMCP builds the MCP server (tools bound to this hub + delivery) and wraps
