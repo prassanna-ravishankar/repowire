@@ -4,7 +4,8 @@
 #
 # B -> A: rotate calls Tenant.endKey, whose alarm closes the old key's sockets.
 rotated key's socket closes 4001 at overlap end
-# B's validate() in A's dial and in F's sign-in.
+# B's validate() in A's dial and in F's sign-in, and its lineage in A's tenant choice.
+a rotated key's successor sees its predecessor's daemons
 rotated-away key now refused 401
 sign-in refuses a rotated-away key
 # F's sign-in needs A's registry: the Go relay refuses sign-in with no daemon connected.
