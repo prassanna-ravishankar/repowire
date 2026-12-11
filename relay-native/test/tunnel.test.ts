@@ -7,7 +7,9 @@ import type { Env } from "../src/env";
 import worker from "../src/index";
 import * as proto from "../src/proto.gen";
 import { RELAY_KEY_ENDS, RELAY_KEY_HASH } from "../src/tunnel/conn";
+import { secretHash, validate } from "../src/keys";
 import { ownerOf } from "../src/tunnel/machines";
+import { toTenant } from "../src/tunnel/ops";
 import { type Daemon, call, dial, owner, waitFor } from "./daemon";
 
 const front = (path: string, init: RequestInit = {}) => worker.fetch(new Request("https://relay.test" + path, init), env as unknown as Env);
@@ -50,6 +52,34 @@ describe("the Tenant's entries", () => {
 		const r = await o.stub.fetch("https://relay/ws/relay?daemon_id=desk&install=i1", { headers: { Upgrade: "websocket", [RELAY_KEY_HASH]: "k" } });
 		expect([r.status, r.webSocket]).toEqual([404, null]);
 		expect(desk.ws.readyState).toBe(WebSocket.OPEN);
+	});
+
+	it("refuses at the front door a device key's dial 403 and a dial with no daemon_id 401; the owner's daemon stays", async () => {
+		const o = await owner();
+		const desk = await dial(o, "desk", "i1");
+		const device = "rw_dev" + crypto.randomUUID().replaceAll("-", "");
+		await env.RELAY_DB.prepare("INSERT INTO relay_keys(key_hash,tenant_id,key_id,origin,label,created_at) VALUES(?,?,?,?,?,?)")
+			.bind(await secretHash(device), o.tenant, "key_phone", "device", "phone", Date.now() * 1e6)
+			.run();
+		const upgrade = { Upgrade: "websocket", Connection: "Upgrade" };
+		const byDevice = await front("/ws/relay?daemon_id=desk&install=i1", { headers: { ...upgrade, "X-API-Key": device } });
+		const noId = await front("/ws/relay?install=i1", { headers: { ...upgrade, "X-API-Key": o.key } });
+		expect([byDevice.status, noId.status]).toEqual([403, 401]);
+		expect(desk.ws.readyState).toBe(WebSocket.OPEN);
+		expect((await o.stub.daemons()).map((d) => d.daemon_id)).toEqual(["desk"]);
+	});
+
+	it("toTenant (the /d/ tunnel's entry) buffers a pane stream path: an http_request, never a stream_request", async () => {
+		const o = await owner();
+		const desk = await dial(o, "desk", "i1");
+		const request = new Request("https://relay/peers/x/pane/stream");
+		const valid = await validate(env as unknown as Env, o.key, request);
+		const pending = toTenant(env as unknown as Env, request, valid!);
+		const frame = await waitFor(desk, proto.RelayHTTPRequest);
+		expect(frame.path).toBe("/peers/x/pane/stream");
+		expect(desk.frames.some((f) => f.type === proto.RelayStreamRequest)).toBe(false);
+		answer(desk, frame, 200, "snapshot");
+		expect(await (await pending).text()).toBe("snapshot");
 	});
 
 	it("opens a stream only at a stream path", async () => {
