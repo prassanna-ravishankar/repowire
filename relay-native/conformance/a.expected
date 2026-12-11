@@ -18,3 +18,4 @@ the daemon's Content-Length never reaches the caller
 X-Repowire-Timeout sets the deadline, capped at 90s
 pane stream takes the cookie only
 pane stream reaches the daemon as one escaped segment
+a dial without Upgrade is 426 and leaves the daemon connected

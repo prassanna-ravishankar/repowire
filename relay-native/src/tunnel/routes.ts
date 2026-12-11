@@ -64,9 +64,11 @@ async function eventsStream(request: Request, env: Env): Promise<Response> {
 }
 
 // paneStream is GET /peers/:peer/pane/stream: a peer's read-only pane view,
-// for its owner's dashboard only (relayserver paneStream). The peer is one
-// path segment, literally: "." and ".." would resolve against the daemon's
-// path.
+// for its owner's dashboard only (relayserver paneStream). The peer goes on
+// as one escaped segment. Go answers a peer of "." or ".." (%2e) 404 Peer
+// not found; here the runtime resolves dot segments before the Worker sees
+// the URL, so such a request never matches this route: it is an ordinary
+// tunnelled request for the path it resolves to, under the same cookie.
 async function paneStream(request: Request, env: Env, url: URL): Promise<Response> {
 	const valid = await validate(env, cookieKey(request));
 	if (!valid) return goError(401, "Unauthorized");
@@ -76,7 +78,6 @@ async function paneStream(request: Request, env: Env, url: URL): Promise<Respons
 	} catch {
 		return new Response("400 Bad Request", { status: 400 });
 	}
-	if (peer === "" || peer === "." || peer === "..") return goError(404, "Peer not found");
 	const target = new URL(url);
 	target.pathname = `/peers/${goPathEscape(peer)}/pane/stream`;
 	return toTenant(env, new Request(target, request), valid);
@@ -89,6 +90,7 @@ async function paneStream(request: Request, env: Env, url: URL): Promise<Respons
 export async function toTenant(env: Env, request: Request, valid: APIKey): Promise<Response> {
 	const headers = new Headers(request.headers);
 	headers.set(RELAY_KEY_HASH, valid.hash);
+	headers.delete("X-Relay-Share"); // a client's never means anything (shares use the share RPCs)
 	const ends = (valid as APIKey & { ends?: number | null }).ends; // lane B fills it
 	if (ends) headers.set(RELAY_KEY_ENDS, String(ends));
 	else headers.delete(RELAY_KEY_ENDS);

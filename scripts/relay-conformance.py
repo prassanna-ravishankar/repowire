@@ -589,6 +589,12 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
             r = await http.get("/peers/a%20b/pane/stream?rows=5", cookies=jar)
             req = seen[-1] if seen else {}
             check("pane stream reaches the daemon as one escaped segment", r.status_code == 200 and req.get("type") == "http_stream_request" and req.get("path") == "/peers/a%20b/pane/stream" and req.get("query_string") == "rows=5", f"{r.status_code} {req.get('path')} {req.get('query_string')}")
+            # A dial that is not a WebSocket handshake is refused before it
+            # can replace the connected daemon.
+            r = await http.get("/ws/relay?daemon_id=rules&install=conformance", headers={"Authorization": f"Bearer {owner}"})
+            seen.clear()
+            r2 = await http.get("/peers", cookies=jar)
+            check("a dial without Upgrade is 426 and leaves the daemon connected", r.status_code == 426 and r2.status_code == 200 and any(m.get("path") == "/peers" for m in seen), f"{r.status_code} {r2.status_code}")
             await d.close()
 
         # A section that cannot run (an endpoint missing, say) fails, and the next still runs.

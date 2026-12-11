@@ -10,7 +10,7 @@ import { Alarms } from "./alarms";
 import { decodeBody, encodeBody } from "./codec";
 import type { Env } from "./env";
 import * as proto from "./proto.gen";
-import { type Conn, RELAY_KEY_ENDS, RELAY_KEY_HASH, RELAY_SHARE, keyTag, sameMachine } from "./tunnel/conn";
+import { type Conn, RELAY_KEY_ENDS, RELAY_KEY_HASH, keyTag, sameMachine } from "./tunnel/conn";
 import { handlePush, observeRegistration } from "./push";
 import { HomeStore, type HomeView, byString, descriptor, homeOfflineDetail, homeView, ownerOf, parseHello } from "./tunnel/machines";
 import { goError, goJSON, goMarshal, rfc3339Nano } from "./wire";
@@ -41,7 +41,6 @@ const DROPPED_HEADERS = new Set([
 	"x-repowire-machine",
 	RELAY_KEY_HASH.toLowerCase(),
 	RELAY_KEY_ENDS.toLowerCase(),
-	RELAY_SHARE.toLowerCase(),
 ]);
 // The header naming the machine a client request is for. EventSource cannot
 // send headers, so ?machine= does the same; the header wins.
@@ -86,7 +85,12 @@ export class Tenant extends DurableObject<Env> {
 		const to = this.requestTarget(request, url);
 		if (to instanceof Response) return to;
 		const keyHash = request.headers.get(RELAY_KEY_HASH) ?? "";
-		return isStream(request.method, url.pathname) ? this.stream(to, url, keyHash) : this.tunnel(to, url, request);
+		if (!isStream(request.method, url.pathname)) return this.tunnel(to, url, request);
+		// A stream is a long use of its key, like a dial: one that starts in
+		// its key's overlap ends with it, even after the key's alarm fired.
+		const ends = Number(request.headers.get(RELAY_KEY_ENDS) ?? 0);
+		if (ends > 0) await this.endKey(keyHash, ends);
+		return this.stream(to, url, keyHash);
 	}
 
 	// live is every connected daemon of the tenant, as its socket and Conn.
@@ -124,6 +128,14 @@ export class Tenant extends DurableObject<Env> {
 	// between them, so no second dial can slip in: the Go relay's 4009 race
 	// close has no counterpart here.
 	private async dial(request: Request, url: URL): Promise<Response> {
+		// Not a WebSocket handshake: refused before anything is touched, as
+		// Go's websocket.Accept refuses it, so it never replaces a daemon.
+		if ((request.headers.get("Upgrade") ?? "").toLowerCase() !== "websocket") {
+			return new Response('WebSocket protocol violation: Connection header "" does not contain Upgrade\n', {
+				status: 426,
+				headers: { Upgrade: "websocket", "Content-Type": "text/plain; charset=utf-8", "X-Content-Type-Options": "nosniff" },
+			});
+		}
 		const daemon = url.searchParams.get("daemon_id") ?? "";
 		const install = url.searchParams.get("install") ?? "";
 		const keyHash = request.headers.get(RELAY_KEY_HASH) ?? "";
@@ -266,6 +278,25 @@ export class Tenant extends DurableObject<Env> {
 		return !(this.target(machine.trim()) instanceof Response);
 	}
 
+	// shareStream and shareAsk are a share link's only ways to a daemon
+	// (relayserver shareStream, shareAsk): fixed requests the relay builds,
+	// with no path, query or header of the viewer's, to the share's machine
+	// ("" for home). Lane B checks the link and filters the stream; a share is
+	// no key's use. shareId names the link in the logs.
+	async shareStream(shareId: string, machine: string): Promise<Response> {
+		const to = this.target(machine.trim());
+		if (to instanceof Response) return to;
+		console.log(`relay: share ${shareId} streams from ${to.conn.daemon}`);
+		return this.stream(to, new URL("https://relay/events/stream"), "");
+	}
+
+	async shareAsk(shareId: string, machine: string, body: string): Promise<Response> {
+		const to = this.target(machine.trim());
+		if (to instanceof Response) return to;
+		console.log(`relay: share ${shareId} asks ${to.conn.daemon}`);
+		return this.tunnel(to, new URL("https://relay/ask"), new Request("https://relay/ask", { method: "POST", headers: { "Content-Type": "application/json" }, body }));
+	}
+
 	// requestTarget is target for a client request: the machine it names by
 	// header or ?machine=, which is the relay's, so it leaves the URL before
 	// the request is tunnelled.
@@ -309,8 +340,10 @@ export class Tenant extends DurableObject<Env> {
 	}
 
 	private async tunnel(to: Live, url: URL, request: Request): Promise<Response> {
-		const body = new Uint8Array(await request.arrayBuffer());
-		if (body.length > proto.RelayFrameLimit) {
+		// Read no further than the limit: a body far past it never sits whole
+		// in the object's memory (relayserver reads limit+1 the same way).
+		const body = await readCapped(request, proto.RelayFrameLimit);
+		if (!body) {
 			return goError(413, `Request body is larger than the tunnel carries (${proto.RelayFrameLimit} bytes)`);
 		}
 		const headers: Record<string, string> = {};
@@ -348,7 +381,9 @@ export class Tenant extends DurableObject<Env> {
 		const status = statusOf(response.status);
 		// An app's push device registration or delete, seen on its way back (lane D).
 		this.ctx.waitUntil(observeRegistration(this.env, { method: request.method, path: url.pathname, body }, status, this.ctx.id.name ?? ""));
-		return new Response(decodeBody(response.body as string | undefined), { status, headers: daemonHeaders(response.headers) });
+		// A status that carries no body drops the daemon's, as Go's writer does.
+		const bodyless = status === 204 || status === 205 || status === 304;
+		return new Response(bodyless ? null : decodeBody(response.body as string | undefined), { status, headers: daemonHeaders(response.headers) });
 	}
 
 	private async stream(to: Live, url: URL, keyHash: string): Promise<Response> {
@@ -477,7 +512,32 @@ function helloAck(id: string, home: string): Frame {
 // the event stream, or an owner's pane view (relayserver eventsStream,
 // paneStream). The Worker has checked who may open each.
 function isStream(method: string, path: string): boolean {
-	return method === "GET" && (path === "/events/stream" || /^\/peers\/[^/]+\/pane\/stream$/.test(path));
+	return (method === "GET" || method === "HEAD") && (path === "/events/stream" || /^\/peers\/[^/]+\/pane\/stream$/.test(path));
+}
+
+// readCapped is a request's body, or null once it passes limit bytes.
+async function readCapped(request: Request, limit: number): Promise<Uint8Array | null> {
+	if (!request.body) return new Uint8Array();
+	const chunks: Uint8Array[] = [];
+	let size = 0;
+	const reader = request.body.getReader();
+	for (;;) {
+		const { done, value } = await reader.read();
+		if (done) break;
+		size += value.length;
+		if (size > limit) {
+			await reader.cancel();
+			return null;
+		}
+		chunks.push(value);
+	}
+	const body = new Uint8Array(size);
+	let at = 0;
+	for (const chunk of chunks) {
+		body.set(chunk, at);
+		at += chunk.length;
+	}
+	return body;
 }
 
 // tunnelDeadline is how long the tunnel waits (relayserver tunnelDeadline):

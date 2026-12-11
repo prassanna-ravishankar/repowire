@@ -1,0 +1,147 @@
+// The tunnel's edges: what a dial must be, what never reaches a daemon, the
+// share RPCs' fixed requests, and bodies and statuses at their limits.
+import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
+import { env } from "cloudflare:workers";
+import { describe, expect, it } from "vitest";
+import type { Env } from "../src/env";
+import worker from "../src/index";
+import * as proto from "../src/proto.gen";
+import { RELAY_KEY_ENDS, RELAY_KEY_HASH } from "../src/tunnel/conn";
+import { ownerOf } from "../src/tunnel/machines";
+import { type Daemon, call, dial, owner, waitFor } from "./daemon";
+
+const front = (path: string, init: RequestInit = {}) => worker.fetch(new Request("https://relay.test" + path, init), env as unknown as Env);
+
+function answer(d: Daemon, request: Record<string, unknown>, status: number, body = "") {
+	d.ws.send(JSON.stringify({ type: "http_response", request_id: request.request_id, status, body: btoa(body) }));
+}
+
+describe("dial", () => {
+	it("refuses a request that is not a WebSocket handshake 426, and leaves the daemon connected", async () => {
+		const o = await owner();
+		const desk = await dial(o, "desk", "i1");
+		const r = await o.stub.fetch("https://relay/ws/relay?daemon_id=desk&install=i1", { headers: { [RELAY_KEY_HASH]: "k" } });
+		expect([r.status, await r.text()]).toEqual([426, 'WebSocket protocol violation: Connection header "" does not contain Upgrade\n']);
+		expect((await o.stub.daemons()).map((d) => d.daemon_id)).toEqual(["desk"]);
+		const pending = o.stub.fetch("https://relay/peers");
+		answer(desk, await waitFor(desk, "http_request"), 200, "still desk");
+		expect(await (await pending).text()).toBe("still desk");
+	});
+});
+
+describe("what reaches a daemon", () => {
+	it("never the relay's or the client's credentials, nor a forged internal header", async () => {
+		const o = await owner();
+		const desk = await dial(o, "desk", "i1");
+		const pending = front("/peers?x=1", {
+			headers: {
+				Cookie: `rw_token=${o.key}`,
+				Authorization: "Bearer nope",
+				"X-Repowire-Machine": "desk",
+				"X-Relay-Share": "forged",
+				[RELAY_KEY_HASH]: "forged",
+				[RELAY_KEY_ENDS]: "1",
+				"X-Kept": "yes",
+			},
+		});
+		const request = await waitFor(desk, "http_request");
+		const names = Object.keys(request.headers as object).map((h) => h.toLowerCase());
+		for (const name of ["cookie", "authorization", "x-api-key", "x-repowire-machine", "x-relay-share", RELAY_KEY_HASH.toLowerCase(), RELAY_KEY_ENDS.toLowerCase()]) {
+			expect(names, name).not.toContain(name);
+		}
+		expect((request.headers as Record<string, string>)["X-Kept"]).toBe("yes");
+		answer(desk, request, 200);
+		await pending;
+	});
+
+	it("takes HEAD as GET on GET routes, so a header key cannot open the cookie-only pane stream", async () => {
+		const o = await owner();
+		const r = await front("/peers/desk/pane/stream", { method: "HEAD", headers: { "X-API-Key": o.key } });
+		expect(r.status).toBe(401);
+		expect((await call(o, "/api/v1/machines", { method: "HEAD" })).status).toBe(200);
+	});
+});
+
+describe("share RPCs", () => {
+	it("stream the event stream with no query or headers, and use no key", async () => {
+		const o = await owner();
+		const desk = await dial(o, "desk", "i1");
+		const pending = o.stub.shareStream("share_1", "");
+		const request = await waitFor(desk, proto.RelayStreamRequest);
+		expect(request).toMatchObject({ method: "GET", path: "/events/stream", headers: {}, query_string: "" });
+		desk.ws.send(JSON.stringify({ type: proto.RelayStreamStart, request_id: request.request_id, status: 200, headers: {} }));
+		const r = await pending;
+		expect(r.headers.get("Content-Type")).toBe("text/event-stream");
+		expect(await o.stub.keysInUse([""])).toEqual([]);
+		await r.body?.cancel();
+	});
+
+	it("ask with a fresh POST /ask whose only header is its type", async () => {
+		const o = await owner();
+		const desk = await dial(o, "desk", "i1");
+		const pending = o.stub.shareAsk("share_1", "desk", '{"from_peer":"guest","text":"hi","to_peer":"p"}');
+		const request = await waitFor(desk, "http_request");
+		expect(request).toMatchObject({ method: "POST", path: "/ask", query_string: "", headers: { "Content-Type": "application/json" } });
+		expect(Object.keys(request.headers as object)).toEqual(["Content-Type"]);
+		expect(atob(request.body as string)).toBe('{"from_peer":"guest","text":"hi","to_peer":"p"}');
+		answer(desk, request, 202, "queued");
+		expect(await (await pending).text()).toBe("queued");
+	});
+
+	it("refuse a machine that is not connected as Go's target does", async () => {
+		const o = await owner();
+		await dial(o, "desk", "i1");
+		const r = await o.stub.shareAsk("share_1", "gone", "{}");
+		expect([r.status, await r.text()]).toEqual([404, '{"detail":"Machine gone is not connected","error":"machine_offline","machine":"gone"}\n']);
+	});
+});
+
+describe("limits", () => {
+	it("refuses a body past the frame limit 413 without reading it all", async () => {
+		const o = await owner();
+		await dial(o, "desk", "i1");
+		const body = new ReadableStream({
+			pull(controller) {
+				controller.enqueue(new Uint8Array(1 << 20)); // endless: only a capped read ends
+			},
+		});
+		const r = await o.stub.fetch("https://relay/attachments", { method: "POST", body, duplex: "half" } as RequestInit);
+		expect([r.status, await r.text()]).toEqual([413, `{"detail":"Request body is larger than the tunnel carries (${proto.RelayFrameLimit} bytes)"}\n`]);
+	});
+
+	it("drops a body the daemon sent with 204, 205 or 304", async () => {
+		const o = await owner();
+		const desk = await dial(o, "desk", "i1");
+		for (const status of [204, 205, 304]) {
+			const pending = o.stub.fetch("https://relay/peers");
+			const request = await waitFor(desk, "http_request", desk.frames.length);
+			answer(desk, request, status, "not allowed");
+			const r = await pending;
+			expect([r.status, await r.text()]).toEqual([status, ""]);
+		}
+	});
+
+	it("closes a stream that starts in its key's overlap when the key ends, with nothing else armed", async () => {
+		const o = await owner();
+		const desk = await dial(o, "desk", "i1");
+		const pending = o.stub.fetch("https://relay/events/stream", { headers: { [RELAY_KEY_HASH]: "phone", [RELAY_KEY_ENDS]: String(Date.now() + 100) } });
+		const request = await waitFor(desk, proto.RelayStreamRequest);
+		desk.ws.send(JSON.stringify({ type: proto.RelayStreamStart, request_id: request.request_id, status: 200, headers: {} }));
+		await pending;
+		await scheduler.wait(150);
+		await runDurableObjectAlarm(o.stub); // if it has not fired on its own already
+		expect(await waitFor(desk, proto.RelayStreamCancel)).toMatchObject({ request_id: request.request_id });
+	});
+});
+
+describe("owner after an alarm", () => {
+	it("still knows its name when an alarm woke it", async () => {
+		const o = await owner();
+		await dial(o, "desk", "i1");
+		await o.stub.endKey("other", Date.now() - 1);
+		await runDurableObjectAlarm(o.stub);
+		await runInDurableObject(o.stub, (_, state) => expect(ownerOf(state.id)).toBe(o.tenant));
+		const listed = (await o.stub.machines()) as unknown as { machines: { owner: string }[] };
+		expect(listed.machines.map((m) => m.owner)).toEqual([o.tenant]);
+	});
+});

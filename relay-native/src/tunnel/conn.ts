@@ -17,9 +17,6 @@ export interface Conn {
 // ms, for a key in its rotation overlap).
 export const RELAY_KEY_HASH = "X-Relay-Key-Hash";
 export const RELAY_KEY_ENDS = "X-Relay-Key-Ends";
-// RELAY_SHARE names the share link a keyless request comes through (lane B
-// builds those requests itself); it is never a key use, so endKey ignores it.
-export const RELAY_SHARE = "X-Relay-Share";
 
 // keyTag is the socket tag endKey finds a key's sockets by.
 export function keyTag(keyHash: string): string {
