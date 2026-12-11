@@ -13,6 +13,7 @@ interface Env {
 	OAUTH_ISSUER: string; // this relay's own URL, e.g. https://<name>.<sub>.workers.dev
 	REPLICA_URL: string; // s3://<bucket>/<path>?endpoint=<account>.r2.cloudflarestorage.com
 	RESTART_GENERATION: string; // change it to roll the relay with no image or config change
+	RELAY_HOLD?: string; // "1": drain and stop the relay, answer 503, start nothing (rollback)
 	// Secrets.
 	EDGE_SECRET: string; // shared with the relay; 32 bytes or more
 	LITESTREAM_ACCESS_KEY_ID?: string;
@@ -87,17 +88,27 @@ async function dashboardAsset(request: Request, env: Env): Promise<Response | nu
 
 export default {
 	async fetch(request: Request, env: Env): Promise<Response> {
-		const asset = await dashboardAsset(request, env);
-		if (asset) {
-			return asset;
+		const response = await route(request, env);
+		if (response.webSocket) {
+			return response; // a 101 keeps its own headers
 		}
-		const headers = new Headers(request.headers);
-		// Set, never appended: a caller's own copy of the header is replaced,
-		// and the relay drops it at its door either way.
-		headers.set(EDGE_SECRET_HEADER, env.EDGE_SECRET);
-		return env.RELAY.getByName("relay").fetch(new Request(request, { headers }));
+		const marked = new Response(response.body, response);
+		marked.headers.set("X-Repowire-Relay", "cloudflare"); // which relay answered, during a cutover
+		return marked;
 	},
 } satisfies ExportedHandler<Env>;
+
+async function route(request: Request, env: Env): Promise<Response> {
+	const asset = await dashboardAsset(request, env);
+	if (asset) {
+		return asset;
+	}
+	const headers = new Headers(request.headers);
+	// Set, never appended: a caller's own copy of the header is replaced,
+	// and the relay drops it at its door either way.
+	headers.set(EDGE_SECRET_HEADER, env.EDGE_SECRET);
+	return env.RELAY.getByName("relay").fetch(new Request(request, { headers }));
+}
 
 // Relay owns the one relay container, and is the only thing that starts or
 // stops it. Deploys never replace a running container under the
@@ -124,6 +135,15 @@ export class Relay extends DurableObject<Env> {
 	}
 
 	async fetch(request: Request): Promise<Response> {
+		if (this.env.RELAY_HOLD === "1") {
+			// Held: no relay runs, so nothing writes the replica (a rollback
+			// is moving the data elsewhere). Daemons retry on 503.
+			if (this.ctx.container!.running) {
+				console.log("relay held: draining the running relay");
+				await this.drain();
+			}
+			return new Response("relay held\n", { status: 503, headers: { "Retry-After": "30" } });
+		}
 		this.ready ??= this.ensureRelay().finally(() => {
 			this.ready = undefined;
 		});

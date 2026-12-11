@@ -46,6 +46,14 @@ therefore deploys on purpose:
 
 Pull requests build the image in CI without deploying.
 
+**On Cloudflare (`deploy/cloudflare/`), every Worker deploy cuts the tunnels.**
+Durable Objects defer a code update for up to 300 seconds, then reset, which
+closes every daemon's WebSocket (an EOF, not 1012). Daemons reconnect within
+about 8 seconds. Give a Worker deploy the same notice as a relay restart. A
+change to the relay image or its env also drains and restarts the relay
+container; `RESTART_GENERATION` forces that, and `RELAY_HOLD=1` stops the relay
+and answers 503 until it is unset.
+
 **A restart is short.** On shutdown the relay stops taking daemons (`/health`
 answers 503), fails the requests waiting on them, and closes each daemon's
 tunnel with status 1012 (service restart). It then exits within about 8
