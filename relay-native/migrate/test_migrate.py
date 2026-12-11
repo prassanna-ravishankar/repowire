@@ -2,6 +2,7 @@
 reverse against a fake D1. Run: python3 -m unittest relay-native/migrate/test_migrate.py
 """
 
+import importlib.util
 import json
 import os
 import sqlite3
@@ -13,8 +14,11 @@ from pathlib import Path
 from typing import ClassVar
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import migrate
+# Loaded by path under its own name: run from relay-native/, "migrate" is this
+# folder (a namespace package), not the script.
+_spec = importlib.util.spec_from_file_location("migrate_tool", Path(__file__).resolve().parent / "migrate.py")
+migrate = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(migrate)
 
 KEY = ["'aa'", "'token-aa'", "'key_1'", "'minted'", "1765400000000000000", "NULL", "NULL", "''"]
 
