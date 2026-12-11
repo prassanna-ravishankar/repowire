@@ -46,15 +46,30 @@ describe("a Go home seed", () => {
 		expect(await db.prepare(`SELECT 1 FROM relay_homes_seed WHERE user_id = ?`).bind(tenant).first()).toBeNull();
 	});
 
-	it("reads D1 once per tenant, and touches only its own row", async () => {
+	it("reads only its own row, and D1 once per tenant", async () => {
 		const [tenant, other] = [await name(), await name()];
 		await db.prepare(`INSERT INTO relay_homes_seed VALUES (?, 'theirs', '', 1)`).bind(other).run();
-		await seed(tenant, store());
-		await db.prepare(`INSERT INTO relay_homes_seed VALUES (?, 'late', '', 1)`).bind(tenant).run();
 		const homes = store();
-		await seed(tenant, homes); // the marker is set: no second read
+		await seed(tenant, homes); // no row of its own: another tenant's is never taken
 		expect(homes.put).not.toHaveBeenCalled();
 		expect(await db.prepare(`SELECT machine FROM relay_homes_seed WHERE user_id = ?`).bind(other).first()).toEqual({ machine: "theirs" });
+		await db.prepare(`INSERT INTO relay_homes_seed VALUES (?, 'late', '', 1)`).bind(tenant).run();
+		await seed(tenant, homes); // the marker is set: no second read
+		expect(homes.put).not.toHaveBeenCalled();
+	});
+
+	it("keeps the home when the row's delete fails, and finishes on the next wake", async () => {
+		const tenant = await name();
+		await db.prepare(`INSERT INTO relay_homes_seed VALUES (?, 'desk', 'i', 7)`).bind(tenant).run();
+		// D1 reads, then refuses the delete.
+		const noDelete = { prepare: (sql: string) => (sql.startsWith("DELETE") ? { bind: () => ({ run: () => Promise.reject(new Error("D1 down")) }) } : db.prepare(sql)) } as unknown as D1Database;
+		const homes = store();
+		await expect(seed(tenant, homes, noDelete)).resolves.toBeUndefined();
+		expect(homes.get()).toEqual({ machine: "desk", install: "i", seenAt: 7 });
+		expect(await db.prepare(`SELECT 1 FROM relay_homes_seed WHERE user_id = ?`).bind(tenant).first()).not.toBeNull();
+		await seed(tenant, homes); // no marker yet: read again, the home already set is kept, the row goes
+		expect(homes.put).toHaveBeenCalledTimes(1);
+		expect(await db.prepare(`SELECT 1 FROM relay_homes_seed WHERE user_id = ?`).bind(tenant).first()).toBeNull();
 	});
 
 	it("never throws when D1 fails, and tries again on the next wake", async () => {

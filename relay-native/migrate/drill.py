@@ -180,7 +180,7 @@ def synthetic_bindings(path: Path, c: dict) -> None:
     db.close()
 
 
-async def canaries(relay: str, base: str, c: dict) -> None:
+async def canaries(relay: str, base: str, c: dict, homes_carried: bool = True) -> None:
     async with httpx.AsyncClient(base_url=base, timeout=30) as http:
         owner = {"Authorization": f"Bearer {c['k1']}"}
 
@@ -202,7 +202,11 @@ async def canaries(relay: str, base: str, c: dict) -> None:
         check("pending pairing readable by its owner", r.status_code == 200 and r.json().get("pair_id") == c["pending_pair"], f"{r.status_code} {r.text[:60]}")
         r = await http.get("/api/v1/machines", headers=owner)
         home = r.json().get("home_id") if r.status_code == 200 else None
-        check("moved home survives", home == c["home"], f"{r.status_code} home_id={home}")
+        if homes_carried:
+            check("moved home survives", home == c["home"], f"{r.status_code} home_id={home}")
+        else:
+            # reverse leaves relay_homes empty: the tenant re-elects on its next hello.
+            check("home left to re-elect", r.status_code == 200 and not home, f"{r.status_code} home_id={home!r}")
 
 
 def rows_of(path: Path, table: str) -> list[tuple]:
@@ -289,15 +293,19 @@ def main() -> None:
         for db, back in [("relay.db", "rollback.db")] + ([("bindings.db", "rollback-bindings.db")] if has_bindings else []):
             snap = sqlite3.connect(work / f"snapshot-{db}")
             for (table,) in snap.execute("SELECT name FROM sqlite_master WHERE type='table' AND name <> 'sqlite_sequence' AND name NOT LIKE '\\_litestream%' ESCAPE '\\'"):
+                if table == "relay_homes":  # reverse leaves it empty on purpose: homes re-elect
+                    lossless.append(("relay_homes (left empty)", rows_of(work / back, table) == []))
+                    continue
                 lossless.append((table, rows_of(work / f"snapshot-{db}", table) == rows_of(work / back, table)))
             snap.close()
         for table, same in lossless:
-            RESULTS.append(("round trip", f"{table} Go -> D1 -> Go unchanged", same, ""))
-            print(f"{'PASS' if same else 'FAIL'}  [round trip] {table} Go -> D1 -> Go unchanged", flush=True)
+            what = table if table.endswith("(left empty)") else f"{table} Go -> D1 -> Go unchanged"
+            RESULTS.append(("round trip", what, same, ""))
+            print(f"{'PASS' if same else 'FAIL'}  [round trip] {what}", flush=True)
         back, back_url = go_relay(binary, work / "rollback.db", work / "home", work / "go-back.log", a.issuer)
         procs.append(back)
         if c:
-            asyncio.run(canaries("go after rollback", back_url, c))
+            asyncio.run(canaries("go after rollback", back_url, c, homes_carried=False))
         else:
             RESULTS.append(("go after rollback", "serves on the rollback DB", True, back_url))
             print("PASS  [go after rollback] serves on the rollback DB (health, same issuer)", flush=True)

@@ -11,6 +11,13 @@
 // throws (a throw there resets the object): a failed read is retried on the
 // next wake, and until then the worst case is a re-election, as Go after a
 // lost row.
+//
+// The marker is set after a read that found no row too, so a tenant that
+// wakes before the import is in never reads its seed. The cutover runbook
+// rules that out: nothing reaches the production native Worker until the
+// import is verified, canaries included. Marking only when a row is found
+// would instead make every tenant without a Go home (every tenant made after
+// cutover) read D1 on every wake, for good.
 
 const SEEDED = "home_seeded";
 

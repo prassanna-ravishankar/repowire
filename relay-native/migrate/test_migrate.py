@@ -1,0 +1,159 @@
+"""migrate.py without wrangler: export against small Go-shaped snapshots, and
+reverse against a fake D1. Run: python3 -m unittest relay-native/migrate/test_migrate.py
+"""
+
+import json
+import os
+import sqlite3
+import stat
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from typing import ClassVar
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import migrate
+
+KEY = ["'aa'", "'token-aa'", "'key_1'", "'minted'", "1765400000000000000", "NULL", "NULL", "''"]
+
+
+def go_snapshot(path: Path, keys: bool = True, homes: bool = True) -> None:
+    """A Go relay state DB, as small as the migration accepts."""
+    db = sqlite3.connect(path)
+    for t in migrate.TABLES:
+        if t.db == "state":
+            db.execute(f"CREATE TABLE {t.source} ({', '.join(t.columns)}, PRIMARY KEY ({t.key}))")
+    db.execute("CREATE TABLE oauth_settings (k TEXT PRIMARY KEY, v TEXT)")
+    db.execute("INSERT INTO oauth_settings VALUES ('consent_key', 'secret')")
+    if keys:
+        db.execute(f"INSERT INTO relay_keys VALUES ({', '.join(KEY)})")
+    if homes:
+        db.execute("INSERT INTO relay_homes VALUES ('token-aa', 'desk', 'inst', 1765400000)")
+    db.commit()
+    db.close()
+
+
+class FakeD1:
+    """D1 as reverse reads it: rows per target table, as quote() literals."""
+
+    rows_by_table: ClassVar[dict[str, list[list[str]]]] = {}
+    fail_on: ClassVar[str | None] = None
+
+    def __init__(self, persist_to, remote):
+        pass
+
+    def tables(self):
+        return [t.target for t in migrate.TABLES] + ["d1_migrations"]
+
+    def rows(self, t, columns=None, page=1000):
+        if t.target == FakeD1.fail_on:
+            raise RuntimeError("D1 went away mid-read")
+        return FakeD1.rows_by_table.get(t.target, [])
+
+
+class MigrateTest(unittest.TestCase):
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp())
+        self.umask = os.umask(0o022)  # an operator's usual umask; main() must tighten it
+        FakeD1.rows_by_table = {"relay_keys": [KEY], "relay_homes_seed": [["'token-aa'", "'moved'", "''", "1"]]}
+        FakeD1.fail_on = None
+
+    def tearDown(self):
+        os.umask(self.umask)
+
+    def main(self, *argv: str) -> None:
+        with mock.patch.object(sys, "argv", ["migrate.py", *argv]), mock.patch.object(migrate, "D1", FakeD1):
+            migrate.main()
+
+    def refuses(self, *argv: str) -> str:
+        with self.assertRaises(SystemExit) as e:
+            self.main(*argv)
+        return str(e.exception.code)
+
+    def mode(self, path: Path) -> int:
+        return stat.S_IMODE(path.stat().st_mode)
+
+    # --- export -------------------------------------------------------------
+
+    def test_export_files_are_private(self):
+        go_snapshot(self.dir / "snap.db")
+        self.main("export", str(self.dir / "snap.db"), "--out", str(self.dir / "import.sql"))
+        self.assertEqual(self.mode(self.dir / "import.sql"), 0o600)
+        self.assertEqual(self.mode(self.dir / "import.sql.manifest.json"), 0o600)
+        manifest = json.loads((self.dir / "import.sql.manifest.json").read_text())
+        self.assertEqual(manifest["tables"]["relay_keys"]["rows"], 1)
+        self.assertEqual(manifest["not_migrated"], {"oauth_settings": 1})
+
+    def test_export_refuses_a_file_that_is_not_a_go_relay_db(self):
+        sqlite3.connect(self.dir / "empty.db").close()
+        self.assertIn("no relay_keys table", self.refuses("export", str(self.dir / "empty.db"), "--out", str(self.dir / "x.sql")))
+        self.assertIn("no such file", self.refuses("export", str(self.dir / "missing.db"), "--out", str(self.dir / "x.sql")))
+        self.assertFalse((self.dir / "x.sql").exists())
+
+    def test_export_refuses_no_keys_unless_told(self):
+        go_snapshot(self.dir / "snap.db", keys=False)
+        self.assertIn("no relay keys", self.refuses("export", str(self.dir / "snap.db"), "--out", str(self.dir / "a.sql")))
+        self.main("export", str(self.dir / "snap.db"), "--out", str(self.dir / "b.sql"), "--allow-no-keys")
+        self.assertTrue((self.dir / "b.sql").exists())
+
+    def test_export_never_overwrites(self):
+        go_snapshot(self.dir / "snap.db")
+        (self.dir / "import.sql.manifest.json").write_text("{}")
+        self.assertIn("refusing to overwrite", self.refuses("export", str(self.dir / "snap.db"), "--out", str(self.dir / "import.sql")))
+        self.assertFalse((self.dir / "import.sql").exists())
+        self.assertEqual((self.dir / "import.sql.manifest.json").read_text(), "{}")
+
+    # --- reverse --------------------------------------------------------------
+
+    def test_reverse_leaves_homes_to_re_elect_and_is_private(self):
+        go_snapshot(self.dir / "snap.db")
+        self.main("reverse", str(self.dir / "snap.db"), "--out", str(self.dir / "rollback.db"))
+        db = sqlite3.connect(self.dir / "rollback.db")
+        # The snapshot's home ('desk') and native's moved one are both absent: Go re-elects.
+        self.assertEqual(db.execute("SELECT COUNT(*) FROM relay_homes").fetchone(), (0,))
+        self.assertEqual(db.execute("SELECT key_hash FROM relay_keys").fetchall(), [("aa",)])
+        self.assertEqual(db.execute("SELECT v FROM oauth_settings").fetchall(), [("secret",)])
+        self.assertEqual(self.mode(self.dir / "rollback.db"), 0o600)
+        self.assertEqual([p.name for p in self.dir.iterdir() if p.name.startswith(".")], [])
+
+    def test_a_failed_reverse_leaves_nothing_and_a_rerun_works(self):
+        go_snapshot(self.dir / "snap.db")
+        FakeD1.fail_on = "relay_shares"
+        with self.assertRaises(RuntimeError):
+            self.main("reverse", str(self.dir / "snap.db"), "--out", str(self.dir / "rollback.db"))
+        self.assertEqual(sorted(p.name for p in self.dir.iterdir()), ["snap.db"])
+        FakeD1.fail_on = None
+        self.main("reverse", str(self.dir / "snap.db"), "--out", str(self.dir / "rollback.db"))
+        self.assertTrue((self.dir / "rollback.db").exists())
+
+    def test_reverse_checks_its_outputs_before_writing_anything(self):
+        go_snapshot(self.dir / "snap.db")
+        (self.dir / "bindings.db").write_text("")
+        self.assertIn("refusing to overwrite", self.refuses("reverse", str(self.dir / "snap.db"), "--out", str(self.dir / "rollback.db"), "--bindings-out", str(self.dir / "bindings.db")))
+        self.assertFalse((self.dir / "rollback.db").exists())
+        FakeD1.rows_by_table["push_bindings"] = [["'ab'", "'token-aa'", "1", "'aa'"]]
+        self.assertIn("give --bindings-out", self.refuses("reverse", str(self.dir / "snap.db"), "--out", str(self.dir / "rollback.db")))
+        self.assertFalse((self.dir / "rollback.db").exists())
+
+    def test_reverse_writes_bindings_privately(self):
+        go_snapshot(self.dir / "snap.db")
+        FakeD1.rows_by_table["push_bindings"] = [["'ab'", "'token-aa'", "1", "'aa'"]]
+        self.main("reverse", str(self.dir / "snap.db"), "--out", str(self.dir / "rollback.db"), "--bindings-out", str(self.dir / "b.db"))
+        self.assertEqual(sqlite3.connect(self.dir / "b.db").execute("SELECT token, key_hash FROM push_bindings").fetchall(), [("ab", "aa")])
+        self.assertEqual(self.mode(self.dir / "b.db"), 0o600)
+
+    # --- wrangler's output ----------------------------------------------------
+
+    def test_wrangler_failures_hide_row_values(self):
+        out = "INSERT INTO relay_keys VALUES ('token-it''s', 'c0ffee00c0ffee00c0ffee00c0ffee00');\nError: UNIQUE constraint failed: relay_keys.key_hash"
+        shown = migrate.redacted(out)
+        self.assertNotIn("token-it", shown)
+        self.assertNotIn("c0ffee00", shown)
+        self.assertIn("UNIQUE constraint failed: relay_keys.key_hash", shown)
+        self.assertLessEqual(len(migrate.redacted("x" * 10_000)), 1500)
+
+
+if __name__ == "__main__":
+    unittest.main()
