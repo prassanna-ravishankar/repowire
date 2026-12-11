@@ -13,11 +13,11 @@ export { Tenant };
 
 const ROUTES: Route[] = [
 	{ method: "GET", pattern: new URLPattern({ pathname: "/health" }), handle: async () => Response.json({ status: "ok" }) },
+	...tunnelRoutes, // first: lane A's /api/v1/daemons and /machines precede lane B's /api/v1/*
 	...apiRoutes,
 	...oauthRoutes,
 	...pushRoutes,
 	...dashboardRoutes,
-	...tunnelRoutes,
 ];
 
 export default {

@@ -3,7 +3,14 @@ import { requestKey, tenantOf, validKeyShape } from "../keys";
 import { type Route, notBuilt, route } from "../route";
 import type { Env } from "../tenant";
 
-export const tunnelRoutes: Route[] = [route("GET", "/peers/:peer/pane/stream", notBuilt("A (pane stream)"))];
+// Lane A's REST views read the Tenant's live state, so they live here, ahead
+// of lane B's /api/v1/* (index.ts puts these first).
+export const tunnelRoutes: Route[] = [
+	route("GET", "/peers/:peer/pane/stream", notBuilt("A (pane stream)")),
+	route("GET", "/api/v1/daemons", notBuilt("A (daemons)")),
+	route("*", "/api/v1/machines", notBuilt("A (machines)")),
+	route("*", "/api/v1/machines/home", notBuilt("A (machines)")),
+];
 
 // tunnel is the fallback: a daemon dialing, or any other path tunnelled to
 // the caller's daemon.
