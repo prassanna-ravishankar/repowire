@@ -527,6 +527,26 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
                 result = await push_frame(phone, [gone])
                 check("push device delete through the tunnel unbinds the token", bound == 200 and r.status_code == 200 and result is not None and result.get("unbound_tokens") == [gone], f"{bound} {r.status_code} {json.dumps(result)[:100]}")
 
+                # A paired device verifies a token under its own key; revoking
+                # the device drops the token with it (push_bindings.key_hash).
+                # Pairing is lane B's: until it answers, only this check fails.
+                try:
+                    p = (await http.post("/api/v1/pair", headers=auth)).json()
+                    claim = (await http.post("/api/v1/pair/claim", json={"code": p["code"], "device_name": "conformance phone"})).json()
+                    await http.post(f"/api/v1/pair/{p['pair_id']}/approve", headers=auth, json={"approve": True})
+                    device = (await http.post("/api/v1/pair/collect", json={"claim_secret": claim["claim_secret"]})).json()
+                    held = secrets.token_hex(32)
+                    await http.post("/push/devices", json={"token": held, "environment": "sandbox"}, headers={"X-API-Key": device["api_key"]})
+                    c = await stub.wait_for(held, "background")
+                    r = await http.post("/push/devices/verify", json={"token": held, "nonce": (c or {}).get("body", {}).get("repowire", {}).get("verify", "")}, headers={"X-API-Key": device["api_key"]})
+                    bound = r.status_code
+                    r = await http.delete(f"/api/v1/devices/{device['key_id']}", headers=auth)
+                    result = await push_frame(phone, [held])
+                    check("device revoke drops the push tokens it verified", bound == 200 and r.status_code == 200 and r.json().get("push_tokens_dropped") == 1
+                          and result is not None and result.get("unbound_tokens") == [held], f"{bound} {r.status_code} {r.text[:80]} {json.dumps(result)[:80]}")
+                except Exception as e:  # noqa: BLE001
+                    check("device revoke drops the push tokens it verified", False, f"{type(e).__name__}: {e}"[:200])
+
                 # Every reason APNs gives for a dead token unbinds it; any other
                 # refusal is an error and keeps the binding (a second tenant, so
                 # the first's rate window has room).
