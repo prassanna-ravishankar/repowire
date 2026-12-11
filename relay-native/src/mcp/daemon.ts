@@ -26,7 +26,7 @@ export interface DaemonCall {
 export async function daemonCall(env: Env, auth: McpAuth, machine: string | undefined, call: DaemonCall): Promise<{ machine: string; data: Json }> {
 	const query = new Map<string, string[]>();
 	for (const [k, v] of call.query ?? []) query.set(bytes(k), [...(query.get(bytes(k)) ?? []), bytes(v)]);
-	const { machine: served, response } = await env.TENANT.getByName(auth.tenant).request(
+	const answer = await env.TENANT.getByName(auth.tenant).request(
 		machine ?? "",
 		call.method,
 		call.path,
@@ -34,8 +34,17 @@ export async function daemonCall(env: Env, auth: McpAuth, machine: string | unde
 		JSON.stringify(call.body ?? null),
 		(call.waitSeconds ?? 0) * 1000,
 	);
+	// request() answers the daemon's response and the machine that gave it;
+	// with no machine named, no home and several online, the online ids; any
+	// other refusal (the machine named or home is not connected) as the
+	// relay's answer.
+	if ("machineRequired" in answer) {
+		const ids = answer.machineRequired;
+		throw new ToolError(`name a machine: no home machine is set and ${ids.length} are online (${ids.join(", ")})`);
+	}
+	if (answer instanceof Response) throw new ToolError(machineRefusal(await answer.text()));
+	const { machine: served, response } = answer;
 	const text = await response.text();
-	if (!served) throw new ToolError(machineRefusal(response.status, text));
 	if (response.status < 200 || response.status >= 300) {
 		throw new DaemonStatusError(response.status, text.trim());
 	}
@@ -59,16 +68,13 @@ export class DaemonStatusError extends ToolError {
 	}
 }
 
-// machineRefusal is mcpMachine's error for the relay's refusal: several
-// machines and no home, or the machine named (or home) not connected.
-function machineRefusal(status: number, text: string): string {
-	let body: { error?: string; machines?: string[]; detail?: string } = {};
+// machineRefusal is mcpMachine's error for the relay's refusal of a
+// machine: its detail, then where to look.
+function machineRefusal(text: string): string {
+	let body: { detail?: string } = {};
 	try {
 		body = JSON.parse(text);
 	} catch {}
-	if (status === 409 && body.error === "machine_required" && Array.isArray(body.machines)) {
-		return `name a machine: no home machine is set and ${body.machines.length} are online (${body.machines.join(", ")})`;
-	}
 	const detail = typeof body.detail === "string" ? body.detail : "machine unavailable";
 	return `${detail.replace(/\.$/, "")}. Call machines to see which are online`;
 }
