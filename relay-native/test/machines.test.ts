@@ -113,7 +113,7 @@ describe("targeting", () => {
 		const desk = await dial(o, "desk", "i1");
 		await hello(desk, true);
 		const laptop = await dial(o, "laptop", "i2");
-		const answer = o.stub.fetch("https://relay/peers?z=1&machine=desk&a=2", { headers: { "X-Repowire-Machine": "laptop" } });
+		const answer = o.stub.tunnelRequest(new Request("https://relay/peers?z=1&machine=desk&a=2", { headers: { "X-Repowire-Machine": "laptop" } }));
 		const request = await waitFor(laptop, "http_request");
 		expect(request.query_string).toBe("a=2&z=1");
 		expect(Object.keys(request.headers as object).map((h) => h.toLowerCase())).not.toContain("x-repowire-machine");
@@ -125,7 +125,7 @@ describe("targeting", () => {
 	it("answers an unknown machine 404 machine_offline, byte for byte", async () => {
 		const o = await owner();
 		await dial(o, "desk", "i1");
-		const r = await o.stub.fetch("https://relay/peers?machine=%3Cnope%3E");
+		const r = await o.stub.tunnelRequest(new Request("https://relay/peers?machine=%3Cnope%3E"));
 		expect([r.status, await r.text()]).toEqual([404, '{"detail":"Machine \\u003cnope\\u003e is not connected","error":"machine_offline","machine":"\\u003cnope\\u003e"}\n']);
 	});
 
@@ -135,7 +135,7 @@ describe("targeting", () => {
 		await hello(desk, true);
 		await leave(desk);
 		await dial(o, "laptop", "i2");
-		const r = await o.stub.fetch("https://relay/peers");
+		const r = await o.stub.tunnelRequest(new Request("https://relay/peers"));
 		expect(r.status).toBe(503);
 		const text = (await r.text()).replace(/last seen [^)]+\)/, "last seen T)");
 		expect(at(text)).toBe(
@@ -164,7 +164,7 @@ describe("query rewrite", () => {
 	it("leaves a query naming no machine untouched end to end", async () => {
 		const o = await owner();
 		const desk = await dial(o, "desk", "i1");
-		const answer = o.stub.fetch("https://relay/peers?b=a*b&a=1");
+		const answer = o.stub.tunnelRequest(new Request("https://relay/peers?b=a*b&a=1"));
 		const request = await waitFor(desk, "http_request");
 		expect(request.query_string).toBe("b=a*b&a=1");
 		desk.ws.send(JSON.stringify({ type: "http_response", request_id: request.request_id, status: 204 }));

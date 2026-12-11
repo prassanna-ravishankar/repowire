@@ -11,6 +11,7 @@ import { decodeBody, encodeBody } from "./codec";
 import type { Env } from "./env";
 import * as proto from "./proto.gen";
 import { type Conn, RELAY_KEY_ENDS, RELAY_KEY_HASH, keyTag, sameMachine } from "./tunnel/conn";
+import { DIAL_OP, type KeyUse } from "./tunnel/ops";
 import { handlePush, observeRegistration } from "./push";
 import { HomeStore, type HomeView, byString, descriptor, homeOfflineDetail, homeView, ownerOf, parseHello } from "./tunnel/machines";
 import { type Answer, MACHINE_DEADLINE_MS, MACHINE_QUEUE, MACHINE_WORKERS, answer, machineResponse, passBody, remotePath, remoteRequest, stringValue } from "./tunnel/crossmachine";
@@ -93,20 +94,39 @@ export class Tenant extends DurableObject<Env> {
 		this.alarms = new Alarms(ctx);
 	}
 
+	// The Tenant's three entries, one per kind of request, which the Worker's
+	// front door (tunnel/routes.ts) picks after the checks that kind needs; a
+	// request's path never picks one.
+	//
+	// fetch is a daemon's dial and nothing else, at DIAL_OP (tunnel/ops.ts):
+	// a client's URL, forwarded, is never that.
 	async fetch(request: Request): Promise<Response> {
 		const url = new URL(request.url);
-		if (url.pathname === "/ws/relay") {
-			return this.dial(request, url);
-		}
+		if (url.origin + url.pathname !== DIAL_OP) return new Response("404 page not found\n", { status: 404, headers: { "Content-Type": "text/plain; charset=utf-8" } });
+		return this.dial(request, url);
+	}
+
+	// tunnelRequest is a client request, buffered through the tunnel to the
+	// machine it names, whatever its path: Go's /d/ tunnel carries /ws/relay
+	// and the stream paths this way too.
+	async tunnelRequest(request: Request): Promise<Response> {
+		const url = new URL(request.url);
 		const to = this.requestTarget(request, url);
 		if (to instanceof Response) return to;
-		const keyHash = request.headers.get(RELAY_KEY_HASH) ?? "";
-		if (!isStream(request.method, url.pathname)) return this.tunnel(to, url, request);
-		// A stream is a long use of its key, like a dial: one that starts in
-		// its key's overlap ends with it, even after the key's alarm fired.
-		const ends = Number(request.headers.get(RELAY_KEY_ENDS) ?? 0);
-		if (ends > 0) await this.endKey(keyHash, ends);
-		return this.stream(to, url, keyHash);
+		return this.tunnel(to, url, request);
+	}
+
+	// streamRequest is a client's event or pane stream (relayserver
+	// eventsStream, paneStream). A stream is a long use of its key, like a
+	// dial: one that starts in its key's overlap ends with it, even after the
+	// key's alarm fired.
+	async streamRequest(request: Request, key: KeyUse): Promise<Response> {
+		const url = new URL(request.url);
+		if (!isStream(request.method, url.pathname)) return goError(404, "Not a stream");
+		const to = this.requestTarget(request, url);
+		if (to instanceof Response) return to;
+		if (key.ends > 0) await this.endKey(key.hash, key.ends);
+		return this.stream(to, url, key.hash);
 	}
 
 	// live is every connected daemon of the tenant, as its socket and Conn.
