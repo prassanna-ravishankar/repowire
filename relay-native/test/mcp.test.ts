@@ -1,11 +1,13 @@
 // Lane C (MCP): the fail-closed test-auth gate, the Go relay's /mcp framing,
 // and the tools as relay-tools.json pins them.
 import { env, exports } from "cloudflare:workers";
-import { describe, expect, it } from "vitest";
+import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/server";
+import { describe, expect, it, vi } from "vitest";
 import type { Env } from "../src/env";
-import { loopbackIssuer } from "../src/mcp/auth";
+import { type McpAuth, loopbackIssuer } from "../src/mcp/auth";
 import golden from "../src/mcp/relay-tools.json";
 import { mcpRoutes } from "../src/mcp/routes";
+import { mcpServer } from "../src/mcp/tools";
 
 const ISSUER = "http://127.0.0.1:8788";
 
@@ -16,11 +18,11 @@ function newKey(): string {
 // mcp calls /mcp with the given test-auth settings, set explicitly: the
 // Worker's own env reads a local .dev.vars, which conformance/dev-vars.sh may
 // have written.
-function mcp(vars: Partial<Env>, body: unknown, headers: Record<string, string> = {}): Promise<Response> {
+function mcp(vars: Partial<Env>, body: unknown, headers: Record<string, string> = {}, method = "POST"): Promise<Response> {
 	const request = new Request("http://127.0.0.1:8788/mcp", {
-		method: "POST",
+		method,
 		headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream", ...headers },
-		body: typeof body === "string" ? body : JSON.stringify(body),
+		body: method === "POST" ? (typeof body === "string" || body instanceof ReadableStream ? body : JSON.stringify(body)) : undefined,
 	});
 	return mcpRoutes[0].handle(request, { ...(env as Env), ...vars }, new URL(request.url));
 }
@@ -40,10 +42,17 @@ describe("test auth gate", () => {
 	});
 
 	it("refuses every request, loudly, when the issuer is not local", async () => {
-		for (const OAUTH_ISSUER of [undefined, "https://relay.repowire.io", "https://127.0.0.1:8788"]) {
-			const r = await mcp({ MCP_TEST_AUTH: "1", OAUTH_ISSUER }, list, bearer(newKey()));
-			expect(r.status, String(OAUTH_ISSUER)).toBe(500);
-			expect(await r.json()).toEqual({ detail: "MCP test auth enabled on a non-local relay" });
+		const log = vi.spyOn(console, "error").mockImplementation(() => {});
+		try {
+			for (const OAUTH_ISSUER of [undefined, "https://relay.repowire.io", "https://127.0.0.1:8788"]) {
+				log.mockClear();
+				const r = await mcp({ MCP_TEST_AUTH: "1", OAUTH_ISSUER }, list, bearer(newKey()));
+				expect(r.status, String(OAUTH_ISSUER)).toBe(500);
+				expect(await r.json()).toEqual({ detail: "MCP test auth enabled on a non-local relay" });
+				expect(log).toHaveBeenCalledWith(expect.stringContaining("MCP_TEST_AUTH=1 on a relay whose OAUTH_ISSUER is not an http loopback origin"));
+			}
+		} finally {
+			log.mockRestore();
 		}
 	});
 
@@ -72,10 +81,35 @@ describe("/mcp", () => {
 		}
 	});
 
-	it("refuses another origin and takes its own", async () => {
+	it("refuses another origin and takes its own, or none", async () => {
 		const key = newKey();
-		expect((await mcp(testAuth, list, { ...bearer(key), Origin: "https://evil.example" })).status).toBe(403);
+		const refused = await mcp(testAuth, list, { ...bearer(key), Origin: "https://evil.example" });
+		expect(refused.status).toBe(403);
+		expect(await refused.text()).toBe("Invalid origin\n");
 		expect((await mcp(testAuth, list, { ...bearer(key), Origin: ISSUER })).status).toBe(200);
+		expect((await mcp(testAuth, list, { ...bearer(key), Origin: "" })).status).toBe(200);
+	});
+
+	it("takes POST only, as the Go SDK's stateless handler does", async () => {
+		for (const method of ["GET", "DELETE", "PUT"]) {
+			const r = await mcp(testAuth, null, bearer(newKey()), method);
+			expect(r.status, method).toBe(405);
+			expect(r.headers.get("Allow")).toBe("POST");
+			expect(await r.text()).toBe("Method Not Allowed\n");
+		}
+		// Unauthenticated, a GET is the 401 first, as in Go.
+		expect((await mcp(testAuth, null, {}, "GET")).status).toBe(401);
+	});
+
+	it("refuses a JSON-RPC batch, so one POST is one call", async () => {
+		const call = { jsonrpc: "2.0", method: "tools/call", params: { name: "machines", arguments: {} } };
+		const batch = [1, 2, 3].map((id) => ({ ...call, id }));
+		const r = await mcp(testAuth, batch, { ...bearer(newKey()), "MCP-Protocol-Version": "2025-06-18" });
+		expect(r.status).toBe(400);
+		expect(await r.text()).toBe("JSON-RPC batching is not supported in 2025-06-18 and later (request version: 2025-06-18)\n");
+		const old = await mcp(testAuth, batch, bearer(newKey()));
+		expect(old.status).toBe(400);
+		expect(await old.text()).toBe("JSON-RPC batching is not supported by this relay (request version: 2025-03-26)\n");
 	});
 
 	it("sets the Go relay's OAuth headers on its answers", async () => {
@@ -86,10 +120,20 @@ describe("/mcp", () => {
 		expect(r.headers.get("Pragma")).toBe("no-cache");
 	});
 
-	it("refuses a body over 1 MiB", async () => {
+	it("refuses a body over 1 MiB, declared or not", async () => {
 		const big = JSON.stringify({ ...list, params: { pad: "x".repeat(1 << 20) } });
-		const r = await mcp(testAuth, big, bearer(newKey()));
-		expect(r.status).toBe(413);
+		expect((await mcp(testAuth, big, bearer(newKey()))).status).toBe(413);
+		// Chunked, with no Content-Length: the cap counts what arrives.
+		const chunk = new TextEncoder().encode("x".repeat(64 << 10));
+		let sent = 0;
+		const stream = new ReadableStream<Uint8Array>({
+			pull(controller) {
+				if (sent++ < 20) controller.enqueue(chunk);
+				else controller.close();
+			},
+		});
+		expect((await mcp(testAuth, stream, bearer(newKey()))).status).toBe(413);
+		expect(sent).toBeLessThan(20); // stopped reading past the cap
 	});
 
 	it("initializes as the Go relay does", async () => {
@@ -132,4 +176,68 @@ describe("tools", () => {
 		expect(result.isError).toBe(true);
 		expect(JSON.stringify(result.content)).toContain("not served by the native relay yet");
 	});
+
+	it("checks arguments as the Go relay does, with its words", async () => {
+		const cases: Record<string, [string, Record<string, unknown>]> = {
+			"peers extra": ["peers", { bogus: 1 }],
+			"send missing": ["send", { to: "x" }],
+			"wait type": ["wait", { message_id: 5 }],
+		};
+		for (const [key, [name, args]] of Object.entries(cases)) {
+			const { result } = await call(newKey(), name, args);
+			expect(result, key).toEqual(golden.calls[key as keyof typeof golden.calls]);
+		}
+	});
+
+	it("answers an unknown tool with the Go relay's JSON-RPC error", async () => {
+		for (const name of ["nope", "constructor", "__proto__"]) {
+			const r = await mcp(testAuth, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: {} } }, bearer(newKey()));
+			const { error } = await r.json<{ error: { code: number; message: string } }>();
+			expect(error.code).toBe(golden.calls["unknown tool"].code);
+			expect(error.message).toBe(`unknown tool ${JSON.stringify(name)}`);
+		}
+	});
+
+	it("refuses a write tool without the write scope", async () => {
+		const read: McpAuth = { tenant: "t-" + crypto.randomUUID(), scopes: ["read"], sender: "relay-mcp-test" };
+		const { result } = await direct(read, "send", { to: "someone", message: "hi" });
+		expect(result).toEqual({ content: [{ type: "text", text: "missing agents:write scope; reconnect and approve messaging access" }], isError: true });
+		const both: McpAuth = { ...read, scopes: ["read", "write"] };
+		expect(JSON.stringify((await direct(both, "send", { to: "someone", message: "hi" })).result)).not.toContain("scope");
+	});
+
+	it("shows an internal failure as a generic tool error, and logs it", async () => {
+		const log = vi.spyOn(console, "error").mockImplementation(() => {});
+		try {
+			const broken = { getByName: () => ({ machines: async () => { throw new Error("D1_ERROR: secret internals"); } }) };
+			const auth: McpAuth = { tenant: "t", scopes: ["read"], sender: "relay-mcp-test" };
+			const { result } = await direct(auth, "machines", {}, { TENANT: broken as never });
+			expect(result).toEqual({ content: [{ type: "text", text: "The relay could not complete this call; try again" }], isError: true });
+			expect(log).toHaveBeenCalled();
+		} finally {
+			log.mockRestore();
+		}
+	});
+
+	it("serves schemas that use only the keywords it validates", () => {
+		const allowed = new Set(["type", "properties", "required", "additionalProperties"]);
+		for (const tool of golden.tools) {
+			const schema = tool.inputSchema as Record<string, unknown>;
+			expect(Object.keys(schema).filter((k) => !allowed.has(k)), tool.name).toEqual([]);
+			expect(schema.type, tool.name).toBe("object");
+			for (const [name, property] of Object.entries((schema.properties ?? {}) as Record<string, Record<string, unknown>>)) {
+				expect(Object.keys(property).filter((k) => k !== "type" && k !== "description"), `${tool.name}.${name}`).toEqual([]);
+				expect(["string", "boolean", "integer", "number"], `${tool.name}.${name}`).toContain(property.type);
+			}
+		}
+	});
 });
+
+// direct calls a tool on the MCP server with a given auth, past the route.
+async function direct(auth: McpAuth, name: string, args: Record<string, unknown>, vars: Partial<Env> = {}) {
+	const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
+	await mcpServer({ ...(env as Env), ...vars }, auth).connect(transport);
+	const body = { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } };
+	const r = await transport.handleRequest(new Request("http://127.0.0.1/mcp", { method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" }, body: JSON.stringify(body) }));
+	return r.json<{ result: Record<string, unknown> }>();
+}

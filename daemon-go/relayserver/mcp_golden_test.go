@@ -5,6 +5,7 @@ import (
 	"os"
 	"reflect"
 	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/repowire/repowire/daemon-go/proto"
@@ -32,14 +33,25 @@ func TestRelayMCPGolden(t *testing.T) {
 	// Two calls pin a result's framing: a success (machines, the fixture's
 	// one daemon) and a tool error (peers on a machine that is not online).
 	calls := map[string]any{}
-	for name, args := range map[string]map[string]any{"machines": {}, "peers": {"machine": "nowhere"}} {
-		status, res := f.rpc(t, access, "tools/call", map[string]any{"name": name, "arguments": args})
+	// The rest pin Go's argument validation: an unknown argument, a missing
+	// required one, and one of the wrong type.
+	for name, args := range map[string]map[string]any{
+		"machines": {}, "peers": {"machine": "nowhere"},
+		"peers extra": {"bogus": 1}, "send missing": {"to": "x"}, "wait type": {"message_id": 5},
+	} {
+		status, res := f.rpc(t, access, "tools/call", map[string]any{"name": strings.Fields(name)[0], "arguments": args})
 		if status != 200 || res["error"] != nil {
 			t.Fatalf("tools/call %s %d %v", name, status, res)
 		}
 		calls[name] = res["result"]
 	}
-	got := map[string]any{"initialize": init["result"], "tools": tools["result"].(map[string]any)["tools"], "calls": calls, "machine_tool_keys": proto.MachineToolKeys}
+	// An unknown tool is a JSON-RPC error, not a tool error.
+	status, unknown := f.rpc(t, access, "tools/call", map[string]any{"name": "nope", "arguments": map[string]any{}})
+	if status != 200 || unknown["error"] == nil {
+		t.Fatalf("unknown tool %d %v", status, unknown)
+	}
+	calls["unknown tool"] = unknown["error"]
+	got := map[string]any{"initialize": init["result"], "tools": tools["result"].(map[string]any)["tools"], "calls": calls, "machine_tool_keys": proto.MachineToolKeys()}
 	// connected_at is the clock's; pin its place, not its value.
 	gb, _ := json.Marshal(got)
 	gb = connectedAt.ReplaceAll(gb, []byte("${1}2026-01-01T00:00:00Z"))

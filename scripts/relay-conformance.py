@@ -990,6 +990,11 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
                 check("mcp tools/list is the relay's six tools", sorted(t.get("name") for t in tools) == ["inbox", "machines", "peers", "reply", "send", "wait"], str(sorted(t.get("name") for t in tools)))
                 pinned = json.loads((Path(__file__).parent.parent / "relay-native/src/mcp/relay-tools.json").read_text())["tools"]
                 check("mcp tools/list matches the pinned schemas", tools == pinned, "equal" if tools == pinned else "differs from relay-tools.json")
+                r = await http.get("/mcp", headers={"Authorization": f"Bearer {bearer}", "Accept": "application/json, text/event-stream"})
+                check("mcp takes POST only (stateless: no stream to GET)", r.status_code == 405 and r.headers.get("allow") == "POST", f"{r.status_code} {r.headers.get('allow')}")
+                batch = [{"jsonrpc": "2.0", "id": i, "method": "tools/call", "params": {"name": "machines", "arguments": {}}} for i in (1, 2)]
+                r = await http.post("/mcp", json=batch, headers={"Authorization": f"Bearer {bearer}", "Accept": "application/json, text/event-stream", "MCP-Protocol-Version": "2025-06-18"})
+                check("mcp refuses a JSON-RPC batch", r.status_code == 400 and "batching is not supported" in r.text, f"{r.status_code} {r.text[:60]!r}")
                 status, called = await mcp_rpc(http, bearer, "tools/call", {"name": "machines", "arguments": {}})
                 result = called.get("result") or {}
                 listed_ids = [m.get("id") for m in (result.get("structuredContent") or {}).get("machines", [])]

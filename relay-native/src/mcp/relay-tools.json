@@ -30,6 +30,37 @@
         }
       ],
       "isError": true
+    },
+    "peers extra": {
+      "content": [
+        {
+          "text": "validating \"arguments\": validating root: unexpected additional properties [\"bogus\"]",
+          "type": "text"
+        }
+      ],
+      "isError": true
+    },
+    "send missing": {
+      "content": [
+        {
+          "text": "validating \"arguments\": validating root: required: missing properties: [\"message\"]",
+          "type": "text"
+        }
+      ],
+      "isError": true
+    },
+    "unknown tool": {
+      "code": -32602,
+      "message": "unknown tool \"nope\""
+    },
+    "wait type": {
+      "content": [
+        {
+          "text": "validating \"arguments\": validating root: validating /properties/message_id: type: 5 has type \"integer\", want \"string\"",
+          "type": "text"
+        }
+      ],
+      "isError": true
     }
   },
   "initialize": {

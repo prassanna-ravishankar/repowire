@@ -30,10 +30,11 @@ const mcp: Handler = async (request, env) => {
 async function serve(request: Request, env: Env): Promise<Response> {
 	const auth = await testAuth(env, request);
 	if (auth instanceof Response && auth.status === 500) return auth; // misconfigured: refuse everything
-	// relayserver sameOrigin: no Origin, or the relay's own.
+	// relayserver sameOrigin: no Origin (an empty one counts as none), or the
+	// relay's own.
 	const origin = request.headers.get("Origin");
-	if (origin !== null && origin !== env.OAUTH_ISSUER) {
-		return new Response("Invalid origin\n", { status: 403, headers: { "Content-Type": "text/plain; charset=utf-8" } });
+	if (origin && origin !== env.OAUTH_ISSUER) {
+		return plainError(403, "Invalid origin");
 	}
 	if (auth === undefined) {
 		// Lane C's OAuth layer hands MCP an McpAuth; until it lands, only test
@@ -41,9 +42,9 @@ async function serve(request: Request, env: Env): Promise<Response> {
 		return Response.json({ error: "not_implemented", lane: "C (oauth)" }, { status: 501 });
 	}
 	if (auth instanceof Response) return auth;
-	const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
-	await mcpServer(env, auth).connect(transport);
-	if (request.method !== "POST") return transport.handleRequest(request);
+	// The Go SDK's stateless handler takes POST only: no event stream to GET,
+	// no session to DELETE.
+	if (request.method !== "POST") return plainError(405, "Method Not Allowed", { Allow: "POST" });
 	// The Go relay reads at most 1 MiB of a request (http.MaxBytesReader).
 	const text = await readCapped(request, BODY_LIMIT);
 	if (text === null) return goError(413, "MCP request body is larger than 1 MiB");
@@ -53,7 +54,22 @@ async function serve(request: Request, env: Env): Promise<Response> {
 	} catch {
 		parsedBody = undefined; // the transport answers its own parse error
 	}
+	// No JSON-RPC batches: one request, one call. The Go SDK refuses them from
+	// 2025-06-18 (with these words) and takes them before; this relay refuses
+	// every batch, so a POST can never fan out to many daemon calls.
+	if (Array.isArray(parsedBody)) {
+		const version = request.headers.get("MCP-Protocol-Version") || "2025-03-26";
+		const why = version >= "2025-06-18" ? "in 2025-06-18 and later" : "by this relay";
+		return plainError(400, `JSON-RPC batching is not supported ${why} (request version: ${version})`);
+	}
+	const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
+	await mcpServer(env, auth).connect(transport);
 	return transport.handleRequest(new Request(request, { body: text }), { parsedBody });
+}
+
+// plainError is Go's http.Error: the message and a newline, as plain text.
+function plainError(status: number, message: string, headers: Record<string, string> = {}): Response {
+	return new Response(message + "\n", { status, headers: { "Content-Type": "text/plain; charset=utf-8", "X-Content-Type-Options": "nosniff", ...headers } });
 }
 
 export const mcpRoutes: Route[] = [route("*", "/mcp", mcp)];

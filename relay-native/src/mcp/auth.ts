@@ -36,6 +36,9 @@ export async function testAuth(env: Env, request: Request): Promise<McpAuth | Re
 	const auth = request.headers.get("Authorization");
 	const key = await validate(env, auth?.startsWith("Bearer ") ? auth.slice(7) : null);
 	if (!key) return unauthorized(env.OAUTH_ISSUER);
+	// Follow-up (lane B): once validate() tells a device key from an owner
+	// key, refuse device keys here; a device key must not get read and write
+	// as the owner.
 	return { tenant: key.tenant, scopes: ["read", "write"], sender: "test-" + key.hash.slice(0, 16) };
 }
 
