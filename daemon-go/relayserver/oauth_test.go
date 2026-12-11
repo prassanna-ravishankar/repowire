@@ -224,8 +224,8 @@ func TestOAuthPKCEClientResourceAndScope(t *testing.T) {
 		t.Fatal("bad verifier accepted")
 	}
 	tokens := f.tokens(t, oauthRead)
-	status, result := f.rpc(t, tokens["access_token"].(string), "tools/call", map[string]any{"name": "ask_agent", "arguments": map[string]any{"daemon_id": "laptop", "peer_id": "p", "message": "hi"}})
-	if status != 200 || result["result"].(map[string]any)["isError"] != true {
+	status, result := f.rpc(t, tokens["access_token"].(string), "tools/call", map[string]any{"name": "send", "arguments": map[string]any{"machine": "laptop", "to": "p", "message": "hi"}})
+	if status != 200 || !refusedForScope(result) {
 		t.Fatalf("write scope bypass: %v", result)
 	}
 	oldClient := f.clientID
@@ -376,4 +376,19 @@ func TestOAuthStateBindsIssuer(t *testing.T) {
 		_ = s.Close()
 		t.Fatal("state reused with different issuer")
 	}
+}
+
+// refusedForScope reports whether a tools/call result is the write-scope
+// refusal, not some other failure.
+func refusedForScope(result map[string]any) bool {
+	res, _ := result["result"].(map[string]any)
+	if res == nil || res["isError"] != true {
+		return false
+	}
+	content, _ := res["content"].([]any)
+	if len(content) == 0 {
+		return false
+	}
+	text, _ := content[0].(map[string]any)["text"].(string)
+	return strings.Contains(text, "missing "+oauthWrite+" scope")
 }
