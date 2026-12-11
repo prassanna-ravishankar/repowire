@@ -340,7 +340,12 @@ func (h *Hub) sendMail(ctx context.Context, delivery *service.PeerDelivery, req 
 			return SendResult{}, err
 		}
 		sent := MailDelivery{To: names[0], MessageID: asked.MessageID, State: "delivered"}
-		if asked.Deferred {
+		switch {
+		case asked.Error != nil:
+			// A cross-machine send whose outcome is unknown: the thread is
+			// live and must not be resent.
+			sent.DeliveryID, sent.State, sent.Note = asked.CorrelationID, "uncertain", *asked.Error
+		case asked.Deferred:
 			sent.State = "deferred"
 		}
 		if asked.Inbox != nil {

@@ -220,7 +220,7 @@ func (h *Hub) openRemoteAsk(ctx context.Context, req AskRequest, name, machine s
 		return AskResponse{}, routeErr(status, err.Error())
 	default:
 		_, _ = h.store.MarkOutboundUncertain(ctx, row.ID)
-		detail := fmt.Sprintf("delivery to %s is uncertain (%v); do not resend, wait_on_ack or the next check settles it", toName, err)
+		detail := fmt.Sprintf("delivery to %s is uncertain (%v); do not resend; wait on the thread, or the next check settles it", toName, err)
 		return AskResponse{CorrelationID: row.ID, Error: &detail}, nil
 	}
 }

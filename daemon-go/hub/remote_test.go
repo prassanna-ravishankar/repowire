@@ -830,3 +830,22 @@ func TestRemoteReplyAfterAWaitTimedOutIsPushed(t *testing.T) {
 	beta.post(t, "/ack", map[string]any{"correlation_id": cid, "message": "later answer", "from_peer": string(bob.id)})
 	asker.next(t, "later answer")
 }
+
+// send with expect_reply to another machine says when the create's outcome
+// is unknown, as the ask tool did: the thread is live, and reading it as
+// delivered would invite a resend.
+func TestSendReportsAnUncertainCrossMachineAsk(t *testing.T) {
+	_, alpha, beta := twoMachines(t)
+	asker := alpha.agent(t, "asker", "proj", nil)
+	bob := beta.agent(t, "bob", "proj", nil)
+	alpha.h.remote.link.(*meshLink).lose = func(path string) bool { return path == "/remote/ask" }
+
+	sent, err := alpha.h.sendMail(context.Background(), alpha.h.ask.delivery, SendRequest{FromPeer: string(asker.id), To: bob.name + "@beta", Message: "maybe", ExpectReply: true})
+	if err != nil || len(sent.Recipients) != 1 || sent.ThreadID == "" {
+		t.Fatalf("send = %+v %v", sent, err)
+	}
+	got := sent.Recipients[0]
+	if text := sendToolResult(sent); got.State != "uncertain" || !strings.Contains(got.Note, "uncertain") || !strings.HasPrefix(text, sent.ThreadID+" to @") || !strings.Contains(text, " uncertain: ") || !strings.Contains(text, "do not resend") || strings.Contains(text, "wait_on_ack") {
+		t.Fatalf("send result %+v\n%s", got, text)
+	}
+}
