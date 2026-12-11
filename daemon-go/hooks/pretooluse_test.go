@@ -69,3 +69,34 @@ func TestPreToolUseHoldsOnlyApprovalTools(t *testing.T) {
 		t.Fatalf("no tools: asked %d, out %q; want nothing held", asked, out)
 	}
 }
+
+// The reason the agent reads says who decided (#1278): a timeout or an
+// unreachable daemon never reads as the person's denial, and a person's
+// denial keeps their message.
+func TestPreToolUseDenialSaysWhoDecided(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("REPOWIRE_CONFIG_DIR", t.TempDir())
+	t.Setenv("REPOWIRE_EXPERIMENTS__REMOTE_TOOL_APPROVAL__ENABLED", "")
+	t.Setenv("REPOWIRE_APPROVALS__TOOLS", "Bash")
+	t.Setenv("REPOWIRE_APPROVALS__TIMEOUT_SECONDS", "7")
+	var answer map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(answer)
+	}))
+	defer server.Close()
+	configureHookTestDaemon(t, server.URL)
+	for _, c := range []struct {
+		answer map[string]any
+		want   string
+	}{
+		{map[string]any{"outcome": "timed_out", "message": "blocking question timed out"}, `"permissionDecisionReason":"approval timed out: no answer within 7s"`},
+		{map[string]any{"outcome": "denied", "message": "not on main"}, `"permissionDecisionReason":"denied by operator: not on main"`},
+		{map[string]any{"outcome": "cancelled"}, `"permissionDecisionReason":"approval cancelled"`},
+	} {
+		answer = c.answer
+		out := runPreToolUseWith(t, "Bash")
+		if !strings.Contains(out, `"permissionDecision":"deny"`) || !strings.Contains(out, c.want) {
+			t.Errorf("%v: %s, want deny with %s", c.answer, out, c.want)
+		}
+	}
+}
