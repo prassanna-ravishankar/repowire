@@ -1277,6 +1277,8 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
             async def status(method, path, how, body, cred, key):
                 path = path.replace("{pair}", pending).replace("{sid}", sid if cred == "guest" else "sh_none")
                 headers, cookies, data = {}, {}, None
+                if path == "/mcp":
+                    headers["Accept"] = "application/json, text/event-stream"  # streamable HTTP's, or 406 before access
                 if how == "share" and key:
                     headers["X-API-Key"] = key
                 elif how in ("header", "share") and cred == "guest":
