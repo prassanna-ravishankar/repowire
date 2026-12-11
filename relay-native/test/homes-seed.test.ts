@@ -1,18 +1,12 @@
 // Lane E: the Go home carried into a Tenant at cutover (src/homes-seed.ts),
-// against a real Tenant object's storage and a local D1.
+// against a real Tenant object's storage and a local D1 (test/setup.ts
+// applies the migrations).
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { beforeEach, describe, expect, it, vi } from "vitest";
-import seedTable from "../migrations/0401_relay_homes_seed.sql?raw";
+import { describe, expect, it, vi } from "vitest";
 import { type HomeRow, seedHome } from "../src/homes-seed";
 
 const db = env.RELAY_DB;
-
-beforeEach(async () => {
-	if (!(await db.prepare(`SELECT 1 FROM sqlite_master WHERE name = 'relay_homes_seed'`).first())) {
-		await db.exec(seedTable.replace(/--[^\n]*/g, "").replace(/\s+/g, " ").trim());
-	}
-});
 
 // A HomeStore stand-in: what the Tenant keeps, here in memory.
 function store(initial: HomeRow = { machine: "", install: "", seenAt: 0 }) {
