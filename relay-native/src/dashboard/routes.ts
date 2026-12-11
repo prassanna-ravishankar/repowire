@@ -46,12 +46,18 @@ const landing: Handler = async (request, env, url) => {
 	if (await validKey(env, cookieKey(request))) return redirect("/dashboard", 302);
 	const message = LANDING_ERRORS[url.searchParams.get("error") ?? ""];
 	const error = message ? `<p class="error">${message}</p>` : "";
-	return new Response(landingPage.replace("{{ERROR}}", error), { headers: { "Content-Type": "text/html; charset=utf-8" } });
+	return new Response(landingPage.replace("{{ERROR}}", error), {
+		// Never framed: a framed sign-in form invites clickjacking (#1261).
+		headers: { "Content-Type": "text/html; charset=utf-8", "X-Frame-Options": "DENY", "Content-Security-Policy": "frame-ancestors 'none'" },
+	});
 };
 
 // POST /auth: the landing form's key becomes the dashboard cookie, once a
 // daemon of its tenant is connected.
 const signIn: Handler = async (request, env, url) => {
+	if (!ownOrigin(request, url)) {
+		return new Response("Cross-origin sign-in refused\n", { status: 403, headers: { "Content-Type": "text/plain; charset=utf-8", "X-Content-Type-Options": "nosniff" } });
+	}
 	const token = (await formValue(request, url, "token"))?.trim();
 	if (!token) return redirect("/?error=missing_token", 303);
 	const key = await validKey(env, token);
@@ -69,6 +75,21 @@ const signIn: Handler = async (request, env, url) => {
 	const setCookie = `rw_token=${token}; Path=/; Max-Age=${COOKIE_MAX_AGE}; HttpOnly; Secure; SameSite=Lax`;
 	return redirect("/dashboard", 303, { "Set-Cookie": setCookie });
 };
+
+// ownOrigin is relayserver signInOrigin: a sign-in may come with no Origin, or
+// from the host it was sent to. Another site's form is refused: it would sign
+// the browser in to the attacker's key, so what the victim types reaches the
+// attacker's agents (login CSRF, #1261). The Worker is the edge, so the URL's
+// host is the relay's own.
+function ownOrigin(request: Request, url: URL): boolean {
+	const origin = request.headers.get("Origin");
+	if (origin === null) return true;
+	try {
+		return new URL(origin).host === url.host;
+	} catch {
+		return false; // "null", or not a URL
+	}
+}
 
 // formValue reads a field as Go's ParseForm does: a urlencoded body first,
 // then the query string. null is ParseForm's error, such as a body over its

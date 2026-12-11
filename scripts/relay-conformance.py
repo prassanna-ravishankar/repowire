@@ -597,8 +597,19 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
             check("a dial without Upgrade is 426 and leaves the daemon connected", r.status_code == 426 and r2.status_code == 200 and any(m.get("path") == "/peers" for m in seen), f"{r.status_code} {r2.status_code}")
             await d.close()
 
+        async def signin_origin():
+            # Login CSRF (#1261): another site's form must not sign a browser in
+            # to the attacker's key, and the sign-in page must not be framed.
+            r = await http.post("/auth", data={"token": new_key()}, headers={"Origin": "https://attacker.example"})
+            check("sign-in from another origin is refused", r.status_code == 403 and "set-cookie" not in r.headers, str(r.status_code))
+            # A key with no daemon: the relay's own origin gets past the origin check to no_daemon.
+            r = await http.post("/auth", data={"token": new_key()}, headers={"Origin": base.rstrip("/")})
+            check("sign-in from the relay's own origin is not refused", r.status_code == 303, f"{r.status_code} {r.headers.get('location')}")
+            r = await http.get("/")
+            check("sign-in page cannot be framed", r.headers.get("x-frame-options") == "DENY" and "frame-ancestors 'none'" in r.headers.get("content-security-policy", ""), f"{r.headers.get('x-frame-options')} {r.headers.get('content-security-policy')}")
+
         # A section that cannot run (an endpoint missing, say) fails, and the next still runs.
-        for name, section in [("health", health), ("handshake", handshake), ("tunnel", tunnel), ("stream", stream), ("dashboard", dashboard), ("oauth", oauth), ("pairing", pairing), ("replace", replace), ("errors", errors), ("rotate", rotate), ("registry", registry), ("machines", machines), ("push", push), ("tunnel rules", tunnel_rules)]:
+        for name, section in [("health", health), ("handshake", handshake), ("tunnel", tunnel), ("stream", stream), ("dashboard", dashboard), ("oauth", oauth), ("pairing", pairing), ("replace", replace), ("errors", errors), ("rotate", rotate), ("registry", registry), ("machines", machines), ("push", push), ("tunnel rules", tunnel_rules), ("signin_origin", signin_origin)]:
             try:
                 await section()
             except Exception as e:  # noqa: BLE001
