@@ -11,3 +11,5 @@ sign-in refuses a rotated-away key
 sign-in sets the cookie
 # A -> D: a push frame on A's socket reaches D's handlePush and is answered.
 push frame from a daemon gets a push_result
+# A -> D: a tunnelled POST /push/devices reaches D's observeRegistration.
+push device registration through the tunnel opens a possession challenge
