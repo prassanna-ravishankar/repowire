@@ -464,9 +464,6 @@ export interface PermissionAnswer {
   message?: string | null;
 }
 
-/** The daemon's message when a blocking question times out unanswered. */
-const PERMISSION_TIMEOUT = "blocking question timed out";
-
 /** The blocking tool_permission question for one Claude Code permission prompt. */
 export function permissionQuestion(
   from: string,
@@ -489,7 +486,7 @@ export function permissionQuestion(
 /** The verdict for Claude Code, or null when the human decided nothing. */
 export function permissionVerdict(answer: PermissionAnswer): "allow" | "deny" | null {
   if (answer.outcome === "answered" && answer.option_id === "allow") return "allow";
-  if (answer.outcome === "denied" && answer.message !== PERMISSION_TIMEOUT) return "deny";
+  if (answer.outcome === "denied") return "deny"; // a person's Deny; a timeout is timed_out and decides nothing
   return null;
 }
 

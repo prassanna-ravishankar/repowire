@@ -1651,18 +1651,9 @@ func RegisterHumanPeer(ctx context.Context, reg *peer.Registry, name, machine st
 	return id, assigned, nil
 }
 
-// answeredByDefault reports whether a question's recorded answer is its
-// default_answer, which only its timer commits (a timed-out question, or a
-// tool permission denied by default).
+// answeredByDefault reports whether a question's recorded answer is the one
+// only its timer commits: every default answer is timed_out, a tool
+// permission's included (#1278).
 func answeredByDefault(ask *Ask) bool {
-	if ask == nil || ask.Answer == nil {
-		return false
-	}
-	if ask.Answer.Outcome == "timed_out" {
-		return true
-	}
-	def, _ := ask.Question["default_answer"].(map[string]any)
-	outcome, _ := def["outcome"].(string)
-	message, _ := def["message"].(string)
-	return outcome != "" && outcome == ask.Answer.Outcome && ask.Answer.Message != nil && *ask.Answer.Message == message
+	return ask != nil && ask.Answer != nil && ask.Answer.Outcome == "timed_out"
 }
