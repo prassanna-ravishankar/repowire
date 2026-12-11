@@ -6,6 +6,7 @@ import landingPage from "../../assets/landing.html";
 import type { Env } from "../env";
 import { type APIKey, cookieKey, validate } from "../keys";
 import { type Handler, type Route, route } from "../route";
+import { readCapped } from "../body";
 import { goError } from "../wire";
 
 const COOKIE_MAX_AGE = 30 * 24 * 3600;
@@ -104,31 +105,6 @@ async function formValue(request: Request, url: URL, name: string): Promise<stri
 	return url.searchParams.get(name) ?? "";
 }
 
-// readCapped reads a body as text, or null once it passes limit bytes.
-async function readCapped(request: Request, limit: number): Promise<string | null> {
-	if (Number(request.headers.get("Content-Length") ?? 0) > limit) return null;
-	if (!request.body) return "";
-	const chunks: Uint8Array[] = [];
-	let size = 0;
-	const reader = request.body.getReader();
-	for (;;) {
-		const { done, value } = await reader.read();
-		if (done) break;
-		size += value.byteLength;
-		if (size > limit) {
-			await reader.cancel();
-			return null;
-		}
-		chunks.push(value);
-	}
-	const bytes = new Uint8Array(size);
-	let at = 0;
-	for (const chunk of chunks) {
-		bytes.set(chunk, at);
-		at += chunk.byteLength;
-	}
-	return new TextDecoder().decode(bytes);
-}
 
 // GET /auth/check: 204 or 401, nothing else. The page asks as it opens and
 // sends a refused browser to sign in, so the sign-in gate stays the relay's.

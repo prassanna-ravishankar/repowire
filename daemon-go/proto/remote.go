@@ -1,6 +1,9 @@
 package proto
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 // Cross-machine identity (rfcs/cross-machine-circles.md).
 
@@ -107,6 +110,10 @@ func HomeOfflineDetail(home, seenAt string) string {
 // list_machines and the relay's MCP machines (rfcs/machines.md); daemon_id
 // repeats id under the name the relay's legacy tools take.
 var machineToolKeys = []string{"id", "kind", "backends", "capabilities", "version", "schema", "home", "connected_at"}
+
+// MachineToolKeys is a copy of machineToolKeys, for relay-native's pinned
+// copy (relayserver TestRelayMCPGolden).
+func MachineToolKeys() []string { return slices.Clone(machineToolKeys) }
 
 // MachineToolRow is a machine descriptor as the daemon's list_machines and
 // the relay's machines show it. The daemon's tool adds self on its own row, and nothing else.

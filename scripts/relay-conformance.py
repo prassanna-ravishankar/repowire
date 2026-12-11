@@ -196,6 +196,52 @@ async def next_frame(daemon: "Daemon", match, timeout: float = 10) -> dict | Non
     return None
 
 
+async def mcp_rpc(http: httpx.AsyncClient, bearer: str, method: str, params: dict) -> tuple[int, dict]:
+    r = await http.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params}, headers={"Authorization": f"Bearer {bearer}", "Accept": "application/json, text/event-stream"})
+    try:
+        return r.status_code, r.json()
+    except ValueError:
+        return r.status_code, {}
+
+
+async def oauth_grant(http: httpx.AsyncClient, base: str, key: str) -> dict:
+    """The connector journey a client such as claude.ai takes, for key's
+    tenant (its daemon online): DCR, consent with the relay secret in its own
+    browser (cookie jar), PKCE code exchange. Returns the token answer with
+    the client id and the exchange's status."""
+    redirect = "https://client.example/callback"
+    resource = base + "/mcp"
+    c = (await http.post("/oauth/register", json={"redirect_uris": [redirect], "client_name": "conformance", "token_endpoint_auth_method": "none"})).json()
+    verifier = secrets.token_urlsafe(48)
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+    state = secrets.token_urlsafe(12)
+    async with httpx.AsyncClient(base_url=base, timeout=60, follow_redirects=False) as browser:
+        q = {"response_type": "code", "client_id": c["client_id"], "redirect_uri": redirect, "code_challenge": challenge, "code_challenge_method": "S256", "scope": "agents:read agents:write", "state": state, "resource": resource}
+        page = await browser.get("/oauth/authorize", params=q)
+        request_id = re.search(r'name="request" value="([^"]+)"', page.text)
+        if page.status_code != 200 or not request_id:
+            raise RuntimeError(f"consent page {page.status_code}")
+        r = await browser.post("/oauth/authorize", data={"request": html.unescape(request_id.group(1)), "decision": "allow", "relay_secret": key})
+    back = urllib.parse.urlparse(r.headers.get("location", ""))
+    got = dict(urllib.parse.parse_qsl(back.query))
+    if r.status_code != 303 or got.get("state") != state or "code" not in got:
+        raise RuntimeError(f"consent {r.status_code} {r.headers.get('location', '')[:80]}")
+    t = await http.post("/oauth/token", data={"grant_type": "authorization_code", "code": got["code"], "redirect_uri": redirect, "client_id": c["client_id"], "code_verifier": verifier, "resource": resource})
+    return {"client": c["client_id"], "status": t.status_code, **(t.json() if t.status_code == 200 else {})}
+
+
+async def mcp_bearer(http: httpx.AsyncClient, base: str, key: str) -> str:
+    """An MCP bearer for key's tenant. A relay in MCP test auth (native under
+    wrangler dev or CI) takes the key itself; otherwise the OAuth flow."""
+    status, _ = await mcp_rpc(http, key, "initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "conformance", "version": "1"}})
+    if status == 200:
+        return key
+    g = await oauth_grant(http, base, key)
+    if g["status"] != 200:
+        raise RuntimeError(f"token exchange refused ({g['status']})")
+    return g["access_token"]
+
+
 async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: str | None = None) -> None:
     async with httpx.AsyncClient(base_url=base, timeout=60, follow_redirects=False) as http:
         key = desk = cookie = again = None
@@ -310,27 +356,10 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
             owner = new_key()
             daemon = await Daemon(base, owner, "oauth-desk").connect()
             await wait_listed(http, owner, "oauth-desk")
-            redirect = "https://client.example/callback"
             resource = base + "/mcp"
 
-            async def grant() -> dict:
-                c = (await http.post("/oauth/register", json={"redirect_uris": [redirect], "client_name": "conformance", "token_endpoint_auth_method": "none"})).json()
-                verifier = secrets.token_urlsafe(48)
-                challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
-                state = secrets.token_urlsafe(12)
-                async with httpx.AsyncClient(base_url=base, timeout=60, follow_redirects=False) as browser:
-                    q = {"response_type": "code", "client_id": c["client_id"], "redirect_uri": redirect, "code_challenge": challenge, "code_challenge_method": "S256", "scope": "agents:read agents:write", "state": state, "resource": resource}
-                    page = await browser.get("/oauth/authorize", params=q)
-                    request_id = re.search(r'name="request" value="([^"]+)"', page.text)
-                    if page.status_code != 200 or not request_id:
-                        raise RuntimeError(f"consent page {page.status_code}")
-                    r = await browser.post("/oauth/authorize", data={"request": html.unescape(request_id.group(1)), "decision": "allow", "relay_secret": owner})
-                back = urllib.parse.urlparse(r.headers.get("location", ""))
-                got = dict(urllib.parse.parse_qsl(back.query))
-                if r.status_code != 303 or got.get("state") != state or "code" not in got:
-                    raise RuntimeError(f"consent {r.status_code} {r.headers.get('location', '')[:80]}")
-                t = await http.post("/oauth/token", data={"grant_type": "authorization_code", "code": got["code"], "redirect_uri": redirect, "client_id": c["client_id"], "code_verifier": verifier, "resource": resource})
-                return {"client": c["client_id"], "status": t.status_code, **(t.json() if t.status_code == 200 else {})}
+            def grant() -> Awaitable[dict]:
+                return oauth_grant(http, base, owner)
 
             async def tools(access: str) -> tuple[int, list[str]]:
                 h = {"Authorization": f"Bearer {access}", "Accept": "application/json, text/event-stream", "Content-Type": "application/json"}
@@ -982,6 +1011,52 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
             check("pairing claims past the limit are 429", 429 in statuses and set(statuses) <= {404, 429}, str(statuses))
 
         # ---- lane C (OAuth): new sections below this line ----
+
+        @section("mcp")
+        async def mcp():
+            # The relay's MCP surface (relayserver registerRelayMCP): the server
+            # it announces, its six tools exactly as relay-native/src/mcp/
+            # relay-tools.json pins them (relayserver's TestRelayMCPGolden keeps
+            # that file equal to the Go relay's own answers), and a read tool.
+            owner = new_key()  # its own tenant: earlier sections may have rotated theirs away
+            desk = await Daemon(base, owner, "mcp-desk").connect()
+            try:
+                await wait_listed(http, owner, "mcp-desk")
+                # A relay key is not an MCP credential. Fails by design under
+                # MCP test auth (wrangler dev, CI); the shadow and Go pass it.
+                status, _ = await mcp_rpc(http, owner, "initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "conformance", "version": "1"}})
+                check("mcp refuses a relay key as the bearer", status == 401, str(status))
+                bearer = await mcp_bearer(http, base, owner)
+                # What a guest (no key) and a retired key reach: nothing. The
+                # rotate section leaves the shared key rotated away; reusing it
+                # mints no key (new keys are 3 a minute per client).
+                r = await http.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, headers={"Accept": "application/json, text/event-stream"})
+                check("mcp with no bearer is 401 with Go's WWW-Authenticate", r.status_code == 401 and r.headers.get("www-authenticate", "").startswith('Bearer resource_metadata="') and 'scope="agents:read agents:write"' in r.headers.get("www-authenticate", ""), f"{r.status_code} {r.headers.get('www-authenticate', '')[:60]}")
+                if await dial_status(base, key, "mcp-retired") == 401:
+                    status, _ = await mcp_rpc(http, key, "initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "conformance", "version": "1"}})
+                    check("mcp refuses a rotated-away key", status == 401, str(status))
+                r = await http.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, headers={"Authorization": "Bearer bogus", "Accept": "application/json, text/event-stream"})
+                check("mcp without a valid bearer is 401 naming its resource metadata", r.status_code == 401 and "oauth-protected-resource/mcp" in r.headers.get("www-authenticate", ""), str(r.status_code))
+                status, init = await mcp_rpc(http, bearer, "initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "conformance", "version": "1"}})
+                info = (init.get("result") or {}).get("serverInfo", {})
+                check("mcp initialize announces the relay", status == 200 and info.get("name") == "repowire-relay", f"{status} {info}")
+                status, listed = await mcp_rpc(http, bearer, "tools/list", {})
+                tools = (listed.get("result") or {}).get("tools", [])
+                check("mcp tools/list is the relay's six tools", sorted(t.get("name") for t in tools) == ["inbox", "machines", "peers", "reply", "send", "wait"], str(sorted(t.get("name") for t in tools)))
+                pinned = json.loads((Path(__file__).parent.parent / "relay-native/src/mcp/relay-tools.json").read_text())["tools"]
+                check("mcp tools/list matches the pinned schemas", tools == pinned, "equal" if tools == pinned else "differs from relay-tools.json")
+                r = await http.get("/mcp", headers={"Authorization": f"Bearer {bearer}", "Accept": "application/json, text/event-stream"})
+                check("mcp takes POST only (stateless: no stream to GET)", r.status_code == 405 and r.headers.get("allow") == "POST", f"{r.status_code} {r.headers.get('allow')}")
+                batch = [{"jsonrpc": "2.0", "id": i, "method": "tools/call", "params": {"name": "machines", "arguments": {}}} for i in (1, 2)]
+                r = await http.post("/mcp", json=batch, headers={"Authorization": f"Bearer {bearer}", "Accept": "application/json, text/event-stream", "MCP-Protocol-Version": "2025-06-18"})
+                check("mcp refuses a JSON-RPC batch", r.status_code == 400 and "batching is not supported" in r.text, f"{r.status_code} {r.text[:60]!r}")
+                status, called = await mcp_rpc(http, bearer, "tools/call", {"name": "machines", "arguments": {}})
+                result = called.get("result") or {}
+                listed_ids = [m.get("id") for m in (result.get("structuredContent") or {}).get("machines", [])]
+                text = (result.get("content") or [{}])[0].get("text", "")
+                check("mcp machines lists the caller's daemon, as structured content and its JSON text", status == 200 and listed_ids == ["mcp-desk"] and json.loads(text or "null") == result.get("structuredContent"), f"{status} {listed_ids}")
+            finally:
+                await desk.close()
 
         # ---- lane D (push): new sections below this line ----
 

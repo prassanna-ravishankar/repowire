@@ -5,7 +5,7 @@ push verify without key is 401
 push verify without nonce is 400
 push verify with no open challenge is 403
 push frame from a daemon gets a push_result
-# Needs the stub APNs (conformance/apns-stub.sh), as CI and seams.sh run it.
+# Needs the stub APNs (conformance/dev-vars.sh), as CI and seams.sh run it.
 31st push in a minute is rate limited
 APNs provider token is reused across pushes
 APNs refusals other than a dead token keep the binding

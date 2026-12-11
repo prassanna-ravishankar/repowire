@@ -5,6 +5,7 @@ import { Bell } from "./api/bell";
 import { apiRoutes } from "./api/routes";
 import { dashboardRoutes } from "./dashboard/routes";
 import { Limiter } from "./limiter";
+import { mcpRoutes } from "./mcp/routes";
 import { oauthRoutes } from "./oauth/routes";
 import { pushRoutes } from "./push/routes";
 import type { Route } from "./route";
@@ -21,6 +22,7 @@ const ROUTES: Route[] = [
 	{ method: "GET", pattern: new URLPattern({ pathname: "/health" }), handle: async () => Response.json({ status: "ok" }) },
 	...tunnelRoutes, // first: lane A's /api/v1/daemons and /machines precede lane B's /api/v1/*
 	...apiRoutes,
+	...mcpRoutes,
 	...oauthRoutes,
 	...pushRoutes,
 	...dashboardRoutes,
