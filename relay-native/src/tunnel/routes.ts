@@ -39,8 +39,7 @@ export async function tunnel(request: Request, env: Env, url: URL): Promise<Resp
 	if (url.pathname === "/ws/relay") {
 		// A dial's key is a header key, or, when it sends none, the URL's
 		// (relayserver daemonKey); never the cookie.
-		const valid = await validated(env, sendsHeaderKey(request) ? headerKey(request) : legacyURLKey(url), request);
-		if (valid instanceof Response) return valid;
+		const valid = await validate(env, sendsHeaderKey(request) ? headerKey(request) : legacyURLKey(url), request);
 		if (!valid || !url.searchParams.get("daemon_id")) {
 			return new Response("invalid api_key or daemon_id", { status: 401 });
 		}
@@ -51,8 +50,7 @@ export async function tunnel(request: Request, env: Env, url: URL): Promise<Resp
 		return toTenant(env, request, valid);
 	}
 	if (!isTunnelPath(url.pathname)) return notFound();
-	const valid = await validated(env, requestKey(request), request);
-	if (valid instanceof Response) return valid;
+	const valid = await validate(env, requestKey(request), request);
 	if (!valid) {
 		// An app sent a key that does not work; a browser is sent to sign in.
 		return sendsHeaderKey(request) ? goError(401, "Invalid API key") : redirectHome(request.method);
@@ -60,22 +58,10 @@ export async function tunnel(request: Request, env: Env, url: URL): Promise<Resp
 	return toTenant(env, request, valid);
 }
 
-// validated is validate() with a registry outage answered 503, never as a
-// refused key: a daemon or app must not drop a good key on a 401 (lane B).
-async function validated(env: Env, key: string | null, request: Request): Promise<APIKey | null | Response> {
-	try {
-		return await validate(env, key, request);
-	} catch (e) {
-		console.error(`relay: key registry: ${e}`);
-		return goError(503, "key registry unavailable");
-	}
-}
-
 // eventsStream is GET /events/stream: the owner's event stream, by header
 // key or cookie (relayserver eventsStream).
 async function eventsStream(request: Request, env: Env): Promise<Response> {
-	const valid = await validated(env, requestKey(request), request);
-	if (valid instanceof Response) return valid;
+	const valid = await validate(env, requestKey(request), request);
 	if (!valid) return goError(401, "Unauthorized");
 	return toTenant(env, request, valid);
 }
@@ -87,8 +73,7 @@ async function eventsStream(request: Request, env: Env): Promise<Response> {
 // the URL, so such a request never matches this route: it is an ordinary
 // tunnelled request for the path it resolves to, under the same cookie.
 async function paneStream(request: Request, env: Env, url: URL): Promise<Response> {
-	const valid = await validated(env, cookieKey(request), request);
-	if (valid instanceof Response) return valid;
+	const valid = await validate(env, cookieKey(request), request);
 	if (!valid) return goError(401, "Unauthorized");
 	let peer: string;
 	try {
@@ -120,8 +105,7 @@ export async function toTenant(env: Env, request: Request, valid: APIKey): Promi
 
 // listDaemons is GET /api/v1/daemons: a header key only, as in Go.
 async function listDaemons(request: Request, env: Env): Promise<Response> {
-	const valid = await validated(env, headerKey(request), request);
-	if (valid instanceof Response) return valid;
+	const valid = await validate(env, headerKey(request), request);
 	if (!valid) return goError(401, "Invalid API key");
 	return goJSON(200, await env.TENANT.getByName(valid.tenant).daemons());
 }
@@ -136,16 +120,14 @@ function redirectHome(method: string): Response {
 // listMachines is GET /api/v1/machines: the owner's online machines, home
 // marked (relayserver listMachines).
 async function listMachines(request: Request, env: Env): Promise<Response> {
-	const valid = await validated(env, requestKey(request), request);
-	if (valid instanceof Response) return valid;
+	const valid = await validate(env, requestKey(request), request);
 	if (!valid) return goError(401, "Invalid API key");
 	return goJSON(200, await env.TENANT.getByName(valid.tenant).machines());
 }
 
 // setHome is PUT /api/v1/machines/home {"id"} (relayserver setHomeMachine).
 async function setHome(request: Request, env: Env): Promise<Response> {
-	const valid = await validated(env, requestKey(request), request);
-	if (valid instanceof Response) return valid;
+	const valid = await validate(env, requestKey(request), request);
 	if (!valid) return goError(401, "Invalid API key");
 	const id = await request
 		.json<{ id?: unknown }>()

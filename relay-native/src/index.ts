@@ -4,6 +4,7 @@
 import { Bell } from "./api/bell";
 import { apiRoutes } from "./api/routes";
 import { dashboardRoutes } from "./dashboard/routes";
+import { RegistryUnavailable } from "./keys";
 import { Limiter } from "./limiter";
 import { mcpRoutes } from "./mcp/routes";
 import { oauthRoutes } from "./oauth/routes";
@@ -12,7 +13,7 @@ import type { Route } from "./route";
 import type { Env } from "./env";
 import { Tenant } from "./tenant";
 import { tunnel, tunnelRoutes } from "./tunnel/routes";
-import { RELAY } from "./wire";
+import { RELAY, goError } from "./wire";
 
 // Only handlers and Durable Object classes may be exported from here: workerd
 // takes every export as an entrypoint.
@@ -38,7 +39,15 @@ export default {
 		}
 		const url = new URL(request.url);
 		const match = ROUTES.find((r) => (r.method === "*" || r.method === request.method || (r.method === "GET" && request.method === "HEAD")) && r.pattern.test(url));
-		return mark(await (match?.handle ?? tunnel)(request, env, url));
+		try {
+			return mark(await (match?.handle ?? tunnel)(request, env, url));
+		} catch (e) {
+			// A key-registry outage is 503 on every route, never 401 (a client
+			// must not drop a good key) and never an unexplained 500.
+			if (!(e instanceof RegistryUnavailable)) throw e;
+			console.error(`relay: ${e.message}`);
+			return mark(goError(503, "key registry unavailable"));
+		}
 	},
 } satisfies ExportedHandler<Env>;
 
