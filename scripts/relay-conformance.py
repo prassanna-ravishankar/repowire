@@ -38,6 +38,63 @@ import websockets
 
 FRAME = 16 << 20  # daemonFrameLimit; the relay refuses larger frames
 RESULTS: list[tuple[str, bool, str]] = []
+# The access matrix (lane B): with ACCESS_DUMP set, the section writes what it
+# saw, so ACCESS_GO can be read from a Go relay rather than written by hand.
+ACCESS_DUMP: str | None = None
+# Each row: the status Go answers for none, owner, device, rotated, revoked,
+# guest ("a|b" accepts either: a 429 is the order of this suite, not access).
+ACCESS_CREDS = ("none", "owner", "device", "rotated", "revoked", "guest")
+ACCESS_GO: dict[str, str] = {
+    "GET /health": "200 200 200 200 200 200",
+    "POST /auth": "303 303 303 303 303 303",
+    "GET /auth/check (cookie)": "401 204 204 401 401 401",
+    "GET /dashboard (cookie)": "302 200 200 302 302 302",
+    "GET /events/stream": "401 200 200 401 401 401",
+    "GET /peers/alice/pane/stream (cookie)": "401 200 200 401 401 401",
+    "GET /peers": "302 200 200 401 401 302",
+    "GET /peers (cookie)": "302 200 200 302 302 302",
+    "GET /ws/relay": "401 101 403 401 401 401",
+    "GET /d/{key}/peers": "401 200 200 401 401 401",
+    "POST /push/devices/verify": "401 403 403 401 401 401",
+    "POST /api/v1/register": "200 200 200 200 200 200",
+    "POST /api/v1/keys/rotate": "401 400 403 401 401 401",
+    "POST /api/v1/keys/revoke-previous": "401 200 403 401 401 401",
+    "GET /api/v1/devices": "401 200 403 401 401 401",
+    "DELETE /api/v1/devices/key_none": "401 404 403 401 401 401",
+    "POST /api/v1/pair": "401 200 403 401 401 401",
+    "POST /api/v1/pair/claim": "404 404 404 404 404 404",
+    "POST /api/v1/pair/collect": "404 404 404 404 404 404",
+    "GET /api/v1/pair/{pair}": "401 200 403 401 401 401",
+    "POST /api/v1/pair/{pair}/approve": "401 410 403 401 401 401",
+    "GET /api/v1/daemons": "401 200 200 401 401 401",
+    "GET /api/v1/machines": "401 200 200 401 401 401",
+    "PUT /api/v1/machines/home": "401 404 404 401 401 401",
+    "POST /api/v1/share": "401 200 200 401 401 401",
+    "GET /api/v1/share": "401 200 200 401 401 401",
+    "DELETE /api/v1/share/sh_none": "401 404 404 401 401 401",
+    "GET /s/{sid}": "404 404 404 404 404 200",
+    "GET /s/{sid}/stream": "404 404 404 404 404 200",
+    "POST /s/{sid}/ask": "404 404 404 404 404 200",
+    "POST /mcp": "401 401 401 401 401 401",
+    "GET /.well-known/oauth-protected-resource": "200 200 200 200 200 200",
+    "GET /.well-known/oauth-protected-resource/mcp": "200 200 200 200 200 200",
+    "GET /.well-known/oauth-authorization-server": "200 200 200 200 200 200",
+    "POST /oauth/register": "201|429 201|429 201|429 201|429 201|429 201|429",
+    "GET /oauth/authorize (cookie)": "400 400 400 400 400 400",
+    "POST /oauth/authorize (cookie)": "400 400 400 400 400 400",
+    "POST /oauth/token": "400 400 400 400 400 400",
+    "POST /oauth/revoke": "200 200 200 200 200 200",
+    "GET /oauth/connections (cookie)": "200 200 200 200 200 200",
+    "POST /oauth/connections (cookie)": "403 403 403 403 403 403",
+}
+# Where native answers differently on purpose. Every entry says why.
+ACCESS_NATIVE: dict[str, str] = {
+}
+
+
+def access_want(row: dict[str, str], name: str) -> dict[str, set[int]] | None:
+    cells = row.get(name)
+    return None if cells is None else {c: {int(x) for x in cell.split("|")} for c, cell in zip(ACCESS_CREDS, cells.split())}
 
 
 def check(name: str, ok: bool, detail: str = "") -> None:
@@ -1121,6 +1178,151 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
             check("a legacy /d/ pane stream is buffered, never live", r.status_code == 200 and kinds == ["http_request"], f"{r.status_code} {kinds}")
             await daemon.close()
 
+        @section("access")
+        async def access():
+            # The access matrix: every entry point, crossed with every kind of
+            # credential, must answer as the Go relay does (ACCESS_GO below,
+            # read from a Go relay with ACCESS_DUMP). What a device key, a dead
+            # key or a share guest may reach is the point: one more 2xx than
+            # Go gives is a hole, whatever else matches.
+            native = (await http.get("/health")).headers.get("x-repowire-relay") == "native"
+            owner = new_key()
+            o = {"X-API-Key": owner}
+            async def serve(ws, msg):
+                if msg.get("type") == "http_stream_request":
+                    rid = msg["request_id"]
+                    await ws.send(json.dumps({"type": "http_stream_start", "request_id": rid, "status": 200, "headers": {"Content-Type": "text/event-stream"}}))
+                    await ws.send(json.dumps({"type": "http_stream_end", "request_id": rid}))
+                else:
+                    await reply(ws, msg, b'{"ok":true}')
+
+            daemon = await Daemon(base, owner, "access").connect()
+            daemon.handler = serve
+            await wait_listed(http, owner, "access")
+
+            async def patient(call):
+                # Limits this suite's earlier sections spend (claims, new keys)
+                # refill within a minute; a 429 here is waited out.
+                r = await call()
+                for _ in range(80):
+                    if r.status_code != 429:
+                        break
+                    await asyncio.sleep(1)
+                    r = await call()
+                return r
+
+            async def paired() -> tuple[str, str]:
+                p = (await http.post("/api/v1/pair", headers=o)).json()
+                c = (await patient(lambda: http.post("/api/v1/pair/claim", json={"code": p["code"], "device_name": "access"}))).json()
+                await http.post(f"/api/v1/pair/{p['pair_id']}/approve", headers=o, json={"approve": True})
+                got = (await patient(lambda: http.post("/api/v1/pair/collect", json={"claim_secret": c["claim_secret"]}))).json()
+                return got.get("api_key", ""), got.get("key_id", "")
+
+            device, _ = await paired()
+            revoked, revoked_id = await paired()
+            await http.delete(f"/api/v1/devices/{revoked_id}", headers=o)
+            old = new_key()
+            succ = (await patient(lambda: http.post("/api/v1/keys/rotate", headers={"X-API-Key": old}, json={"keep_shares": True}))).json().get("api_key", "")
+            await http.post("/api/v1/keys/revoke-previous", headers={"X-API-Key": succ})
+            sid = (await http.post("/api/v1/share", headers=o, json={"peer_name": "alice", "permissions": "rw", "ttl_secs": 600})).json().get("share_id", "")
+            pending = (await http.post("/api/v1/pair", headers=o)).json().get("pair_id", "")
+            creds = dict(zip(ACCESS_CREDS, (None, owner, device, old, revoked, None)))
+
+            # A row: method, path ({sid}, {pair} filled in), how the credential
+            # travels (header, cookie, form, path), and a body.
+            rows = [
+                ("GET", "/health", "header", None),
+                ("POST", "/auth", "form", None),
+                ("GET", "/auth/check", "cookie", None),
+                ("GET", "/dashboard", "cookie", None),
+                ("GET", "/events/stream", "header", None),
+                ("GET", "/peers/alice/pane/stream", "cookie", None),
+                ("GET", "/peers", "header", None),
+                ("GET", "/peers", "cookie", None),
+                ("GET", "/ws/relay", "dial", None),
+                ("GET", "/d/{key}/peers", "path", None),
+                ("POST", "/push/devices/verify", "header", {"token": "ab" * 32, "nonce": "pv_none"}),
+                ("POST", "/api/v1/register", "header", {"user_id": "access"}),
+                ("POST", "/api/v1/keys/rotate", "header", {"overlap_seconds": 0}),
+                ("POST", "/api/v1/keys/revoke-previous", "header", None),
+                ("GET", "/api/v1/devices", "header", None),
+                ("DELETE", "/api/v1/devices/key_none", "header", None),
+                ("POST", "/api/v1/pair", "header", None),
+                ("POST", "/api/v1/pair/claim", "header", {"code": "00000-00000"}),
+                ("POST", "/api/v1/pair/collect", "header", {"claim_secret": "none"}),
+                ("GET", "/api/v1/pair/{pair}", "header", None),
+                ("POST", "/api/v1/pair/{pair}/approve", "header", {"approve": True}),
+                ("GET", "/api/v1/daemons", "header", None),
+                ("GET", "/api/v1/machines", "header", None),
+                ("PUT", "/api/v1/machines/home", "header", {"id": "nowhere"}),
+                ("POST", "/api/v1/share", "header", {"peer_name": "alice"}),
+                ("GET", "/api/v1/share", "header", None),
+                ("DELETE", "/api/v1/share/sh_none", "header", None),
+                ("GET", "/s/{sid}", "share", None),
+                ("GET", "/s/{sid}/stream", "share", None),
+                ("POST", "/s/{sid}/ask", "share", {"text": "hi"}),
+                ("POST", "/mcp", "header", {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}),
+                ("GET", "/.well-known/oauth-protected-resource", "header", None),
+                ("GET", "/.well-known/oauth-protected-resource/mcp", "header", None),
+                ("GET", "/.well-known/oauth-authorization-server", "header", None),
+                ("POST", "/oauth/register", "header", {"redirect_uris": ["http://127.0.0.1:9/cb"], "client_name": "access"}),
+                ("GET", "/oauth/authorize", "cookie", None),
+                ("POST", "/oauth/authorize", "cookie", None),
+                ("POST", "/oauth/token", "header", None),
+                ("POST", "/oauth/revoke", "header", None),
+                ("GET", "/oauth/connections", "cookie", None),
+                ("POST", "/oauth/connections", "cookie", None),
+            ]
+
+            async def status(method, path, how, body, cred, key):
+                path = path.replace("{pair}", pending).replace("{sid}", sid if cred == "guest" else "sh_none")
+                headers, cookies, data = {}, {}, None
+                if how == "share" and key:
+                    headers["X-API-Key"] = key
+                elif how in ("header", "share") and cred == "guest":
+                    headers["X-Relay-Share"] = sid
+                elif how == "header" and key:
+                    headers["Authorization"] = f"Bearer {key}"
+                elif how == "cookie" and key:
+                    cookies["rw_token"] = key
+                elif how == "form":
+                    data = {"token": key or ""}
+                if how == "path":
+                    path = path.replace("{key}", key or "rw_none")
+                if how == "dial":
+                    try:
+                        ws = await websockets.connect(f"{base.replace('http', 'ws', 1)}/ws/relay?daemon_id=access-{cred}&install=matrix",
+                                                      additional_headers={"Authorization": f"Bearer {key}"} if key else {})
+                        await ws.close()
+                        return 101
+                    except websockets.InvalidStatus as e:
+                        return e.response.status_code
+                async with http.stream(method, path, headers=headers, cookies=cookies, data=data, json=body, timeout=15) as r:
+                    return r.status_code
+
+            seen: dict[str, dict[str, int]] = {}
+            for method, path, how, body in rows:
+                name = f"{method} {path}" + (" (cookie)" if how == "cookie" else "")
+                seen[name] = {cred: await status(method, path, how, body, cred, key) for cred, key in creds.items()}
+            await daemon.close()
+            if ACCESS_DUMP:
+                Path(ACCESS_DUMP).write_text(json.dumps(seen, indent=1) + "\n")
+            for name, got in seen.items():
+                go = access_want(ACCESS_GO, name)
+                if go is None:
+                    check(f"access: {name}", False, f"no Go row; saw {got}")
+                    continue
+                want = (access_want(ACCESS_NATIVE, name) or go) if native else go
+                if mcp_test_auth and name == "POST /mcp":
+                    want = {**want, "owner": {200}}  # dev-vars' test auth takes a relay key
+                wrong = {c: f"{got[c]} (want {'|'.join(map(str, sorted(want[c])))})" for c in ACCESS_CREDS if got[c] not in want[c]}
+                check(f"access: {name}", not wrong, str(wrong or "as Go"))
+            # The rule the matrix exists for: nothing a device key, a dead key
+            # or a guest reaches that Go refuses, whatever ACCESS_NATIVE says.
+            holes = [f"{n} {c} {seen[n][c]}" for n in seen if (go := access_want(ACCESS_GO, n))
+                     for c in ("none", "device", "rotated", "revoked", "guest") if seen[n][c] < 400 and min(go[c]) >= 400]
+            check("access: nothing refused by Go is reachable with a device key, a dead key or as a guest", not holes, "; ".join(holes))
+
         # ---- lane C (OAuth): new sections below this line ----
 
         @section("consent")
@@ -1225,7 +1427,10 @@ def main() -> None:
     p.add_argument("--apns-stub", type=int, metavar="PORT", help="run a stub APNs on this port (the relay's APNS_ENDPOINT must point at it) for the push checks")
     p.add_argument("--apns-key", metavar="PEM", help="the relay's throwaway APNs key, to verify its ES256 signature (needs --with cryptography)")
     p.add_argument("--mcp-test-auth", action="store_true", help="this run started the relay with MCP test auth (conformance/dev-vars.sh): skip the check that a relay key is refused as the MCP bearer")
+    p.add_argument("--access-dump", metavar="JSON", help="write the access matrix this relay answered (to read ACCESS_GO from a Go relay)")
     a = p.parse_args()
+    global ACCESS_DUMP
+    ACCESS_DUMP = a.access_dump
     if "relay.repowire.io" in a.url:
         sys.exit("refusing: never run against the production relay")
     url = a.url.rstrip("/")
