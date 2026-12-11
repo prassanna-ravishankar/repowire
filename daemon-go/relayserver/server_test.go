@@ -542,6 +542,66 @@ func TestAuthCheckMatchesTheDashboardGate(t *testing.T) {
 	}
 }
 
+// A sign-in form posted by another site must not hand that site a relay
+// cookie: the victim's browser would otherwise land in the attacker's
+// dashboard (login CSRF). Browsers send Origin on every cross-site POST, and
+// Referer is the fallback the issue names. A client that sends neither header
+// is not a browser form, so it still signs in.
+func TestSignInRefusesCrossSiteForm(t *testing.T) {
+	server := httptest.NewServer(New("").Handler())
+	t.Cleanup(server.Close)
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	const key = "rw_test-cross-site-sign-in"
+	_ = connectDaemon(t, server.URL, key)
+
+	post := func(headers map[string]string) *http.Response {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodPost, server.URL+"/auth", strings.NewReader("token="+key))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		for name, value := range headers {
+			req.Header.Set(name, value)
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = resp.Body.Close() })
+		return resp
+	}
+
+	for _, tc := range []struct {
+		name    string
+		headers map[string]string
+	}{
+		{"foreign Origin", map[string]string{"Origin": "https://evil.example"}},
+		{"foreign Referer without Origin", map[string]string{"Referer": "https://evil.example/phish"}},
+		{"opaque Origin", map[string]string{"Origin": "null"}},
+	} {
+		resp := post(tc.headers)
+		if resp.StatusCode != http.StatusSeeOther || resp.Header.Get("Location") != "/?error=bad_origin" || resp.Header.Get("Set-Cookie") != "" {
+			t.Fatalf("%s: %d %q cookie=%q, want 303 /?error=bad_origin and no cookie", tc.name, resp.StatusCode, resp.Header.Get("Location"), resp.Header.Get("Set-Cookie"))
+		}
+	}
+
+	for _, tc := range []struct {
+		name    string
+		headers map[string]string
+	}{
+		{"own Origin", map[string]string{"Origin": server.URL}},
+		{"own Referer without Origin", map[string]string{"Referer": server.URL + "/"}},
+		{"no Origin and no Referer", nil},
+	} {
+		resp := post(tc.headers)
+		cookie := resp.Header.Get("Set-Cookie")
+		if resp.StatusCode != http.StatusSeeOther || resp.Header.Get("Location") != "/dashboard" || !strings.HasPrefix(cookie, "rw_token="+key+";") {
+			t.Fatalf("%s: %d %q cookie=%q, want 303 /dashboard and the key's cookie", tc.name, resp.StatusCode, resp.Header.Get("Location"), cookie)
+		}
+	}
+}
+
 // A daemon's dial carries its key in a header. One that predates the header
 // still sends it in the URL, which works for this release. A header key never
 // falls back to the URL: a bad header is refused even with a good URL key.

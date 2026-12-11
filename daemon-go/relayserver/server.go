@@ -427,6 +427,10 @@ func (s *Server) landing(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) auth(w http.ResponseWriter, r *http.Request) {
+	if !signInOrigin(r) {
+		http.Redirect(w, r, "/?error=bad_origin", http.StatusSeeOther)
+		return
+	}
 	if err := r.ParseForm(); err != nil {
 		http.Redirect(w, r, "/?error=missing_token", http.StatusSeeOther)
 		return
@@ -447,6 +451,41 @@ func (s *Server) auth(w http.ResponseWriter, r *http.Request) {
 	}
 	http.SetCookie(w, &http.Cookie{Name: "rw_token", Value: token, Path: "/", HttpOnly: true, Secure: true, SameSite: http.SameSiteLaxMode, MaxAge: 30 * 24 * 3600})
 	http.Redirect(w, r, "/dashboard", http.StatusSeeOther)
+}
+
+// signInOrigin reports whether the sign-in form came from this relay's own
+// page. A browser sends Origin on every cross-site POST, so a form posted by
+// another site carries a foreign Origin and must not receive the cookie: the
+// victim's browser would land in the attacker's dashboard (login CSRF). A
+// client that sends neither header (curl, an app) is not a browser form and
+// has no browser session to hijack, so it still signs in.
+func signInOrigin(r *http.Request) bool {
+	own := []string{r.Host}
+	if fwd := r.Header.Get("X-Forwarded-Host"); fwd != "" {
+		own = append(own, strings.TrimSpace(strings.Split(fwd, ",")[0]))
+	}
+	if origin := r.Header.Get("Origin"); origin != "" {
+		return originHostIn(origin, own)
+	}
+	if referer := r.Header.Get("Referer"); referer != "" {
+		return originHostIn(referer, own)
+	}
+	return true
+}
+
+// originHostIn reports whether raw, an Origin or Referer value, names one of
+// the hosts the relay is served under.
+func originHostIn(raw string, own []string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return false
+	}
+	for _, host := range own {
+		if strings.EqualFold(u.Host, host) {
+			return true
+		}
+	}
+	return false
 }
 
 // authCheck answers whether the caller's dashboard cookie is valid: 204 or

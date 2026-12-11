@@ -29,6 +29,7 @@ const LANDING_ERRORS: Record<string, string> = {
 	missing_token: "Enter your relay key.",
 	invalid_key: "That relay key was not recognized.",
 	no_daemon: "No daemon is connected for that relay key.",
+	bad_origin: "Sign in from this relay's own page.",
 };
 
 // validKey is relayserver keyFor: validate(), and the key must also be a valid
@@ -52,6 +53,7 @@ const landing: Handler = async (request, env, url) => {
 // POST /auth: the landing form's key becomes the dashboard cookie, once a
 // daemon of its tenant is connected.
 const signIn: Handler = async (request, env, url) => {
+	if (!ownOrigin(request, url)) return redirect("/?error=bad_origin", 303);
 	const token = (await formValue(request, url, "token"))?.trim();
 	if (!token) return redirect("/?error=missing_token", 303);
 	const key = await validKey(env, token);
@@ -69,6 +71,29 @@ const signIn: Handler = async (request, env, url) => {
 	const setCookie = `rw_token=${token}; Path=/; Max-Age=${COOKIE_MAX_AGE}; HttpOnly; Secure; SameSite=Lax`;
 	return redirect("/dashboard", 303, { "Set-Cookie": setCookie });
 };
+
+// ownOrigin reports whether the sign-in form came from this relay's own page.
+// A browser sends Origin on every cross-site POST, so a form posted by another
+// site carries a foreign Origin and must not receive the cookie: the victim's
+// browser would land in the attacker's dashboard (login CSRF). A client that
+// sends neither header (curl, an app) is not a browser form and has no browser
+// session to hijack, so it still signs in.
+function ownOrigin(request: Request, url: URL): boolean {
+	const origin = request.headers.get("Origin");
+	if (origin !== null) return hostIs(origin, url.host);
+	const referer = request.headers.get("Referer");
+	if (referer !== null) return hostIs(referer, url.host);
+	return true;
+}
+
+// hostIs reports whether raw, an Origin or Referer value, names own.
+function hostIs(raw: string, own: string): boolean {
+	try {
+		return new URL(raw).host.toLowerCase() === own.toLowerCase();
+	} catch {
+		return false;
+	}
+}
 
 // formValue reads a field as Go's ParseForm does: a urlencoded body first,
 // then the query string. null is ParseForm's error, such as a body over its

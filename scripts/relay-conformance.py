@@ -258,6 +258,8 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
             # Dashboard sign-in and static paths.
             r = await http.post("/auth", data={"token": key})
             check("sign-in sets the cookie", r.status_code == 303 and "rw_token=" in r.headers.get("set-cookie", ""), str(r.status_code))
+            r = await http.post("/auth", data={"token": key}, headers={"Origin": "https://evil.example"})
+            check("sign-in refuses a cross-site form", r.status_code == 303 and r.headers.get("location") == "/?error=bad_origin" and "rw_token=" not in r.headers.get("set-cookie", ""), f"{r.status_code} {r.headers.get('location')}")
             http.cookies.clear()  # over HTTPS the jar keeps the Secure cookie; the checks below set their own
             check("auth/check with cookie is 204", (await http.get("/auth/check", cookies=cookie)).status_code == 204)
             check("auth/check without cookie is 401", (await http.get("/auth/check")).status_code == 401)
