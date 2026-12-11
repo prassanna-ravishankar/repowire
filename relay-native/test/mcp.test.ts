@@ -4,6 +4,7 @@ import { env, exports } from "cloudflare:workers";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/server";
 import { describe, expect, it, vi } from "vitest";
 import type { Env } from "../src/env";
+import { secretHash, validate } from "../src/keys";
 import { type McpAuth, loopbackIssuer } from "../src/mcp/auth";
 import golden from "../src/mcp/relay-tools.json";
 import { mcpRoutes } from "../src/mcp/routes";
@@ -60,6 +61,27 @@ describe("test auth gate", () => {
 		const r = await mcp(testAuth, list, bearer(newKey()));
 		expect(r.status).toBe(200);
 		expect((await r.json<{ result: { tools: unknown } }>()).result.tools).toEqual(golden.tools);
+	});
+
+	// What a device key, a retired key and no key reach through /mcp.
+	it("refuses a device key, a revoked key and a missing key", async () => {
+		const owner = newKey();
+		const tenant = (await validate(env as Env, owner))!.tenant;
+		const device = newKey();
+		const revoked = newKey();
+		const now = Date.now() * 1e6;
+		await (env as Env).RELAY_DB.batch([
+			(env as Env).RELAY_DB.prepare("INSERT INTO relay_keys(key_hash,tenant_id,key_id,origin,label,created_at) VALUES(?,?,?,?,?,?)").bind(await secretHash(device), tenant, "key_mcp_phone", "device", "phone", now),
+			(env as Env).RELAY_DB.prepare("INSERT INTO relay_keys(key_hash,tenant_id,key_id,origin,label,created_at,revoked_at) VALUES(?,?,?,?,?,?,?)").bind(await secretHash(revoked), tenant, "key_mcp_old", "device", "old phone", now - 1e9, now - 1e6),
+		]);
+		expect((await validate(env as Env, device))?.device).toBe(true); // the key is live, so the refusal is test auth's
+		expect(await validate(env as Env, revoked)).toBeNull();
+		for (const [name, headers] of [["device", bearer(device)], ["revoked", bearer(revoked)], ["none", {}]] as const) {
+			const r = await mcp(testAuth, list, headers);
+			expect(r.status, name).toBe(401);
+			expect(r.headers.get("WWW-Authenticate"), name).toContain("oauth-protected-resource/mcp");
+		}
+		expect((await mcp(testAuth, list, bearer(owner))).status).toBe(200);
 	});
 
 	it("is off without MCP_TEST_AUTH=1: a relay key reaches no tool", async () => {

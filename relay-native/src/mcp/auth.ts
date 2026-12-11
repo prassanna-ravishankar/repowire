@@ -22,7 +22,7 @@ export interface McpAuth {
 export const SCOPE_NAMES: Record<McpScope, string> = { read: "agents:read", write: "agents:write" };
 
 // testAuth is the stand-in for lane C's OAuth layer, for wrangler dev and CI
-// only: a relay key as the bearer, read and write granted. It fails closed. It
+// only: an owner's relay key as the bearer, read and write granted. It fails closed. It
 // is on only with MCP_TEST_AUTH=1 AND an OAUTH_ISSUER that is an http
 // loopback origin; MCP_TEST_AUTH=1 with any other issuer, unset included (a
 // fresh production deploy has none), refuses every MCP request loudly.
@@ -35,10 +35,9 @@ export async function testAuth(env: Env, request: Request): Promise<McpAuth | Re
 	}
 	const auth = request.headers.get("Authorization");
 	const key = await validate(env, auth?.startsWith("Bearer ") ? auth.slice(7) : null);
-	if (!key) return unauthorized(env.OAUTH_ISSUER);
-	// Follow-up (lane B): once validate() tells a device key from an owner
-	// key, refuse device keys here; a device key must not get read and write
-	// as the owner.
+	// A device key (a paired phone's) is not the owner: it never gets read
+	// and write in the owner's name.
+	if (!key || key.device) return unauthorized(env.OAUTH_ISSUER);
 	return { tenant: key.tenant, scopes: ["read", "write"], sender: "test-" + key.hash.slice(0, 16) };
 }
 

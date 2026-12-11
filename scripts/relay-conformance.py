@@ -32,7 +32,6 @@ import time
 import urllib.parse
 from collections.abc import Awaitable, Callable
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
 
 import httpx
 import websockets
@@ -205,34 +204,42 @@ async def mcp_rpc(http: httpx.AsyncClient, bearer: str, method: str, params: dic
         return r.status_code, {}
 
 
+async def oauth_grant(http: httpx.AsyncClient, base: str, key: str) -> dict:
+    """The connector journey a client such as claude.ai takes, for key's
+    tenant (its daemon online): DCR, consent with the relay secret in its own
+    browser (cookie jar), PKCE code exchange. Returns the token answer with
+    the client id and the exchange's status."""
+    redirect = "https://client.example/callback"
+    resource = base + "/mcp"
+    c = (await http.post("/oauth/register", json={"redirect_uris": [redirect], "client_name": "conformance", "token_endpoint_auth_method": "none"})).json()
+    verifier = secrets.token_urlsafe(48)
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+    state = secrets.token_urlsafe(12)
+    async with httpx.AsyncClient(base_url=base, timeout=60, follow_redirects=False) as browser:
+        q = {"response_type": "code", "client_id": c["client_id"], "redirect_uri": redirect, "code_challenge": challenge, "code_challenge_method": "S256", "scope": "agents:read agents:write", "state": state, "resource": resource}
+        page = await browser.get("/oauth/authorize", params=q)
+        request_id = re.search(r'name="request" value="([^"]+)"', page.text)
+        if page.status_code != 200 or not request_id:
+            raise RuntimeError(f"consent page {page.status_code}")
+        r = await browser.post("/oauth/authorize", data={"request": html.unescape(request_id.group(1)), "decision": "allow", "relay_secret": key})
+    back = urllib.parse.urlparse(r.headers.get("location", ""))
+    got = dict(urllib.parse.parse_qsl(back.query))
+    if r.status_code != 303 or got.get("state") != state or "code" not in got:
+        raise RuntimeError(f"consent {r.status_code} {r.headers.get('location', '')[:80]}")
+    t = await http.post("/oauth/token", data={"grant_type": "authorization_code", "code": got["code"], "redirect_uri": redirect, "client_id": c["client_id"], "code_verifier": verifier, "resource": resource})
+    return {"client": c["client_id"], "status": t.status_code, **(t.json() if t.status_code == 200 else {})}
+
+
 async def mcp_bearer(http: httpx.AsyncClient, base: str, key: str) -> str:
     """An MCP bearer for key's tenant. A relay in MCP test auth (native under
-    wrangler dev or CI) takes the key itself; otherwise this runs the OAuth
-    flow a client runs: register, consent with the relay secret, exchange."""
+    wrangler dev or CI) takes the key itself; otherwise the OAuth flow."""
     status, _ = await mcp_rpc(http, key, "initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "conformance", "version": "1"}})
     if status == 200:
         return key
-    meta = (await http.get("/.well-known/oauth-authorization-server")).json()
-    issuer, callback = meta["issuer"], "https://client.example/callback"
-    client = (await http.post("/oauth/register", json={"redirect_uris": [callback], "client_name": "conformance", "token_endpoint_auth_method": "none"})).json()
-    verifier = secrets.token_urlsafe(48)
-    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
-    query = {"response_type": "code", "client_id": client["client_id"], "redirect_uri": callback, "scope": "agents:read agents:write", "resource": issuer + "/mcp", "code_challenge_method": "S256", "code_challenge": challenge, "state": "conformance"}
-    consent = await http.get("/oauth/authorize", params=query)
-    request = re.search(r'name="request" value="([^"]+)"', consent.text)
-    if not request:
-        raise RuntimeError(f"no consent form ({consent.status_code})")
-    csrf = consent.cookies.get("rw_oauth_csrf", "")
-    r = await http.post("/oauth/authorize", data={"request": html.unescape(request.group(1)), "decision": "allow", "relay_secret": key}, headers={"Origin": issuer, "Cookie": f"rw_oauth_csrf={csrf}"})
-    code = parse_qs(urlparse(r.headers.get("location", "")).query).get("code", [""])[0]
-    if not code:
-        raise RuntimeError(f"consent refused ({r.status_code} {r.headers.get('location')})")
-    t = await http.post("/oauth/token", data={"grant_type": "authorization_code", "code": code, "redirect_uri": callback, "code_verifier": verifier, "client_id": client["client_id"], "resource": issuer + "/mcp"})
-    tokens = t.json()
-    if "access_token" not in tokens:
-        raise RuntimeError(f"token exchange refused ({t.status_code} {t.text[:120]})")
-    http.cookies.clear()  # consent signs the browser in; later checks set their own cookies
-    return tokens["access_token"]
+    g = await oauth_grant(http, base, key)
+    if g["status"] != 200:
+        raise RuntimeError(f"token exchange refused ({g['status']})")
+    return g["access_token"]
 
 
 async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: str | None = None) -> None:
@@ -349,27 +356,10 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
             owner = new_key()
             daemon = await Daemon(base, owner, "oauth-desk").connect()
             await wait_listed(http, owner, "oauth-desk")
-            redirect = "https://client.example/callback"
             resource = base + "/mcp"
 
-            async def grant() -> dict:
-                c = (await http.post("/oauth/register", json={"redirect_uris": [redirect], "client_name": "conformance", "token_endpoint_auth_method": "none"})).json()
-                verifier = secrets.token_urlsafe(48)
-                challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
-                state = secrets.token_urlsafe(12)
-                async with httpx.AsyncClient(base_url=base, timeout=60, follow_redirects=False) as browser:
-                    q = {"response_type": "code", "client_id": c["client_id"], "redirect_uri": redirect, "code_challenge": challenge, "code_challenge_method": "S256", "scope": "agents:read agents:write", "state": state, "resource": resource}
-                    page = await browser.get("/oauth/authorize", params=q)
-                    request_id = re.search(r'name="request" value="([^"]+)"', page.text)
-                    if page.status_code != 200 or not request_id:
-                        raise RuntimeError(f"consent page {page.status_code}")
-                    r = await browser.post("/oauth/authorize", data={"request": html.unescape(request_id.group(1)), "decision": "allow", "relay_secret": owner})
-                back = urllib.parse.urlparse(r.headers.get("location", ""))
-                got = dict(urllib.parse.parse_qsl(back.query))
-                if r.status_code != 303 or got.get("state") != state or "code" not in got:
-                    raise RuntimeError(f"consent {r.status_code} {r.headers.get('location', '')[:80]}")
-                t = await http.post("/oauth/token", data={"grant_type": "authorization_code", "code": got["code"], "redirect_uri": redirect, "client_id": c["client_id"], "code_verifier": verifier, "resource": resource})
-                return {"client": c["client_id"], "status": t.status_code, **(t.json() if t.status_code == 200 else {})}
+            def grant() -> Awaitable[dict]:
+                return oauth_grant(http, base, owner)
 
             async def tools(access: str) -> tuple[int, list[str]]:
                 h = {"Authorization": f"Bearer {access}", "Accept": "application/json, text/event-stream", "Content-Type": "application/json"}
@@ -980,6 +970,14 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
                 status, _ = await mcp_rpc(http, owner, "initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "conformance", "version": "1"}})
                 check("mcp refuses a relay key as the bearer", status == 401, str(status))
                 bearer = await mcp_bearer(http, base, owner)
+                # What a guest (no key) and a retired key reach: nothing. The
+                # rotate section leaves the shared key rotated away; reusing it
+                # mints no key (new keys are 3 a minute per client).
+                r = await http.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, headers={"Accept": "application/json, text/event-stream"})
+                check("mcp with no bearer is 401 with Go's WWW-Authenticate", r.status_code == 401 and r.headers.get("www-authenticate", "").startswith('Bearer resource_metadata="') and 'scope="agents:read agents:write"' in r.headers.get("www-authenticate", ""), f"{r.status_code} {r.headers.get('www-authenticate', '')[:60]}")
+                if await dial_status(base, key, "mcp-retired") == 401:
+                    status, _ = await mcp_rpc(http, key, "initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "conformance", "version": "1"}})
+                    check("mcp refuses a rotated-away key", status == 401, str(status))
                 r = await http.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, headers={"Authorization": "Bearer bogus", "Accept": "application/json, text/event-stream"})
                 check("mcp without a valid bearer is 401 naming its resource metadata", r.status_code == 401 and "oauth-protected-resource/mcp" in r.headers.get("www-authenticate", ""), str(r.status_code))
                 status, init = await mcp_rpc(http, bearer, "initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "conformance", "version": "1"}})
