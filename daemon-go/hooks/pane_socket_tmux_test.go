@@ -89,3 +89,36 @@ func TestLifecycleNamesTheServerOfARealPane(t *testing.T) {
 		t.Fatalf("outside tmux the body named socket %v", body["tmux_socket"])
 	}
 }
+
+// A ws-hook that rehook spawns from the daemon has TMUX_PANE but no $TMUX
+// (launchd gives the daemon none), so it used to connect with no socket and
+// its peer lost the one it had (#1231). It now asks tmux which server holds
+// its pane, and its connect names that server.
+func TestAHookStartedOutsideTmuxNamesItsPanesServer(t *testing.T) {
+	srv := tmuxtest.New(t) // bare tmux reaches only this server; TMUX is cleared
+	srv.Start()
+	pane, err := srv.Run("display-message", "-p", "#{pane_id}")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reset := func() { knownTmuxSocket.pane, knownTmuxSocket.socket = "", "" }
+	reset()
+	t.Cleanup(reset)
+	t.Setenv("TMUX", "")
+	t.Setenv("TMUX_PANE", pane)
+	connect := map[string]any{}
+	setTmuxSocket(connect)
+	if want := proto.CanonicalSocket(srv.Socket); connect["tmux_socket"] != want {
+		t.Fatalf("connect tmux_socket = %v, want the pane's server %s", connect["tmux_socket"], want)
+	}
+	if q := paneQuery(pane); q.Get("tmux_socket") != proto.CanonicalSocket(srv.Socket) {
+		t.Fatalf("pane query = %v", q)
+	}
+
+	// A pane no server has: unknown, never another server's socket.
+	reset()
+	t.Setenv("TMUX_PANE", "%999")
+	if got := tmuxSocket(); got != "" {
+		t.Fatalf("a pane no server holds: %q", got)
+	}
+}

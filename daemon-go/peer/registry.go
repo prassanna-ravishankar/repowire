@@ -536,8 +536,14 @@ func (r *Registry) allocateAndRegister(ctx context.Context, params AllocateParam
 			existing.peer.Model = params.Model
 		}
 		if params.PaneID != nil {
+			// A known socket is never downgraded to unknown: an update that
+			// names the same pane without one (a hook that could not tell its
+			// server) keeps it (#1231). A new pane takes the update's.
+			samePane := existing.peer.PaneID != nil && *existing.peer.PaneID == *params.PaneID
+			if params.TmuxSocket != nil || !samePane {
+				existing.peer.TmuxSocket = params.TmuxSocket
+			}
 			existing.peer.PaneID = params.PaneID
-			existing.peer.TmuxSocket = params.TmuxSocket
 			// Displace any OTHER peer still holding this pane (stale after a
 			// restart in the same tmux pane), parity with PeerRegistry._release_pane.
 			if *params.PaneID != "" {

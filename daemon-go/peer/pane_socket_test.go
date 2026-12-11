@@ -115,3 +115,37 @@ func TestPaneLookupPrefersExactSocket(t *testing.T) {
 		}
 	}
 }
+
+// A known socket is never downgraded (#1231): a hook rehooked from the
+// daemon, which could not tell its server, re-registers the same pane with
+// no socket, and the peer keeps the one it had. A move to another pane takes
+// the update's (unknown), and a new socket for the same pane replaces it.
+func TestAKnownSocketIsKeptWhenTheSamePaneComesBackWithoutOne(t *testing.T) {
+	r, _ := newRegistryWith(t, noTransport(), fakeLive{alive: map[int]bool{1001: true}})
+	socketOf := func(id proto.PeerID) string {
+		t.Helper()
+		p, ok := r.GetPeer(id)
+		if !ok {
+			t.Fatalf("peer %s gone", id)
+		}
+		if p.TmuxSocket == nil {
+			return ""
+		}
+		return *p.TmuxSocket
+	}
+	a := registerPane(t, r, "/w/a", "/srv/a", "%3", 1001)
+	if again := registerPane(t, r, "/w/a", "", "%3", 1001); again != a {
+		t.Fatalf("re-registration made a new peer %s, want %s", again, a)
+	}
+	if got := socketOf(a); got != "/srv/a" {
+		t.Fatalf("after the same pane came back without a socket: %q, want /srv/a", got)
+	}
+	registerPane(t, r, "/w/a", "/srv/b", "%3", 1001)
+	if got := socketOf(a); got != "/srv/b" {
+		t.Fatalf("a new socket for the same pane: %q, want /srv/b", got)
+	}
+	registerPane(t, r, "/w/a", "", "%4", 1001)
+	if got := socketOf(a); got != "" || !holdsPane(t, r, a, "%4") {
+		t.Fatalf("a move to another pane without a socket kept %q", got)
+	}
+}

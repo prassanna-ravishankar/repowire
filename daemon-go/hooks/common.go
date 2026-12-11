@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -779,15 +780,50 @@ func randomHex(n int) string {
 // setTmuxSocket adds the tmux server this hook runs in to a body that names a
 // pane: a pane id is unique only within one server (#1033).
 func setTmuxSocket(body map[string]any) {
-	if socket := proto.EnvTmuxSocket(); socket != "" {
+	if socket := tmuxSocket(); socket != "" {
 		body["tmux_socket"] = socket
 	}
+}
+
+// knownTmuxSocket keeps tmuxSocket's answer once tmux gave one.
+var knownTmuxSocket struct {
+	sync.Mutex
+	pane, socket string
+}
+
+// tmuxSocket is the tmux server this hook's pane lives on: $TMUX's, or, for
+// a hook started outside tmux (rehook spawns it from the daemon, whose
+// environment has no $TMUX), the server tmux finds the pane on, asked of the
+// pane itself (#1231). "" when neither tells.
+func tmuxSocket() string {
+	if socket := proto.EnvTmuxSocket(); socket != "" {
+		return socket
+	}
+	pane := getPaneID()
+	if pane == "" {
+		return ""
+	}
+	knownTmuxSocket.Lock()
+	defer knownTmuxSocket.Unlock()
+	if knownTmuxSocket.pane == pane && knownTmuxSocket.socket != "" {
+		return knownTmuxSocket.socket
+	}
+	// tmux renders the format even for a pane it does not have (with an
+	// empty pane id), so the answer counts only when it names this pane.
+	out, _ := tmuxValue(pane, "#{pane_id}|#{socket_path}")
+	id, path, _ := strings.Cut(out, "|")
+	socket := ""
+	if id == pane {
+		socket = proto.CanonicalSocket(path)
+	}
+	knownTmuxSocket.pane, knownTmuxSocket.socket = pane, socket
+	return socket
 }
 
 // paneQuery is the query naming pane in this hook's tmux server.
 func paneQuery(pane string) url.Values {
 	q := url.Values{"pane_id": {pane}}
-	if socket := proto.EnvTmuxSocket(); socket != "" {
+	if socket := tmuxSocket(); socket != "" {
 		q.Set("tmux_socket", socket)
 	}
 	return q
