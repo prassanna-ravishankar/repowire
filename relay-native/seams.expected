@@ -19,3 +19,7 @@ push device delete through the tunnel unbinds the token
 # (B's revoke batch runs D's dropKeyBindings; D's verify binds under the key's
 # own hash in its owner's tenant).
 device revoke drops the push tokens it verified
+# A -> B: /d/ reaches the Tenant only through toTenant, which buffers every
+# path; only the front door can dial or stream (#1274's /op/dial, #1270).
+a device key's legacy /d/ dial never connects
+a legacy /d/ pane stream is buffered, never live
