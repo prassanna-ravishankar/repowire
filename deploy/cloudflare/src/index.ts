@@ -27,6 +27,11 @@ const EDGE_SECRET_HEADER = "X-Repowire-Edge-Secret";
 // longest Cloudflare allows. A stopped relay restarts on the next request,
 // restoring its state from the replica.
 const INACTIVITY_TIMEOUT_MS = 6 * 60 * 60 * 1000;
+// The relay drains in about 8 s and Litestream's final sync is bounded at
+// 10 s (litestream.yml); past this the old relay is destroyed.
+const DRAIN_MS = 30_000;
+const SIGTERM = 15;
+const LAUNCH_KEY = "launch"; // DO storage: fingerprint of the running launch
 
 // The same headers repowire-web sends (web-image/security-headers.conf).
 const SECURITY_HEADERS: Record<string, string> = {
@@ -93,28 +98,35 @@ export default {
 	},
 } satisfies ExportedHandler<Env>;
 
-// Relay owns the one relay container. Only it starts the process, and only
-// when none is running, so two relays never write the same replica: a
-// rollout or crash stops the old process before a request here starts the
-// next one.
+// Relay owns the one relay container, and is the only thing that starts or
+// stops it. Deploys never replace a running container under the
+// durable_object scheduling policy, and its env is fixed when it starts, so
+// Relay rolls it itself: when the launch it wants (image and env) differs
+// from the one running, it drains the old relay (SIGTERM: daemons get 1012,
+// Litestream makes its final sync), waits for it to exit, and only then
+// starts the new one. One relay at a time means one writer of the replica.
 export class Relay extends DurableObject<Env> {
-	private starting: Promise<void> | undefined;
+	private ready: Promise<void> | undefined;
 	private monitoring: Promise<void> | undefined;
+	private running: string | undefined; // fingerprint of the launch now running
 
 	constructor(ctx: DurableObjectState, env: Env) {
 		super(ctx, env);
 		const container = ctx.container;
 		if (container?.running) {
-			void ctx.blockConcurrencyWhile(() => container.setInactivityTimeout(INACTIVITY_TIMEOUT_MS));
+			void ctx.blockConcurrencyWhile(async () => {
+				this.running = await ctx.storage.get<string>(LAUNCH_KEY);
+				await container.setInactivityTimeout(INACTIVITY_TIMEOUT_MS);
+			});
 			this.observeExit();
 		}
 	}
 
 	async fetch(request: Request): Promise<Response> {
-		this.starting ??= this.startAndWaitForRelay().finally(() => {
-			this.starting = undefined;
+		this.ready ??= this.ensureRelay().finally(() => {
+			this.ready = undefined;
 		});
-		await this.starting;
+		await this.ready;
 		const url = new URL(request.url);
 		url.protocol = "http:";
 		url.host = "relay";
@@ -123,15 +135,24 @@ export class Relay extends DurableObject<Env> {
 		return this.ctx.container!.getTcpPort(PORT).fetch(forwarded);
 	}
 
-	// startAndWaitForRelay returns once a relay answers /health. A relay that
-	// is draining (a rollout's SIGTERM) answers 503 until it exits; the next
-	// one starts only then.
-	private async startAndWaitForRelay(): Promise<void> {
+	// ensureRelay returns once the wanted relay answers /health, replacing a
+	// running one launched differently. A draining relay answers 503 until it
+	// exits; the next one starts only then.
+	private async ensureRelay(): Promise<void> {
 		const container = this.ctx.container!;
+		const launch = await this.launch();
+		if (container.running && this.running !== launch.fingerprint) {
+			console.log("relay launch changed: draining the running relay");
+			await this.drain();
+		}
 		let lastError: unknown;
 		for (let attempt = 0; attempt < 150; attempt++) {
 			if (!container.running) {
-				this.startRelay();
+				container.start({ image: launch.image, instance: INSTANCE, enableInternet: true, env: launch.env });
+				this.running = launch.fingerprint;
+				await this.ctx.storage.put(LAUNCH_KEY, launch.fingerprint);
+				this.observeExit();
+				await container.setInactivityTimeout(INACTIVITY_TIMEOUT_MS);
 			}
 			try {
 				const response = await container.getTcpPort(PORT).fetch("http://relay/health", { signal: AbortSignal.timeout(1000) });
@@ -148,9 +169,12 @@ export class Relay extends DurableObject<Env> {
 		throw new Error("relay did not become ready on port 8000", { cause: lastError });
 	}
 
-	private startRelay(): void {
+	// launch is the relay this deploy wants: the image and env it starts
+	// with, and a fingerprint of both (secrets enter it only hashed).
+	private async launch(): Promise<{ image: string; env: Record<string, string>; fingerprint: string }> {
 		const container = this.ctx.container!;
 		const env: Record<string, string> = {
+			// Litestream reaches R2 over the S3 API (enableInternet).
 			REPLICA_URL: this.env.REPLICA_URL,
 			REPOWIRE_RELAY_OAUTH_ISSUER: this.env.OAUTH_ISSUER,
 			REPOWIRE_RELAY_OAUTH_PROXY_MODE: "cloudflare-worker",
@@ -160,15 +184,22 @@ export class Relay extends DurableObject<Env> {
 			env.LITESTREAM_ACCESS_KEY_ID = this.env.LITESTREAM_ACCESS_KEY_ID;
 			env.LITESTREAM_SECRET_ACCESS_KEY = this.env.LITESTREAM_SECRET_ACCESS_KEY;
 		}
-		container.start({
-			image: container.images.relay,
-			instance: INSTANCE,
-			// Litestream reaches R2 over the S3 API.
-			enableInternet: true,
-			env,
-		});
-		this.observeExit();
-		void container.setInactivityTimeout(INACTIVITY_TIMEOUT_MS);
+		const image = container.images.relay;
+		const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify([image, INSTANCE, env])));
+		const fingerprint = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+		return { image, env, fingerprint };
+	}
+
+	// drain stops the running relay gracefully, or after DRAIN_MS for good.
+	private async drain(): Promise<void> {
+		const container = this.ctx.container!;
+		const exited = container.monitor().catch(() => undefined);
+		container.signal(SIGTERM);
+		await Promise.race([exited, scheduler.wait(DRAIN_MS)]);
+		if (container.running) {
+			console.error("relay did not exit after SIGTERM: destroying it");
+			await container.destroy("did not drain");
+		}
 	}
 
 	private observeExit(): void {
