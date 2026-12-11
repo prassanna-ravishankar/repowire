@@ -89,8 +89,12 @@ final class FlowTests: XCTestCase {
         code.tap()
         code.typeText(XCUIKeyboardKey.delete.rawValue.repeated(11) + "abcde-l2345")
         app.buttons["pair.submit"].tap()
-        let waiting = app.element("pair.waiting").waitToAppear()
-        XCTAssertTrue(waiting.label.contains("ABCDE-12345"), "The code as the computer shows it, L read as 1: \(waiting.label)")
+        // One query for the waiting screen and its code: it shows for 1.5 s
+        // (FixturePairing), and on a slow runner a wait then a second read of
+        // its label straddled its end (#1249).
+        let waiting = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier == 'pair.waiting' AND label CONTAINS 'ABCDE-12345'")).firstMatch
+        XCTAssertTrue(waiting.waitForExistence(timeout: 5), "The code as the computer shows it, L read as 1")
         app.buttons["chat.switcher"].waitToAppear(15)
     }
 
