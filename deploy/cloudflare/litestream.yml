@@ -1,0 +1,9 @@
+# REPLICA_URL is s3://<bucket>/<path>?endpoint=<account>.r2.cloudflarestorage.com
+# on Cloudflare, or file:///... in a local drill. S3 credentials come from
+# LITESTREAM_ACCESS_KEY_ID and LITESTREAM_SECRET_ACCESS_KEY.
+shutdown-sync-timeout: 10s
+dbs:
+  - path: /data/relay.db
+    replica:
+      url: ${REPLICA_URL}
+      sync-interval: 1s
