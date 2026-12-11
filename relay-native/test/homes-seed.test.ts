@@ -14,7 +14,14 @@ function store(initial: HomeRow = { machine: "", install: "", seenAt: 0 }) {
 	return { get: () => home, put: vi.fn((h: HomeRow) => (home = h)) };
 }
 
-const name = () => "token-seed-" + crypto.randomUUID();
+// name wakes a fresh tenant first: once the Tenant constructor seeds itself
+// (lane A's hook), it would consume a row inserted before the first wake. It
+// then clears the marker, so each test drives seedHome itself.
+async function name(): Promise<string> {
+	const tenant = "token-seed-" + crypto.randomUUID();
+	await runInDurableObject(env.TENANT.getByName(tenant), (_, state) => state.storage.kv.delete("home_seeded"));
+	return tenant;
+}
 
 async function seed(tenant: string, homes: ReturnType<typeof store>, d1: D1Database = db): Promise<void> {
 	await runInDurableObject(env.TENANT.getByName(tenant), (_, state) => seedHome(state, d1, homes));
@@ -22,7 +29,7 @@ async function seed(tenant: string, homes: ReturnType<typeof store>, d1: D1Datab
 
 describe("a Go home seed", () => {
 	it("becomes the tenant's home, with Go's seconds, and leaves D1", async () => {
-		const tenant = name();
+		const tenant = await name();
 		await db.prepare(`INSERT INTO relay_homes_seed VALUES (?, 'moved-desk', 'inst-2', 1765400000)`).bind(tenant).run();
 		const homes = store();
 		await seed(tenant, homes);
@@ -31,7 +38,7 @@ describe("a Go home seed", () => {
 	});
 
 	it("never replaces a home the tenant elected natively, and is still dropped", async () => {
-		const tenant = name();
+		const tenant = await name();
 		await db.prepare(`INSERT INTO relay_homes_seed VALUES (?, 'go-home', '', 1)`).bind(tenant).run();
 		const homes = store({ machine: "native-home", install: "i", seenAt: 2 });
 		await seed(tenant, homes);
@@ -40,7 +47,7 @@ describe("a Go home seed", () => {
 	});
 
 	it("reads D1 once per tenant, and touches only its own row", async () => {
-		const [tenant, other] = [name(), name()];
+		const [tenant, other] = [await name(), await name()];
 		await db.prepare(`INSERT INTO relay_homes_seed VALUES (?, 'theirs', '', 1)`).bind(other).run();
 		await seed(tenant, store());
 		await db.prepare(`INSERT INTO relay_homes_seed VALUES (?, 'late', '', 1)`).bind(tenant).run();
@@ -51,7 +58,7 @@ describe("a Go home seed", () => {
 	});
 
 	it("never throws when D1 fails, and tries again on the next wake", async () => {
-		const tenant = name();
+		const tenant = await name();
 		await db.prepare(`INSERT INTO relay_homes_seed VALUES (?, 'desk', '', 1)`).bind(tenant).run();
 		const broken = { prepare: () => ({ bind: () => ({ first: () => Promise.reject(new Error("D1 down")) }) }) } as unknown as D1Database;
 		const homes = store();
