@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/repowire/repowire/daemon-go/mcpalias"
 	"github.com/repowire/repowire/daemon-go/proto"
 )
 
@@ -42,19 +41,6 @@ type replyArgs struct {
 	Machine   string `json:"machine,omitempty" jsonschema:"Machine id from machines. Optional: defaults to your home machine, or to the only machine online"`
 	MessageID string `json:"message_id" jsonschema:"The message_id of a message this app sent with expect_reply"`
 	Message   string `json:"message" jsonschema:"The follow-up, including any context the agent needs"`
-}
-
-// relayLegacyTools are the relay's tool names before #1017, served for one
-// release with their old arguments and results (mcpalias.Hide). The release
-// after next deletes this table and the tools only it keeps alive, alongside
-// the daemon's (hub/mcp_legacy.go).
-var relayLegacyTools = map[string]string{
-	"list_machines": "list_machines is now machines.",
-	"list_agents":   "list_agents is now peers, with machine in place of daemon_id.",
-	"ask_agent":     "ask_agent is now send with expect_reply=true; to is the peer_id, and request_id is now message_id.",
-	"send_message":  "send_message is now send; to is the peer_id.",
-	"get_reply":     "get_reply is now wait, with message_id and timeout_seconds.",
-	"list_requests": "list_requests is now inbox.",
 }
 
 const relayInstructions = "Repowire reaches the user's coding agents (Claude Code, Codex and others) running on their own machines. " +
@@ -254,7 +240,6 @@ func (s *Server) mcpThreads(ctx context.Context, g oauthGrant, conn *daemonConn,
 
 func (s *Server) registerRelayMCP() {
 	srv := mcp.NewServer(&mcp.Implementation{Name: "repowire-relay", Version: "1.0.0"}, &mcp.ServerOptions{Instructions: relayInstructions})
-	srv.AddReceivingMiddleware(mcpalias.Hide(relayLegacyTools))
 	mcp.AddTool(srv, relayTool("machines", "List the user's Repowire machines connected to this relay: each one's id (the machine the other tools take), what it can run, and which is home. An empty list means no Repowire daemon is online; it does not mean there are no saved sessions.", true), func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
 		g, err := relayGrant(ctx, false)
 		if err != nil {
@@ -360,7 +345,6 @@ func (s *Server) registerRelayMCP() {
 		}
 		return toolResult(out)
 	})
-	s.registerRelayLegacyMCP(srv)
 	handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true})
 	s.mux.Handle("/mcp", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		oauthHeaders(w)
