@@ -192,7 +192,7 @@ async def canaries(relay: str, base: str, c: dict) -> None:
 
 
 def rows_of(path: Path, table: str) -> list[tuple]:
-    db = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    db = sqlite3.connect(f"file:{path}?immutable=1", uri=True)
     cols = [r[1] for r in db.execute(f"PRAGMA table_info({table})")]
     out = list(db.execute(f"SELECT {', '.join(f'quote({c})' for c in cols)} FROM {table} ORDER BY 1"))
     db.close()
@@ -221,7 +221,7 @@ def main() -> None:
             step("1-2. a copy of the given snapshot (the original is only read)")
             for given, name in [(a.snapshot, "relay.db"), (a.bindings, "bindings.db")]:
                 if given:
-                    src, dst = sqlite3.connect(f"file:{given}?mode=ro", uri=True), sqlite3.connect(work / f"snapshot-{name}")
+                    src, dst = sqlite3.connect(f"file:{given}?immutable=1", uri=True), sqlite3.connect(work / f"snapshot-{name}")
                     src.backup(dst)
                     src.close(), dst.close()
         else:

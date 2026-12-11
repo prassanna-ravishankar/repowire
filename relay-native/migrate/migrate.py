@@ -5,8 +5,9 @@
     uv run python relay-native/migrate/migrate.py verify import.sql.manifest.json [--persist-to DIR | --remote]
     uv run python relay-native/migrate/migrate.py reverse SNAPSHOT --out rollback.db [--bindings-out DB] [--persist-to DIR | --remote]
 
-SNAPSHOT is a copy of the Go relay's state DB taken after the freeze (a
-`litestream restore`), never the live file; BINDINGS is its APNs bindings DB,
+SNAPSHOT is the Go relay's state DB as frozen at the freeze (a
+`litestream restore`), never the live file: it is opened immutable, which
+also reads a 0444 WAL-mode file; BINDINGS is its APNs bindings DB,
 when push was on. Every value is carried as SQLite's own quote() literal,
 read from SQLite on one side and from D1 on the other, so nothing passes
 through a JSON number: the Go relay's nanosecond times exceed 2^53.
@@ -91,7 +92,7 @@ def quoted(columns: list[str]) -> str:
 def open_ro(path: str) -> sqlite3.Connection:
     if not Path(path).is_file():
         fail(f"{path}: no such file")
-    return sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    return sqlite3.connect(f"file:{path}?immutable=1", uri=True)
 
 
 def tables_of(db: sqlite3.Connection) -> list[str]:
@@ -251,7 +252,7 @@ def reverse(a) -> None:
         db.executemany(f"INSERT INTO {t.source} ({', '.join(t.columns)}) VALUES ({', '.join('?' * len(t.columns))})", [[_value(v) for v in r] for r in rows])
         carried[t.source] = rows
     db.commit()
-    db.execute("ATTACH DATABASE ? AS snap", (f"file:{a.snapshot}?mode=ro",))
+    db.execute("ATTACH DATABASE ? AS snap", (f"file:{a.snapshot}?immutable=1",))
     for name in ["relay_homes", *NOT_MIGRATED]:
         if name in tables_of(snap) and not name.startswith("_litestream") and name != "sqlite_sequence":
             db.execute(f"INSERT INTO main.{name} SELECT * FROM snap.{name}")
