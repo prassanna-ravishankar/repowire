@@ -87,7 +87,7 @@ func staleListText(daemon map[string]any, own string, proxies []mcpProxy) string
 		parts = append(parts, fmt.Sprintf("%d Claude Code (each refreshes on its first call to a removed tool)", n))
 	}
 	if n := stale["Codex"]; n > 0 {
-		parts = append(parts, fmt.Sprintf("%d Codex (restart each to load the new tools)", n))
+		parts = append(parts, fmt.Sprintf("%d Codex (each keeps the mesh through the repowire CLI until it restarts: quit it, wait a minute for its thread to close, then resume it)", n))
 	}
 	if n := stale["other"]; n > 0 {
 		parts = append(parts, fmt.Sprintf("%d other (restart each to load the new tools)", n))
@@ -125,4 +125,23 @@ func printStaleMCPSessions() {
 	}
 	daemon, _ := health["mcp_tools"].(map[string]any)
 	fmt.Println(staleListText(daemon, hub.ToolSetHash(names), parseMCPProxies(string(ps), time.Local)))
+	if line := staleCallsText(daemon); line != "" {
+		fmt.Println(line)
+	}
+}
+
+// staleCallsText is doctor's line for the stale calls the daemon answered
+// since it started (mcp_tools.stale_calls), by runtime; "" for none.
+func staleCallsText(daemon map[string]any) string {
+	calls, _ := daemon["stale_calls"].(map[string]any)
+	var parts []string
+	for _, rt := range []struct{ key, label string }{{"claude-code", "Claude Code"}, {"codex", "Codex"}, {"other", "other"}} {
+		if n, _ := calls[rt.key].(float64); n > 0 {
+			parts = append(parts, fmt.Sprintf("%d %s", int(n), rt.label))
+		}
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return "mcp stale calls answered since the daemon started: " + strings.Join(parts, ", ")
 }

@@ -8,7 +8,8 @@ import (
 
 // The mail verbs from the command line: `repowire send|reply|forward|wait`
 // (inbox and read are `peer messages` and `peer read`). Without --from-peer
-// the sender is the peer registered for this tmux pane.
+// the sender is this Codex thread's peer, or the peer registered for this
+// tmux pane.
 
 func mailSender(c *client, a args) (string, error) {
 	if from := a.string("from-peer", ""); from != "" {

@@ -36,7 +36,7 @@ func topCommands() []*cobra.Command {
 		hiddenCmd(leafCmd("rehook [NAME_OR_ID] [flags]", "Short for peers rehook", "peer rehook", prefixed(runPeer, "rehook"))),
 		leafCmd("spawn PATH [flags]", "Start a new agent in PATH", "peer new", prefixed(runPeer, "new")),
 		leafCmd("send TO MESSAGE [flags]", "Send mail; --wait blocks for the reply, --forward MESSAGE_ID hands a message on", "send", runSend),
-		leafCmd("reply MESSAGE_ID [MESSAGE] [flags]", "Reply to a message: as this pane's agent, or as you at a plain terminal; --withdraw withdraws one you sent, MESSAGE as the reason", "reply", runReply),
+		leafCmd("reply MESSAGE_ID [MESSAGE] [flags]", "Reply to a message: as this agent (its Codex thread or tmux pane), or as you at a plain terminal; --withdraw withdraws one you sent, MESSAGE as the reason", "reply", runReply),
 		inboxCmd(),
 		orchestratorCommand(),
 		advancedCommand(),
@@ -161,7 +161,7 @@ func machinesCmd() *cobra.Command {
 
 func peersCommand() *cobra.Command {
 	cmd := groupWithKeys("peers", "List and manage the agents on the mesh", "peer", runPeer, []leaf{
-		{"list [flags]", "List agents (the default)"}, {"describe NAME_OR_ID [flags]", "Show one agent"}, {"whoami [flags]", "Show this pane's agent"},
+		{"list [flags]", "List agents (the default)"}, {"describe NAME_OR_ID [flags]", "Show one agent"}, {"whoami [flags]", "Show this agent (its Codex thread or tmux pane)"},
 		{"restart NAME_OR_ID [flags]", "Restart and resume an agent"}, {"doctor NAME_OR_ID [flags]", "Diagnose an agent"}, {"rehook NAME_OR_ID | --stale [flags]", "Repair inbound delivery; --stale: every hook on an older binary"},
 		{"register [flags]", "Register an agent"}, {"unregister NAME_OR_ID", "Retire an agent"}, {"prune [flags]", "Remove offline agents"},
 		{"claim-role orchestrator [flags]", "Claim the orchestrator role"}, {"delivery push|pull [flags]", "Choose full messages or one-line nudges"},
@@ -184,7 +184,7 @@ func peersCommand() *cobra.Command {
 }
 
 func inboxCmd() *cobra.Command {
-	cmd := leafCmd("inbox [--peer NAME|--human] [flags]", "Your mail: this pane's agent's, or yours at a plain terminal", "inbox", runInboxCommand)
+	cmd := leafCmd("inbox [--peer NAME|--human] [flags]", "Your mail: this agent's (its Codex thread or tmux pane), or yours at a plain terminal", "inbox", runInboxCommand)
 	cmd.AddCommand(
 		leafCmd("read ID [--peek] [--json]", "Show one message and mark it read", "inbox read", prefixed(runInboxCommand, "read")),
 		leafCmd("wait ID [--timeout S]", "Block for the reply to a send that expects one", "peer wait", prefixed(runPeer, "wait")),

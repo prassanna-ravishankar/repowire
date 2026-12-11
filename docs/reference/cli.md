@@ -13,7 +13,7 @@ peers         List and manage the agents on the mesh
 spawn         Start a new agent
 send          Send mail (--wait for the reply, --forward to hand a message on)
 reply         Reply to a message
-inbox         Your mail: this pane's agent's, or yours at a plain terminal
+inbox         Your mail: this agent's (its Codex thread or tmux pane), or yours at a plain terminal
 orchestrator  The durable orchestrator
 advanced      Jobs, schedules, sessions, shares, the wire, tracing and more
 ```
@@ -93,10 +93,11 @@ When `updates.check_enabled` is true, status also reports whether a newer Repowi
 host prerequisites used by the core (`tmux` and `git`). It exits non-zero when
 the daemon is unavailable; missing optional host tools are reported as warnings.
 
-It also counts the agent sessions on this machine holding an older MCP tool list: each runtime lists its tools once, when it starts its `repowire mcp` server, which outlives daemon updates. A Claude Code session refreshes on its first call to a removed tool; a Codex session has to be restarted ([removed names](mcp-tools.md#removed-names)):
+It also counts the agent sessions on this machine holding an older MCP tool list: each runtime lists its tools once, when it starts its `repowire mcp` server, which outlives daemon updates. A Claude Code session refreshes on its first call to a removed tool; a Codex session keeps the mesh through the CLI until it is restarted ([removed names](mcp-tools.md#removed-names)). A second line counts the stale calls the daemon has answered since it started, by runtime:
 
 ```text
-warn: mcp sessions that listed their tools before 2026-12-11 01:39: 6 Claude Code (each refreshes on its first call to a removed tool), 2 Codex (restart each to load the new tools)
+warn: mcp sessions that listed their tools before 2026-12-11 01:39: 6 Claude Code (each refreshes on its first call to a removed tool), 2 Codex (each keeps the mesh through the repowire CLI until it restarts: quit it, wait a minute for its thread to close, then resume it)
+mcp stale calls answered since the daemon started: 5 Claude Code, 1 Codex
 ```
 
 Run the new binary's `status --check` before switching the daemon to it: when the new build lists other tools than the running daemon, it counts every running session. A daemon too old to report its tool set (`mcp_tools` on [`/health`](http-api.md)) gets a line saying the count is unknown.
@@ -288,7 +289,7 @@ repowire send TO[,TO...] MESSAGE [--expect-reply | --wait [--timeout SEC]] [--cc
 repowire send --forward MESSAGE_ID TO [--note TEXT]
 ```
 
-`send`, `reply`, `send --forward` and `inbox wait` are the [mail verbs](mcp-tools.md#mail). The sender is this pane's peer unless `--from-peer` names one; outside tmux it is the `repowire-cli` admin identity. Commands that need a sender resolve `$TMUX_PANE` to its registered `peer_id` and fail with a registration hint rather than create another identity.
+`send`, `reply`, `send --forward` and `inbox wait` are the [mail verbs](mcp-tools.md#mail). The sender is this agent's peer unless `--from-peer` names one: in a shell a Codex thread runs (`CODEX_THREAD_ID`), that thread's peer, else the tmux pane's; outside both it is the `repowire-cli` admin identity. The thread comes first because a Codex App Server thread has no pane, and a pane it inherited may be another agent's. Commands that need a sender resolve `$TMUX_PANE` to its registered `peer_id` and fail with a registration hint rather than create another identity.
 
 `--expect-reply` opens a thread to wait on; `--wait` expects a reply and blocks until it arrives. `--forward MESSAGE_ID` hands a message you received to a better-placed peer instead of sending a new one: an open ask moves, and its reply still reaches the original asker (see [hand-off](../concepts/message-types.md#hand-off-forward)).
 

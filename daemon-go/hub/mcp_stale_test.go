@@ -89,12 +89,13 @@ func TestAStaleCallFromClaudeCodeNamesTheReplacementAndRefreshesTheList(t *testi
 	}
 }
 
-// Codex ignores list_changed and nothing reaches a running thread's list
-// (rehearsed with 0.172: the App Server's config/mcpServer/reload does not),
-// so a Codex session is told to restart.
-func TestAStaleCallFromCodexSaysToRestartTheSession(t *testing.T) {
+// Codex ignores list_changed and nothing reaches a loaded thread's list
+// (rehearsed with 0.172: config/mcpServer/reload and a resume while loaded do
+// not; only a resume after every client left re-lists), so a Codex session
+// is told to restart and, until then, to use the CLI in its shell.
+func TestAStaleCallFromCodexSaysToRestartAndUseTheCLIMeanwhile(t *testing.T) {
 	msgs := staleCall(t, staleServer(t), "notify_peer", codexMeta, nil)
-	if got, want := staleText(t, msgs[0]), "notify_peer was renamed to send; restart this session to load the new tools, then call send."; got != want {
+	if got, want := staleText(t, msgs[0]), "notify_peer was renamed to send; restart this session to load the new tools, then call send. Until then you still have the mesh through the repowire CLI in your shell, which acts as you: `repowire peers`, `repowire send TO MESSAGE`, `repowire inbox`, `repowire reply MESSAGE_ID MESSAGE`."; got != want {
 		t.Fatalf("text = %q, want %q", got, want)
 	}
 }
@@ -226,5 +227,33 @@ func TestNoRecordedToolSetAnswersNothingAsStale(t *testing.T) {
 	}
 	if rest, _ := io.ReadAll(r.Body); string(rest) != body {
 		t.Fatalf("body = %q", rest)
+	}
+}
+
+// Each stale call is counted by the runtime that made it, for /health and
+// doctor: a switch's stale sessions are countable as they repair.
+func TestStaleCallsAreCountedByRuntime(t *testing.T) {
+	h, _ := newMCPTestHub(t, config.MCPHTTPConfig{Enabled: true, RequireAuth: false, AllowUnauthenticatedLocalhost: true})
+	mux := http.NewServeMux()
+	h.Routes(mux)
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	for _, meta := range []map[string]any{claudeMeta, codexMeta, codexMeta, {"progressToken": 1}} {
+		staleCall(t, srv.URL, "whoami", meta, nil)
+	}
+	staleCall(t, srv.URL, "peers", claudeMeta, nil) // a current tool is not stale
+	resp, err := http.Get(srv.URL + "/health")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var health struct {
+		MCPTools struct {
+			StaleCalls map[string]int `json:"stale_calls"`
+		} `json:"mcp_tools"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&health)
+	if got := health.MCPTools.StaleCalls; len(got) != 3 || got["claude-code"] != 1 || got["codex"] != 2 || got["other"] != 1 {
+		t.Fatalf("stale_calls = %v", got)
 	}
 }

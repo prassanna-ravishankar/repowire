@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/repowire/repowire/daemon-go/config"
+	"github.com/repowire/repowire/daemon-go/hooks"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -37,6 +38,7 @@ func TestCLIPeerIdentityUsesRegisteredPaneWithoutLazyRegistration(t *testing.T) 
 		_ = json.NewEncoder(w).Encode(map[string]any{"peer_id": "repow-3-current", "display_name": "repowire-codex"})
 	}))
 	defer server.Close()
+	t.Setenv("CODEX_THREAD_ID", "")
 	t.Setenv("TMUX_PANE", "%25")
 
 	identity, err := cliPeerIdentity(&client{base: server.URL, http: server.Client()})
@@ -56,6 +58,7 @@ func TestCLIPeerIdentityNamesTheTmuxServer(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"peer_id": "repow-3-current"})
 	}))
 	defer server.Close()
+	t.Setenv("CODEX_THREAD_ID", "")
 	t.Setenv("TMUX_PANE", "%25")
 	t.Setenv("TMUX", "/no/such/rwsock,1,0")
 
@@ -65,6 +68,7 @@ func TestCLIPeerIdentityNamesTheTmuxServer(t *testing.T) {
 }
 
 func TestCLIPeerIdentityOutsideTmuxIsAdminIdentity(t *testing.T) {
+	t.Setenv("CODEX_THREAD_ID", "")
 	t.Setenv("TMUX_PANE", "")
 	identity, err := cliPeerIdentity(&client{})
 	if err != nil || identity != "repowire-cli" {
@@ -1086,5 +1090,86 @@ func TestSetupDropsTheOldDefaultRelayURL(t *testing.T) {
 		if relay["url"] != want || relay["api_key"] != "rw_kept-key-value" || relay["enabled"] != true {
 			t.Errorf("%s: relay after setup = %v, want url %v and the rest kept", stored, relay, want)
 		}
+	}
+}
+
+// A shell a Codex thread runs is that thread's peer: an App Server thread has
+// no pane, and the pane it inherited (the App Server's) is another agent's.
+// A thread closed on the mesh, or one the daemon does not know, falls back to
+// the pane.
+func TestCLIPeerIdentityIsTheCodexThreadsPeerFirst(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("TMUX_PANE", "%25")
+	t.Setenv("TMUX", "/no/such/rwsock,1,0")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/peers/repow-1-thread":
+			_ = json.NewEncoder(w).Encode(map[string]any{"peer_id": "repow-1-thread"})
+		case "/peers/by-pane/%25":
+			_ = json.NewEncoder(w).Encode(map[string]any{"peer_id": "repow-1-pane"})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	c := &client{base: server.URL, http: server.Client()}
+	identityOf := func(threadID string) string {
+		t.Helper()
+		t.Setenv("CODEX_THREAD_ID", threadID)
+		id, err := cliPeerIdentity(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	if err := hooks.WriteRuntimeIdentity("codex", "thread-a", map[string]any{"birth_certificate": map[string]any{"peer_id": "repow-1-thread", "nonce": "n"}}); err != nil {
+		t.Fatal(err)
+	}
+	_ = hooks.WriteRuntimeIdentity("codex", "thread-gone", map[string]any{"birth_certificate": map[string]any{"peer_id": "repow-1-unknown", "nonce": "n"}})
+	_ = hooks.WriteRuntimeIdentity("codex", "thread-closed", map[string]any{"birth_certificate": map[string]any{"peer_id": "repow-1-thread", "nonce": "n"}, "mesh_closed": true})
+	for thread, want := range map[string]string{"thread-a": "repow-1-thread", "thread-gone": "repow-1-pane", "thread-closed": "repow-1-pane", "no-identity": "repow-1-pane", "": "repow-1-pane"} {
+		if got := identityOf(thread); got != want {
+			t.Errorf("thread %q: identity %q, want %q", thread, got, want)
+		}
+	}
+}
+
+func TestStaleCallsText(t *testing.T) {
+	if got := staleCallsText(map[string]any{"hash": "x"}); got != "" {
+		t.Fatalf("no calls: %q", got)
+	}
+	got := staleCallsText(map[string]any{"stale_calls": map[string]any{"codex": 2.0, "claude-code": 5.0}})
+	if got != "mcp stale calls answered since the daemon started: 5 Claude Code, 2 Codex" {
+		t.Fatalf("got %q", got)
+	}
+}
+
+// `peers whoami` in a Codex thread's shell shows the thread's peer.
+func TestPeersWhoamiShowsTheCodexThreadsPeer(t *testing.T) {
+	var asked []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked = append(asked, r.URL.Path)
+		_ = json.NewEncoder(w).Encode(map[string]any{"peer_id": strings.TrimPrefix(r.URL.Path, "/peers/")})
+	}))
+	defer server.Close()
+	endpoint, _ := url.Parse(server.URL)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("TMUX_PANE", "%25")
+	t.Setenv("TMUX", "/no/such/rwsock,1,0")
+	t.Setenv("CODEX_THREAD_ID", "thread-a")
+	configPath := filepath.Join(home, "config.yaml")
+	t.Setenv("REPOWIRE_CONFIG", configPath)
+	if err := os.WriteFile(configPath, []byte(fmt.Sprintf("daemon:\n  host: %s\n  port: %s\n", endpoint.Hostname(), endpoint.Port())), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := hooks.WriteRuntimeIdentity("codex", "thread-a", map[string]any{"birth_certificate": map[string]any{"peer_id": "repow-1-thread", "nonce": "n"}}); err != nil {
+		t.Fatal(err)
+	}
+	if code := Run([]string{"peers", "whoami"}); code != 0 {
+		t.Fatalf("whoami exited %d", code)
+	}
+	if len(asked) == 0 || asked[len(asked)-1] != "/peers/repow-1-thread" {
+		t.Fatalf("whoami asked %v", asked)
 	}
 }
