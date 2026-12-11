@@ -84,8 +84,15 @@ extension XCUIApplication {
             return gap >= 0 && gap <= slack
         }
         let waited = XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: atEnd, object: nil)], timeout: 5)
+        // The composer's top is the field's or a control's beside it: name them,
+        // so a failure says which one it measured (#1249).
+        let controls = ["composer.send", "composer.attach"].flatMap { id in
+            self.buttons.matching(identifier: id).allElementsBoundByIndex.map { "\(id) \($0.frame)" }
+        }
         XCTAssertEqual(
-            waited, .completed, "Not at its end \(moment): newest \(newest.frame) ending at \(bottom()), composer \(field.frame)",
+            waited, .completed,
+            "Not at its end \(moment): newest \(newest.frame) ending at \(bottom()), composer top \(composerTop(field)), "
+                + "field \(field.frame), controls \(controls)",
             file: file, line: line)
     }
 
