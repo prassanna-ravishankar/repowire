@@ -6,26 +6,13 @@ import { readCapped } from "../body";
 import type { Env } from "../env";
 import { type Handler, type Route, route } from "../route";
 import { goError } from "../wire";
+import { withOAuthHeaders } from "../oauth/http";
 import { testAuth } from "./auth";
 import { mcpServer } from "./tools";
 
 const BODY_LIMIT = 1 << 20;
 
-// The Go relay's oauthHeaders.
-const OAUTH_HEADERS: Record<string, string> = {
-	"Cache-Control": "no-store",
-	Pragma: "no-cache",
-	"Referrer-Policy": "same-origin",
-	"X-Content-Type-Options": "nosniff",
-	"Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'",
-};
-
-const mcp: Handler = async (request, env) => {
-	const response = await serve(request, env);
-	const out = new Response(response.body, response);
-	for (const [name, value] of Object.entries(OAUTH_HEADERS)) out.headers.set(name, value);
-	return out;
-};
+const mcp: Handler = async (request, env) => withOAuthHeaders(await serve(request, env));
 
 async function serve(request: Request, env: Env): Promise<Response> {
 	const auth = await testAuth(env, request);

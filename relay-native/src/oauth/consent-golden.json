@@ -1,0 +1,59 @@
+[
+  {
+    "name": "read, signed out",
+    "view": {
+      "LoggedIn": false,
+      "Name": "Claude",
+      "Redirect": "https://claude.ai/api/mcp/auth_callback",
+      "Request": "MTc2NTQ0|abc-_=",
+      "Write": false
+    },
+    "rendered": "\u003c!doctype html\u003e\u003chtml\u003e\u003chead\u003e\u003cmeta name=\"viewport\" content=\"width=device-width\"\u003e\u003ctitle\u003eConnect Repowire\u003c/title\u003e\u003cstyle\u003ebody{font:17px system-ui;max-width:520px;margin:8vh auto;padding:24px;color:#19283a;background:#f6f8fb}input,button{font:inherit;padding:12px;margin:8px 0}input{box-sizing:border-box;width:100%}button{cursor:pointer}small{color:#536275}\u003c/style\u003e\u003c/head\u003e\u003cbody\u003e\u003ch1\u003eConnect to Repowire\u003c/h1\u003e\u003cp\u003e\u003cstrong\u003eClaude\u003c/strong\u003e requests access to your relay-connected machines.\u003c/p\u003e\u003cp\u003eRead agents and replies.\u003c/p\u003e\u003cp\u003e\u003csmall\u003eClient-provided name. Callback: https://claude.ai/api/mcp/auth_callback\u003c/small\u003e\u003c/p\u003e\u003cform method=\"post\" action=\"/oauth/authorize\"\u003e\u003cinput type=\"hidden\" name=\"request\" value=\"MTc2NTQ0|abc-_=\"\u003e\u003clabel\u003eRelay secret\u003cinput type=\"password\" name=\"relay_secret\" autocomplete=\"current-password\" placeholder=\"rw_…\" required\u003e\u003c/label\u003e\u003cp\u003eAccess lasts up to 30 days. You can revoke it from Connected apps. Allowing access also signs this browser into your relay dashboard for 30 days.\u003c/p\u003e\u003cbutton name=\"decision\" value=\"allow\"\u003eAllow access\u003c/button\u003e \u003cbutton name=\"decision\" value=\"deny\" formnovalidate\u003eCancel\u003c/button\u003e\u003c/form\u003e\u003c/body\u003e\u003c/html\u003e"
+  },
+  {
+    "name": "write, signed in",
+    "view": {
+      "LoggedIn": true,
+      "Name": "Claude",
+      "Redirect": "https://claude.ai/api/mcp/auth_callback",
+      "Request": "req",
+      "Write": true
+    },
+    "rendered": "\u003c!doctype html\u003e\u003chtml\u003e\u003chead\u003e\u003cmeta name=\"viewport\" content=\"width=device-width\"\u003e\u003ctitle\u003eConnect Repowire\u003c/title\u003e\u003cstyle\u003ebody{font:17px system-ui;max-width:520px;margin:8vh auto;padding:24px;color:#19283a;background:#f6f8fb}input,button{font:inherit;padding:12px;margin:8px 0}input{box-sizing:border-box;width:100%}button{cursor:pointer}small{color:#536275}\u003c/style\u003e\u003c/head\u003e\u003cbody\u003e\u003ch1\u003eConnect to Repowire\u003c/h1\u003e\u003cp\u003e\u003cstrong\u003eClaude\u003c/strong\u003e requests access to your relay-connected machines.\u003c/p\u003e\u003cp\u003eRead agents and replies; send messages and work requests.\u003c/p\u003e\u003cp\u003e\u003csmall\u003eClient-provided name. Callback: https://claude.ai/api/mcp/auth_callback\u003c/small\u003e\u003c/p\u003e\u003cform method=\"post\" action=\"/oauth/authorize\"\u003e\u003cinput type=\"hidden\" name=\"request\" value=\"req\"\u003e\u003cp\u003eYou are signed in to the relay.\u003c/p\u003e\u003cp\u003eAccess lasts up to 30 days. You can revoke it from Connected apps. Allowing access also signs this browser into your relay dashboard for 30 days.\u003c/p\u003e\u003cbutton name=\"decision\" value=\"allow\"\u003eAllow access\u003c/button\u003e \u003cbutton name=\"decision\" value=\"deny\" formnovalidate\u003eCancel\u003c/button\u003e\u003c/form\u003e\u003c/body\u003e\u003c/html\u003e"
+  },
+  {
+    "name": "refused secret",
+    "view": {
+      "Error": "No connected daemon matches this secret. Check the secret and ensure your daemon is online, then try again.",
+      "LoggedIn": false,
+      "Name": "Claude",
+      "Redirect": "https://client.example/cb?x=1\u0026y=2",
+      "Request": "req",
+      "Write": true
+    },
+    "rendered": "\u003c!doctype html\u003e\u003chtml\u003e\u003chead\u003e\u003cmeta name=\"viewport\" content=\"width=device-width\"\u003e\u003ctitle\u003eConnect Repowire\u003c/title\u003e\u003cstyle\u003ebody{font:17px system-ui;max-width:520px;margin:8vh auto;padding:24px;color:#19283a;background:#f6f8fb}input,button{font:inherit;padding:12px;margin:8px 0}input{box-sizing:border-box;width:100%}button{cursor:pointer}small{color:#536275}\u003c/style\u003e\u003c/head\u003e\u003cbody\u003e\u003ch1\u003eConnect to Repowire\u003c/h1\u003e\u003cp\u003e\u003cstrong\u003eClaude\u003c/strong\u003e requests access to your relay-connected machines.\u003c/p\u003e\u003cp\u003eRead agents and replies; send messages and work requests.\u003c/p\u003e\u003cp\u003e\u003csmall\u003eClient-provided name. Callback: https://client.example/cb?x=1\u0026amp;y=2\u003c/small\u003e\u003c/p\u003e\u003cform method=\"post\" action=\"/oauth/authorize\"\u003e\u003cinput type=\"hidden\" name=\"request\" value=\"req\"\u003e\u003cp role=\"alert\"\u003eNo connected daemon matches this secret. Check the secret and ensure your daemon is online, then try again.\u003c/p\u003e\u003clabel\u003eRelay secret\u003cinput type=\"password\" name=\"relay_secret\" autocomplete=\"current-password\" placeholder=\"rw_…\" required\u003e\u003c/label\u003e\u003cp\u003eAccess lasts up to 30 days. You can revoke it from Connected apps. Allowing access also signs this browser into your relay dashboard for 30 days.\u003c/p\u003e\u003cbutton name=\"decision\" value=\"allow\"\u003eAllow access\u003c/button\u003e \u003cbutton name=\"decision\" value=\"deny\" formnovalidate\u003eCancel\u003c/button\u003e\u003c/form\u003e\u003c/body\u003e\u003c/html\u003e"
+  },
+  {
+    "name": "hostile client fields",
+    "view": {
+      "Error": "\u003cscript\u003ealert(\"x\")\u003c/script\u003e \u0026 'q' +1\u0000",
+      "LoggedIn": false,
+      "Name": "\u003cscript\u003ealert(\"x\")\u003c/script\u003e \u0026 'q' +1\u0000",
+      "Redirect": "javascript:\u003cscript\u003ealert(\"x\")\u003c/script\u003e \u0026 'q' +1\u0000",
+      "Request": "\"\u003e\u003cimg src=x\u003e",
+      "Write": false
+    },
+    "rendered": "\u003c!doctype html\u003e\u003chtml\u003e\u003chead\u003e\u003cmeta name=\"viewport\" content=\"width=device-width\"\u003e\u003ctitle\u003eConnect Repowire\u003c/title\u003e\u003cstyle\u003ebody{font:17px system-ui;max-width:520px;margin:8vh auto;padding:24px;color:#19283a;background:#f6f8fb}input,button{font:inherit;padding:12px;margin:8px 0}input{box-sizing:border-box;width:100%}button{cursor:pointer}small{color:#536275}\u003c/style\u003e\u003c/head\u003e\u003cbody\u003e\u003ch1\u003eConnect to Repowire\u003c/h1\u003e\u003cp\u003e\u003cstrong\u003e\u0026lt;script\u0026gt;alert(\u0026#34;x\u0026#34;)\u0026lt;/script\u0026gt; \u0026amp; \u0026#39;q\u0026#39; \u0026#43;1�\u003c/strong\u003e requests access to your relay-connected machines.\u003c/p\u003e\u003cp\u003eRead agents and replies.\u003c/p\u003e\u003cp\u003e\u003csmall\u003eClient-provided name. Callback: javascript:\u0026lt;script\u0026gt;alert(\u0026#34;x\u0026#34;)\u0026lt;/script\u0026gt; \u0026amp; \u0026#39;q\u0026#39; \u0026#43;1�\u003c/small\u003e\u003c/p\u003e\u003cform method=\"post\" action=\"/oauth/authorize\"\u003e\u003cinput type=\"hidden\" name=\"request\" value=\"\u0026#34;\u0026gt;\u0026lt;img src=x\u0026gt;\"\u003e\u003cp role=\"alert\"\u003e\u0026lt;script\u0026gt;alert(\u0026#34;x\u0026#34;)\u0026lt;/script\u0026gt; \u0026amp; \u0026#39;q\u0026#39; \u0026#43;1�\u003c/p\u003e\u003clabel\u003eRelay secret\u003cinput type=\"password\" name=\"relay_secret\" autocomplete=\"current-password\" placeholder=\"rw_…\" required\u003e\u003c/label\u003e\u003cp\u003eAccess lasts up to 30 days. You can revoke it from Connected apps. Allowing access also signs this browser into your relay dashboard for 30 days.\u003c/p\u003e\u003cbutton name=\"decision\" value=\"allow\"\u003eAllow access\u003c/button\u003e \u003cbutton name=\"decision\" value=\"deny\" formnovalidate\u003eCancel\u003c/button\u003e\u003c/form\u003e\u003c/body\u003e\u003c/html\u003e"
+  },
+  {
+    "name": "unicode",
+    "view": {
+      "LoggedIn": false,
+      "Name": "Ünïcødé ✓ \u2028",
+      "Redirect": "https://例え.jp/cb",
+      "Request": "r",
+      "Write": false
+    },
+    "rendered": "\u003c!doctype html\u003e\u003chtml\u003e\u003chead\u003e\u003cmeta name=\"viewport\" content=\"width=device-width\"\u003e\u003ctitle\u003eConnect Repowire\u003c/title\u003e\u003cstyle\u003ebody{font:17px system-ui;max-width:520px;margin:8vh auto;padding:24px;color:#19283a;background:#f6f8fb}input,button{font:inherit;padding:12px;margin:8px 0}input{box-sizing:border-box;width:100%}button{cursor:pointer}small{color:#536275}\u003c/style\u003e\u003c/head\u003e\u003cbody\u003e\u003ch1\u003eConnect to Repowire\u003c/h1\u003e\u003cp\u003e\u003cstrong\u003eÜnïcødé ✓ \u2028\u003c/strong\u003e requests access to your relay-connected machines.\u003c/p\u003e\u003cp\u003eRead agents and replies.\u003c/p\u003e\u003cp\u003e\u003csmall\u003eClient-provided name. Callback: https://例え.jp/cb\u003c/small\u003e\u003c/p\u003e\u003cform method=\"post\" action=\"/oauth/authorize\"\u003e\u003cinput type=\"hidden\" name=\"request\" value=\"r\"\u003e\u003clabel\u003eRelay secret\u003cinput type=\"password\" name=\"relay_secret\" autocomplete=\"current-password\" placeholder=\"rw_…\" required\u003e\u003c/label\u003e\u003cp\u003eAccess lasts up to 30 days. You can revoke it from Connected apps. Allowing access also signs this browser into your relay dashboard for 30 days.\u003c/p\u003e\u003cbutton name=\"decision\" value=\"allow\"\u003eAllow access\u003c/button\u003e \u003cbutton name=\"decision\" value=\"deny\" formnovalidate\u003eCancel\u003c/button\u003e\u003c/form\u003e\u003c/body\u003e\u003c/html\u003e"
+  }
+]

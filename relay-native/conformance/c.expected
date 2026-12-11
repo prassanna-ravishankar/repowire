@@ -9,6 +9,9 @@ mcp tools/list matches the pinned schemas
 mcp takes POST only (stateless: no stream to GET)
 mcp refuses a JSON-RPC batch
 mcp machines lists the caller's daemon, as structured content and its JSON text
+consent POST from another origin is refused
+consent POST without a decision is 400
+consent POST with a query string is an invalid form
 # Shadow only (no test auth): "mcp refuses a relay key as the bearer". CI and
 # seams.sh turn test auth on and pass --mcp-test-auth, which skips it; it is
 # not listed here, and a run without the flag (the shadow) must pass it.
