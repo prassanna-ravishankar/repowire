@@ -1025,7 +1025,7 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
             # through without a key, then revoked. The stream shows only the
             # shared peer's events; an ask arrives at the daemon from "guest".
             owner = new_key()
-            asked = []
+            asked, heard = [], []
 
             async def serve(ws, msg):
                 rid = msg["request_id"]
@@ -1035,7 +1035,9 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
                     await ws.send(json.dumps({"type": "http_stream_chunk", "request_id": rid, "body": base64.b64encode(frames).decode()}))
                     await ws.send(json.dumps({"type": "http_stream_end", "request_id": rid}))
                 else:
-                    asked.append((msg.get("method"), msg.get("path"), json.loads(base64.b64decode(msg.get("body") or "") or b"{}")))
+                    heard.append({k.lower() for k in msg.get("headers") or {}})
+                    if msg.get("path") != "/peers":
+                        asked.append((msg.get("method"), msg.get("path"), json.loads(base64.b64decode(msg.get("body") or "") or b"{}")))
                     await reply(ws, msg, b'{"ok":true}')
 
             daemon = await Daemon(base, owner, "sharer").connect()
@@ -1059,7 +1061,9 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
             # request is refused and never reaches the owner's daemon.
             before = len(asked)
             forged = [(await http.request(m, "/peers", headers={"X-Relay-Share": sid})).status_code for m in ("GET", "POST")]
-            check("a client-sent X-Relay-Share reaches no daemon", all(c in (302, 401) for c in forged) and len(asked) == before, f"{forged} {asked[before:]}")
+            keyed = await http.get("/peers", headers={**headers, "X-Relay-Share": sid})
+            check("a client-sent X-Relay-Share reaches no daemon", all(c in (302, 401) for c in forged) and len(asked) == before and keyed.status_code == 200 and heard and "x-relay-share" not in heard[-1],
+                  f"{forged} {asked[before:]} {keyed.status_code} {sorted(heard[-1]) if heard else None}")
             r = await http.delete(f"/api/v1/share/{sid}", headers=headers)
             gone = (await http.get(f"/s/{sid}")).status_code
             check("revoked share link is 404", r.status_code == 200 and gone == 404, f"{r.status_code} then {gone}")

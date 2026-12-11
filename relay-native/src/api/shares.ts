@@ -169,7 +169,17 @@ export async function shareAsk(request: Request, env: Env, url: URL): Promise<Re
 	if (!text) return goError(400, "text is required");
 	// json.Marshal of a map: keys sorted, HTML escaped.
 	const ask = JSON.stringify({ from_peer: "guest", text, to_peer: address(s) }).replace(/[<>&\u2028\u2029]/g, (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"));
-	return askOwner(env, s, ask);
+	const answer = await askOwner(env, s, ask);
+	if (!answer.ok && (await ownerGone(env, s))) return goError(503, "Session owner not connected");
+	return answer;
+}
+
+// ownerGone tells a daemon's own refusal from the race where the share's
+// machine left between the check and the call (the Tenant then refuses
+// with its machine_offline, home_offline or no-daemon answer): Go checks
+// under one lock and answers 503 "Session owner not connected".
+async function ownerGone(env: Env, s: Share): Promise<boolean> {
+	return !(await shareTarget(env, s.user_id, s.machine).catch(() => false));
 }
 
 export async function shareStream(_request: Request, env: Env, url: URL): Promise<Response> {
@@ -179,7 +189,10 @@ export async function shareStream(_request: Request, env: Env, url: URL): Promis
 	if (!(await shareTarget(env, s.user_id, s.machine))) return goError(503, "Session owner not connected");
 	// A share's query never passes through: the relay builds the stream URL.
 	const upstream = await streamOwner(env, s);
-	if (!upstream.ok || !upstream.body) return upstream;
+	if (!upstream.ok && (await ownerGone(env, s))) return goError(503, "Session owner not connected");
+	if (!upstream.body) return upstream;
+	// Filtered whatever the daemon's status, as Go's streamTunnel copies any
+	// answer through ssePeerFilter.
 	return new Response(upstream.body.pipeThrough(sharedEvents(env, s)), upstream);
 }
 

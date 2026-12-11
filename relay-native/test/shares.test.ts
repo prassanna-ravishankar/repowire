@@ -17,7 +17,7 @@ type Calls = { stream: [string, string][]; ask: [string, string, string][] };
 
 // owner is a Tenant with one daemon connected whose event stream is frames,
 // sent as the given chunks (a frame may be split across them).
-function withOwner(chunks: string[] = [], connected = true): { env: Env; calls: Calls } {
+function withOwner(chunks: string[] = [], connected = true, status = 200): { env: Env; calls: Calls } {
 	const calls: Calls = { stream: [], ask: [] };
 	const stub = {
 		hasTarget: async () => connected,
@@ -31,7 +31,7 @@ function withOwner(chunks: string[] = [], connected = true): { env: Env; calls: 
 					c.close();
 				},
 			});
-			return new Response(body, { headers: { "Content-Type": "text/event-stream" } });
+			return new Response(body, { status, headers: { "Content-Type": "text/event-stream" } });
 		},
 		shareAsk: async (id: string, machine: string, body: string) => {
 			calls.ask.push([id, machine, body]);
@@ -108,6 +108,32 @@ describe("shares", () => {
 		expect(r.status).toBe(200);
 		expect(await r.text()).toBe('data: {"type":"peer_online","peer":"alice"}\n\n: keepalive\n\ndata: {"type":"chat","from_peer":"alice","text":"x"}\n\n');
 		expect(calls.stream).toEqual([[s.share_id, ""]]);
+	});
+
+	it("filter a daemon's stream whatever its status, as Go's streamTunnel does", async () => {
+		const { env: e } = withOwner(['data: {"type":"peer_online","peer":"bob"}\n\ndata: {"type":"x","peer":"alice"}\n\n'], true, 500);
+		const s = await create(e, newKey(), { peer_name: "alice" });
+		const r = await call(e, `/s/${s.share_id}/stream`);
+		expect([r.status, await r.text()]).toEqual([500, 'data: {"type":"x","peer":"alice"}\n\n']);
+	});
+
+	it("answer Go's 503 when the owner's machine leaves between the check and the call", async () => {
+		const { env: e } = withOwner();
+		const owner = newKey();
+		const s = await create(e, owner, { peer_name: "alice", permissions: "rw" });
+		// The Tenant: online for the check, then gone, refusing as A's does.
+		let checks = 0;
+		const stub = {
+			hasTarget: async () => ++checks === 1,
+			shareStream: async () => new Response('{"detail":"No daemon connected"}\n', { status: 502 }),
+			shareAsk: async () => new Response('{"detail":"No daemon connected"}\n', { status: 502 }),
+		};
+		const raced = { ...E, TENANT: { getByName: () => stub } as unknown as Env["TENANT"] };
+		const stream = await call(raced, `/s/${s.share_id}/stream`);
+		expect([stream.status, await stream.text()]).toEqual([503, '{"detail":"Session owner not connected"}\n']);
+		checks = 0;
+		const ask = await call(raced, `/s/${s.share_id}/ask`, { method: "POST", body: '{"text":"hi"}' });
+		expect([ask.status, await ask.text()]).toEqual([503, '{"detail":"Session owner not connected"}\n']);
 	});
 
 	it("end a stream with share_expired once the share is gone", async () => {
