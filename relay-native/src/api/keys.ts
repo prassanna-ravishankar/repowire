@@ -272,13 +272,7 @@ export async function legacyTunnel(request: Request, env: Env, url: URL): Promis
 	} catch {
 		return goError(401, "Invalid API key");
 	}
-	let valid: APIKey | null;
-	try {
-		valid = await validate(env, token, request);
-	} catch (e) {
-		console.error(`relay: key registry: ${e}`);
-		return goError(503, "key registry unavailable");
-	}
+	const valid = await validate(env, token, request); // an outage is the front door's 503
 	if (!valid) return goError(401, "Invalid API key");
 	const target = new URL(url);
 	target.pathname = "/" + m[2];
