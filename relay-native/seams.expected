@@ -15,3 +15,7 @@ push frame from a daemon gets a push_result
 # A -> D: a tunnelled POST /push/devices reaches D's observeRegistration.
 push device registration through the tunnel opens a possession challenge
 push device delete through the tunnel unbinds the token
+# B -> D: revoking a paired device drops the push tokens its key verified
+# (B's revoke batch runs D's dropKeyBindings; D's verify binds under the key's
+# own hash in its owner's tenant).
+device revoke drops the push tokens it verified
