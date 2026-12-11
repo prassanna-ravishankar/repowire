@@ -6,11 +6,12 @@
 // attachment (kept across hibernation) and its key's hash as a tag, so
 // listing daemons, replacing one and ending a key need no table of their own.
 import { DurableObject } from "cloudflare:workers";
+import { Alarms } from "./alarms";
 import { decodeBody, encodeBody } from "./codec";
 import type { Env } from "./env";
 import * as proto from "./proto.gen";
 import { type Conn, RELAY_KEY_ENDS, RELAY_KEY_HASH, keyTag, sameMachine } from "./tunnel/conn";
-import { goError, goJSON, rfc3339Nano } from "./tunnel/wire";
+import { goError, goJSON, rfc3339Nano } from "./wire";
 
 // The Go relay's default tunnel deadline (relayserver tunnelDeadline), and
 // how long a stream may take to start (streamStartTimeout).
@@ -54,11 +55,12 @@ export class Tenant extends DurableObject<Env> {
 	// In memory only: a request in flight keeps the object awake, so nothing
 	// pending is lost to hibernation.
 	private pending = new Map<string, Pending>();
+	private readonly alarms: Alarms;
 
 	constructor(ctx: DurableObjectState, env: Env) {
 		super(ctx, env);
 		// When each key stops working, for the alarm that closes its sockets.
-		ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS key_ends (key_hash TEXT PRIMARY KEY, at INTEGER NOT NULL)");
+		this.alarms = new Alarms(ctx);
 	}
 
 	async fetch(request: Request): Promise<Response> {
@@ -150,45 +152,32 @@ export class Tenant extends DurableObject<Env> {
 	// endKey closes every socket dialled with the key whose hash this is,
 	// 4001, at `at` (epoch ms; now if it has passed). Lane B calls it on
 	// rotation and revocation; a dial with a key in its overlap calls it too.
-	// The one alarm in the relay: the deadline fires with no request to carry it.
+	// An end only ever moves earlier.
 	async endKey(keyHash: string, at: number): Promise<void> {
-		const sql = this.ctx.storage.sql;
-		sql.exec("INSERT INTO key_ends (key_hash, at) VALUES (?, ?) ON CONFLICT(key_hash) DO UPDATE SET at = min(at, excluded.at)", keyHash, at);
-		await this.armKeyEnds();
+		await this.alarms.arm("endKey", keyHash, at);
 	}
 
 	async alarm(): Promise<void> {
-		const sql = this.ctx.storage.sql;
-		const now = Date.now();
-		for (const row of sql.exec<{ key_hash: string }>("SELECT key_hash FROM key_ends WHERE at <= ?", now).toArray()) {
-			for (const ws of this.ctx.getWebSockets(keyTag(row.key_hash))) {
-				const conn = ws.deserializeAttachment() as Conn | null;
-				if (!conn) continue; // already replaced or gone
-				this.failPending(conn.id);
-				ws.serializeAttachment(null);
-				ws.close(proto.RelayCloseKeyEnded, "relay key expired or revoked");
-			}
-			// The key's streams end too, wherever their daemon dialled from.
-			for (const [id, entry] of this.pending) {
-				if (entry.keyHash !== row.key_hash) continue;
-				this.pending.delete(id);
-				entry.resolve({ type: "key_ended" });
-				entry.stream?.close();
-				const to = this.live().find((l) => l.conn.id === entry.conn);
-				if (to) send(to.ws, { type: proto.RelayStreamCancel, request_id: id });
-			}
-		}
-		sql.exec("DELETE FROM key_ends WHERE at <= ?", now);
-		await this.armKeyEnds();
+		await this.alarms.run({ endKey: (keyHash) => this.closeKey(keyHash) });
 	}
 
-	// armKeyEnds sets the alarm to the next key end, if any remains.
-	private async armKeyEnds(): Promise<void> {
-		const next = this.ctx.storage.sql.exec<{ at: number | null }>("SELECT min(at) AS at FROM key_ends").one().at;
-		if (next === null) {
-			await this.ctx.storage.deleteAlarm();
-		} else {
-			await this.ctx.storage.setAlarm(next);
+	// closeKey ends a key now: its sockets close 4001 and its streams end,
+	// wherever their daemon dialled from.
+	private closeKey(keyHash: string): void {
+		for (const ws of this.ctx.getWebSockets(keyTag(keyHash))) {
+			const conn = ws.deserializeAttachment() as Conn | null;
+			if (!conn) continue; // already replaced or gone
+			this.failPending(conn.id);
+			ws.serializeAttachment(null);
+			ws.close(proto.RelayCloseKeyEnded, "relay key expired or revoked");
+		}
+		for (const [id, entry] of this.pending) {
+			if (entry.keyHash !== keyHash) continue;
+			this.pending.delete(id);
+			entry.resolve({ type: "key_ended" });
+			entry.stream?.close();
+			const to = this.live().find((l) => l.conn.id === entry.conn);
+			if (to) send(to.ws, { type: proto.RelayStreamCancel, request_id: id });
 		}
 	}
 

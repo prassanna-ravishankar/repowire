@@ -3,7 +3,7 @@ import type { Env } from "../env";
 import { type APIKey, headerKey, requestKey, sendsHeaderKey, validKeyShape, validate } from "../keys";
 import { type Route, notBuilt, route } from "../route";
 import { RELAY_KEY_ENDS, RELAY_KEY_HASH } from "./conn";
-import { goError, goJSON } from "./wire";
+import { goError, goJSON } from "../wire";
 
 // Lane A's REST views read the Tenant's live state, so they live here, ahead
 // of lane B's /api/v1/* (index.ts puts these first).

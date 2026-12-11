@@ -140,7 +140,7 @@ describe("endKey", () => {
 		await stub.endKey("k1", soon + 3_600_000);
 		await stub.endKey("k2", soon + 120_000);
 		await runInDurableObject(stub, async (_, state) => {
-			expect(state.storage.sql.exec("SELECT at FROM key_ends WHERE key_hash = 'k1'").one().at).toBe(soon);
+			expect(state.storage.sql.exec("SELECT at FROM alarms WHERE kind = 'endKey' AND key = 'k1'").one().at).toBe(soon);
 			expect(await state.storage.getAlarm()).toBe(soon);
 		});
 	});

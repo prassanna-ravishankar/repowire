@@ -1,6 +1,12 @@
-// How the Go relay writes what lane A answers, so native matches it byte for
-// byte: JSON bodies end in a newline (json.Encoder), errors are {"detail"},
-// and times are RFC 3339 with Go's trimmed fraction.
+// How the Go relay writes its answers, so native matches it byte for byte:
+// JSON bodies end in a newline (json.Encoder), errors are {"detail"}, and
+// times are RFC 3339 with Go's trimmed fraction. Shared by every lane, so the
+// relay has one encoder; owned by the integrator.
+
+// RELAY is the X-Repowire-Relay value on every answer but a WebSocket 101,
+// so a cutover can tell which relay served a request (stage 1 says
+// "cloudflare").
+export const RELAY = "native";
 
 // goJSON is writeJSON. Go encodes a map with its keys sorted and a struct in
 // field order, so callers build each object in the order Go would emit it.
