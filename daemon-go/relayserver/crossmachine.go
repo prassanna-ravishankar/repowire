@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"github.com/repowire/repowire/daemon-go/proto"
 	"net/http"
 	"path"
 	"strings"
@@ -80,10 +81,10 @@ func (w *machineWork) respond(ctx context.Context, id string, status int, body [
 		delete(w.active, id)
 		w.mu.Unlock()
 	}
-	err := w.src.write(ctx, map[string]any{"type": "machine_response", "id": id, "status": status, "body": base64.StdEncoding.EncodeToString(body)})
+	err := w.src.write(ctx, map[string]any{"type": proto.RelayMachineResponse, "id": id, "status": status, "body": base64.StdEncoding.EncodeToString(body)})
 	if errors.Is(err, errFrameTooLarge) {
 		// The answer would not fit the source's tunnel: say so instead.
-		_ = w.src.write(ctx, map[string]any{"type": "machine_response", "id": id, "status": http.StatusBadGateway,
+		_ = w.src.write(ctx, map[string]any{"type": proto.RelayMachineResponse, "id": id, "status": http.StatusBadGateway,
 			"body": base64.StdEncoding.EncodeToString(errorBody("the machine's answer is larger than the tunnel carries"))})
 	}
 }
@@ -167,7 +168,7 @@ func (s *Server) answerMachineList(ctx context.Context, src *daemonConn, msg map
 		Descriptors []MachineDescriptor `json:"descriptors"`
 		homeView
 	}{machines, descriptors, home})
-	_ = src.write(ctx, map[string]any{"type": "machine_response", "id": stringValue(msg["id"]), "status": http.StatusOK, "body": base64.StdEncoding.EncodeToString(body)})
+	_ = src.write(ctx, map[string]any{"type": proto.RelayMachineResponse, "id": stringValue(msg["id"]), "status": http.StatusOK, "body": base64.StdEncoding.EncodeToString(body)})
 }
 
 // remotePath accepts only a clean, unescaped path under /remote/.
