@@ -67,19 +67,26 @@ describe("Alarms", () => {
 		});
 	});
 
-	it("keeps a row its own handler re-armed for later", async () => {
+	it("keeps a row its own handler rearms for later, and moves it either way", async () => {
 		await runInDurableObject(host(), async (_, state) => {
 			const a = new Alarms(state);
 			const later = Date.now() + 60_000;
-			await a.cancel("x", "none"); // creating the table is enough
-			state.storage.sql.exec("INSERT INTO alarms (kind, key, at) VALUES ('again', 'k', ?)", Date.now() - 1);
-			await a.run({
-				again: () => {
-					// A later deadline for the same row, written while it runs.
-					state.storage.sql.exec("UPDATE alarms SET at = ? WHERE kind = 'again' AND key = 'k'", later);
-				},
-			});
+			await a.rearm("again", "k", Date.now() - 1);
+			await a.run({ again: () => a.rearm("again", "k", later) });
 			expect(a.pending()).toEqual([{ kind: "again", key: "k", at: later }]);
+			expect(await state.storage.getAlarm()).toBe(later);
+			await a.rearm("again", "k", later + 5_000); // later, unlike arm
+			expect(a.pending()).toEqual([{ kind: "again", key: "k", at: later + 5_000 }]);
+		});
+	});
+
+	it("does not keep a row its handler only arms for later: arm never postpones", async () => {
+		await runInDurableObject(host(), async (_, state) => {
+			const a = new Alarms(state);
+			await a.arm("once", "k", Date.now() - 1);
+			await a.run({ once: () => a.arm("once", "k", Date.now() + 60_000) });
+			expect(a.pending()).toEqual([]);
+			expect(await state.storage.getAlarm()).toBeNull();
 		});
 	});
 
