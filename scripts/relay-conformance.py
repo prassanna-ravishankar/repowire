@@ -1089,6 +1089,36 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
             bad = await http.get("/d/rw_short/peers")
             check("legacy /d/{key}/ path tunnels to the daemon", r.status_code == 200 and seen[:1] == [("GET", "/peers")] and bad.status_code == 401 and bad.json() == {"detail": "Invalid API key"},
                   f"{r.status_code} {seen[:1]} {bad.status_code}")
+
+            # Attack paths: /d/ reaches only the buffered tunnel. A paired
+            # device's key asking for /ws/relay through it never connects as
+            # a daemon, and the owner's daemon stays connected (no 4000); a
+            # pane stream through it is one buffered request, never live.
+            p = (await http.post("/api/v1/pair", headers={"X-API-Key": owner})).json()
+            # The devices section spends this client's claims (10, then one
+            # every 6 s): wait out the refill.
+            for _ in range(30):
+                c = await http.post("/api/v1/pair/claim", json={"code": p["code"], "device_name": "legacy"})
+                if c.status_code != 429:
+                    break
+                await asyncio.sleep(1)
+            c = c.json()
+            await http.post(f"/api/v1/pair/{p['pair_id']}/approve", headers={"X-API-Key": owner}, json={"approve": True})
+            device = (await http.post("/api/v1/pair/collect", json={"claim_secret": c["claim_secret"]})).json().get("api_key", "")
+            try:
+                ws = await websockets.connect(f"{base.replace('http', 'ws', 1)}/d/{device}/ws/relay?daemon_id=legacy&install=evil")
+                status = 101
+                await ws.close()
+            except websockets.InvalidStatus as e:
+                status = e.response.status_code
+            await asyncio.sleep(0.5)
+            listed = [d.get("daemon_id") for d in (await http.get("/api/v1/daemons", headers={"X-API-Key": owner})).json()]
+            stays = not daemon.task.done() and daemon.ws.protocol.close_rcvd is None
+            check("a device key's legacy /d/ dial never connects", bool(device) and status != 101 and stays and listed == ["legacy"], f"{status} stays={stays} {listed}")
+            before = len(daemon.seen)
+            r = await http.get(f"/d/{owner}/peers/x/pane/stream", timeout=10)
+            kinds = [m.get("type") for m in daemon.seen[before:] if m.get("path") == "/peers/x/pane/stream"]
+            check("a legacy /d/ pane stream is buffered, never live", r.status_code == 200 and kinds == ["http_request"], f"{r.status_code} {kinds}")
             await daemon.close()
 
         # ---- lane C (OAuth): new sections below this line ----

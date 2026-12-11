@@ -26,7 +26,7 @@ import {
 import { NEW_KEYS, allow } from "../limiter";
 import type { Env } from "../env";
 import { dropKeyBindings } from "../push/store";
-import { toTenant } from "../tunnel/routes";
+import { toTenant } from "../tunnel/ops";
 import { goError, goJSON, rfc3339 } from "../wire";
 import { isObject, pathSegment, readJSON, sorted } from "./http";
 
