@@ -74,6 +74,8 @@ jobs:
       - run: npm ci
       - run: npm run check
       - run: npm test
+      - name: migration tool (lane E) unit tests, offline
+        run: python3 -m unittest migrate/test_migrate.py
       - run: npx wrangler d1 migrations apply RELAY_DB --local
       - name: conformance ratchet
         run: |
