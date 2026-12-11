@@ -155,6 +155,9 @@ func openOAuthStore(path string) (*oauthStore, error) {
 	}
 	db.SetMaxOpenConns(1)
 	for _, q := range []string{
+		// WAL lets Litestream replicate the file (the Cloudflare relay keeps
+		// it on an ephemeral disk); both stores may share one file.
+		"PRAGMA journal_mode=WAL",
 		"PRAGMA busy_timeout=5000",
 		"CREATE TABLE IF NOT EXISTS oauth_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
 		"CREATE TABLE IF NOT EXISTS oauth_records (kind TEXT NOT NULL,key TEXT NOT NULL,data TEXT NOT NULL,expires INTEGER NOT NULL,owner TEXT NOT NULL,PRIMARY KEY(kind,key))",
