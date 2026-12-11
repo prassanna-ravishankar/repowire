@@ -41,7 +41,22 @@ func (h *Hub) spawnACP(ctx context.Context, req SpawnRequest, backend proto.Agen
 	}
 	spawned, err := h.acp.Spawn(ctx, service.ACPSpawn{
 		Backend: backend, Command: command, Profile: derefString(req.Profile), Path: cfg.Path, Circle: cfg.Circle, Role: req.Role, Machine: h.spawn.selfMachine, Env: cfg.Env,
+		SessionID: req.SessionID,
 	})
+	var owned *service.ACPSessionOwnedError
+	var elsewhere *service.ACPSessionCWDError
+	switch {
+	case errors.Is(err, service.ErrACPSessionNotFound):
+		return SpawnResponse{}, &service.SpawnError{Status: http.StatusNotFound, Detail: map[string]any{"error": "session_not_found", "backend": string(backend), "session_id": req.SessionID, "hint": err.Error()}}
+	case errors.As(err, &owned):
+		detail := map[string]any{"error": "session_owned", "backend": string(backend), "session_id": req.SessionID, "hint": err.Error()}
+		if owned.Peer != "" {
+			detail["peer_id"] = string(owned.Peer)
+		}
+		return SpawnResponse{}, &service.SpawnError{Status: http.StatusConflict, Detail: detail}
+	case errors.As(err, &elsewhere):
+		return SpawnResponse{}, &service.SpawnError{Status: http.StatusUnprocessableEntity, Detail: map[string]any{"error": "session_cwd_mismatch", "backend": string(backend), "session_id": req.SessionID, "cwd": elsewhere.CWD, "hint": err.Error()}}
+	}
 	if errors.Is(err, service.ErrACPSignIn) {
 		return SpawnResponse{}, &service.SpawnError{Status: http.StatusConflict, Detail: map[string]any{"error": "sign_in_required", "backend": string(backend), "hint": err.Error()}}
 	}
@@ -50,6 +65,10 @@ func (h *Hub) spawnACP(ctx context.Context, req SpawnRequest, backend proto.Agen
 	}
 	id := string(spawned.PeerID)
 	resp := SpawnResponse{OK: true, DisplayName: string(spawned.DisplayName), PeerID: &id, RegistrationState: "registered", Warnings: []string{}}
+	if req.SessionID != "" {
+		// ACP cannot tell whether the conversation is still open elsewhere.
+		resp.Warnings = append(resp.Warnings, "if this conversation is still open in "+string(backend)+" (a terminal or the app), close it there: two clients writing one conversation conflict")
+	}
 	if req.Message == nil || *req.Message == "" {
 		return resp, nil
 	}
