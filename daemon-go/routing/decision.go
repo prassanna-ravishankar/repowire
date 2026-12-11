@@ -1,12 +1,12 @@
-// Package routing records and replays ask-routing decisions.
+// Package routing records ask-routing decisions and runs the routing arms.
 //
 // Every ask attempt writes one Decision into the delivery-trace ledger as the
 // route_decision stage of the ask's own trace. A Decision freezes what any
 // router could have known at that instant: the request, the sender, and every
 // registered peer with its state split into attested fields (observed by the
 // daemon) and claimed fields (written by the peer about itself). Outcomes are
-// later stages of the same trace. Static replay rebuilds the candidate set from
-// the Decision and re-runs any arm offline against the declared target.
+// later stages of the same trace. A Decision holds enough to rebuild the
+// candidate set and re-run any arm offline against the declared target.
 package routing
 
 import (
@@ -180,17 +180,8 @@ type RouterResult struct {
 	Scores         []Score            `json:"scores"`
 	Signals        map[string]float64 `json:"signals,omitempty"`
 	Seed           *int64             `json:"seed,omitempty"`
-	// Uniform marks Scores as an unordered set: the arm picks uniformly
-	// among them. Replay scores such a row by its expectation (1/k and
-	// min(3,k)/k when the declared target is in the set) instead of by the
-	// tie order, so no seed or draw is involved.
-	Uniform bool `json:"uniform,omitempty"`
-	// NeverAskedSource says how novelty and hybrid-arrival decided a
-	// candidate had never been asked: "field" (the snapshot\'s
-	// prior-ask counts), "ledger" (earlier replay rows), or "mixed".
-	NeverAskedSource string `json:"never_asked_source,omitempty"`
-	Fallback         bool   `json:"fallback"`
-	FallbackReason   string `json:"fallback_reason,omitempty"`
+	Fallback       bool               `json:"fallback"`
+	FallbackReason string             `json:"fallback_reason,omitempty"`
 	// HTTPStatus, Provider and ErrorCode attribute a failure. No provider
 	// body or other free text is ever stored (see attribution.go).
 	HTTPStatus int    `json:"http_status,omitempty"`
@@ -251,7 +242,10 @@ func toMap(v any) map[string]any {
 // ParseDecision reads a route_decision detail back.
 func ParseDecision(detail map[string]any) (Decision, error) {
 	var d Decision
-	err := remap(detail, &d)
+	b, err := json.Marshal(detail)
+	if err == nil {
+		err = json.Unmarshal(b, &d)
+	}
 	return d, err
 }
 

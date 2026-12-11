@@ -129,7 +129,6 @@ func Run(ctx context.Context, arm Arm, in Input, timeout time.Duration) RouterRe
 		failed.TemplateSHA256 = res.TemplateSHA256
 		out := withIdentity(arm, failed)
 		out.Signals = res.Signals
-		out.NeverAskedSource = res.NeverAskedSource
 		return out
 	}
 	res.Arm = arm.Name()

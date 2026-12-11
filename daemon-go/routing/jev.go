@@ -37,7 +37,7 @@ func (j Jev) Rank(ctx context.Context, in Input) (RouterResult, error) {
 		return RouterResult{}, fail(FallbackError)
 	}
 	// Every row that built a request records its size: a provider refusing
-	// a large card set (DecisionBench c1, about 125 KB, 400 on every row,
+	// a large card set (a ten-candidate profile-card set, about 125 KB, 400 on every row,
 	// #462) is then read as request_error at that size, not a bare 400.
 	signals := map[string]float64{"request_bytes": float64(len(body))}
 	status, raw, err := postJSON(ctx, j.HTTP, strings.TrimRight(j.BaseURL, "/")+"/v1/systemone", j.APIKey, body)

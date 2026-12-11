@@ -624,7 +624,7 @@ repowire advanced route show
 
 `show` prints the effective routing config, which is what the daemon runs after any degradation: the strategy, recording, shadow arms with their sampling, the timeout, whether service targets are allowed, and each model with whether its key is set (never the key). Below that, under `IGNORED`, it lists every configured setting that is not running, followed by the migration and startup warnings. The daemon reads the config at startup, so a change takes effect after a restart.
 
-The routing config is [`routing`](configuration.md#routing). The offline research tools that lived here (`replay`, `reconstruct`, `decisionbench`) are removed; recorded `route_decision` rows stay in `state.db`.
+The routing config is [`routing`](configuration.md#routing). The offline research tools that lived here (`replay`, `reconstruct`, `decisionbench`) are removed, with their code and the replay-only baseline arms; recorded `route_decision` rows stay in `state.db`.
 
 ### `advanced relay`
 
