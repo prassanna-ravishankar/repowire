@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -39,6 +40,9 @@ type ACPPeers struct {
 	mu     sync.Mutex
 	peers  map[proto.PeerID]*acpPeer
 	closed bool
+	// claimed are the conversations an adopt is taking over right now, so a
+	// second adopt of one is refused until the first ends (#1197).
+	claimed map[string]bool
 }
 
 // ACPInProcess marks a peer's metadata as the plug's: its execution is a
@@ -82,6 +86,10 @@ type ACPSpawn struct {
 	Role    proto.PeerRole
 	Machine string
 	Env     map[string]string
+	// SessionID, when set, is a conversation the agent already has, started
+	// outside the mesh (in agy's terminal or app): the peer takes it over
+	// with session/load under a new peer_id, instead of opening a new one.
+	SessionID string
 }
 
 // ACPSpawned names the started peer.
@@ -98,6 +106,30 @@ type ACPAdoption struct {
 	PeerID    proto.PeerID
 	SessionID string
 	Spawn     ACPSpawn
+}
+
+// ErrACPSessionNotFound refuses adopting a conversation the agent's own
+// session/list does not name: nothing is loaded or registered.
+var ErrACPSessionNotFound = errors.New("the agent has no conversation with that id")
+
+// ACPSessionOwnedError refuses adopting a conversation the mesh already runs:
+// a live peer's, an active binding's (a peer the daemon takes back when it
+// starts), or one another adopt is taking over now (Peer "").
+type ACPSessionOwnedError struct{ Peer proto.PeerID }
+
+func (e *ACPSessionOwnedError) Error() string {
+	if e.Peer == "" {
+		return "another spawn is taking this conversation over"
+	}
+	return "this conversation is " + string(e.Peer) + "'s; restart or kill that peer instead"
+}
+
+// ACPSessionCWDError refuses adopting a conversation in another directory
+// than the spawn's path: it names the conversation's, never guessing one.
+type ACPSessionCWDError struct{ CWD string }
+
+func (e *ACPSessionCWDError) Error() string {
+	return "this conversation's directory is " + e.CWD + "; spawn with that path"
 }
 
 // ErrACPStopping refuses a start while the daemon shuts down; a session it
@@ -227,6 +259,13 @@ func (a *ACPPeers) start(ctx context.Context, s ACPSpawn, from *ACPAdoption) (AC
 	if closed {
 		return ACPSpawned{}, ErrACPStopping
 	}
+	if from == nil && s.SessionID != "" {
+		release, err := a.claimSession(ctx, s.Backend, s.SessionID)
+		if err != nil {
+			return ACPSpawned{}, err
+		}
+		defer release()
+	}
 	argv, err := acpArgv(s.Command)
 	if err != nil {
 		return ACPSpawned{}, err
@@ -255,11 +294,32 @@ func (a *ACPPeers) start(ctx context.Context, s ACPSpawn, from *ACPAdoption) (AC
 	}
 	servers := []acp.MCPServer{{Name: "repowire", Command: a.mcp, Args: []string{"mcp"}, Env: shimEnv(s.Backend)}}
 	params := peer.AllocateParams{Circle: s.Circle, Backend: s.Backend, Path: &s.Path, Machine: s.Machine, Role: s.Role}
-	if from == nil {
+	switch {
+	case from == nil && s.SessionID != "":
+		// A conversation from outside the mesh: the agent's own list proves
+		// it exists, and where, before anything is loaded.
+		info, ok, err := proc.FindSession(startCtx, s.SessionID)
+		if err != nil {
+			return fail(fmt.Errorf("acp session/list: %w", err))
+		}
+		if !ok {
+			return fail(ErrACPSessionNotFound)
+		}
+		if canonicalDir(info.CWD) != canonicalDir(s.Path) {
+			return fail(&ACPSessionCWDError{CWD: info.CWD})
+		}
+		p.session = s.SessionID
+		p.loading.Store(true)
+		err = proc.LoadSession(startCtx, s.SessionID, s.Path, servers)
+		p.loading.Store(false)
+		if err != nil {
+			return fail(fmt.Errorf("acp session/load: %w", err))
+		}
+	case from == nil:
 		if p.session, err = proc.NewSession(startCtx, s.Path, servers); err != nil {
 			return fail(fmt.Errorf("acp session/new: %w", err))
 		}
-	} else {
+	default:
 		p.session = from.SessionID
 		p.loading.Store(true)
 		err := proc.LoadSession(startCtx, from.SessionID, s.Path, servers)
@@ -306,6 +366,56 @@ func (a *ACPPeers) start(ctx context.Context, s ACPSpawn, from *ACPAdoption) (AC
 	go p.work()
 	go p.watch()
 	return ACPSpawned{PeerID: id, DisplayName: name, SessionID: p.session}, nil
+}
+
+// claimSession reserves a conversation for one adopt. It is refused while a
+// peer of this plug runs it, an active binding names it (its peer comes back
+// when the daemon starts), or another adopt holds it. release ends the claim;
+// by then a started peer is in a.peers, which keeps refusing it.
+func (a *ACPPeers) claimSession(ctx context.Context, backend proto.AgentType, session string) (release func(), err error) {
+	a.mu.Lock()
+	if a.claimed[session] {
+		a.mu.Unlock()
+		return nil, &ACPSessionOwnedError{}
+	}
+	for id, p := range a.peers {
+		if p.session == session {
+			a.mu.Unlock()
+			return nil, &ACPSessionOwnedError{Peer: id}
+		}
+	}
+	if a.claimed == nil {
+		a.claimed = map[string]bool{}
+	}
+	a.claimed[session] = true
+	a.mu.Unlock()
+	release = func() {
+		a.mu.Lock()
+		delete(a.claimed, session)
+		a.mu.Unlock()
+	}
+	if a.store != nil {
+		bk := string(backend)
+		b, err := a.store.GetByRuntimeSession(ctx, session, &bk, nil)
+		if err != nil {
+			release()
+			return nil, fmt.Errorf("check the conversation's bindings: %w", err)
+		}
+		if b != nil && b.Status == state.BindingActive && b.PeerID != nil {
+			release()
+			return nil, &ACPSessionOwnedError{Peer: proto.PeerID(*b.PeerID)}
+		}
+	}
+	return release, nil
+}
+
+// canonicalDir makes two spellings of one directory compare equal (on macOS
+// /tmp is /private/tmp).
+func canonicalDir(path string) string {
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		return resolved
+	}
+	return filepath.Clean(path)
 }
 
 // bind records the session in its binding: active while the plug runs it,

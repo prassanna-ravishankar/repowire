@@ -2,6 +2,7 @@ package hub
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -393,5 +394,48 @@ func TestAnAgySessionWithAProfileIsTakenBack(t *testing.T) {
 	s.h.AdoptACPPeers(ctx)
 	if p, _ := s.reg.GetPeer(id); !next.Owns(p) {
 		t.Fatalf("profiled peer %+v not taken back", p)
+	}
+}
+
+// #1197: an agy conversation started outside the mesh is adopted by id under
+// a new peer_id, in its own directory; an unknown id, another directory, a
+// conversation the mesh runs and a non-ACP backend are refused, loudly.
+func TestAdoptingAnOutsideAgyConversation(t *testing.T) {
+	s := newACPStack(t)
+	ctx := context.Background()
+	backend := proto.AgentAntigravity
+	t.Setenv(acptest.SessionsEnv, "s-outside="+s.root)
+	resp, err := s.h.spawnPeer(ctx, SpawnRequest{Path: s.root, Backend: &backend, Circle: "dev", SessionID: "s-outside"})
+	if err != nil || resp.PeerID == nil || len(resp.Warnings) != 1 {
+		t.Fatalf("adopt: %+v %v", resp, err)
+	}
+	if _, session, ok := s.plug.Spec(proto.PeerID(*resp.PeerID)); !ok || session != "s-outside" {
+		t.Fatalf("the peer runs %q, want s-outside", session)
+	}
+	status := func(err error) int {
+		var se *service.SpawnError
+		if !errors.As(err, &se) {
+			return 0
+		}
+		return se.Status
+	}
+	if _, err := s.h.spawnPeer(ctx, SpawnRequest{Path: s.root, Backend: &backend, Circle: "dev", SessionID: "s-outside"}); status(err) != 409 {
+		t.Fatalf("a second adopt of a live peer's conversation: %v", err)
+	}
+	if _, err := s.h.spawnPeer(ctx, SpawnRequest{Path: s.root, Backend: &backend, Circle: "dev", SessionID: "s-nope"}); status(err) != 404 {
+		t.Fatalf("an unknown id: %v", err)
+	}
+	other := filepath.Join(s.root, "other")
+	_ = os.MkdirAll(other, 0o755)
+	if _, err := s.h.spawnPeer(ctx, SpawnRequest{Path: other, Backend: &backend, Circle: "dev", SessionID: "s-outside-2"}); status(err) != 404 {
+		t.Fatalf("an id the agent lists nowhere: %v", err)
+	}
+	t.Setenv(acptest.SessionsEnv, "s-elsewhere="+s.root)
+	if _, err := s.h.spawnPeer(ctx, SpawnRequest{Path: other, Backend: &backend, Circle: "dev", SessionID: "s-elsewhere"}); status(err) != 422 || !strings.Contains(err.Error(), s.root) {
+		t.Fatalf("another directory: %v", err)
+	}
+	claude := proto.AgentClaudeCode
+	if _, err := s.h.spawnPeer(ctx, SpawnRequest{Path: s.root, Backend: &claude, Circle: "dev", SessionID: "x"}); status(err) != 422 {
+		t.Fatalf("a non-ACP backend: %v", err)
 	}
 }
