@@ -71,7 +71,7 @@ jobs:
         run: |
           npx wrangler dev --ip 127.0.0.1 --port 8788 > wrangler-dev.log 2>&1 &
           for i in $(seq 1 90); do curl -sf http://127.0.0.1:8788/health && break; sleep 1; done
-          uv run --with websockets --with httpx python ../scripts/relay-conformance.py http://127.0.0.1:8788 --expect conformance.expected
+          uv run --with websockets --with httpx python ../scripts/relay-conformance.py http://127.0.0.1:8788 --expect conformance
       - if: failure()
         run: tail -50 wrangler-dev.log
 

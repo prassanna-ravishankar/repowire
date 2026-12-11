@@ -1,6 +1,8 @@
-# Checks relay-native must pass (scripts/relay-conformance.py --expect). A lane
-# adds the checks it turns green; the list only grows. Native is done when this
-# is the whole suite (and the rig, OAuth flow and soak pass).
+# Checks relay-native must pass (scripts/relay-conformance.py --expect
+# conformance/, the union of every *.expected here). Each lane keeps its own
+# file and adds the checks it turns green; the lists only grow. Native is done
+# when they cover the whole suite (and the rig, OAuth flow and soak pass).
+# These are L0's.
 health
 dial without key is 401
 tunnel round trip

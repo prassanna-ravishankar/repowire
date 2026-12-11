@@ -6,7 +6,8 @@ relay, `wrangler dev` and the Cloudflare shadow; the results must match.
 
 A section that cannot run (an endpoint missing, say) records one failure and
 the next section still runs. With --expect, only the listed checks must pass:
-the ratchet for relay-native while it is built (relay-native/conformance.expected).
+the ratchet for relay-native while it is built (relay-native/conformance/, one
+file per lane).
 
 Expected differences: under `wrangler dev` there is no Cloudflare edge, so a
 client's own CF-Connecting-IP reaches the Worker and "forged CF-Connecting-IP"
@@ -25,6 +26,7 @@ import json
 import secrets
 import sys
 import time
+from pathlib import Path
 
 import httpx
 import websockets
@@ -237,7 +239,7 @@ def main() -> None:
     p = argparse.ArgumentParser()
     p.add_argument("url")
     p.add_argument("--idle", type=float, default=5, help="idle gap in the event stream; 110 proves the 100 s edge limit")
-    p.add_argument("--expect", help="file of check names that must pass (one per line, # comments); the rest are reported, not failed")
+    p.add_argument("--expect", help="file, or directory of *.expected files, of check names that must pass (one per line, # comments); the rest are reported, not failed")
     a = p.parse_args()
     if "relay.repowire.io" in a.url:
         sys.exit("refusing: never run against the production relay")
@@ -248,8 +250,8 @@ def main() -> None:
         sys.exit(1 if failed else 0)
     # A ratchet for a relay still being built: the listed checks must pass, and
     # a check that newly passes is reported so it can be added to the list.
-    with open(a.expect) as f:
-        expected = {ln.split("#")[0].strip() for ln in f} - {""}
+    files = sorted(Path(a.expect).glob("*.expected")) if Path(a.expect).is_dir() else [Path(a.expect)]
+    expected = {ln.split("#")[0].strip() for f in files for ln in f.read_text().splitlines()} - {""}
     passed = {n for n, ok, _ in RESULTS if ok}
     for n in sorted(passed - expected):
         print(f"NEW   {n}  (passes now: add it to {a.expect})")
