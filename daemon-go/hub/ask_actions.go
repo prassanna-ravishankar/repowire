@@ -1,13 +1,12 @@
 package hub
 
 // Wire actions (rfcs/wire-actions.md): reassign, nudge and cancel an open
-// ask, for the operator and for orchestrators. They live beside delegate in
-// the ask lifecycle and share its claim, move, deliver and undo path; the
-// wire routes, the CLI and the MCP tools only reach them.
+// ask, for the operator; an asker also cancels its own ask (withdraw). They
+// live beside delegate in the ask lifecycle and share its claim, move,
+// deliver and undo path; the wire routes and the CLI only reach them.
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -38,8 +37,8 @@ type WireActionResult struct {
 	DroppedQueued int               `json:"dropped_queued,omitempty"`
 }
 
-// wireActor is who takes an action: the operator (peer nil), or a proven
-// orchestrator, whom the thread's records must admit.
+// wireActor is who takes an action: the operator (peer nil), or an asker
+// withdrawing its own ask.
 type wireActor struct {
 	peer *proto.Peer
 }
@@ -70,23 +69,9 @@ func (a wireActor) label() string {
 	return "@" + string(a.peer.DisplayName)
 }
 
-// authorize admits the operator, and an orchestrator only where the wire view
-// allows it (service.Wire.OrchestratorMay). dest is a reassign's new holder.
-// Callers hold the ask's claim.
-func (h *Hub) authorize(ctx context.Context, a wireActor, cid string, dest *proto.Peer) error {
-	if a.peer == nil {
-		return nil
-	}
-	err := h.wire.AuthorizeOrchestrator(ctx, cid, a.peer.Circle, dest)
-	var refused service.WireRefusal
-	if errors.As(err, &refused) {
-		return routeErr(http.StatusForbidden, map[string]any{"error": "wire_refused", "correlation_id": cid, "reason": refused.Reason})
-	}
-	return err
-}
-
-// wireAction runs action on the thread id as the wire view shows it.
-func (h *Hub) wireAction(ctx context.Context, a wireActor, action, threadID string, req WireActionRequest) (WireActionResult, error) {
+// wireAction runs the operator's action on the thread id as the wire view
+// shows it.
+func (h *Hub) wireAction(ctx context.Context, action, threadID string, req WireActionRequest) (WireActionResult, error) {
 	cid, ok, err := h.wire.Resolve(ctx, threadID)
 	if err != nil {
 		return WireActionResult{}, err
@@ -96,11 +81,11 @@ func (h *Hub) wireAction(ctx context.Context, a wireActor, action, threadID stri
 	}
 	switch action {
 	case "reassign":
-		return h.reassignAsk(ctx, a, cid, req.To, req.Reason)
+		return h.reassignAsk(ctx, cid, req.To, req.Reason)
 	case "cancel":
-		return h.cancelAsk(ctx, a, cid, req.Reason)
+		return h.cancelAsk(ctx, operator, cid, req.Reason)
 	}
-	return h.nudgeAsk(ctx, a, cid, req.Note)
+	return h.nudgeAsk(ctx, cid, req.Note)
 }
 
 func actionText(field, value string, required bool) (string, error) {
@@ -172,7 +157,8 @@ func (h *Hub) dropQueuedCopies(ctx context.Context, cid string, holder proto.Pee
 }
 
 // reassignAsk moves an open ask to another peer on a's authority.
-func (h *Hub) reassignAsk(ctx context.Context, a wireActor, cid, to, reason string) (WireActionResult, error) {
+func (h *Hub) reassignAsk(ctx context.Context, cid, to, reason string) (WireActionResult, error) {
+	a := operator
 	to = h.localAddress(to)
 	reason, err := actionText("reason", reason, true)
 	if err != nil {
@@ -201,9 +187,6 @@ func (h *Hub) reassignAsk(ctx context.Context, a wireActor, cid, to, reason stri
 		return WireActionResult{}, resolveClaimErr(cid, err)
 	}
 	defer h.ask.asks.Release(cid)
-	if err := h.authorize(ctx, a, cid, target); err != nil {
-		return WireActionResult{}, err
-	}
 	// Held on another machine: that machine lets it go first (#1145), and
 	// only then does it move here.
 	held := proto.IsRemotePeerID(claimed.ToPeerID)
@@ -228,16 +211,10 @@ func (h *Hub) reassignAsk(ctx context.Context, a wireActor, cid, to, reason stri
 	if held {
 		h.settlePulled(ctx, row, pullReassigned, reason)
 	}
-	// The acting orchestrator is recorded as a party: the thread passed
-	// through its circle. The operator is not a peer.
-	var actorID proto.PeerID
-	if a.peer != nil {
-		actorID = a.peer.PeerID
-	}
 	h.traceAsk(ctx, cid, "reassigned", "", moved, h.wire.WithProvenance(ctx, map[string]any{
 		"by": a.by(), "from_peer_id": string(hop.FromPeerID), "to_peer_id": string(hop.ToPeerID),
 		"reason": clipTraceText(reason), "hops": len(moved.Delegations),
-	}, hop.ToPeerID, actorID))
+	}, hop.ToPeerID))
 	text := fmt.Sprintf("[reassigned by %s from @%s for @%s: %s]\n%s", a.label(), hop.FromName, moved.FromPeerName, reason, moved.Text)
 	if _, err := h.deliverHop(ctx, claimed, moved, hop, a.sender(), text); err != nil {
 		return WireActionResult{}, err
@@ -279,15 +256,12 @@ func (h *Hub) cancelAsk(ctx context.Context, a wireActor, cid, reason string) (W
 		return WireActionResult{}, resolveClaimErr(cid, err)
 	}
 	defer h.ask.asks.Release(cid)
-	// The asker may always withdraw its own ask (#732); anyone else needs the
-	// operator's or an orchestrator's standing.
-	if a.peer == nil || a.peer.PeerID != claimed.FromPeerID {
-		if err := h.authorize(ctx, a, cid, nil); err != nil {
-			return WireActionResult{}, err
-		}
+	// The operator cancels any ask; a peer only its own (withdraw, #732).
+	asker := a.peer != nil && a.peer.PeerID == claimed.FromPeerID
+	if a.peer != nil && !asker {
+		return WireActionResult{}, routeErr(http.StatusForbidden, fmt.Sprintf("only the operator or the asker can cancel ask %s", cid))
 	}
 	holder, holderName := claimed.ToPeerID, claimed.ToPeerName
-	asker := a.peer != nil && a.peer.PeerID == claimed.FromPeerID
 	// Held on another machine: that machine closes it first (#1145), and
 	// tells its holder there.
 	held, pullAs := proto.IsRemotePeerID(holder), pullCancelled
@@ -360,7 +334,8 @@ func (h *Hub) cancelAsk(ctx context.Context, a wireActor, cid, reason string) (W
 // records the nudge on the ask's trace. It holds the ask's claim, so two
 // nudges cannot both pass the limit, and a holder whose reply already waits
 // for the asker is not nudged.
-func (h *Hub) nudgeAsk(ctx context.Context, a wireActor, cid, note string) (WireActionResult, error) {
+func (h *Hub) nudgeAsk(ctx context.Context, cid, note string) (WireActionResult, error) {
+	a := operator
 	note, err := actionText("note", note, false)
 	if err != nil {
 		return WireActionResult{}, err
@@ -373,9 +348,6 @@ func (h *Hub) nudgeAsk(ctx context.Context, a wireActor, cid, note string) (Wire
 		return WireActionResult{}, resolveClaimErr(cid, err)
 	}
 	defer h.ask.asks.Release(cid)
-	if err := h.authorize(ctx, a, cid, nil); err != nil {
-		return WireActionResult{}, err
-	}
 	if h.store != nil {
 		rows, err := h.store.StagesFor(ctx, cid)
 		if err != nil {

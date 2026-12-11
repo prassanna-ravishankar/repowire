@@ -6,6 +6,8 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+
+	"github.com/repowire/repowire/daemon-go/proto"
 	"testing"
 	"time"
 
@@ -33,12 +35,12 @@ func TestOperatorReassignMovesTheAskAndTellsEveryone(t *testing.T) {
 		"no reason": {"gamma", ""}, "to the asker": {"alpha", "x"}, "to the holder": {"beta", "x"}, "unknown peer": {"nobody", "x"},
 		"too long": {"gamma", strings.Repeat("x", maxActionReason+1)},
 	} {
-		if _, err := r.h.reassignAsk(ctx, operator, cid, tc.to, tc.reason); err == nil {
+		if _, err := r.h.reassignAsk(ctx, cid, tc.to, tc.reason); err == nil {
 			t.Fatalf("%s: reassign succeeded", name)
 		}
 	}
 
-	res, err := r.h.reassignAsk(ctx, operator, cid, "gamma", "release owner")
+	res, err := r.h.reassignAsk(ctx, cid, "gamma", "release owner")
 	if err != nil || res.Holder != "gamma" || res.DroppedQueued != 1 {
 		t.Fatalf("reassign: %+v %v", res, err)
 	}
@@ -63,7 +65,7 @@ func TestOperatorReassignMovesTheAskAndTellsEveryone(t *testing.T) {
 	if status, _ := r.ack(t, cid, beta, "stale"); status != http.StatusConflict {
 		t.Fatalf("beta's ack: %d", status)
 	}
-	if _, err := r.h.reassignAsk(ctx, operator, cid, "beta", "back"); err == nil {
+	if _, err := r.h.reassignAsk(ctx, cid, "beta", "back"); err == nil {
 		t.Fatal("moved back to a former holder")
 	}
 	if status, _ := r.ack(t, cid, gamma, "me"); status != http.StatusOK {
@@ -97,19 +99,41 @@ func TestOperatorCancelClosesTheAskAndTellsBothEnds(t *testing.T) {
 	}
 }
 
+// Only the operator and the asker cancel an ask: the holder, or any other
+// peer, is refused and the ask stays open. (Orchestrators acted on the wire
+// once; that path is gone, #1220.)
+func TestOnlyTheOperatorOrTheAskerCancels(t *testing.T) {
+	ctx := context.Background()
+	alpha, beta, gamma := alphaPeer(), betaPeer(), gammaPeer()
+	r := newDelegateRig(t, alpha, beta, gamma)
+	cid := r.ask(t, alpha, beta, "review?")
+	for _, p := range []*proto.Peer{beta, gamma} {
+		_, err := r.h.cancelAsk(ctx, wireActor{peer: p}, cid, "mine now")
+		if err == nil || !strings.Contains(err.Error(), "only the operator or the asker can cancel ask "+cid) {
+			t.Fatalf("%s: %v", p.DisplayName, err)
+		}
+	}
+	if ask, _ := r.asks.Get(cid); ask.Closed {
+		t.Fatalf("ask closed by a refused cancel: %+v", ask)
+	}
+	if res, err := r.h.cancelAsk(ctx, wireActor{peer: alpha}, cid, "withdrawn"); err != nil || res.Action != "cancel" {
+		t.Fatalf("asker's cancel: %+v %v", res, err)
+	}
+}
+
 func TestOperatorNudgeIsRateLimited(t *testing.T) {
 	ctx := context.Background()
 	alpha, beta := alphaPeer(), betaPeer()
 	r := newDelegateRig(t, alpha, beta)
 	r.h.deliveryTraces = r.store // the ledger, as in the daemon: the limit reads it
 	cid := r.ask(t, alpha, beta, "status?")
-	if _, err := r.h.nudgeAsk(ctx, operator, cid, "any news?"); err != nil {
+	if _, err := r.h.nudgeAsk(ctx, cid, "any news?"); err != nil {
 		t.Fatal(err)
 	}
 	if !hasPrefixed(frameTexts(r.wire.received(beta.PeerID)), "[nudge from the operator: ask #"+cid+" from @alpha, open") {
 		t.Fatalf("beta received %q", frameTexts(r.wire.received(beta.PeerID)))
 	}
-	if _, err := r.h.nudgeAsk(ctx, operator, cid, ""); err == nil || !strings.Contains(err.Error(), "nudged_recently") {
+	if _, err := r.h.nudgeAsk(ctx, cid, ""); err == nil || !strings.Contains(err.Error(), "nudged_recently") {
 		t.Fatalf("second nudge: %v", err)
 	}
 }

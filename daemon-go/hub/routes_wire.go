@@ -106,7 +106,7 @@ func (h *Hub) handleWireAction(action string) http.HandlerFunc {
 		if !decodeJSON(w, r, &req) {
 			return
 		}
-		result, err := h.wireAction(r.Context(), operator, action, r.PathValue("thread_id"), req)
+		result, err := h.wireAction(r.Context(), action, r.PathValue("thread_id"), req)
 		if err != nil {
 			writeRouteError(w, err)
 			return
