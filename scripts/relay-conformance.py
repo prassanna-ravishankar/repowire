@@ -75,6 +75,12 @@ ACCESS_GO: dict[str, str] = {
     "GET /s/{sid}": "404 404 404 404 404 200",
     "GET /s/{sid}/stream": "404 404 404 404 404 200",
     "POST /s/{sid}/ask": "404 404 404 404 404 200",
+    "GET /s/{expired}": "404 404 404 404 404 404",
+    "GET /s/{expired}/stream": "404 404 404 404 404 404",
+    "POST /s/{expired}/ask": "404 404 404 404 404 404",
+    "GET /s/{revoked}": "404 404 404 404 404 404",
+    "GET /s/{revoked}/stream": "404 404 404 404 404 404",
+    "POST /s/{revoked}/ask": "404 404 404 404 404 404",
     "POST /mcp": "401 401 401 401 401 401",
     "GET /.well-known/oauth-protected-resource": "200 200 200 200 200 200",
     "GET /.well-known/oauth-protected-resource/mcp": "200 200 200 200 200 200",
@@ -1226,6 +1232,11 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
             await http.post("/api/v1/keys/revoke-previous", headers={"X-API-Key": succ})
             sid = (await http.post("/api/v1/share", headers=o, json={"peer_name": "alice", "permissions": "rw", "ttl_secs": 600})).json().get("share_id", "")
             pending = (await http.post("/api/v1/pair", headers=o)).json().get("pair_id", "")
+            # A share is dead two ways: its owner revoked it, or its TTL ran out.
+            expired = (await http.post("/api/v1/share", headers=o, json={"peer_name": "alice", "permissions": "rw", "ttl_secs": 1})).json().get("share_id", "")
+            gone = (await http.post("/api/v1/share", headers=o, json={"peer_name": "alice", "permissions": "rw", "ttl_secs": 600})).json().get("share_id", "")
+            await http.delete(f"/api/v1/share/{gone}", headers=o)
+            await asyncio.sleep(1.5)
             creds = dict(zip(ACCESS_CREDS, (None, owner, device, old, revoked, None)))
 
             # A row: method, path ({sid}, {pair} filled in), how the credential
@@ -1261,6 +1272,12 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
                 ("GET", "/s/{sid}", "share", None),
                 ("GET", "/s/{sid}/stream", "share", None),
                 ("POST", "/s/{sid}/ask", "share", {"text": "hi"}),
+                ("GET", "/s/{expired}", "share", None),
+                ("GET", "/s/{expired}/stream", "share", None),
+                ("POST", "/s/{expired}/ask", "share", {"text": "hi"}),
+                ("GET", "/s/{revoked}", "share", None),
+                ("GET", "/s/{revoked}/stream", "share", None),
+                ("POST", "/s/{revoked}/ask", "share", {"text": "hi"}),
                 ("POST", "/mcp", "header", {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}),
                 ("GET", "/.well-known/oauth-protected-resource", "header", None),
                 ("GET", "/.well-known/oauth-protected-resource/mcp", "header", None),
@@ -1276,6 +1293,7 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
 
             async def status(method, path, how, body, cred, key):
                 path = path.replace("{pair}", pending).replace("{sid}", sid if cred == "guest" else "sh_none")
+                path = path.replace("{expired}", expired).replace("{revoked}", gone)  # every credential, the guest's included
                 headers, cookies, data = {}, {}, None
                 if path == "/mcp":
                     headers["Accept"] = "application/json, text/event-stream"  # streamable HTTP's, or 406 before access
