@@ -8,6 +8,8 @@ import worker from "../src/index";
 import * as proto from "../src/proto.gen";
 import { RELAY_KEY_ENDS, RELAY_KEY_HASH } from "../src/tunnel/conn";
 import { secretHash, validate } from "../src/keys";
+import type { Tenant } from "../src/tenant";
+import { Budget } from "../src/tunnel/budget";
 import { ownerOf } from "../src/tunnel/machines";
 import { toTenant } from "../src/tunnel/ops";
 import { type Daemon, call, dial, owner, waitFor } from "./daemon";
@@ -219,3 +221,63 @@ describe("owner after an alarm", () => {
 		expect(listed.machines.map((m) => m.owner)).toEqual([o.tenant]);
 	});
 });
+
+describe("request (an MCP tool's call)", () => {
+	it("is the fixed request Go builds: the tool's method, path as given, query and JSON, and only Content-Type", async () => {
+		const o = await owner();
+		const desk = await dial(o, "desk", "i1");
+		const pending = o.stub.request("", "POST", "/asks/a%2Fb/wait", "peer_id=x", '{"timeout_seconds":15}', 15_000);
+		const f = await waitFor(desk, proto.RelayHTTPRequest);
+		expect(f).toMatchObject({ method: "POST", path: "/asks/a%2Fb/wait", query_string: "peer_id=x", headers: { "Content-Type": "application/json", "X-Repowire-Timeout": "25" }, timeout_ms: 25_000 });
+		expect(Object.keys(f.headers as object).sort()).toEqual(["Content-Type", "X-Repowire-Timeout"]);
+		expect(atob(f.body as string)).toBe('{"timeout_seconds":15}');
+		answer(desk, f, 200, '{"ok":true}');
+		const r = await pending;
+		expect([r.status, await r.text()]).toEqual([200, '{"ok":true}']);
+	});
+
+	it("waits the tunnel's default when the tool asks no wait, and keeps a dot segment Go would keep", async () => {
+		const o = await owner();
+		const desk = await dial(o, "desk", "i1");
+		const pending = o.stub.request("desk", "GET", "/peers/..", "", "null");
+		const f = await waitFor(desk, proto.RelayHTTPRequest);
+		expect([f.path, f.headers, f.timeout_ms, atob(f.body as string)]).toEqual(["/peers/..", { "Content-Type": "application/json" }, 30_000, "null"]);
+		answer(desk, f, 404, "{}");
+		expect((await pending).status).toBe(404);
+	});
+
+	it("is buffered whatever the path: /ws/relay never dials, a stream path never streams", async () => {
+		const o = await owner();
+		const desk = await dial(o, "desk", "i1");
+		for (const path of ["/ws/relay", "/events/stream", "/peers/x/pane/stream"]) {
+			const before = desk.frames.length;
+			const pending = o.stub.request("", "GET", path, "daemon_id=desk&install=evil", "null");
+			const f = await waitFor(desk, proto.RelayHTTPRequest, before);
+			expect(f.path).toBe(path);
+			answer(desk, f, 200, "buffered");
+			const r = await pending;
+			expect([r.status, r.webSocket, await r.text()]).toEqual([200, null, "buffered"]);
+		}
+		expect(desk.frames.some((f) => f.type === proto.RelayStreamRequest)).toBe(false);
+		expect(desk.ws.readyState).toBe(WebSocket.OPEN);
+		expect((await o.stub.daemons()).map((d) => d.daemon_id)).toEqual(["desk"]);
+	});
+
+	it("answers a machine that is not connected as Go's target does", async () => {
+		const o = await owner();
+		await dial(o, "desk", "i1");
+		const r = await o.stub.request("laptop", "GET", "/peers", "", "null");
+		expect([r.status, await r.json()]).toEqual([404, { detail: "Machine laptop is not connected", error: "machine_offline", machine: "laptop" }]);
+	});
+
+	it("is held to the body budget like any request", async () => {
+		const o = await owner();
+		await dial(o, "desk", "i1");
+		await runInDurableObject(o.stub, (t: Tenant) => {
+			(t as unknown as { budget: Budget }).budget = new Budget(100);
+		});
+		const r = await o.stub.request("", "POST", "/notify", "", JSON.stringify({ text: "x".repeat(200) }));
+		expect(r.status).toBe(429);
+	});
+});
+

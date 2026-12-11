@@ -26,6 +26,9 @@ const TUNNEL_TIMEOUT_MS = 30_000;
 // header that asks (TunnelTimeoutHeader): long-polling routes outlast 30s.
 const TUNNEL_MAX_MS = 90_000;
 const TIMEOUT_HEADER = "X-Repowire-Timeout";
+// What an MCP tool that asks the daemon to wait adds to the tunnel's wait
+// (relayserver tunnelWaitMargin).
+const TUNNEL_WAIT_MARGIN_MS = 10_000;
 const STREAM_START_MS = 10_000;
 // Go's StatusServiceRestart and its reason (relayserver restartCloseMsg).
 const CLOSE_RESTART = 1012;
@@ -67,6 +70,8 @@ const SOURCE_GONE = "source_gone";
 // keyUses: a daemon connection and an event stream are a key's long uses).
 type Pending = { conn: string; resolve: (frame: Frame) => void; stream?: ReadableStreamDefaultController<Uint8Array>; keyHash?: string };
 type Live = { ws: WebSocket; conn: Conn };
+// One request for a daemon, as data (relayserver tunnel's request and path).
+type Outbound = { method: string; path: string; query: string; headers: Record<string, string>; body: Uint8Array; deadline: number };
 // One source connection's machine_requests (relayserver machineWork): ids
 // admitted (running or waiting), the waiting frames, and for each running one
 // the relay's id it went out under, so the source's disconnect can end it.
@@ -330,7 +335,23 @@ export class Tenant extends DurableObject<Env> {
 		const to = this.target(machine.trim());
 		if (to instanceof Response) return to;
 		console.log(`relay: share ${shareId} asks ${to.conn.daemon}`);
-		return this.tunnel(to, new URL("https://relay/ask"), new Request("https://relay/ask", { method: "POST", headers: { "Content-Type": "application/json" }, body }));
+		return this.forward(to, { method: "POST", path: "/ask", query: "", headers: { "Content-Type": "application/json" }, body: new TextEncoder().encode(body), deadline: tunnelDeadline(null) });
+	}
+
+	// request is an MCP tool's call to a daemon (relayserver mcpDaemonCall),
+	// lane F's only way to one: a fixed request the relay builds from the
+	// tool's own arguments, with no header, cookie or URL of the caller's, to
+	// the machine named ("" for home), buffered whatever the path. path goes
+	// into the frame as given (escaped by the tool, as Go's url.PathEscape),
+	// query is Go-encoded (tunnel/query.ts encodeQuery), and body is the JSON
+	// the tool sends (Go sends "null" for none). waitMs, for a tool that asks
+	// the daemon to wait, holds the tunnel that long plus Go's margin.
+	async request(machine: string, method: string, path: string, query: string, body: string, waitMs = 0): Promise<Response> {
+		const to = this.target(machine.trim());
+		if (to instanceof Response) return to;
+		const headers: Record<string, string> = { "Content-Type": "application/json" };
+		if (waitMs > 0) headers[TIMEOUT_HEADER] = String((waitMs + TUNNEL_WAIT_MARGIN_MS) / 1000);
+		return this.forward(to, { method, path, query, headers, body: new TextEncoder().encode(body), deadline: tunnelDeadline(headers[TIMEOUT_HEADER] ?? null) });
 	}
 
 	// requestTarget is target for a client request: the machine it names by
@@ -379,20 +400,26 @@ export class Tenant extends DurableObject<Env> {
 		// Read no further than the limit: a body far past it never sits whole
 		// in the object's memory (relayserver reads limit+1 the same way).
 		const body = await readCapped(request, proto.RelayFrameLimit);
-		if (!body) {
-			return goError(413, `Request body is larger than the tunnel carries (${proto.RelayFrameLimit} bytes)`);
-		}
+		if (!body) return bodyTooLarge();
 		const headers: Record<string, string> = {};
 		for (const [name, value] of request.headers) {
 			if (!DROPPED_HEADERS.has(name)) headers[canonicalHeader(name)] = value;
 		}
+		const deadline = tunnelDeadline(request.headers.get(TIMEOUT_HEADER));
+		return this.forward(to, { method: request.method, path: url.pathname, query: url.search.slice(1), headers, body, deadline });
+	}
+
+	// forward sends one request to a daemon and answers with its reply
+	// (relayserver tunnel, from its frame on): every way to a daemon's HTTP
+	// ends here, a client's, a share's and an MCP tool's.
+	private async forward(to: Live, out: Outbound): Promise<Response> {
+		if (out.body.length > proto.RelayFrameLimit) return bodyTooLarge();
+		const { deadline } = out;
 		const id = crypto.randomUUID();
-		const frame: Frame = { type: proto.RelayHTTPRequest, request_id: id, method: request.method, path: url.pathname, headers, query_string: url.search.slice(1), timeout_ms: 0 };
 		// The daemon bounds its local request by the same deadline, so both ends
 		// give up together.
-		const deadline = tunnelDeadline(request.headers.get(TIMEOUT_HEADER));
-		frame.timeout_ms = deadline;
-		if (body.length) frame.body = encodeBody(body);
+		const frame: Frame = { type: proto.RelayHTTPRequest, request_id: id, method: out.method, path: out.path, headers: out.headers, query_string: out.query, timeout_ms: deadline };
+		if (out.body.length) frame.body = encodeBody(out.body);
 		const text = goMarshal(frame);
 		delete frame.body; // the frame's text is the one copy kept while it waits
 		const size = byteLength(text);
@@ -424,7 +451,7 @@ export class Tenant extends DurableObject<Env> {
 		}
 		const status = statusOf(response.status);
 		// An app's push device registration or delete, seen on its way back (lane D).
-		this.ctx.waitUntil(observeRegistration(this.env, { method: request.method, path: url.pathname, body }, status, this.ctx.id.name ?? ""));
+		this.ctx.waitUntil(observeRegistration(this.env, { method: out.method, path: out.path, body: out.body }, status, this.ctx.id.name ?? ""));
 		// A status that carries no body drops the daemon's, as Go's writer does.
 		const bodyless = status === 204 || status === 205 || status === 304;
 		return new Response(bodyless ? null : decodeBody(response.body as string | undefined), { status, headers: daemonHeaders(response.headers) });
@@ -666,6 +693,11 @@ function helloAck(id: string, home: string): Frame {
 // paneStream). The Worker has checked who may open each.
 function isStream(method: string, path: string): boolean {
 	return (method === "GET" || method === "HEAD") && (path === "/events/stream" || /^\/peers\/[^/]+\/pane\/stream$/.test(path));
+}
+
+// bodyTooLarge is Go's answer to a body past the frame limit.
+function bodyTooLarge(): Response {
+	return goError(413, `Request body is larger than the tunnel carries (${proto.RelayFrameLimit} bytes)`);
 }
 
 // readCapped is a request's body, or null once it passes limit bytes.
