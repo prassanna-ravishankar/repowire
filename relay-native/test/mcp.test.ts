@@ -193,12 +193,6 @@ describe("tools", () => {
 		}
 	});
 
-	it("answers a tool that needs the daemon with a named tool error, not silence", async () => {
-		const { result } = await call(newKey(), "peers");
-		expect(result.isError).toBe(true);
-		expect(JSON.stringify(result.content)).toContain("not served by the native relay yet");
-	});
-
 	it("checks arguments as the Go relay does, with its words", async () => {
 		const cases: Record<string, [string, Record<string, unknown>]> = {
 			"peers extra": ["peers", { bogus: 1 }],

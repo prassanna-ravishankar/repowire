@@ -113,7 +113,7 @@ const PEER_KEYS = ["peer_id", "display_name", "circle", "backend", "status", "de
 // tracked ask from this connection, or a one-way note.
 async function send(env: Env, auth: McpAuth, a: Args): Promise<unknown> {
 	if (!validMessage(a.message) || !validID(a.to)) {
-		await refuse(env, auth, str(a.machine), "to (a peer_id) and a message of 1 to 64000 bytes are required");
+		throw new ToolError("to (a peer_id) and a message of 1 to 64000 bytes are required");
 	}
 	const to = a.to as string;
 	const machine = await validateMessage(env, auth, str(a.machine), to, a.message);
@@ -136,7 +136,7 @@ async function send(env: Env, auth: McpAuth, a: Args): Promise<unknown> {
 async function wait(env: Env, auth: McpAuth, a: Args): Promise<unknown> {
 	const seconds = typeof a.timeout_seconds === "number" ? a.timeout_seconds : 0;
 	if (seconds < 0 || seconds > 20 || !validID(a.message_id)) {
-		await refuse(env, auth, str(a.machine), "message_id is required and timeout_seconds must be 0 to 20");
+		throw new ToolError("message_id is required and timeout_seconds must be 0 to 20");
 	}
 	const id = a.message_id as string;
 	const { machine, data } = await daemonCall(env, auth, str(a.machine), {
@@ -177,7 +177,7 @@ async function inbox(env: Env, auth: McpAuth, a: Args): Promise<unknown> {
 // reply adds a follow-up to a thread this connection started.
 async function reply(env: Env, auth: McpAuth, a: Args): Promise<unknown> {
 	if (!validID(a.message_id) || !validMessage(a.message)) {
-		await refuse(env, auth, str(a.machine), "message_id and a message of 1 to 64000 bytes are required");
+		throw new ToolError("message_id and a message of 1 to 64000 bytes are required");
 	}
 	await needCapability(env, auth, str(a.machine), "asker_follow_up", "it cannot add to a thread from a remote app; nothing was sent");
 	const { machine, data } = await daemonCall(env, auth, str(a.machine), { method: "POST", path: "/reply", body: { from_peer: auth.sender, message: a.message, message_id: a.message_id } });
@@ -190,14 +190,9 @@ async function reply(env: Env, auth: McpAuth, a: Args): Promise<unknown> {
 	return goSorted(out);
 }
 
-// Go resolves the machine (mcpCall) before it checks a tool's arguments, so
-// with no machine to reach, that is the error. Here the machine is resolved
-// by the first daemon call; refuse makes one, only on this failing path, to
-// keep Go's precedence.
-async function refuse(env: Env, auth: McpAuth, machine: string | undefined, message: string): Promise<never> {
-	await daemonCall(env, auth, machine, { method: "GET", path: "/health" });
-	throw new ToolError(message);
-}
+// Arguments are checked before any call, so a call with bad arguments and
+// no reachable machine reports the arguments; Go resolves the machine first
+// (mcpCall) and reports that. Only the order of two refusals differs.
 
 // goSorted is a Go map marshalled: keys sorted, at every depth.
 function goSorted(value: unknown): unknown {
