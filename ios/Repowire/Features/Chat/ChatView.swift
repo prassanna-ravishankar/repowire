@@ -37,37 +37,12 @@ struct ChatView: View {
 
     private var key: String? { model.chatKey }
     private var peer: Peer? { key.flatMap(model.peer(id:)) }
-    /// The least height of the thread's ask cards, last measured, and the
-    /// bars' heights: the thread's free room is the room less the bars, the
-    /// strip counted as free (it is where the asks would go).
-    @State private var askLeast: CGFloat = 0
-    @State private var topHeight: CGFloat = 0
-    @State private var bottomHeight: CGFloat = 0
-    @State private var strip: CGFloat = 0
-
-    /// The thread can't show an ask card whole (a phone on its side): its
-    /// open asks pin above the composer, where the strip keeps their answers
-    /// in view, as Expanded's Needs you does.
-    private var held: [ConversationItem] {
-        guard askLeast > 0, room > 0, askLeast > room - topHeight - bottomHeight + strip else { return [] }
-        return feed.items.openAsks
-    }
-    /// The thread's items, less the asks held above the composer.
-    private var threadItems: [ConversationItem] {
-        let held = Set(held.map(\.id))
-        return held.isEmpty ? feed.items : feed.items.filter { !held.contains($0.id) }
-    }
-    private var rows: [ThreadRow] { ThreadRow.build(threadItems, outgoing: key.map(model.outgoing(to:)) ?? []) }
+    private var rows: [ThreadRow] { ThreadRow.build(feed.items, outgoing: key.map(model.outgoing(to:)) ?? []) }
 
     var body: some View {
         NavigationStack {
             thread
-                .safeAreaBar(edge: .bottom) {
-                    bottomBar.onGeometryChange(for: CGFloat.self, of: \.size.height) { bottomHeight = $0 }
-                }
-                .onPreferenceChange(AskLeast.self) { least in
-                    MainActor.assumeIsolated { if least > 0 { askLeast = least } }
-                }
+                .safeAreaBar(edge: .bottom) { bottomBar }
                 // Outside the bar, so the strip never takes from its own share.
                 .onGeometryChange(for: CGFloat.self, of: \.size.height) { room = $0 }
                 .environment(\.askRoom, room)
@@ -84,7 +59,6 @@ struct ChatView: View {
                         }
                     }
                     .animation(Theme.Motion.quick, value: openCount)
-                    .onGeometryChange(for: CGFloat.self, of: \.size.height) { topHeight = $0 }
                 }
                 .toolbar { toolbar }
                 .navigationBarTitleDisplayMode(.inline)
@@ -105,7 +79,6 @@ struct ChatView: View {
             marked = []
             chat.reset()
             lastOpen = nil
-            askLeast = 0
             await feed.reload(model)
         }
         .onChange(of: model.conversationSignal) { Task { await feed.reload(model) } }
@@ -261,7 +234,7 @@ struct ChatView: View {
     /// next on each tap, round again after the newest. One pinned above the
     /// composer is already in view.
     private func nextOpen() {
-        guard let next = threadItems.nextOpenAsk(after: lastOpen) else { return }
+        guard let next = feed.items.nextOpenAsk(after: lastOpen) else { return }
         lastOpen = next.id
         follow.jumpedBack()
         withAnimation(Theme.Motion.standard) { position.scrollTo(id: next.id, anchor: .top) }
@@ -282,14 +255,10 @@ struct ChatView: View {
 
     private var bottomBar: some View {
         VStack(spacing: Theme.Space.xs) {
-            if !feed.pinned.isEmpty || !held.isEmpty {
+            if !feed.pinned.isEmpty {
                 PinnedAsks(
-                    title: !held.isEmpty
-                        ? "Needs you" : feed.pinned.count == 1 ? "Earlier question" : "\(feed.pinned.count) earlier questions",
-                    items: feed.pinned + held, feed: feed, identifier: "chat.pinned", room: room
-                )
-                .onGeometryChange(for: CGFloat.self, of: \.size.height) { strip = $0 }
-                .onDisappear { strip = 0 }
+                    title: feed.pinned.count == 1 ? "Earlier question" : "\(feed.pinned.count) earlier questions", items: feed.pinned,
+                    feed: feed, identifier: "chat.pinned", room: room)
             }
             if let key {
                 Composer(
@@ -327,20 +296,18 @@ struct PinnedAsks: View {
     let items: [ConversationItem]
     let feed: ChatFeed
     let identifier: String
-    /// The screen's height for the thread, bars included. The strip takes a
-    /// third of it at every size and on either side: its cards' bodies give
-    /// way to fit, down to a line, and their chips always show.
+    /// The screen's height for the thread, bars included: at the
+    /// accessibility sizes the strip takes at most a third of it.
     let room: CGFloat
-    /// Grows with the text size; only until the room is measured.
+    @Environment(\.dynamicTypeSize) private var typeSize
+    /// Grows with the text size, so a pinned card is not clipped to a line.
     @ScaledMetric(relativeTo: .body) private var maxHeight = Theme.Size.pinnedAsks
-    @State private var titleHeight: CGFloat = 0
-    /// The first card, whole: the strip never cuts it, however short the room.
-    @State private var firstHeight: CGFloat = 0
 
-    /// The room for its cards: a third of the room, less its title.
-    private var cardRoom: CGFloat {
-        guard room > 0 else { return min(maxHeight, Theme.Size.pinnedAsksMax) }
-        return room / 3 - titleHeight - Theme.Space.xs
+    /// The most it takes: a third of the room at the accessibility sizes,
+    /// where its cards' bodies scroll and their chips stay; else 420 pt.
+    private var most: CGFloat {
+        guard typeSize.isAccessibilitySize, room > 0 else { return min(maxHeight, Theme.Size.pinnedAsksMax) }
+        return room / 3
     }
 
     var body: some View {
@@ -349,19 +316,15 @@ struct PinnedAsks: View {
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(Theme.Palette.muted)
                 .padding(.horizontal, Theme.Space.xs)
-                .onGeometryChange(for: CGFloat.self, of: \.size.height) { titleHeight = $0 }
             // As tall as its cards (a scroll view's ideal height), scrolling
-            // only past its room; never shorter than the first card.
+            // only past the most it takes.
             ScrollView {
                 VStack(spacing: Theme.Space.s) {
-                    ForEach(items) { item in
-                        AskCard(item: item, text: feed.body(of: item), compact: true, fits: cardRoom)
-                            .onGeometryChange(for: CGFloat.self, of: \.size.height) { if item.id == items.first?.id { firstHeight = $0 } }
-                    }
+                    ForEach(items) { AskCard(item: $0, text: feed.body(of: $0), compact: true) }
                 }
             }
             .scrollBounceBehavior(.basedOnSize)
-            .frame(maxHeight: max(cardRoom, firstHeight))
+            .frame(maxHeight: most)
             .fixedSize(horizontal: false, vertical: true)
         }
         .padding(.horizontal, Theme.Space.m)

@@ -153,7 +153,7 @@ CI checks a PR in about five minutes: `.github/workflows/ios.yml` runs `check.sh
 
 The UI flows, the accessibility audit and the screenshot tour are not CI. Run `check.sh --full` locally:
 
-- before merging a PR that changes screens, with its result line (`N passed, N failed, N skipped`) and the contact sheet's path in the PR body;
+- before merging a PR that changes screens, with its result line (`N passed, N failed, N skipped`) and the contact sheet's path in the PR body. Under the result line, `FAILED` names each failing test, a timeout included. Account for every one of them: a hung test's log line reads "exceeded", not "failed";
 - before any TestFlight build.
 
 Both run on an iPhone 17 Pro simulator on iOS 26.5, the newest release of the deployment target's line, so a local run and CI see the same iOS. Each test has a 300-second allowance (the tour asks for 1200) and the log prints every test as it starts and ends, so a stall fails within minutes. Judge the look from `ios/build/design-review/index.html`, since a "Designed for iPad" render on a Mac is not what an iPhone draws.

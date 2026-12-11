@@ -74,6 +74,10 @@ python3 - build/summary.json <<'PY' || tests_ok=1
 import json, sys
 s = json.load(open(sys.argv[1]))
 print(f"{s['passedTests']} passed, {s['failedTests']} failed, {s['skippedTests']} skipped")
+# Each failure by name, a timeout's too: its line reads "exceeded", not
+# "failed", so a filter on the log missed two hung audits (#1210).
+for f in s.get("testFailures", []):
+    print(f"FAILED {f['testIdentifierString']}: {f['failureText'].splitlines()[0]}")
 sys.exit(1 if s["failedTests"] or s["result"] != "Passed" else 0)
 PY
 

@@ -1,9 +1,8 @@
 import SwiftUI
 import UIKit
 
-/// A text view for a value that must read whole at every text size: it wraps
-/// and never adds a hyphen (#1180). Its placeholder is one line that scales
-/// down to fit: a placeholder that wrapped broke "Message" mid-word.
+/// A text view for a value that must read whole at every text size: it wraps,
+/// never adds a hyphen, and its placeholder wraps the same way (#1180).
 ///
 /// No hyphen: what you type may be a name, a host, a path or an id, and at the
 /// largest sizes iOS hyphenated `session_bindings` as `bind-` / `ings`. A word
@@ -13,11 +12,10 @@ import UIKit
 /// the text as before.
 class WrappingTextView: UITextView {
     /// Shown while the text is empty: "Message Orchestrator", not "Mess…".
-    let placeholderView = UILabel()
-    private lazy var placeholderTop = placeholderView.topAnchor.constraint(equalTo: frameLayoutGuide.topAnchor)
+    let placeholderView = UITextView()
 
     var placeholder: String {
-        get { placeholderView.text ?? "" }
+        get { placeholderView.text }
         set { if placeholderView.text != newValue { placeholderView.text = newValue } }
     }
 
@@ -32,7 +30,7 @@ class WrappingTextView: UITextView {
     }
 
     override var textContainerInset: UIEdgeInsets {
-        didSet { placeholderTop.constant = textContainerInset.top }
+        didSet { placeholderView.textContainerInset = textContainerInset }
     }
 
     override init(frame: CGRect, textContainer: NSTextContainer?) {
@@ -43,16 +41,20 @@ class WrappingTextView: UITextView {
 
         placeholderView.adjustsFontForContentSizeCategory = true
         placeholderView.textColor = .placeholderText
-        placeholderView.numberOfLines = 1
-        placeholderView.adjustsFontSizeToFitWidth = true
-        placeholderView.minimumScaleFactor = 0.5
+        placeholderView.backgroundColor = .clear
+        placeholderView.textContainer.lineFragmentPadding = 0
+        placeholderView.isScrollEnabled = false
+        placeholderView.isEditable = false
+        placeholderView.isSelectable = false
+        placeholderView.isUserInteractionEnabled = false
         placeholderView.isAccessibilityElement = false
+        refusesHyphens(placeholderView)
         placeholderView.translatesAutoresizingMaskIntoConstraints = false
         addSubview(placeholderView)
         NSLayoutConstraint.activate([
             placeholderView.leadingAnchor.constraint(equalTo: frameLayoutGuide.leadingAnchor),
             placeholderView.trailingAnchor.constraint(equalTo: frameLayoutGuide.trailingAnchor),
-            placeholderTop,
+            placeholderView.topAnchor.constraint(equalTo: frameLayoutGuide.topAnchor),
         ])
         NotificationCenter.default.addObserver(
             self, selector: #selector(showPlaceholder), name: UITextView.textDidChangeNotification, object: self)
@@ -65,10 +67,12 @@ class WrappingTextView: UITextView {
         placeholderView.isHidden = !text.isEmpty
     }
 
-    /// The height for this width: the text's (one line while empty, the
-    /// placeholder's); at most `maxLines` lines, past which it scrolls.
+    /// The height for this width: the text's, or the wrapped placeholder's
+    /// while empty; at most `maxLines` lines, past which it scrolls.
     func fittingHeight(width: CGFloat, maxLines: CGFloat = .infinity) -> CGFloat {
-        let height = sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
+        let unbounded = CGSize(width: width, height: .greatestFiniteMagnitude)
+        var height = sizeThatFits(unbounded).height
+        if text.isEmpty { height = max(height, placeholderView.sizeThatFits(unbounded).height) }
         let lineHeight = font?.lineHeight ?? UIFont.preferredFont(forTextStyle: .body).lineHeight
         return min(height, lineHeight * maxLines + textContainerInset.top + textContainerInset.bottom)
     }

@@ -16,11 +16,8 @@ struct MessageField: UIViewRepresentable {
     /// A pasted or dropped image or file, as the composer's attachment.
     let attach: (Data, String, UTType) -> Void
 
-    /// Grows to this many lines, then scrolls: 6, or 2 in a short room (a
-    /// phone on its side), where the thread needs the height.
-    private static func maxLines(_ environment: EnvironmentValues) -> CGFloat {
-        environment.verticalSizeClass == .compact ? 2 : 6
-    }
+    /// Grows to this many lines, then scrolls.
+    private static let maxLines: CGFloat = 6
 
     func makeUIView(context: Context) -> PastingTextView {
         let view = PastingTextView()
@@ -60,7 +57,7 @@ struct MessageField: UIViewRepresentable {
     func sizeThatFits(_ proposal: ProposedViewSize, uiView view: PastingTextView, context: Context) -> CGSize? {
         let width = proposal.width ?? view.bounds.width
         guard width > 0 else { return nil }
-        return CGSize(width: width, height: view.fittingHeight(width: width, maxLines: Self.maxLines(context.environment)))
+        return CGSize(width: width, height: view.fittingHeight(width: width, maxLines: Self.maxLines))
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
