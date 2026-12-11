@@ -165,7 +165,7 @@ func TestMCPToolsList(t *testing.T) {
 // The names before the cut to ten tools were served for one release (#1016)
 // and are gone (#1113): a call to one is refused as an unknown tool. peers
 // starts with the caller.
-func TestMCPLegacyNamesAreGoneAndPeersStartsWithYou(t *testing.T) {
+func TestMCPPeersStartsWithYou(t *testing.T) {
 	h, reg := newMCPTestHub(t, config.MCPHTTPConfig{Enabled: true, RequireAuth: false, AllowUnauthenticatedLocalhost: true})
 	store := statetest.NewStore(t, filepath.Join(t.TempDir(), "state.db"))
 	h.store = store
@@ -192,15 +192,6 @@ func TestMCPLegacyNamesAreGoneAndPeersStartsWithYou(t *testing.T) {
 		var result mcpToolCallResult
 		decodeResult(t, envelope, &result)
 		return result
-	}
-	for _, old := range []string{"list_peers", "notify_peer", "ask", "ack", "wait_on_ack", "list_messages", "whoami", "job_list", "schedule_list", "wire_query", "nudge"} {
-		_, envelope := mcpRPC(t, srv.URL+"/mcp", map[string]any{
-			"jsonrpc": "2.0", "id": 4, "method": "tools/call",
-			"params": map[string]any{"name": old, "arguments": map[string]any{}},
-		}, map[string]string{"X-Repowire-Peer": string(name), "X-Repowire-Identity-Proof": cert.Nonce})
-		if envelope["error"] == nil || !strings.Contains(string(envelope["error"]), "unknown tool") {
-			t.Errorf("%s = %s", old, envelope["result"])
-		}
 	}
 	peers := call("peers")
 	if len(peers.Content) != 1 {

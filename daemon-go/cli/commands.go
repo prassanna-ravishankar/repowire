@@ -101,6 +101,7 @@ func printNoInboxPeers(c *client) {
 
 func runDoctor() int {
 	code := runStatus()
+	printStaleMCPSessions()
 	for _, binary := range []string{"tmux", "git"} {
 		if _, err := execLookPath(binary); err != nil {
 			fmt.Printf("warn: %s not found\n", binary)

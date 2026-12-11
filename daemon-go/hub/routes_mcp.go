@@ -13,6 +13,7 @@ import (
 	"github.com/repowire/repowire/daemon-go/config"
 	"github.com/repowire/repowire/daemon-go/proto"
 	"github.com/repowire/repowire/daemon-go/service"
+	"github.com/repowire/repowire/daemon-go/state"
 )
 
 // ============================================================================
@@ -60,6 +61,9 @@ const (
 type mcpDeps struct {
 	cfg     config.MCPHTTPConfig
 	handler http.Handler
+	// tools and toolSet are what tools/list serves (recordToolSet).
+	tools   map[string]bool
+	toolSet state.MCPToolSet
 }
 
 // WithMCP builds the MCP server (tools bound to this hub + delivery) and wraps
@@ -79,6 +83,7 @@ func (h *Hub) WithMCP(cfg config.MCPHTTPConfig, delivery *service.PeerDelivery) 
 	})
 
 	h.mcp = &mcpDeps{cfg: cfg, handler: handler}
+	h.recordToolSet(srv)
 	return h
 }
 
@@ -106,6 +111,9 @@ func (h *Hub) registerMCPRoutes(mux *http.ServeMux) {
 func (h *Hub) handleMCP(w http.ResponseWriter, r *http.Request) {
 	if !h.mcpAuthorized(r) {
 		writeError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	if h.answerStaleToolCall(w, r) {
 		return
 	}
 	h.validateMCPIdentity(r)

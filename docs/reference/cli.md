@@ -93,6 +93,14 @@ When `updates.check_enabled` is true, status also reports whether a newer Repowi
 host prerequisites used by the core (`tmux` and `git`). It exits non-zero when
 the daemon is unavailable; missing optional host tools are reported as warnings.
 
+It also counts the agent sessions on this machine holding an older MCP tool list: each runtime lists its tools once, when it starts its `repowire mcp` server, which outlives daemon updates. A Claude Code session refreshes on its first call to a removed tool; a Codex session has to be restarted ([removed names](mcp-tools.md#removed-names)):
+
+```text
+warn: mcp sessions that listed their tools before 2026-12-11 01:39: 6 Claude Code (each refreshes on its first call to a removed tool), 2 Codex (restart each to load the new tools)
+```
+
+Run the new binary's `status --check` before switching the daemon to it: when the new build lists other tools than the running daemon, it counts every running session. A daemon too old to report its tool set (`mcp_tools` on [`/health`](http-api.md)) gets a line saying the count is unknown.
+
 It then loads a config file (by default the live one) with the daemon's own rules, the same ones the daemon applies at startup ([configuration](configuration.md)). It prints every load warning, then whether relay, Telegram and Slack come up enabled, plus the MCP HTTP and remote tool approval settings. Credentials are reported only as set or unset, and the relay URL as its scheme and host. A warning names the setting and its line, never the rejected value.
 
 A mistyped key in a credential block (`relay`, `telegram`, `slack`) turns that whole block off, so run `status --check` before upgrading to confirm the new binary reads the config the way the old one did. Exit codes:
