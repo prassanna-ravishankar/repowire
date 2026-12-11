@@ -17,6 +17,24 @@ export function goMarshal(value: unknown): string {
 	return JSON.stringify(value).replace(/[<>&\u2028\u2029]/g, (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"));
 }
 
+// byteLength is a string's UTF-8 length: a frame's size on the wire, which
+// is what the 16 MiB frame limit counts (a JS string's length counts UTF-16
+// units, and multi-byte text would pass under it). It walks the string once
+// and copies nothing, so it costs little on a 16 MiB frame.
+export function byteLength(text: string): number {
+	let bytes = text.length;
+	for (let i = 0; i < text.length; i++) {
+		const c = text.charCodeAt(i);
+		if (c < 0x80) continue;
+		if (c < 0x800) bytes += 1;
+		else if (c >= 0xd800 && c <= 0xdbff && i + 1 < text.length && (text.charCodeAt(i + 1) & 0xfc00) === 0xdc00) {
+			bytes += 2; // a surrogate pair: 4 bytes for 2 units
+			i++;
+		} else bytes += 2;
+	}
+	return bytes;
+}
+
 // goJSON is writeJSON: goMarshal and json.Encoder's newline.
 export function goJSON(status: number, value: unknown): Response {
 	return new Response(goMarshal(value) + "\n", { status, headers: { "Content-Type": "application/json" } });

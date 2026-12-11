@@ -158,6 +158,12 @@ describe("machine_request", () => {
 		expect(remote).toMatchObject({ from_machine: "alpha", method: "POST", path: "/remote/ping", body: btoa("hi") });
 		expect(String(remote.request_id)).toMatch(/^mreq_/);
 		alpha.ws.send(JSON.stringify({ type: "http_response", request_id: remote.request_id, status: 200, body: btoa("forged") }));
+		// A round trip on alpha's socket after the forgery: its frames are
+		// handled in order, so the forgery has been seen (and dropped) before
+		// beta answers.
+		alpha.ws.send(JSON.stringify({ type: "machine_list", id: "barrier" }));
+		await answered(alpha, "barrier");
+		expect(alpha.frames.some((f) => f.type === "machine_response" && f.id === "m1")).toBe(false);
 		beta.ws.send(JSON.stringify({ type: "http_response", request_id: remote.request_id, status: 201, body: btoa("pong") }));
 		expect(await answered(alpha, "m1")).toEqual({ status: 201, body: "pong" });
 	});

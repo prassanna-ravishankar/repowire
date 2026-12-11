@@ -680,6 +680,37 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
                 (403, b'{"detail":"only /remote/ paths cross machines"}'),
                 (404, b'{"detail":"machine offline"}'),
             ], str(refusals))
+
+            # Large bodies cross both ways at once (they share the tenant's
+            # memory with everything else), and a small request is answered at
+            # once while they wait on the machine.
+            big = 10 << 20
+            payload = base64.b64encode(b"m" * big).decode()
+            for i in range(4):
+                await alpha.ws.send(json.dumps({"type": "machine_request", "id": f"blob-{i}", "machine": "beta", "method": "POST", "path": "/remote/blob", "body": payload}))
+
+            async def remotes(route: str, n: int) -> list:
+                for _ in range(600):
+                    found = [m for m in beta.seen if m.get("type") == "remote_request" and m.get("path") == route]
+                    if len(found) >= n:
+                        return found
+                    await asyncio.sleep(0.1)
+                raise RuntimeError(f"{len([m for m in beta.seen if m.get('path') == route])} of {n} {route} reached the machine")
+
+            blobs = await remotes("/remote/blob", 4)
+            t0 = time.monotonic()
+            await alpha.ws.send(json.dumps({"type": "machine_request", "id": "small", "machine": "beta", "method": "GET", "path": "/remote/small"}))
+            (small,) = await remotes("/remote/small", 1)
+            await beta.ws.send(json.dumps({"type": "http_response", "request_id": small["request_id"], "status": 200, "body": base64.b64encode(b"s").decode()}))
+            quick = await answer("small")
+            took = time.monotonic() - t0
+            for m in blobs:
+                await beta.ws.send(json.dumps({"type": "http_response", "request_id": m["request_id"], "status": 200, "body": payload}))
+            answers = [await answer(f"blob-{i}") for i in range(4)]
+            check("4 concurrent 10 MiB cross-machine requests, both ways",
+                  all(len(base64.b64decode(m.get("body", ""))) == big for m in blobs) and all(st == 200 and len(b) == big for st, b in answers),
+                  str([(st, len(b)) for st, b in answers]))
+            check("a small cross-machine request is answered at once while they wait", quick == (200, b"s") and took < 2.0, f"{quick[0]} in {took:.2f}s")
             await alpha.close()
             await beta.close()
 
@@ -693,8 +724,12 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
             big = 10 << 20
             d = await Daemon(base, owner, "bulk").connect()
 
+            held = asyncio.Event()  # the big ones wait at the daemon until the small one is answered
+
             async def handler(ws, msg):
                 body = base64.b64decode(msg.get("body", "")) if msg.get("body") else b""
+                if msg["path"].startswith("/attachments/"):
+                    await held.wait()
                 await reply(ws, msg, b"r" * big if msg["path"] == "/attachments/down" else str(len(body)).encode())
 
             d.handler = handler
@@ -708,15 +743,21 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
                 return r.status_code == 200 and len(r.content) == big
 
             async def small():
-                await asyncio.sleep(0.5)  # once the big ones are under way
+                # Once all eight are in flight, waiting on the daemon.
+                for _ in range(600):
+                    if sum(1 for m in d.seen if m.get("path", "").startswith("/attachments/")) == 8:
+                        break
+                    await asyncio.sleep(0.1)
                 t0 = time.monotonic()
                 r = await http.get("/peers", cookies=jar, timeout=60)
-                return r.status_code == 200 and r.content == b"0", time.monotonic() - t0
+                took = time.monotonic() - t0
+                held.set()
+                return r.status_code == 200 and r.content == b"0", took
 
             results = await asyncio.gather(*[up() for _ in range(4)], *[down() for _ in range(4)], small())
             ok, (quick, took) = results[:-1], results[-1]
             check("8 concurrent 10 MiB transfers in one tenant", all(ok), f"{sum(ok)}/8")
-            check("a small request alongside them is answered before its deadline", quick and took < 30, f"{took:.1f}s")
+            check("a small request is answered at once while they are in flight", quick and took < 2.0, f"{took:.2f}s")
             await d.close()
 
         # ---- lane B (keys, pairing, shares): new sections below this line ----

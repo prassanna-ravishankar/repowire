@@ -23,4 +23,6 @@ machine_list names the other machines
 machine_request reaches the machine as remote_request and its answer comes back
 machine_request refuses itself, non-/remote/ paths and offline machines
 8 concurrent 10 MiB transfers in one tenant
-a small request alongside them is answered before its deadline
+a small request is answered at once while they are in flight
+4 concurrent 10 MiB cross-machine requests, both ways
+a small cross-machine request is answered at once while they wait
