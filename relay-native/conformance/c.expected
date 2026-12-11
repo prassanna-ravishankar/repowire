@@ -9,7 +9,8 @@ mcp tools/list matches the pinned schemas
 mcp takes POST only (stateless: no stream to GET)
 mcp refuses a JSON-RPC batch
 mcp machines lists the caller's daemon, as structured content and its JSON text
-# Shadow only (no test auth): "mcp refuses a relay key as the bearer". It
-# fails by design under CI's test auth, so it is not listed here.
+# Shadow only (no test auth): "mcp refuses a relay key as the bearer". CI and
+# seams.sh turn test auth on and pass --mcp-test-auth, which skips it; it is
+# not listed here, and a run without the flag (the shadow) must pass it.
 # Device keys: test auth refuses them (unit-tested in test/mcp.test.ts). A
 # conformance check comes when native serves pairing (lane B), which mints one.

@@ -9,3 +9,4 @@ favicon served
 sign-in from another origin is refused
 sign-in from the relay's own origin is not refused
 sign-in page cannot be framed
+sign-in refuses a rotated-away key

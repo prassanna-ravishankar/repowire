@@ -56,7 +56,7 @@ stub=()
 if [ -x conformance/dev-vars.sh ]; then
 	stub_port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
 	conformance/dev-vars.sh "$port" "$stub_port"
-	stub=(--apns-stub "$stub_port" --apns-key apns-test.p8)
+	stub=(--apns-stub "$stub_port" --apns-key apns-test.p8 --mcp-test-auth)
 fi
 npx wrangler dev --ip 127.0.0.1 --port "$port" --inspector-port $((port + 1000)) >"$work/dev.log" 2>&1 &
 dev_pid=$!
