@@ -43,6 +43,25 @@ Repowire runs agy itself, over the Agent Client Protocol (ACP). **An agy peer ha
 - **Restart** (`repowire peers restart`) ends the agy process and loads the same session in a new one, under the same peer_id, with the command it ran. If that is no longer today's configured command, restart refuses (`spawn_command_changed`) before stopping anything. It finishes before it answers. To run a peer under a different command, kill it and spawn it again.
 - **The record** of what to take back is the peer's session binding: `active` while it runs and after the daemon stops, `archived` once killed, `lost` when agy exited on its own or the session could not come back.
 
+## Adopt a conversation
+
+A conversation you started in agy itself (its terminal or app) can become a mesh peer: spawn with its id, in its directory.
+
+```bash
+repowire spawn ~/work/app --backend antigravity --session <agy session id>
+```
+
+The same is `session_id` on `POST /spawn` and on the MCP `spawn` tool. The daemon starts `agy acp`, checks the id against agy's own `session/list` before loading anything, and loads the conversation under a new peer_id. The peer then knows what was said before; its transcript starts at the adopt. The adopted peer restarts, stops and comes back after a daemon restart like any agy peer.
+
+It is refused, and nothing is started or registered, when:
+
+- agy does not list the id: 404 `session_not_found`;
+- the conversation's directory is not PATH: 422 `session_cwd_mismatch`, naming the conversation's directory to spawn with;
+- a peer already runs it, or will when the daemon starts (an active binding), or another spawn is adopting it now: 409 `session_owned`, naming the peer; restart or kill that peer instead;
+- the backend is not antigravity: 422 `session_id_unsupported`.
+
+Close the conversation in agy before adopting it. The daemon cannot see another agy client, so it only warns: two clients writing one conversation conflict.
+
 ## Trust
 
 - agy over ACP does not ask whether to trust a folder, as its terminal UI does. `daemon.spawn.allowed_paths` is the gate.

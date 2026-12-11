@@ -976,3 +976,46 @@ func TestAKilledACPPeersTranscriptGoesAfterTheGrace(t *testing.T) {
 }
 
 func exists(path string) bool { _, err := os.Stat(path); return err == nil }
+
+// An adopt claims its conversation (#1197): a second adopt of it is refused
+// until the first ends; an active binding's conversation is its peer's (the
+// daemon takes it back at start); a lost or killed one's is free.
+func TestAnAdoptClaimsItsConversation(t *testing.T) {
+	ctx := context.Background()
+	store := statetest.NewStore(t, filepath.Join(t.TempDir(), "state.db"))
+	observe := func(peer, session string, status state.BindingStatus) {
+		path, source := "/w", ACPSourceURI(session)
+		if _, err := store.UpsertObservation(ctx, state.Observation{PeerID: &peer, Backend: "antigravity", ProjectPath: &path, RuntimeSessionID: &session, RuntimeSourceURI: &source,
+			Status: status, Metadata: map[string]any{"container": ACPInProcess}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	observe("p-run", "running", state.BindingActive)
+	observe("p-lost", "lost", state.BindingLost)
+	observe("p-kill", "killed", state.BindingArchived)
+	a := NewACPPeers(nil, store, nil, nil, nil, "/usr/bin/true")
+	release, err := a.claimSession(ctx, proto.AgentAntigravity, "outside")
+	if err != nil {
+		t.Fatalf("first claim: %v", err)
+	}
+	var owned *ACPSessionOwnedError
+	if _, err := a.claimSession(ctx, proto.AgentAntigravity, "outside"); !errors.As(err, &owned) || owned.Peer != "" {
+		t.Fatalf("a second adopt while the first runs: %v", err)
+	}
+	release()
+	if again, err := a.claimSession(ctx, proto.AgentAntigravity, "outside"); err != nil {
+		t.Fatalf("after the first ended: %v", err)
+	} else {
+		again()
+	}
+	if _, err := a.claimSession(ctx, proto.AgentAntigravity, "running"); !errors.As(err, &owned) || owned.Peer != "p-run" {
+		t.Fatalf("an active binding's conversation: %v", err)
+	}
+	for _, session := range []string{"lost", "killed"} {
+		if r, err := a.claimSession(ctx, proto.AgentAntigravity, session); err != nil {
+			t.Fatalf("%s: %v", session, err)
+		} else {
+			r()
+		}
+	}
+}
