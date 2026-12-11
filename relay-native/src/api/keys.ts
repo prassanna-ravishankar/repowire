@@ -26,6 +26,7 @@ import {
 import { NEW_KEYS, allow } from "../limiter";
 import type { Env } from "../env";
 import { dropKeyBindings } from "../push/store";
+import { toTenant } from "../tunnel/ops";
 import { goError, goJSON, rfc3339 } from "../wire";
 import { isObject, pathSegment, readJSON, sorted } from "./http";
 
@@ -256,4 +257,24 @@ export async function revokeDevice(request: Request, env: Env, url: URL): Promis
 	if (!revoked.length) return goError(404, "no such device");
 	const ended = await endDevices(env, revoked);
 	return goJSON(200, sorted({ push_tokens_dropped: dropped, revoked: revoked.length, ...(ended ? {} : { end_error: END_ERROR }) }));
+}
+
+// legacyTunnel is /d/{token}/{path...} (relayserver legacyTunnel): old
+// clients that carry the key in the path. The key is checked as any other
+// (a retired one refused and logged), and the rest of the path, with the
+// query, goes to the owner's daemon as lane A tunnels every request.
+export async function legacyTunnel(request: Request, env: Env, url: URL): Promise<Response> {
+	const m = /^\/d\/([^/]+)\/(.*)$/.exec(url.pathname);
+	if (!m) return new Response("404 page not found\n", { status: 404, headers: { "Content-Type": "text/plain; charset=utf-8", "X-Content-Type-Options": "nosniff" } });
+	let token: string;
+	try {
+		token = decodeURIComponent(m[1]);
+	} catch {
+		return goError(401, "Invalid API key");
+	}
+	const valid = await validate(env, token, request); // an outage is the front door's 503
+	if (!valid) return goError(401, "Invalid API key");
+	const target = new URL(url);
+	target.pathname = "/" + m[2];
+	return toTenant(env, new Request(target, request), valid);
 }
