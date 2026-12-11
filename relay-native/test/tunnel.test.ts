@@ -12,7 +12,7 @@ import type { Tenant } from "../src/tenant";
 import { Budget } from "../src/tunnel/budget";
 import { ownerOf } from "../src/tunnel/machines";
 import { toTenant } from "../src/tunnel/ops";
-import { type Daemon, call, dial, owner, waitFor } from "./daemon";
+import { type Daemon, type Owner, call, dial, hello, owner, waitFor } from "./daemon";
 
 const front = (path: string, init: RequestInit = {}) => worker.fetch(new Request("https://relay.test" + path, init), env as unknown as Env);
 
@@ -157,7 +157,7 @@ describe("share RPCs", () => {
 		const desk = await dial(o, "desk", "i1");
 		const pending = o.stub.shareAsk("share_1", "desk", '{"from_peer":"guest","text":"hi","to_peer":"p"}');
 		const request = await waitFor(desk, "http_request");
-		expect(request).toMatchObject({ method: "POST", path: "/ask", query_string: "", headers: { "Content-Type": "application/json" } });
+		expect(request).toMatchObject({ method: "POST", path: "/ask", query_string: "", headers: { "Content-Type": "application/json" }, timeout_ms: 30_000 });
 		expect(Object.keys(request.headers as object)).toEqual(["Content-Type"]);
 		expect(atob(request.body as string)).toBe('{"from_peer":"guest","text":"hi","to_peer":"p"}');
 		answer(desk, request, 202, "queued");
@@ -223,6 +223,17 @@ describe("owner after an alarm", () => {
 });
 
 describe("request (an MCP tool's call)", () => {
+	type Answer = Awaited<ReturnType<Tenant["request"]>>;
+	const served = (a: Answer) => {
+		if (!("response" in a)) throw new Error(`not served: ${JSON.stringify(a)}`);
+		return a;
+	};
+	const refusal = async (a: Answer) => {
+		if (!("refused" in a)) throw new Error(`not refused: ${JSON.stringify(a)}`);
+		return [a.refused.status, await a.refused.json()];
+	};
+	const budgetOf = (o: Owner) => runInDurableObject(o.stub, (t: Tenant) => (t as unknown as { budget: Budget }).budget.inUse);
+
 	it("is the fixed request Go builds: the tool's method, path as given, query and JSON, and only Content-Type", async () => {
 		const o = await owner();
 		const desk = await dial(o, "desk", "i1");
@@ -232,8 +243,9 @@ describe("request (an MCP tool's call)", () => {
 		expect(Object.keys(f.headers as object).sort()).toEqual(["Content-Type", "X-Repowire-Timeout"]);
 		expect(atob(f.body as string)).toBe('{"timeout_seconds":15}');
 		answer(desk, f, 200, '{"ok":true}');
-		const r = await pending;
-		expect([r.status, await r.text()]).toEqual([200, '{"ok":true}']);
+		const a = served(await pending);
+		expect([a.machine, a.response.status, await a.response.text()]).toEqual(["desk", 200, '{"ok":true}']);
+		expect(await budgetOf(o)).toBe(0);
 	});
 
 	it("waits the tunnel's default when the tool asks no wait, and keeps a dot segment Go would keep", async () => {
@@ -243,7 +255,33 @@ describe("request (an MCP tool's call)", () => {
 		const f = await waitFor(desk, proto.RelayHTTPRequest);
 		expect([f.path, f.headers, f.timeout_ms, atob(f.body as string)]).toEqual(["/peers/..", { "Content-Type": "application/json" }, 30_000, "null"]);
 		answer(desk, f, 404, "{}");
-		expect((await pending).status).toBe(404);
+		expect(served(await pending).response.status).toBe(404);
+	});
+
+	it("refuses a method or path that could carry more than it says, before anything is sent", async () => {
+		const o = await owner();
+		const desk = await dial(o, "desk", "i1");
+		const cases: [string, string, string][] = [
+			["CONNECT", "/peers", ""],
+			["get", "/peers", ""],
+			["GET", "peers", ""],
+			["GET", "/peers/X?admin=1#", ""],
+			["GET", "/peers/a#b", ""],
+			["GET", "/peers\\x", ""],
+			["GET", "/peers/a\r\nX-Evil: 1", ""],
+			["GET", "/peers/%zz", ""],
+			["GET", "/peers", "a=1#frag"],
+			["GET", "/peers", "a=1\r\nb"],
+		];
+		for (const [method, path, query] of cases) {
+			const [status] = await refusal(await o.stub.request("", method, path, query, "null"));
+			expect([method, path, query, status]).toEqual([method, path, query, 400]);
+		}
+		expect(desk.frames.some((f) => f.type === proto.RelayHTTPRequest)).toBe(false);
+		// An escaped id is a plain path.
+		const pending = o.stub.request("", "GET", "/peers/a%20b%3F", "", "null");
+		answer(desk, await waitFor(desk, proto.RelayHTTPRequest), 200);
+		expect(served(await pending).response.status).toBe(200);
 	});
 
 	it("is buffered whatever the path: /ws/relay never dials, a stream path never streams", async () => {
@@ -255,29 +293,49 @@ describe("request (an MCP tool's call)", () => {
 			const f = await waitFor(desk, proto.RelayHTTPRequest, before);
 			expect(f.path).toBe(path);
 			answer(desk, f, 200, "buffered");
-			const r = await pending;
-			expect([r.status, r.webSocket, await r.text()]).toEqual([200, null, "buffered"]);
+			const { response } = served(await pending);
+			expect([response.status, response.webSocket, await response.text()]).toEqual([200, null, "buffered"]);
 		}
 		expect(desk.frames.some((f) => f.type === proto.RelayStreamRequest)).toBe(false);
 		expect(desk.ws.readyState).toBe(WebSocket.OPEN);
 		expect((await o.stub.daemons()).map((d) => d.daemon_id)).toEqual(["desk"]);
 	});
 
-	it("answers a machine that is not connected as Go's target does", async () => {
+	it("picks the machine as Go's mcpMachine: named, else home, else the only one online; several and no home are the caller's to name", async () => {
 		const o = await owner();
-		await dial(o, "desk", "i1");
-		const r = await o.stub.request("laptop", "GET", "/peers", "", "null");
-		expect([r.status, await r.json()]).toEqual([404, { detail: "Machine laptop is not connected", error: "machine_offline", machine: "laptop" }]);
+		const zed = await dial(o, "zed", "i1");
+		const one = o.stub.request("", "GET", "/peers", "", "null");
+		answer(zed, await waitFor(zed, proto.RelayHTTPRequest), 200);
+		expect(served(await one).machine).toBe("zed");
+		const alpha = await dial(o, "alpha", "i2");
+		expect(await o.stub.request("", "GET", "/peers", "", "null")).toEqual({ machineRequired: ["alpha", "zed"] });
+		const named = o.stub.request("alpha", "GET", "/peers", "", "null");
+		answer(alpha, await waitFor(alpha, proto.RelayHTTPRequest), 200);
+		expect(served(await named).machine).toBe("alpha");
+		expect(await refusal(await o.stub.request("laptop", "GET", "/peers", "", "null"))).toEqual([404, { detail: "Machine laptop is not connected", error: "machine_offline", machine: "laptop" }]);
+		await hello(zed, true); // zed becomes home
+		const home = o.stub.request("", "GET", "/peers", "", "null");
+		answer(zed, await waitFor(zed, proto.RelayHTTPRequest, zed.frames.length - 1), 200);
+		expect(served(await home).machine).toBe("zed");
 	});
 
-	it("is held to the body budget like any request", async () => {
+	it("holds the body budget only while it waits: released on an answer, a timeout and a lost daemon", async () => {
 		const o = await owner();
-		await dial(o, "desk", "i1");
+		let desk = await dial(o, "desk", "i1");
+		await runInDurableObject(o.stub, (t: Tenant) => {
+			(t as unknown as { tunnelTimeoutMs: number }).tunnelTimeoutMs = 100;
+		});
+		const timedOut = served(await o.stub.request("", "POST", "/notify", "", '{"text":"x"}'));
+		expect([timedOut.response.status, await budgetOf(o)]).toEqual([504, 0]);
+		const lost = o.stub.request("", "POST", "/notify", "", '{"text":"y"}');
+		await waitFor(desk, proto.RelayHTTPRequest, 1);
+		desk.ws.close(1000);
+		expect([served(await lost).response.status, await budgetOf(o)]).toEqual([502, 0]);
+		desk = await dial(o, "desk", "i1");
 		await runInDurableObject(o.stub, (t: Tenant) => {
 			(t as unknown as { budget: Budget }).budget = new Budget(100);
 		});
-		const r = await o.stub.request("", "POST", "/notify", "", JSON.stringify({ text: "x".repeat(200) }));
-		expect(r.status).toBe(429);
+		const over = served(await o.stub.request("", "POST", "/notify", "", JSON.stringify({ text: "x".repeat(200) })));
+		expect([over.response.status, await budgetOf(o)]).toEqual([429, 0]);
 	});
 });
-
