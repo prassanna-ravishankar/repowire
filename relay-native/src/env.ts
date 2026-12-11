@@ -6,4 +6,5 @@ export interface Env {
 	TENANT: DurableObjectNamespace<Tenant>;
 	RELAY_DB: D1Database;
 	ASSETS: Fetcher; // lane F: the dashboard build (web/out)
+	RELAY_HOLD?: string; // "1": answer 503 to everything, write nothing (rollback)
 }

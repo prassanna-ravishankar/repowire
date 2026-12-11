@@ -9,7 +9,10 @@ import type { Route } from "./route";
 import type { Env } from "./env";
 import { Tenant } from "./tenant";
 import { tunnel, tunnelRoutes } from "./tunnel/routes";
+import { RELAY } from "./wire";
 
+// Only handlers and Durable Object classes may be exported from here: workerd
+// takes every export as an entrypoint.
 export { Tenant };
 
 const ROUTES: Route[] = [
@@ -23,8 +26,21 @@ const ROUTES: Route[] = [
 
 export default {
 	async fetch(request: Request, env: Env): Promise<Response> {
+		// Held (rollback): no route runs, so nothing writes D1 while it is
+		// copied back. A deploy that sets RELAY_HOLD resets every Tenant, which
+		// drops the daemons' sockets; their redials meet this 503 and back off.
+		if (env.RELAY_HOLD === "1") {
+			return mark(new Response("relay held\n", { status: 503, headers: { "Retry-After": "30" } }));
+		}
 		const url = new URL(request.url);
 		const match = ROUTES.find((r) => (r.method === "*" || r.method === request.method) && r.pattern.test(url));
-		return (match?.handle ?? tunnel)(request, env, url);
+		return mark(await (match?.handle ?? tunnel)(request, env, url));
 	},
 } satisfies ExportedHandler<Env>;
+
+function mark(response: Response): Response {
+	if (response.webSocket) return response;
+	const marked = new Response(response.body, response);
+	marked.headers.set("X-Repowire-Relay", RELAY);
+	return marked;
+}

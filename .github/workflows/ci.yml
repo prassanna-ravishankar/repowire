@@ -73,8 +73,13 @@ jobs:
           npx wrangler dev --ip 127.0.0.1 --port 8788 > wrangler-dev.log 2>&1 &
           for i in $(seq 1 90); do curl -sf http://127.0.0.1:8788/health && break; sleep 1; done
           uv run --with websockets --with httpx python ../scripts/relay-conformance.py http://127.0.0.1:8788 --expect conformance
+      - name: hold (RELAY_HOLD=1, the rollback switch)
+        run: |
+          npx wrangler dev --ip 127.0.0.1 --port 8789 --inspector-port 9289 --persist-to .wrangler/held --var RELAY_HOLD:1 > wrangler-held.log 2>&1 &
+          for i in $(seq 1 90); do [ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8789/health)" = 503 ] && break; sleep 1; done
+          uv run --with websockets --with httpx python ../scripts/relay-conformance.py http://127.0.0.1:8789 --held
       - if: failure()
-        run: tail -50 wrangler-dev.log
+        run: tail -50 wrangler-dev.log wrangler-held.log
 
   # The experimental channel's client (embedded in the binary by cli/install.go):
   # its tests and a strict typecheck of the shipped sources.

@@ -2,7 +2,7 @@
 apps depend on, checked from outside. Run the same checks against a local Go
 relay, `wrangler dev` and the Cloudflare shadow; the results must match.
 
-    uv run --with websockets --with httpx python scripts/relay-conformance.py URL [--idle SECONDS] [--expect FILE]
+    uv run --with websockets --with httpx python scripts/relay-conformance.py URL [--idle SECONDS] [--expect FILE] [--held]
 
 A section that cannot run (an endpoint missing, say) records one failure and
 the next section still runs. With --expect, only the listed checks must pass:
@@ -206,7 +206,8 @@ async def run(base: str, idle: float) -> None:
             # Cloudflare's edge refuses a client-supplied CF-Connecting-IP itself
             # (403, error code 1000); elsewhere the relay must ignore it.
             check("forged CF-Connecting-IP never chooses the address", status == 403 or ip == real_ip, f"{status} {'same' if ip == real_ip else 'differs'}")
-            status, ip = await claim({"X-Repowire-Edge-Secret": "forged-" + "x" * 40})
+            # A forged secret with the other address headers a proxy might set.
+            status, ip = await claim({"X-Repowire-Edge-Secret": "forged-" + "x" * 40, "X-Forwarded-For": "203.0.113.78", "X-Real-IP": "203.0.113.79", "True-Client-IP": "203.0.113.80"})
             check("forged edge secret never chooses the address", status == 200 and ip == real_ip, f"{status} {'same' if ip == real_ip else 'differs'}")
 
         async def replace():
@@ -270,15 +271,31 @@ async def run(base: str, idle: float) -> None:
             except Exception as e:  # noqa: BLE001
                 check(f"{name} section ran", False, f"{type(e).__name__}: {e}"[:200])
 
+async def run_held(base: str) -> None:
+    # A relay held for a rollback (RELAY_HOLD=1, stage 1 and native alike)
+    # answers everything 503 with Retry-After, so daemons back off and nothing
+    # writes the state being copied back.
+    async with httpx.AsyncClient(base_url=base, timeout=60, follow_redirects=False) as http:
+        for name, req in [
+            ("health", lambda: http.get("/health")),
+            ("an API request", lambda: http.get("/api/v1/daemons", headers={"X-API-Key": new_key()})),
+            ("a pairing claim", lambda: http.post("/api/v1/pair/claim", json={"code": "x", "device_name": "held"})),
+        ]:
+            r = await req()
+            check(f"held: {name} is 503 with Retry-After", r.status_code == 503 and r.headers.get("retry-after") == "30", f"{r.status_code} {r.headers.get('retry-after')}")
+        check("held: a daemon's dial is 503", await dial_status(base, new_key(), "desk") == 503)
+
+
 def main() -> None:
     p = argparse.ArgumentParser()
     p.add_argument("url")
     p.add_argument("--idle", type=float, default=5, help="idle gap in the event stream; 110 proves the 100 s edge limit")
+    p.add_argument("--held", action="store_true", help="the relay is held (RELAY_HOLD=1): run only the hold checks")
     p.add_argument("--expect", help="file, or directory of *.expected files, of check names that must pass (one per line, # comments); the rest are reported, not failed")
     a = p.parse_args()
     if "relay.repowire.io" in a.url:
         sys.exit("refusing: never run against the production relay")
-    asyncio.run(run(a.url.rstrip("/"), a.idle))
+    asyncio.run(run_held(a.url.rstrip("/")) if a.held else run(a.url.rstrip("/"), a.idle))
     failed = [n for n, ok, _ in RESULTS if not ok]
     print(f"\n{len(RESULTS) - len(failed)}/{len(RESULTS)} passed")
     if not a.expect:

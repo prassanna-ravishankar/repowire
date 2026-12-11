@@ -1,0 +1,69 @@
+// A Durable Object has one alarm. Alarms shares it between every kind of
+// deadline the object keeps (a Tenant's key ends, a Limiter's idle cleanup),
+// so no lane's setAlarm can cancel another's. Nothing else in a class calls
+// setAlarm or deleteAlarm. Owned by the integrator.
+//
+// Deadlines live in the object's own SQLite, one row per (kind, key), so they
+// survive eviction and hibernation. The alarm is always at the earliest row.
+
+// A handler that throws is retried this much later, not dropped.
+export const RETRY_MS = 30_000;
+
+export type AlarmHandlers = Record<string, (key: string) => Promise<void> | void>;
+
+export class Alarms {
+	constructor(private readonly ctx: DurableObjectState) {
+		ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS alarms (kind TEXT NOT NULL, key TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (kind, key))");
+	}
+
+	// arm sets (kind, key) to fire at `at` (epoch ms), keeping the earlier
+	// time when one is already armed: a deadline only ever moves earlier.
+	async arm(kind: string, key: string, at: number): Promise<void> {
+		this.ctx.storage.sql.exec("INSERT INTO alarms (kind, key, at) VALUES (?, ?, ?) ON CONFLICT(kind, key) DO UPDATE SET at = min(at, excluded.at)", kind, key, at);
+		await this.rearm();
+	}
+
+	// cancel drops (kind, key), if armed.
+	async cancel(kind: string, key: string): Promise<void> {
+		this.ctx.storage.sql.exec("DELETE FROM alarms WHERE kind = ? AND key = ?", kind, key);
+		await this.rearm();
+	}
+
+	// pending lists what is armed, earliest first (tests and diagnostics).
+	pending(): { kind: string; key: string; at: number }[] {
+		return this.ctx.storage.sql.exec<{ kind: string; key: string; at: number }>("SELECT kind, key, at FROM alarms ORDER BY at, kind, key").toArray();
+	}
+
+	// run is the object's alarm(): it runs every due row's handler, deletes the
+	// rows that succeeded and re-arms for the next. A row re-armed by its own
+	// handler (for a later time) is kept. A handler that throws keeps its row,
+	// pushed RETRY_MS on. A kind with no handler is a bug: it is logged loudly
+	// and dropped, so it cannot refire forever.
+	async run(handlers: AlarmHandlers): Promise<void> {
+		const sql = this.ctx.storage.sql;
+		const now = Date.now();
+		const due = sql.exec<{ kind: string; key: string; at: number }>("SELECT kind, key, at FROM alarms WHERE at <= ? ORDER BY at", now).toArray();
+		for (const row of due) {
+			const handle = handlers[row.kind];
+			if (!handle) {
+				console.error(`alarms: no handler for kind ${JSON.stringify(row.kind)}; dropping ${JSON.stringify(row.key)}`);
+				sql.exec("DELETE FROM alarms WHERE kind = ? AND key = ? AND at = ?", row.kind, row.key, row.at);
+				continue;
+			}
+			try {
+				await handle(row.key);
+				sql.exec("DELETE FROM alarms WHERE kind = ? AND key = ? AND at = ?", row.kind, row.key, row.at);
+			} catch (err) {
+				console.error(`alarms: ${row.kind} ${JSON.stringify(row.key)} failed, retrying in ${RETRY_MS} ms:`, err);
+				sql.exec("UPDATE alarms SET at = ? WHERE kind = ? AND key = ? AND at = ?", now + RETRY_MS, row.kind, row.key, row.at);
+			}
+		}
+		await this.rearm();
+	}
+
+	private async rearm(): Promise<void> {
+		const next = this.ctx.storage.sql.exec<{ at: number | null }>("SELECT min(at) AS at FROM alarms").one().at;
+		if (next === null) await this.ctx.storage.deleteAlarm();
+		else await this.ctx.storage.setAlarm(next);
+	}
+}
