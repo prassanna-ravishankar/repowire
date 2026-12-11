@@ -115,7 +115,7 @@ func TestTheOperatorCancelsAnAskHeldOnAnotherMachine(t *testing.T) {
 func TestReassignMovesAnAskHeldOnAnotherMachine(t *testing.T) {
 	_, alpha, beta, asker, bob, cid := heldAsk(t)
 	erin := alpha.agent(t, "erin", "proj", nil)
-	res, err := alpha.h.reassignAsk(context.Background(), operator, cid, erin.name, "erin owns it")
+	res, err := alpha.h.reassignAsk(context.Background(), cid, erin.name, "erin owns it")
 	if err != nil || res.Holder != erin.name {
 		t.Fatalf("reassign = %+v, %v", res, err)
 	}
@@ -269,7 +269,7 @@ func TestAReassignThatCannotPullBackMovesNothing(t *testing.T) {
 		}
 		return 0
 	}
-	if _, err := alpha.h.reassignAsk(context.Background(), operator, cid, erin.name, "x"); err == nil {
+	if _, err := alpha.h.reassignAsk(context.Background(), cid, erin.name, "x"); err == nil {
 		t.Fatal("reassign went ahead")
 	}
 	erin.quiet(t, 150*time.Millisecond)
@@ -362,7 +362,7 @@ func TestAPullBackThisMachineNeverFinishedStillCloses(t *testing.T) {
 // A nudge does not pull an ask back: it is refused while held there.
 func TestANudgeCannotReachAnAskHeldElsewhere(t *testing.T) {
 	_, alpha, beta, _, bob, cid := heldAsk(t)
-	_, err := alpha.h.nudgeAsk(context.Background(), operator, cid, "still there?")
+	_, err := alpha.h.nudgeAsk(context.Background(), cid, "still there?")
 	var re *routeError
 	if !errors.As(err, &re) || re.status != http.StatusConflict || !strings.Contains(fmt.Sprint(re.detail), "held_elsewhere") {
 		t.Fatalf("nudge = %v, want 409 held_elsewhere", err)

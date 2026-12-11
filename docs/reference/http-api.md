@@ -533,7 +533,7 @@ Peer events carry what changed, so a surface patches the peer in place instead o
 
 ### Asks held on another machine
 
-An ask sent to `name@machine`, or delegated there, is held by that machine (#1145). Its asker's withdraw (`POST /ack` on its own ask), and an operator's or orchestrator's cancel or reassign, ask that machine to let it go with `POST /remote/cancel` `{id, from, store_epoch, reason: withdrawn|cancelled|reassigned, by, note}`.
+An ask sent to `name@machine`, or delegated there, is held by that machine (#1145). Its asker's withdraw (`POST /ack` on its own ask), and the operator's cancel or reassign, ask that machine to let it go with `POST /remote/cancel` `{id, from, store_epoch, reason: withdrawn|cancelled|reassigned, by, note}`.
 
 - **On the target.** It accepts the call only from the ask's own source machine, for its own sender, at its current store epoch (403, 410 otherwise). It closes the ask, tells its holder to stop, and answers with the settled record. An ask already settled answers with its result, so a repeated call closes nothing.
 - **On the source.** The ask closes or moves only after the target confirms. A withdrawal sends nothing back to the asker. A cancel tells the asker who cancelled it and why. A reassign then moves the ask to the new holder here.

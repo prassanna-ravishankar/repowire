@@ -512,7 +512,7 @@ repowire advanced wire visibility PEER visible|private               # set a pee
 
 A peer's wire visibility is `visible` by default. `private` protects every thread it takes part in, earlier ones included: the wire view still shows the envelope, never the text. It is kept per `peer_id` across daemon restarts, and dropped when the `peer_id` is closed for good; a session that comes back under a new `peer_id` sets it again. A closed peer's threads stay protected, since a party the daemon no longer knows protects them.
 
-These are the operator's actions ([HTTP API](http-api.md)). They need `daemon.auth_token`: the CLI sends it, and the daemon accepts nothing else for them. A reassign tells the old holder and the asker; a cancel tells the holder and gives the asker the reason as the ask's outcome.
+These are the operator's actions ([HTTP API](http-api.md)), and only the operator's: an agent moves work with `forward` and withdraws its own ask by closing it. They need `daemon.auth_token`: the CLI sends it, and the daemon accepts nothing else for them. A reassign tells the old holder and the asker; a cancel tells the holder and gives the asker the reason as the ask's outcome.
 
 ### `advanced trace`
 
