@@ -250,6 +250,17 @@ export class Tenant extends DurableObject<Env> {
 		}
 	}
 
+	// keysInUse is which of these key hashes have a live use here: a daemon
+	// socket or a stream (relayserver keyUses.active). Lane B's device list
+	// shows a device as connected by it.
+	async keysInUse(hashes: string[]): Promise<string[]> {
+		const used = new Set(this.live().map((l) => l.conn.keyHash));
+		for (const entry of this.pending.values()) {
+			if (entry.keyHash) used.add(entry.keyHash);
+		}
+		return hashes.filter((hash) => used.has(hash));
+	}
+
 	// hasTarget reports whether a request naming machine ("" for none) has a
 	// daemon to go to (relayserver target != nil). Lane B's share viewer and
 	// ask answer for an owner that is not connected before they tunnel.

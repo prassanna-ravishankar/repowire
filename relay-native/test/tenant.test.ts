@@ -102,6 +102,22 @@ describe("registry", () => {
 	});
 });
 
+describe("keysInUse", () => {
+	it("names the hashes with a live socket or stream", async () => {
+		const stub = tenant();
+		const desk = await dial(stub, "desk", "", "daemon-key");
+		const answer = stub.fetch("https://relay/events/stream", { headers: { [RELAY_KEY_HASH]: "phone-key" } });
+		const request = await frame(desk, "http_stream_request");
+		desk.ws.send(JSON.stringify({ type: "http_stream_start", request_id: request.request_id, status: 200, headers: {} }));
+		await answer;
+		expect(await stub.keysInUse(["phone-key", "daemon-key", "idle-key"])).toEqual(["phone-key", "daemon-key"]);
+		desk.ws.close(1000);
+		await desk.closed;
+		await scheduler.wait(50);
+		expect(await stub.keysInUse(["phone-key", "daemon-key"])).toEqual([]);
+	});
+});
+
 describe("hasTarget", () => {
 	it("is Go's target: named, else home, never past an offline home", async () => {
 		const stub = tenant();
