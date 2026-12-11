@@ -50,6 +50,10 @@ httpRoute:
   gatewayName: clusterkit-gateway
   annotations:
     external-dns.alpha.kubernetes.io/cloudflare-proxied: "true"
+    # relay.repowire.io's DNS record is owned by clusterkit Terraform, not
+    # ExternalDNS: ExternalDNS (0.20) skips a route whose controller isn't
+    # "dns-controller". Must land before the ownership TXT record is deleted.
+    external-dns.alpha.kubernetes.io/controller: clusterkit-terraform
 
 # MCP OAuth grants must survive restarts. One relay owns the SQLite volume.
 oauth:
