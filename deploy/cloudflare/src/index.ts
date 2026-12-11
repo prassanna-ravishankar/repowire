@@ -1,4 +1,4 @@
-// The hosted relay on Cloudflare: the Go relay (`repowire relay start`) in a
+// The hosted relay on Cloudflare: the Go relay (`repowire advanced relay start`) in a
 // Container, started and fronted by one Durable Object. This Worker holds no
 // relay logic. It serves the dashboard's static files the way repowire-web's
 // nginx does on GKE (web-image/nginx.conf), and passes everything else,
