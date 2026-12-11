@@ -368,21 +368,15 @@ func (a *ACPPeers) start(ctx context.Context, s ACPSpawn, from *ACPAdoption) (AC
 	return ACPSpawned{PeerID: id, DisplayName: name, SessionID: p.session}, nil
 }
 
-// claimSession reserves a conversation for one adopt. It is refused while a
-// peer of this plug runs it, an active binding names it (its peer comes back
-// when the daemon starts), or another adopt holds it. release ends the claim;
-// by then a started peer is in a.peers, which keeps refusing it.
+// claimSession reserves a conversation for one adopt. It is refused while an
+// active binding names it (a peer of this plug runs it, or comes back with it
+// when the daemon starts) or another adopt holds it. release ends the claim;
+// by then a started peer's own binding is active, which keeps refusing it.
 func (a *ACPPeers) claimSession(ctx context.Context, backend proto.AgentType, session string) (release func(), err error) {
 	a.mu.Lock()
 	if a.claimed[session] {
 		a.mu.Unlock()
 		return nil, &ACPSessionOwnedError{}
-	}
-	for id, p := range a.peers {
-		if p.session == session {
-			a.mu.Unlock()
-			return nil, &ACPSessionOwnedError{Peer: id}
-		}
 	}
 	if a.claimed == nil {
 		a.claimed = map[string]bool{}
