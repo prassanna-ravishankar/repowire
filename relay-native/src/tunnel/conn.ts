@@ -1,3 +1,5 @@
+import type { Hello } from "./machines";
+
 // A daemon's connection as the Tenant keeps it: the attachment on its socket,
 // so it survives hibernation (relayserver daemonConn).
 export interface Conn {
@@ -6,12 +8,15 @@ export interface Conn {
 	install: string; // the daemon's install id ("" from a daemon too old to send it)
 	connectedAt: number; // epoch ms
 	keyHash: string; // sha256 of the key it dialled with, for endKey
+	tenant: string; // its owner, the tenant id
+	hello?: Hello; // what it said in machine_hello; absent from a daemon too old to say
 }
 
 // Headers the Worker sets on every request it forwards to the Tenant,
 // replacing any a caller sent, and the Tenant drops before a daemon sees the
-// request: the key's hash, and when the key stops working (epoch ms, for a
-// key in its rotation overlap).
+// request: the tenant, the key's hash, and when the key stops working (epoch
+// ms, for a key in its rotation overlap).
+export const RELAY_TENANT = "X-Relay-Tenant";
 export const RELAY_KEY_HASH = "X-Relay-Key-Hash";
 export const RELAY_KEY_ENDS = "X-Relay-Key-Ends";
 
