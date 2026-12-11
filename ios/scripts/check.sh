@@ -70,14 +70,22 @@ xcodebuild test -project Repowire.xcodeproj -scheme Repowire \
 xcrun xcresulttool get test-results summary --path "$RESULT" --compact > build/summary.json
 # The sheet is built even when a test fails: the screens are the evidence.
 tests_ok=0
-python3 - build/summary.json <<'PY' || tests_ok=1
+python3 - build/summary.json "$RESULT" <<'PY' || tests_ok=1
 import json, sys
 s = json.load(open(sys.argv[1]))
 print(f"{s['passedTests']} passed, {s['failedTests']} failed, {s['skippedTests']} skipped")
 # Each failure by name, a timeout's too: its line reads "exceeded", not
 # "failed", so a filter on the log missed two hung audits (#1210).
-for f in s.get("testFailures", []):
-    print(f"FAILED {f['testIdentifierString']}: {f['failureText'].splitlines()[0]}")
+failures = s.get("testFailures", [])
+for f in failures:
+    print(f"FAILED {f['testIdentifierString']}: {(f.get('failureText') or 'no reason given').splitlines()[0]}")
+# Every failure is named, whatever the cause: a count the names don't add up
+# to, or a run that didn't pass with none named, stops the check here.
+named = len({f["testIdentifierString"] for f in failures})
+if named != s["failedTests"] or (s["result"] != "Passed" and not named):
+    print(f"UNACCOUNTED: the summary counts {s['failedTests']} failed and its result is {s['result']}, "
+          f"but {named} failing tests are named; read {sys.argv[2]}")
+    sys.exit(2)
 sys.exit(1 if s["failedTests"] or s["result"] != "Passed" else 0)
 PY
 
