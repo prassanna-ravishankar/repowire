@@ -49,6 +49,12 @@ jobs:
       actions: read
       issues: write
     env:
+      # The oldest Xcode the app must compile with: the newest on the macos-26
+      # image, which has no Xcode 27. The app ships (TestFlight) with Xcode
+      # 27.2, so code must compile on both: Xcode 27 accepted a main-actor
+      # reference that 26.6 refused (#1242). Only xcode-27 images carry 27,
+      # without this simulator (docs/contributing/ios-app.md).
+      XCODE_FLOOR: "26.6"
       IOS_SIM_DEVICE: iPhone 17 Pro
       IOS_SIM_OS: "26.5"
     steps:
@@ -56,11 +62,12 @@ jobs:
 
       # No build cache: a fresh checkout's new file times and inodes make the
       # build system recompile everything anyway, and the restore cost ~2 min.
-      - name: Select the newest Xcode and start booting the simulator
+      # The floor by name: an image without it fails here, loudly, rather
+      # than testing another Xcode.
+      - name: Select the floor Xcode and start booting the simulator
         run: |
           set -euo pipefail
-          xcode=$(ls -d /Applications/Xcode_2[6-9]*.app 2>/dev/null | sort -V | tail -1)
-          sudo xcode-select -s "$xcode"
+          sudo xcode-select -s "/Applications/Xcode_${XCODE_FLOOR}.app"
           xcodebuild -version
           udid=$(xcrun simctl list devices available -j | python3 -c '
           import json, os, sys
