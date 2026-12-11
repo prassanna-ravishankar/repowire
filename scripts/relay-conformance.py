@@ -164,7 +164,7 @@ async def run(base: str, idle: float) -> None:
         # Pairing records the claimant's address (rate limits and the owner's
         # same-network hint read it). A caller must not choose it, neither
         # with its own edge secret nor its own CF-Connecting-IP.
-        owner = new_key()
+        owner = key  # a new key here would spend the 3-a-minute new-key limit rotate needs
 
         async def claim(extra: dict) -> tuple[int, str]:
             p = (await http.post("/api/v1/pair", headers={"Authorization": f"Bearer {owner}"})).json()
