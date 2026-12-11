@@ -1,10 +1,9 @@
 // Lane D's push, in workerd against a local D1: the APNs provider token, how
-// each APNs answer is read, bindings and challenges, and the verify route.
+// each APNs answer is read, bindings and challenges, and the verify route
+// (test/setup.ts applies the migrations).
 // Apple is never called: fetch is stubbed per test.
 import { env } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import base from "../migrations/0001_relay.sql?raw";
-import pushTables from "../migrations/0301_push.sql?raw";
 import worker from "../src/index";
 import { apnsFrom, post } from "../src/push/apns";
 import type { PushEnv } from "../src/push/env";
@@ -13,23 +12,10 @@ import { dropKeyBindings, openChallenge, verifyChallenge } from "../src/push/sto
 
 const db = env.RELAY_DB;
 
-// The harness applies no migrations; push's tests need 0001 and 0301.
-async function migrate(): Promise<void> {
-	if (await db.prepare(`SELECT 1 FROM sqlite_master WHERE name = 'push_challenges'`).first()) return;
-	const statements = [base, pushTables]
-		.join("\n")
-		.replace(/--[^\n]*/g, "")
-		.split(";")
-		.map((s) => s.trim())
-		.filter(Boolean);
-	await db.batch(statements.map((s) => db.prepare(s)));
-}
-
 let keys: CryptoKeyPair;
 let pkcs8: string;
 
 beforeEach(async () => {
-	await migrate();
 	keys ??= (await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"])) as CryptoKeyPair;
 	pkcs8 ??= btoa(String.fromCharCode(...new Uint8Array((await crypto.subtle.exportKey("pkcs8", keys.privateKey)) as ArrayBuffer)));
 });
@@ -311,18 +297,15 @@ describe("POST /push/devices/verify", () => {
 	const verify = (body: unknown, key?: string) =>
 		worker.fetch(new Request("https://relay/push/devices/verify", { method: "POST", headers: key ? { "X-API-Key": key } : {}, body: JSON.stringify(body) }), env as never);
 
-	it("answers as Go does: 401, 400, 403, then 200 bound", async () => {
+	it("answers byte for byte as Go does: 401, 400, 403, then 200 bound", async () => {
 		const key = "rw_unit-" + unique();
 		const { tenantOf } = await import("../src/keys");
 		const t = token();
 		const nonce = (await openChallenge(db, t, await tenantOf(key)))!;
-		const r401 = await verify({ token: t, nonce }, undefined);
-		expect([r401.status, await r401.json()]).toEqual([401, { detail: "Invalid API key" }]);
-		const r400 = await verify({ token: t }, key);
-		expect([r400.status, await r400.json()]).toEqual([400, { detail: "token and nonce are required" }]);
-		const r403 = await verify({ token: t, nonce: "pv_wrong" }, key);
-		expect([r403.status, await r403.json()]).toEqual([403, { detail: "no matching challenge for this device" }]);
-		const ok = await verify({ token: t.toUpperCase(), nonce }, key);
-		expect([ok.status, await ok.json()]).toEqual([200, { ok: true, bound: true }]);
+		const body = async (r: Response) => [r.status, r.headers.get("Content-Type"), await r.text()];
+		expect(await body(await verify({ token: t, nonce }, undefined))).toEqual([401, "application/json", '{"detail":"Invalid API key"}\n']);
+		expect(await body(await verify({ token: t }, key))).toEqual([400, "application/json", '{"detail":"token and nonce are required"}\n']);
+		expect(await body(await verify({ token: t, nonce: "pv_wrong" }, key))).toEqual([403, "application/json", '{"detail":"no matching challenge for this device"}\n']);
+		expect(await body(await verify({ token: t.toUpperCase(), nonce }, key))).toEqual([200, "application/json", '{"bound":true,"ok":true}\n']);
 	});
 });

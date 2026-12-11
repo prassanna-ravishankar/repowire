@@ -4,11 +4,10 @@
 import { requestKey, secretHash, tenantOf } from "../keys";
 import { type Route, route } from "../route";
 import type { Env } from "../env";
+import { goError as detail, goJSON } from "../wire";
 import { normalToken, verifyChallenge } from "./store";
 
 export const pushRoutes: Route[] = [route("POST", "/push/devices/verify", verifyDevice)];
-
-const detail = (status: number, text: string) => Response.json({ detail: text }, { status });
 
 // verifyDevice completes a possession challenge: the app echoes the nonce its
 // device received, under the relay key that registered it.
@@ -28,5 +27,5 @@ async function verifyDevice(request: Request, env: Env): Promise<Response> {
 	if (!(await verifyChallenge(env.RELAY_DB, token, req.nonce, await tenantOf(key), await secretHash(key)))) {
 		return detail(403, "no matching challenge for this device");
 	}
-	return Response.json({ ok: true, bound: true });
+	return goJSON(200, { bound: true, ok: true }); // a Go map: keys sorted
 }
