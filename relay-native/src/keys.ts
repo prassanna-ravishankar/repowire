@@ -19,10 +19,6 @@ export async function secretHash(value: string): Promise<string> {
 	return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-export async function tenantOf(key: string): Promise<string> {
-	return "token-" + (await secretHash(key));
-}
-
 // randomID is the Go relay's randomID: prefix + base64url of n random bytes.
 export function randomID(prefix: string, bytes: number): string {
 	const raw = crypto.getRandomValues(new Uint8Array(bytes));
