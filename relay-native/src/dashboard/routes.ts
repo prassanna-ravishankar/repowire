@@ -1,13 +1,115 @@
-// Lane F: dashboard sign-in and static assets.
-import { type Route, notBuilt, route } from "../route";
+// Lane F: the dashboard's sign-in and its static files. Sign-in matches the Go
+// relay (relayserver server.go: landing, auth, authCheck, dashboard); the
+// static paths, headers and cache rules match the stage-1 Worker
+// (deploy/cloudflare/src/index.ts), which ported repowire-web's nginx.
+import landingPage from "../../../daemon-go/relayserver/assets/landing.html";
+import type { Env } from "../env";
+import { type APIKey, cookieKey, validate } from "../keys";
+import { type Handler, type Route, route } from "../route";
 
-const dashboard = notBuilt("F (dashboard)");
+const COOKIE_MAX_AGE = 30 * 24 * 3600;
+// RFC 6265 cookie-octet.
+const COOKIE_VALUE = /^[\x21\x23-\x2B\x2D-\x3A\x3C-\x5B\x5D-\x7E]+$/;
+
+// The headers repowire-web sends (web-image/security-headers.conf).
+const SECURITY_HEADERS: Record<string, string> = {
+	"X-Content-Type-Options": "nosniff",
+	"Referrer-Policy": "strict-origin-when-cross-origin",
+	"Permissions-Policy": "interest-cohort=()",
+	"X-Frame-Options": "DENY",
+	"Content-Security-Policy":
+		"default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; script-src 'self' 'unsafe-inline'; connect-src 'self'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'",
+	"X-Repowire-Served-By": "repowire-web",
+};
+
+const LANDING_ERRORS: Record<string, string> = {
+	missing_token: "Enter your relay key.",
+	invalid_key: "That relay key was not recognized.",
+	no_daemon: "No daemon is connected for that relay key.",
+};
+
+// validKey is relayserver keyFor: validate(), and the key must also be a valid
+// cookie value, since sign-in echoes it into Set-Cookie.
+async function validKey(env: Env, key: string | null): Promise<APIKey | null> {
+	return key !== null && COOKIE_VALUE.test(key) ? validate(env, key) : null;
+}
+
+function redirect(location: string, status: 302 | 303, headers: Record<string, string> = {}): Response {
+	return new Response(null, { status, headers: { Location: location, ...headers } });
+}
+
+// GET /: the sign-in page, or the dashboard for a browser already signed in.
+const landing: Handler = async (request, env, url) => {
+	if (await validKey(env, cookieKey(request))) return redirect("/dashboard", 302);
+	const message = LANDING_ERRORS[url.searchParams.get("error") ?? ""];
+	const error = message ? `<p class="error">${message}</p>` : "";
+	return new Response(landingPage.replace("{{ERROR}}", error), { headers: { "Content-Type": "text/html; charset=utf-8" } });
+};
+
+// POST /auth: the landing form's key becomes the dashboard cookie, once a
+// daemon of its tenant is connected.
+const signIn: Handler = async (request, env, url) => {
+	const token = (await formValue(request, url, "token")).trim();
+	if (!token) return redirect("/?error=missing_token", 303);
+	const key = await validKey(env, token);
+	if (!key) return redirect("/?error=invalid_key", 303);
+	const daemons = await env.TENANT.getByName(key.tenant).daemons();
+	if (daemons.length === 0) return redirect("/?error=no_daemon", 303);
+	const setCookie = `rw_token=${token}; Path=/; Max-Age=${COOKIE_MAX_AGE}; HttpOnly; Secure; SameSite=Lax`;
+	return redirect("/dashboard", 303, { "Set-Cookie": setCookie });
+};
+
+// formValue reads a field as Go's ParseForm does: a urlencoded body first,
+// then the query string. A body that does not parse reads as empty.
+async function formValue(request: Request, url: URL, name: string): Promise<string> {
+	if ((request.headers.get("Content-Type") ?? "").startsWith("application/x-www-form-urlencoded")) {
+		const body = new URLSearchParams(await request.text());
+		if (body.has(name)) return body.get(name) ?? "";
+	}
+	return url.searchParams.get(name) ?? "";
+}
+
+// GET /auth/check: 204 or 401, nothing else. The page asks as it opens and
+// sends a refused browser to sign in, so the sign-in gate stays the relay's.
+const authCheck: Handler = async (request, env) =>
+	new Response(null, { status: (await validKey(env, cookieKey(request))) ? 204 : 401, headers: { "Cache-Control": "no-store" } });
+
+// asset serves a file of web/out with repowire-web's headers.
+function asset(cache?: string): Handler {
+	return async (request, env, url) => {
+		const response = await env.ASSETS.fetch(new Request(url, request));
+		const served = new Response(response.body, response);
+		for (const [name, value] of Object.entries(SECURITY_HEADERS)) served.headers.set(name, value);
+		if (cache) served.headers.set("Cache-Control", cache);
+		return served;
+	};
+}
+
+const dashboardPage = asset("no-cache, must-revalidate");
+
+// GET /dashboard: the page, whose data comes from relay calls that check the
+// cookie themselves. A browser without a valid cookie goes to sign in.
+const dashboard: Handler = async (request, env, url) =>
+	(await validKey(env, cookieKey(request))) ? dashboardPage(request, env, url) : redirect("/", 302);
+
+// methods answers a path for the methods it has, and 405 for the rest, as Go's
+// ServeMux does (GET includes HEAD).
+function methods(handlers: Record<string, Handler>): Handler {
+	const allow = Object.keys(handlers).flatMap((m) => (m === "GET" ? ["GET", "HEAD"] : [m]));
+	return async (request, env, url) => {
+		const handle = handlers[request.method === "HEAD" ? "GET" : request.method];
+		if (handle) return handle(request, env, url);
+		return new Response("Method Not Allowed\n", { status: 405, headers: { Allow: allow.join(", "), "Content-Type": "text/plain; charset=utf-8" } });
+	};
+}
 
 export const dashboardRoutes: Route[] = [
-	route("*", "/auth", dashboard),
-	route("*", "/auth/check", dashboard),
-	route("*", "/dashboard", dashboard),
-	route("*", "/_next/*", dashboard),
-	route("*", "/brand/*", dashboard),
-	route("*", "/favicon.ico", dashboard),
+	route("*", "/", methods({ GET: landing })),
+	route("*", "/auth", methods({ POST: signIn })),
+	route("*", "/auth/check", methods({ GET: authCheck })),
+	route("*", "/dashboard", methods({ GET: dashboard })),
+	route("*", "/_next/static/*", methods({ GET: asset("public, max-age=31536000, immutable") })),
+	route("*", "/_next/*", methods({ GET: asset() })),
+	route("*", "/brand/*", methods({ GET: asset() })),
+	route("*", "/favicon.ico", methods({ GET: asset() })),
 ];

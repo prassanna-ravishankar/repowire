@@ -1,0 +1,7 @@
+# Lane F: dashboard sign-in and static paths. "sign-in sets the cookie" needs
+# A's daemons() and is a seam check (seams.expected).
+auth/check with cookie is 204
+auth/check without cookie is 401
+dashboard without cookie redirects to /
+dashboard with cookie serves the page
+favicon served

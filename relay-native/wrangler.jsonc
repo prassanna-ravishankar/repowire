@@ -8,6 +8,13 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-12-01",
   "workers_dev": true,
+  "assets": {
+    // The dashboard (lane F). Build first: cd ../web && npm run build.
+    "directory": "../web/out",
+    "binding": "ASSETS",
+    // Only the dashboard's paths are assets; src/dashboard decides.
+    "run_worker_first": true
+  },
   "durable_objects": {
     "bindings": [{ "name": "TENANT", "class_name": "Tenant" }]
   },
