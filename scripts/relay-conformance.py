@@ -683,6 +683,42 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
             await alpha.close()
             await beta.close()
 
+        @section("concurrency")
+        async def concurrency():
+            # One tenant's daemon carries several big bodies at once, both ways,
+            # and a small request alongside them is not held behind them (G1:
+            # every daemon of a tenant shares one Durable Object).
+            owner = new_key()  # its own tenant: earlier sections may have rotated theirs away
+            jar = {"rw_token": owner}
+            big = 10 << 20
+            d = await Daemon(base, owner, "bulk").connect()
+
+            async def handler(ws, msg):
+                body = base64.b64decode(msg.get("body", "")) if msg.get("body") else b""
+                await reply(ws, msg, b"r" * big if msg["path"] == "/attachments/down" else str(len(body)).encode())
+
+            d.handler = handler
+
+            async def up():
+                r = await http.post("/attachments/up", cookies=jar, content=b"u" * big, timeout=120)
+                return r.status_code == 200 and r.content == str(big).encode()
+
+            async def down():
+                r = await http.get("/attachments/down", cookies=jar, timeout=120)
+                return r.status_code == 200 and len(r.content) == big
+
+            async def small():
+                await asyncio.sleep(0.5)  # once the big ones are under way
+                t0 = time.monotonic()
+                r = await http.get("/peers", cookies=jar, timeout=60)
+                return r.status_code == 200 and r.content == b"0", time.monotonic() - t0
+
+            results = await asyncio.gather(*[up() for _ in range(4)], *[down() for _ in range(4)], small())
+            ok, (quick, took) = results[:-1], results[-1]
+            check("8 concurrent 10 MiB transfers in one tenant", all(ok), f"{sum(ok)}/8")
+            check("a small request alongside them is answered before its deadline", quick and took < 30, f"{took:.1f}s")
+            await d.close()
+
         # ---- lane B (keys, pairing, shares): new sections below this line ----
 
         # ---- lane C (OAuth): new sections below this line ----

@@ -22,3 +22,5 @@ a dial without Upgrade is 426 and leaves the daemon connected
 machine_list names the other machines
 machine_request reaches the machine as remote_request and its answer comes back
 machine_request refuses itself, non-/remote/ paths and offline machines
+8 concurrent 10 MiB transfers in one tenant
+a small request alongside them is answered before its deadline
