@@ -467,6 +467,7 @@ const (
 	ResolutionExpired = "expired" // its lifetime ran out
 	ResolutionClosed  = "closed"  // closed some other way (send failure, its holder retired, ...)
 	ResolutionLost    = "lost"    // the daemon no longer holds it (closed while down, or before #718)
+	ResolutionFailed  = "failed"  // the human's mail, recorded before it went out, that was refused (#1150)
 )
 
 // Outcomes of the human's own sends (#762 item 5), recorded in the same
@@ -571,6 +572,21 @@ const daemonResolver = "daemon"
 // resolved or answered.
 func (i *Inbox) Resolve(ctx context.Context, item *state.InboxItem, resolution, by, byName, reason string) (bool, error) {
 	return i.resolve(ctx, item, resolution, by, byName, reason, true)
+}
+
+// RecordSendFailed resolves the human's own mail, recorded before it went
+// out (#1150), as not delivered, with reason: the error its route returned.
+// The route told the surface already, so nothing is announced.
+func (i *Inbox) RecordSendFailed(ctx context.Context, traceID, reason string) {
+	item, err := i.store.OutboundItemByTrace(ctx, traceID)
+	if err != nil || item == nil {
+		log.Printf("inbox: record failed send %s: no item (%v)", traceID, err)
+		return
+	}
+	human, humanName := i.Human()
+	if _, err := i.resolve(ctx, item, ResolutionFailed, string(human), string(humanName), reason, false); err != nil {
+		log.Printf("inbox: record failed send %s: %v", traceID, err)
+	}
 }
 
 // resolve is Resolve; announce false records it without telling surfaces

@@ -332,7 +332,10 @@ func (h *Hub) humanSend(ctx context.Context, human proto.PeerID, to, text string
 // other machine took it, and reads read once its agent has it: on the
 // create receipt, or pushed later through /remote/settled (#1137). Its
 // attachments are uploaded to the other machine first, all or nothing, as
-// an agent's send's are (#1134).
+// an agent's send's are (#1134). The send is recorded before it goes, as an
+// ask's envelope is, so a read receipt that comes back before the create
+// answers finds it (#1150); one refused then reads Not delivered, with the
+// reason the error gives.
 func (h *Hub) humanMail(ctx context.Context, human proto.PeerID, to, text string, attachments []map[string]any, inReplyTo, surface, ref string) (ConversationPostResponse, error) {
 	if h.remote == nil {
 		return ConversationPostResponse{}, routeErr(http.StatusServiceUnavailable, "cross-machine messages need the relay")
@@ -358,18 +361,22 @@ func (h *Hub) humanMail(ctx context.Context, human proto.PeerID, to, text string
 	if err != nil {
 		return ConversationPostResponse{}, err // nothing was sent
 	}
-	id, outcome, read, err := h.sendRemoteNote(ctx, from, machine, target, epoch, text, "", inReplyTo, refs)
-	if err != nil {
-		return ConversationPostResponse{}, err // refused: nothing was sent
-	}
+	id := newRemoteID("notif")
 	peer := &proto.Peer{PeerID: proto.RemotePeerID(machine, target.PeerID), DisplayName: proto.DisplayName(remoteName(machine, target))}
 	if h.inbox != nil {
 		h.inbox.RecordOutboundNotify(ctx, id, peer, text, surface, ref, inReplyTo)
-		if read {
-			// Pushed into the agent's context while it was delivered: read
-			// before it was recorded here (#1137).
-			h.inbox.MarkSentRead(ctx, id)
+	}
+	_, outcome, read, err := h.sendRemoteNote(ctx, from, machine, target, epoch, id, text, "", inReplyTo, refs)
+	if err != nil {
+		if h.inbox != nil {
+			h.inbox.RecordSendFailed(ctx, id, err.Error())
 		}
+		return ConversationPostResponse{}, err // refused: nothing was sent
+	}
+	if read && h.inbox != nil {
+		// Read during delivery, as the create receipt says (#1137); a read
+		// pushed before this answer found the send recorded already.
+		h.inbox.MarkSentRead(ctx, id)
 	}
 	resp := ConversationPostResponse{OK: true, Peer: string(peer.PeerID), Replied: inReplyTo != ""}
 	if outcome == "uncertain" {

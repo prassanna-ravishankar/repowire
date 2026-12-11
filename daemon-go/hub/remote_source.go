@@ -542,7 +542,7 @@ func (h *Hub) remoteNotifyThread(ctx context.Context, caller, name, machine, tex
 	if err != nil {
 		return "", "", err
 	}
-	id, outcome, _, err := h.sendRemoteNote(ctx, from, machine, target, epoch, text, thread, inReplyTo, refs)
+	id, outcome, _, err := h.sendRemoteNote(ctx, from, machine, target, epoch, "", text, thread, inReplyTo, refs)
 	return id, outcome, err
 }
 
@@ -551,14 +551,18 @@ func (h *Hub) sendRemoteNotify(ctx context.Context, from state.RemotePrincipal, 
 }
 
 func (h *Hub) sendRemoteNotifyThread(ctx context.Context, from state.RemotePrincipal, machine string, target remotePeer, epoch, text, thread, inReplyTo string) (string, string, error) {
-	id, outcome, _, err := h.sendRemoteNote(ctx, from, machine, target, epoch, text, thread, inReplyTo, nil)
+	id, outcome, _, err := h.sendRemoteNote(ctx, from, machine, target, epoch, "", text, thread, inReplyTo, nil)
 	return id, outcome, err
 }
 
 // sendRemoteNote is sendRemoteNotifyThread that also says whether the
 // agent read the note while it was delivered (the human's, #1137).
-func (h *Hub) sendRemoteNote(ctx context.Context, from state.RemotePrincipal, machine string, target remotePeer, epoch, text, thread, inReplyTo string, attachments []remoteAttachmentRef) (id, outcome string, read bool, err error) {
-	id = newRemoteID("notif")
+// id is the note's id, minted by a caller that records the note before it
+// goes (humanMail), or "" for one minted here.
+func (h *Hub) sendRemoteNote(ctx context.Context, from state.RemotePrincipal, machine string, target remotePeer, epoch, id, text, thread, inReplyTo string, attachments []remoteAttachmentRef) (_ string, outcome string, read bool, err error) {
+	if id == "" {
+		id = newRemoteID("notif")
+	}
 	var receipt remoteReceipt
 	status, err := h.remote.machineCall(ctx, machine, "/remote/notify", remoteCreateRequest{ID: id, From: from, ToPeer: target.PeerID, Text: text, ExpectedEpoch: epoch, Thread: thread, InReplyTo: inReplyTo, Attachments: attachments}, &receipt)
 	id, outcome, err = noteOutcome(id, status, receipt, err)
