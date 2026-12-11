@@ -1,0 +1,16 @@
+# Seam checks: the boundaries between lanes. Each can only pass with the lanes
+# composed, so it lives here, not in a lane's conformance/*.expected. The seam
+# run (./seams.sh) expects these plus every lane's list.
+#
+# B -> A: rotate calls Tenant.endKey, whose alarm closes the old key's sockets.
+rotated key's socket closes 4001 at overlap end
+# B's validate() in A's dial and in F's sign-in.
+rotated-away key now refused 401
+sign-in refuses a rotated-away key
+# F's sign-in needs A's registry: the Go relay refuses sign-in with no daemon connected.
+sign-in sets the cookie
+# A -> D: a push frame on A's socket reaches D's handlePush and is answered.
+push frame from a daemon gets a push_result
+# A -> D: a tunnelled POST /push/devices reaches D's observeRegistration.
+push device registration through the tunnel opens a possession challenge
+push device delete through the tunnel unbinds the token

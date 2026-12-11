@@ -6,7 +6,8 @@ import { dashboardRoutes } from "./dashboard/routes";
 import { oauthRoutes } from "./oauth/routes";
 import { pushRoutes } from "./push/routes";
 import type { Route } from "./route";
-import { type Env, Tenant } from "./tenant";
+import type { Env } from "./env";
+import { Tenant } from "./tenant";
 import { tunnel, tunnelRoutes } from "./tunnel/routes";
 
 export { Tenant };

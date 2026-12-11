@@ -1,7 +1,7 @@
 // Lane A: daemon dials, the tunnel and streams (Tenant DO in ../tenant.ts).
 import { requestKey, tenantOf, validKeyShape } from "../keys";
 import { type Route, notBuilt, route } from "../route";
-import type { Env } from "../tenant";
+import type { Env } from "../env";
 
 // Lane A's REST views read the Tenant's live state, so they live here, ahead
 // of lane B's /api/v1/* (index.ts puts these first).
