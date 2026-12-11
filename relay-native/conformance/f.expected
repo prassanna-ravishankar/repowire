@@ -2,6 +2,7 @@
 # A's daemons() and is a seam check (seams.expected).
 auth/check with cookie is 204
 auth/check without cookie is 401
+sign-in refuses a cross-site form
 dashboard without cookie redirects to /
 dashboard with cookie serves the page
 favicon served

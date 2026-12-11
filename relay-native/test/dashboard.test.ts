@@ -81,6 +81,23 @@ describe("sign-in", () => {
 		ws.close();
 	});
 
+	it("refuses a cross-site form, keeping the cookie for this relay's own page", async () => {
+		const key = newKey();
+		const ws = await connect(key);
+		const foreign = await get("/auth", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded", Origin: "https://evil.example" }, body: "token=" + key });
+		expect(foreign.status).toBe(303);
+		expect(foreign.headers.get("Location")).toBe("/?error=bad_origin");
+		expect(foreign.headers.get("Set-Cookie")).toBeNull();
+		const foreignRef = await get("/auth", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded", Referer: "https://evil.example/phish" }, body: "token=" + key });
+		expect(foreignRef.headers.get("Location")).toBe("/?error=bad_origin");
+		expect(foreignRef.headers.get("Set-Cookie")).toBeNull();
+		const own = await get("/auth", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded", Origin: BASE }, body: "token=" + key });
+		expect(own.status).toBe(303);
+		expect(own.headers.get("Location")).toBe("/dashboard");
+		expect(own.headers.get("Set-Cookie")).toBe(`rw_token=${key}; Path=/; Max-Age=2592000; HttpOnly; Secure; SameSite=Lax`);
+		ws.close();
+	});
+
 	it("reads the key from the query when the body has none, as ParseForm does", async () => {
 		const r = await signIn("", "?token=" + newKey());
 		expect(r.headers.get("Location")).toBe("/?error=no_daemon");

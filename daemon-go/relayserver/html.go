@@ -18,6 +18,7 @@ func landingHTML(code string) string {
 		"missing_token": "Enter your relay key.",
 		"invalid_key":   "That relay key was not recognized.",
 		"no_daemon":     "No daemon is connected for that relay key.",
+		"bad_origin":    "Sign in from this relay's own page.",
 	}
 	errorHTML := ""
 	if message := messages[code]; message != "" {
