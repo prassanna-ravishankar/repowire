@@ -212,7 +212,11 @@ also holds. The Worker sends it in `X-Repowire-Edge-Secret` with each request.
 Only when that header matches does the relay take the caller's address from a
 single `CF-Connecting-IP`; otherwise it uses the socket address. The relay
 removes `X-Repowire-Edge-Secret` before any route runs, in every mode, so it is
-never tunnelled to a daemon.
+never tunnelled to a daemon. On the daemon side, the relay client drops every header that
+names a caller's address (`X-Forwarded-For`, `X-Forwarded-Proto`,
+`X-Forwarded-Host`, `X-Real-IP`, `Forwarded`, `CF-Connecting-IP`,
+`True-Client-IP`) before a tunnelled request reaches the local daemon, so no
+daemon check reads an address the caller's side chose.
 
 A proxy mode that is set but unusable stops the relay from starting, with or
 without OAuth: an unknown mode, `gclb` without a valid forwarding IP, or
