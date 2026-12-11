@@ -93,6 +93,38 @@ describe("Alarms", () => {
 		});
 	});
 
+	it("forgets everything through deleteAll, alarm included, and works again after", async () => {
+		await runInDurableObject(host(), async (_, state) => {
+			const a = new Alarms(state);
+			await a.arm("idle", "ip-1", Date.now() + 60_000);
+			await a.deleteAll();
+			expect(await state.storage.getAlarm()).toBeNull();
+			expect(state.storage.sql.exec("SELECT count(*) AS n FROM sqlite_master WHERE name = 'alarms'").one().n).toBe(0);
+			const t = Date.now() + 5_000;
+			await a.arm("idle", "ip-2", t);
+			expect(a.pending()).toEqual([{ kind: "idle", key: "ip-2", at: t }]);
+			expect(await state.storage.getAlarm()).toBe(t);
+		});
+	});
+
+	it("stops cleanly when a handler forgets the whole object", async () => {
+		await runInDurableObject(host(), async (_, state) => {
+			const a = new Alarms(state);
+			await a.arm("idle", "a", Date.now() - 2);
+			await a.arm("idle", "b", Date.now() - 1);
+			let calls = 0;
+			await a.run({
+				idle: async () => {
+					calls++;
+					await a.deleteAll();
+				},
+			});
+			expect(calls).toBe(1);
+			expect(await state.storage.getAlarm()).toBeNull();
+			expect(state.storage.sql.exec("SELECT count(*) AS n FROM sqlite_master WHERE name = 'alarms'").one().n).toBe(0);
+		});
+	});
+
 	it("drives the Tenant's own alarm: an end armed through the multiplexer fires", async () => {
 		const stub = host();
 		await stub.endKey("k1", Date.now() - 1);
