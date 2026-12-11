@@ -2,6 +2,7 @@
 // adds its bindings in its own block below (or extends Env with its own
 // interface, as lane D does), never in another's, so two lanes' PRs never
 // touch the same lines.
+import type { Bell } from "./api/bell";
 import type { Limiter } from "./limiter";
 import type { PushEnv } from "./push/env";
 import type { Tenant } from "./tenant";
@@ -16,6 +17,7 @@ export interface Env extends PushEnv {
 
 	// ---- lane B (keys, pairing, shares) ----
 	LIMITER: DurableObjectNamespace<Limiter>; // exact abuse limits
+	BELL: DurableObjectNamespace<Bell>; // pairing long-poll wake-ups
 
 	// ---- lane C (OAuth) ----
 

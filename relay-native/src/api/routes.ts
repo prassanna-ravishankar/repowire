@@ -3,14 +3,25 @@
 import { type Handler, type Route, notBuilt, route } from "../route";
 import { methodNotAllowed } from "./http";
 import { listDevices, register, revokeDevice, revokePrevious, rotate } from "./keys";
+import { approvePairing, claimPairing, collectPairing, createPairing, readPairing } from "./pairing";
 
 // paths lists each path's handlers by method; the 405 for the rest follows.
+// Every served route comes before every 405, as Go's mux prefers a pattern
+// that matches the method: GET /api/v1/pair/claim reads a pairing "claim".
+// A 405's Allow lists the methods of every pattern matching the path, as
+// Go's does (PUT /api/v1/pair/claim: GET, HEAD, POST).
 function paths(table: Record<string, Record<string, Handler>>): Route[] {
-	return Object.entries(table).flatMap(([pathname, methods]) => {
-		const allow = Object.keys(methods).flatMap((m) => (m === "GET" ? ["GET", "HEAD"] : [m])).join(", ");
-		const served = Object.entries(methods).flatMap(([method, handle]) => (method === "GET" ? [route("GET", pathname, handle), route("HEAD", pathname, handle)] : [route(method, pathname, handle)]));
-		return [...served, route("*", pathname, async () => methodNotAllowed(allow))];
-	});
+	const entries = Object.entries(table).map(([pathname, methods]) => ({ pattern: new URLPattern({ pathname }), pathname, methods }));
+	const served = entries.flatMap(({ pathname, methods }) =>
+		Object.entries(methods).flatMap(([method, handle]) => (method === "GET" ? ["GET", "HEAD"] : [method]).map((m) => route(m, pathname, handle))),
+	);
+	const refused = entries.map(({ pathname }) =>
+		route("*", pathname, async (_request, _env, url) => {
+			const methods = entries.filter((e) => e.pattern.test(url)).flatMap((e) => Object.keys(e.methods).flatMap((m) => (m === "GET" ? ["GET", "HEAD"] : [m])));
+			return methodNotAllowed([...new Set(methods)].sort().join(", "));
+		}),
+	);
+	return [...served, ...refused];
 }
 
 export const apiRoutes: Route[] = [
@@ -20,8 +31,13 @@ export const apiRoutes: Route[] = [
 		"/api/v1/keys/revoke-previous": { POST: revokePrevious },
 		"/api/v1/devices": { GET: listDevices },
 		"/api/v1/devices/:key_id": { DELETE: revokeDevice },
+		"/api/v1/pair": { POST: createPairing },
+		"/api/v1/pair/claim": { POST: claimPairing },
+		"/api/v1/pair/collect": { POST: collectPairing },
+		"/api/v1/pair/:pair_id": { GET: readPairing },
+		"/api/v1/pair/:pair_id/approve": { POST: approvePairing },
 	}),
-	route("*", "/api/v1/*", notBuilt("B (pairing, shares)")),
+	route("*", "/api/v1/*", notBuilt("B (shares)")),
 	route("*", "/s/*", notBuilt("B (shares)")),
 	route("*", "/d/*", notBuilt("B (legacy token tunnel)")),
 ];

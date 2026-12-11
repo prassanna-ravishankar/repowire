@@ -20,12 +20,15 @@ interface Bucket {
 export interface Limit {
 	name: string;
 	client: Bucket;
-	global: Bucket;
+	global?: Bucket;
 }
 
 // New relay_keys rows (newKeyRecordLimit): 3 per client, one more a minute;
 // 20 at once over all clients, one a second after.
 export const NEW_KEYS: Limit = { name: "keys", client: { everyMs: 60_000, burst: 3 }, global: { everyMs: 1_000, burst: 20 } };
+// Pairing codes per tenant (native only: Go has no limit on POST
+// /api/v1/pair): 10, then one every 6 s. Each code is a row and a bell.
+export const PAIR_CODES: Limit = { name: "codes", client: { everyMs: 6_000, burst: 10 } };
 // Pairing claims (newPairings): 10 per client, one more every 6 s; 50 at
 // once over all clients, 5 a second after.
 export const PAIR_CLAIMS: Limit = { name: "claims", client: { everyMs: 6_000, burst: 10 }, global: { everyMs: 200, burst: 50 } };
@@ -91,13 +94,18 @@ export class Limiter extends DurableObject<Env> {
 	}
 }
 
-// allow spends one of limit's tokens for the request's client: its own
-// bucket, then the relay-wide one. A client refused by the ceiling keeps
-// its token.
-export async function allow(env: Env, request: Request, limit: Limit): Promise<boolean> {
-	const client = env.LIMITER.getByName(`client:${clientNetwork(request)}`);
-	if (!(await client.take(limit.name, limit.client))) return false;
-	if (await env.LIMITER.getByName(`global:${limit.name}`).take(limit.name, limit.global)) return true;
-	await client.refund(limit.name, limit.client);
+// allow spends one of limit's tokens for the request's client network.
+export function allow(env: Env, request: Request, limit: Limit): Promise<boolean> {
+	return allowFor(env, `client:${clientNetwork(request)}`, limit);
+}
+
+// allowFor spends one of limit's tokens from the bucket named by who (a
+// client network, or a tenant), then the relay-wide one if the limit has
+// it. A caller refused by the ceiling keeps its token.
+export async function allowFor(env: Env, who: string, limit: Limit): Promise<boolean> {
+	const own = env.LIMITER.getByName(who);
+	if (!(await own.take(limit.name, limit.client))) return false;
+	if (!limit.global || (await env.LIMITER.getByName(`global:${limit.name}`).take(limit.name, limit.global))) return true;
+	await own.refund(limit.name, limit.client);
 	return false;
 }

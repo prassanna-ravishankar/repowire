@@ -1,6 +1,7 @@
 // The native relay's Worker: the one front door. Each lane's module owns its
 // routes; this file only composes them. A surface not built yet answers 501
 // naming its lane, and conformance/*.expected is the ratchet.
+import { Bell } from "./api/bell";
 import { apiRoutes } from "./api/routes";
 import { dashboardRoutes } from "./dashboard/routes";
 import { Limiter } from "./limiter";
@@ -14,7 +15,7 @@ import { RELAY } from "./wire";
 
 // Only handlers and Durable Object classes may be exported from here: workerd
 // takes every export as an entrypoint.
-export { Limiter, Tenant };
+export { Bell, Limiter, Tenant };
 
 const ROUTES: Route[] = [
 	{ method: "GET", pattern: new URLPattern({ pathname: "/health" }), handle: async () => Response.json({ status: "ok" }) },
