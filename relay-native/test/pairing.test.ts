@@ -1,11 +1,13 @@
 // Lane B: device pairing, ported from the Go relay's pairing_test, plus the
 // native-only paths (a failing Bell, the per-tenant code limit), against the
 // Worker and D1 in workerd.
+import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Env } from "../src/env";
 import worker from "../src/index";
 import { secretHash, validate } from "../src/keys";
+import type { Limiter } from "../src/limiter";
 
 const E = env as unknown as Env;
 let ipSeq = 0;
@@ -153,10 +155,25 @@ describe("pairing", () => {
 		expect(statuses).toEqual([...Array(10).fill(404), 429]);
 	});
 
-	it("limits a tenant's new codes: 10, then 429 (a native divergence from Go)", async () => {
+	it("limits a tenant's new codes: 10, then 429, one more every 6 s; other tenants unaffected (a native divergence from Go)", async () => {
 		const owner = newKey();
-		const statuses: number[] = [];
-		for (let i = 0; i < 11; i++) statuses.push((await call("/api/v1/pair", { key: owner, body: {} })).status);
-		expect(statuses).toEqual([...Array(10).fill(200), 429]);
+		const create = (key: string) =>
+			worker.fetch(new Request("https://relay.test/api/v1/pair", { method: "POST", headers: { Authorization: `Bearer ${key}`, "CF-Connecting-IP": freshIP() }, body: "{}" }), E);
+		for (let i = 0; i < 10; i++) expect((await create(owner)).status).toBe(200);
+		const refused = await create(owner);
+		expect(refused.status).toBe(429);
+		expect(refused.headers.get("Content-Type")).toBe("application/json");
+		expect(await refused.text()).toBe('{"detail":"too many pairing codes; wait a minute"}\n');
+		// Another tenant has its own bucket.
+		expect((await create(newKey())).status).toBe(200);
+		// Six seconds on, one more code; then refused again.
+		const tenant = (await validate(E, owner))!.tenant;
+		const bucket = E.LIMITER.getByName(`tenant:${tenant}`) as DurableObjectStub<Limiter>;
+		await runInDurableObject(bucket, (_o: Limiter, s: DurableObjectState) => {
+			const b = s.storage.kv.get<{ tokens: number; at: number; fullAt: number }>("codes")!;
+			s.storage.kv.put("codes", { ...b, at: b.at - 6_000 });
+		});
+		expect((await create(owner)).status).toBe(200);
+		expect((await create(owner)).status).toBe(429);
 	});
 });
