@@ -13,6 +13,7 @@ import * as proto from "./proto.gen";
 import { type Conn, RELAY_KEY_ENDS, RELAY_KEY_HASH, keyTag, sameMachine } from "./tunnel/conn";
 import { DIAL_OP, type KeyUse } from "./tunnel/ops";
 import { handlePush, observeRegistration } from "./push";
+import { seedHome } from "./homes-seed";
 import { HomeStore, type HomeView, byString, descriptor, homeOfflineDetail, homeView, ownerOf, parseHello } from "./tunnel/machines";
 import { type Answer, MACHINE_DEADLINE_MS, MACHINE_QUEUE, MACHINE_WORKERS, answer, machineResponse, passBody, remotePath, remoteRequest, stringValue } from "./tunnel/crossmachine";
 import { Budget } from "./tunnel/budget";
@@ -104,6 +105,9 @@ export class Tenant extends DurableObject<Env> {
 	constructor(ctx: DurableObjectState, env: Env) {
 		super(ctx, env);
 		this.homes = new HomeStore(ctx.storage.sql);
+		// A home carried over from the Go relay at cutover is in before any
+		// hello is settled (lane E, src/homes-seed.ts).
+		ctx.blockConcurrencyWhile(() => seedHome(ctx, env.RELAY_DB, this.homes));
 		// When each key stops working, for the alarm that closes its sockets.
 		this.alarms = new Alarms(ctx);
 	}
