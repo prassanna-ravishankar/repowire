@@ -13,3 +13,4 @@ sign-in sets the cookie
 push frame from a daemon gets a push_result
 # A -> D: a tunnelled POST /push/devices reaches D's observeRegistration.
 push device registration through the tunnel opens a possession challenge
+push device delete through the tunnel unbinds the token

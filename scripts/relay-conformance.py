@@ -216,6 +216,15 @@ async def run(base: str, idle: float) -> None:
             code, reason = await desk.closed(10)
             check("same install reconnecting closes the old socket 4000", code == 4000, f"{code} {reason}")
 
+        async def errors():
+            nonlocal key, desk, cookie, again
+            # Refusals clients read, in the Go relay's shapes: a browser with no
+            # key goes to the landing page; errors are {"detail": ...}.
+            r = await http.get("/peers")
+            check("a request with no key redirects to /", r.status_code == 302 and r.headers.get("location") == "/", f"{r.status_code} {r.headers.get('location')}")
+            r = await http.get("/peers", headers={"X-API-Key": new_key()})
+            check("a request with no daemon connected is 502 with a detail", r.status_code == 502 and r.json().get("detail") == "No daemon connected", f"{r.status_code} {r.text[:60]}")
+
         async def rotate():
             nonlocal key, desk, cookie, again
             # Rotation with a 1 s overlap: the old key's socket closes 4001.
@@ -232,7 +241,7 @@ async def run(base: str, idle: float) -> None:
             check("sign-in refuses a rotated-away key", r.status_code == 303 and r.headers.get("location") == "/?error=invalid_key", f"{r.status_code} {r.headers.get('location')}")
 
         # A section that cannot run (an endpoint missing, say) fails, and the next still runs.
-        for name, section in [("health", health), ("handshake", handshake), ("tunnel", tunnel), ("stream", stream), ("dashboard", dashboard), ("oauth", oauth), ("pairing", pairing), ("replace", replace), ("rotate", rotate)]:
+        for name, section in [("health", health), ("handshake", handshake), ("tunnel", tunnel), ("stream", stream), ("dashboard", dashboard), ("oauth", oauth), ("pairing", pairing), ("replace", replace), ("errors", errors), ("rotate", rotate)]:
             try:
                 await section()
             except Exception as e:  # noqa: BLE001
