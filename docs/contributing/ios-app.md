@@ -175,7 +175,7 @@ Taste is reviewed against the contact sheet, not asserted in code. Score each sc
 
 ## Onboarding mark
 
-The onboarding screen shares the relay landing page's dotted R and its one-time orb-to-mark reveal (`Repowire/Design/RelayMark.swift`). The dots are generated from `relay-native/assets/landing.html`; after changing the landing mark, run `ios/scripts/mark-dots.py`.
+The onboarding screen shares the relay landing page's dotted R and its one-time orb-to-mark reveal (`Repowire/Design/RelayMark.swift`). The dots are generated from `relay-native/assets/landing.html`; after changing the landing mark, run `ios/scripts/mark-dots.py`. Until the Go relay is removed, copy the change to `daemon-go/relayserver/assets/landing.html` too; CI checks the two match.
 
 ## Push notifications
 
