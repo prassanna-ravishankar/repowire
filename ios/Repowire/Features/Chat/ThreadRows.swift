@@ -389,26 +389,18 @@ extension EnvironmentValues {
     @Entry var askRoom: CGFloat = 0
 }
 
-/// The least height a thread's ask card takes, its body at one line (at
-/// the accessibility sizes) or whole: Chat pins its open asks when the
-/// thread has less room than this (#1180).
-struct AskLeast: PreferenceKey {
-    static let defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
-}
-
 struct AskCard: View {
     @Environment(AppModel.self) private var model
     @Environment(ChatContext.self) private var chat: ChatContext?
     let item: ConversationItem
     let text: String
     /// Pinned above the composer: its chips always show, so the body gives
-    /// way at the lines `fits` holds, three at most and one at least, and a
-    /// tap on it reads it all.
+    /// way at three lines (scrolling in about three at the accessibility
+    /// sizes), and a tap on it reads it all.
     var compact = false
-    /// A pinned card's height to fit in, the strip's share of the room.
-    var fits: CGFloat = 0
     @Environment(\.dynamicTypeSize) private var typeSize
+    /// At the accessibility sizes a pinned body scrolls in about three lines.
+    @ScaledMetric(relativeTo: .body) private var bodyMost: CGFloat = 66
     /// The thread's room: at the accessibility sizes a card in it takes at
     /// most a third, its body giving way at the lines that fit (a tap reads
     /// it all). Not a scroll view: inside the thread's, a drag on the card
@@ -425,24 +417,8 @@ struct AskCard: View {
         return max(2, Int((room / 3 - chrome) / lineHeight))
     }
 
-    /// A pinned card's body lines: those `fits` holds beside its header and chips.
-    private var pinnedLines: Int {
-        guard fits > 0, lineHeight > 0 else { return 3 }
-        return min(3, max(1, Int((fits - chrome) / lineHeight)))
-    }
-
     /// At the accessibility sizes, where a card would fill the screen.
     private var large: Bool { typeSize.isAccessibilitySize }
-
-    /// The body, its height and one line's measured, for the lines that fit.
-    private func measured(_ body: some View) -> some View {
-        body
-            .onGeometryChange(for: CGFloat.self, of: \.size.height) { bodyHeight = $0 }
-            .background {
-                Text(verbatim: "A").font(.body).hidden()
-                    .onGeometryChange(for: CGFloat.self, of: \.size.height) { lineHeight = $0 }
-            }
-    }
 
     private var busy: Bool { item.correlationId.map(model.answering.contains) ?? false }
 
@@ -454,10 +430,24 @@ struct AskCard: View {
             )
             .font(.subheadline.weight(.semibold))
             .foregroundStyle(item.isApproval ? Theme.Palette.warning : Theme.Palette.accent)
-            if compact {
-                measured(pinnedBody.lineLimit(pinnedLines))
+            if compact, typeSize.isAccessibilitySize {
+                // Its chips stay in view; the body scrolls between.
+                ScrollView {
+                    pinnedBody.lineLimit(nil)
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .frame(maxHeight: bodyMost)
+                .fixedSize(horizontal: false, vertical: true)
+            } else if compact {
+                pinnedBody.lineLimit(3)
             } else if large, room > 0 {
-                measured(pinnedBody.lineLimit(lines))
+                pinnedBody
+                    .lineLimit(lines)
+                    .onGeometryChange(for: CGFloat.self, of: \.size.height) { bodyHeight = $0 }
+                    .background {
+                        Text(verbatim: "A").font(.body).hidden()
+                            .onGeometryChange(for: CGFloat.self, of: \.size.height) { lineHeight = $0 }
+                    }
             } else {
                 threadBody
             }
@@ -465,7 +455,6 @@ struct AskCard: View {
         }
         .padding(Theme.Space.m)
         .onGeometryChange(for: CGFloat.self, of: \.size.height) { chrome = $0 - bodyHeight }
-        .preference(key: AskLeast.self, value: compact ? 0 : large && room > 0 ? chrome + lineHeight : chrome)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Theme.Palette.surface, in: .rect(cornerRadius: Theme.Radius.card, style: .continuous))
         .overlay {
