@@ -58,7 +58,9 @@ the file named by `REPOWIRE_RELAY_STATE_DB`, or else in the OAuth database
 (`REPOWIRE_RELAY_OAUTH_DB`). With neither set, they are kept in memory and end
 with the process, and the relay logs that when it starts. Each owner's
 [home machine](../concepts/machines.md#home) is kept in the same place, in
-a `relay_homes` table.
+a `relay_homes` table. The file is in WAL mode, so recent writes can sit in
+its `-wal` file: back it up with `sqlite3 <file> ".backup <copy>"`, not by
+copying the `.db` alone.
 
 **Relay keys are recorded, by hash.** The same file holds a `relay_keys` table:
 one row for each key a daemon has dialled with, or `/api/v1/register` has

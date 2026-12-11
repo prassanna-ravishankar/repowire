@@ -285,6 +285,7 @@ func openShareStore(path string) (*sql.DB, error) {
 	}
 	db.SetMaxOpenConns(1)
 	for _, q := range []string{
+		"PRAGMA journal_mode=WAL", // see openOAuthStore
 		"PRAGMA busy_timeout=5000",
 		`CREATE TABLE IF NOT EXISTS relay_shares (share_id TEXT PRIMARY KEY, user_id TEXT NOT NULL, peer_name TEXT NOT NULL, peer_id TEXT NOT NULL DEFAULT '', permissions TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER)`,
 		"CREATE INDEX IF NOT EXISTS relay_shares_user ON relay_shares(user_id)",
