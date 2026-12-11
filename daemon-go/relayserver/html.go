@@ -6,6 +6,10 @@ import (
 	"strings"
 )
 
+// landingPage is a copy of relay-native/assets/landing.html, the one the
+// native relay serves; go:embed cannot reach outside this package, and CI
+// (relay-native job) fails if the two differ. Edit the relay-native copy.
+//
 //go:embed assets/landing.html
 var landingPage string
 

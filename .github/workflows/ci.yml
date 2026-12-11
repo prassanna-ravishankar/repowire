@@ -62,8 +62,15 @@ jobs:
         with:
           node-version: "22"
           cache: npm
-          cache-dependency-path: relay-native/package-lock.json
+          cache-dependency-path: |
+            relay-native/package-lock.json
+            web/package-lock.json
       - uses: astral-sh/setup-uv@v5
+      - name: dashboard build (the assets binding serves web/out)
+        working-directory: web
+        run: npm ci && npm run build
+      - name: landing page in step with the Go relay's embedded copy
+        run: cmp assets/landing.html ../daemon-go/relayserver/assets/landing.html
       - run: npm ci
       - run: npm run check
       - run: npm test
