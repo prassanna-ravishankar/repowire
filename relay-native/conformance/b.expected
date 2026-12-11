@@ -27,3 +27,43 @@ share ask reaches the daemon as guest
 a client-sent X-Relay-Share reaches no daemon
 revoked share link is 404
 legacy /d/{key}/ path tunnels to the daemon
+# access matrix (lane B): rows that match Go on native
+access: DELETE /api/v1/devices/key_none
+access: DELETE /api/v1/share/sh_none
+access: GET /api/v1/daemons
+access: GET /api/v1/devices
+access: GET /api/v1/machines
+access: GET /api/v1/pair/{pair}
+access: GET /api/v1/share
+access: GET /auth/check (cookie)
+access: GET /d/{key}/peers
+access: GET /dashboard (cookie)
+access: GET /events/stream
+access: GET /health
+access: GET /peers
+access: GET /peers (cookie)
+access: GET /peers/alice/pane/stream (cookie)
+access: GET /s/{sid}
+access: GET /s/{sid}/stream
+access: GET /ws/relay
+access: POST /api/v1/keys/revoke-previous
+access: POST /api/v1/keys/rotate
+access: POST /api/v1/pair
+access: POST /api/v1/pair/claim
+access: POST /api/v1/pair/collect
+access: POST /api/v1/pair/{pair}/approve
+access: POST /api/v1/register
+access: POST /api/v1/share
+access: POST /auth
+access: POST /oauth/authorize (cookie)
+access: POST /push/devices/verify
+access: POST /s/{sid}/ask
+access: PUT /api/v1/machines/home
+access: nothing refused by Go is reachable with a device key, a dead key or as a guest
+access: POST /mcp
+access: GET /s/{expired}
+access: GET /s/{expired}/stream
+access: GET /s/{revoked}
+access: GET /s/{revoked}/stream
+access: POST /s/{expired}/ask
+access: POST /s/{revoked}/ask
