@@ -61,3 +61,9 @@ access: POST /s/{sid}/ask
 access: PUT /api/v1/machines/home
 access: nothing refused by Go is reachable with a device key, a dead key or as a guest
 access: POST /mcp
+access: GET /s/{expired}
+access: GET /s/{expired}/stream
+access: GET /s/{revoked}
+access: GET /s/{revoked}/stream
+access: POST /s/{expired}/ask
+access: POST /s/{revoked}/ask
