@@ -2,11 +2,13 @@
 // JSON is written through ../wire (goJSON, goError); Go encodes a map with
 // its keys sorted, so maps here list theirs sorted.
 
+import { readCapped } from "../body";
+
 // readJSON is decodeJSON: the body as JSON (at most 16 MiB), or undefined
 // when it is not JSON. An empty body is undefined too, as io.EOF is in Go.
 export async function readJSON(request: Request): Promise<unknown> {
-	const text = await request.text();
-	if (text.length > 16 << 20) return undefined;
+	const text = await readCapped(request, 16 << 20);
+	if (text === null) return undefined;
 	try {
 		return JSON.parse(text);
 	} catch {
