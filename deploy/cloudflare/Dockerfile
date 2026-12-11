@@ -2,12 +2,15 @@
 # self-host, with its SQLite file streamed to R2 by Litestream, because a
 # container's disk is wiped on every restart. Built from the repo root.
 
-FROM golang:1.26-bookworm AS go-builder
+# Compiled natively and cross-built for the target: Cloudflare runs amd64,
+# and the Go compiler run under amd64 emulation (an arm64 Mac) can crash.
+FROM --platform=$BUILDPLATFORM golang:1.26-bookworm AS go-builder
+ARG TARGETOS=linux TARGETARCH=amd64
 WORKDIR /src/daemon-go
 COPY daemon-go/go.mod daemon-go/go.sum ./
 RUN go mod download
 COPY daemon-go/ ./
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /repowire .
+RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags="-s -w" -o /repowire .
 
 FROM litestream/litestream:0.5.20-scratch AS litestream
 
