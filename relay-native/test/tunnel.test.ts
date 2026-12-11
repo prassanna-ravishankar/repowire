@@ -16,14 +16,58 @@ function answer(d: Daemon, request: Record<string, unknown>, status: number, bod
 	d.ws.send(JSON.stringify({ type: "http_response", request_id: request.request_id, status, body: btoa(body) }));
 }
 
+describe("the Tenant's entries", () => {
+	// Whoever forwards a client request (lane B's /d/ tunnel, shares, MCP)
+	// reaches the buffered tunnel only: the client's path never picks a dial
+	// or a live stream.
+	it("tunnels a /ws/relay upgrade as a request to the daemon: it never dials, and the daemon stays", async () => {
+		const o = await owner();
+		const desk = await dial(o, "desk", "i1");
+		const pending = o.stub.tunnelRequest(new Request("https://relay/ws/relay?daemon_id=desk&install=evil", { headers: { Upgrade: "websocket", Connection: "Upgrade" } }));
+		const request = await waitFor(desk, proto.RelayHTTPRequest);
+		expect(request.path).toBe("/ws/relay");
+		answer(desk, request, 404, "no");
+		const r = await pending;
+		expect([r.status, r.webSocket]).toEqual([404, null]);
+		expect((await o.stub.daemons()).map((d) => d.daemon_id)).toEqual(["desk"]);
+		expect(desk.ws.readyState).toBe(WebSocket.OPEN);
+	});
+
+	it("tunnels a pane stream path as one buffered request, never a live stream", async () => {
+		const o = await owner();
+		const desk = await dial(o, "desk", "i1");
+		const pending = o.stub.tunnelRequest(new Request("https://relay/peers/x/pane/stream"));
+		const request = await waitFor(desk, proto.RelayHTTPRequest);
+		expect(request.path).toBe("/peers/x/pane/stream");
+		expect(desk.frames.some((f) => f.type === proto.RelayStreamRequest)).toBe(false);
+		answer(desk, request, 200, "snapshot");
+		expect(await (await pending).text()).toBe("snapshot");
+	});
+
+	it("dials only at its operation URL: a client's /ws/relay sent to fetch is 404 and replaces no one", async () => {
+		const o = await owner();
+		const desk = await dial(o, "desk", "i1");
+		const r = await o.stub.fetch("https://relay/ws/relay?daemon_id=desk&install=i1", { headers: { Upgrade: "websocket", [RELAY_KEY_HASH]: "k" } });
+		expect([r.status, r.webSocket]).toEqual([404, null]);
+		expect(desk.ws.readyState).toBe(WebSocket.OPEN);
+	});
+
+	it("opens a stream only at a stream path", async () => {
+		const o = await owner();
+		await dial(o, "desk", "i1");
+		const r = await o.stub.streamRequest(new Request("https://relay/peers"), { hash: "k", ends: 0 });
+		expect(r.status).toBe(404);
+	});
+});
+
 describe("dial", () => {
 	it("refuses a request that is not a WebSocket handshake 426, and leaves the daemon connected", async () => {
 		const o = await owner();
 		const desk = await dial(o, "desk", "i1");
-		const r = await o.stub.fetch("https://relay/ws/relay?daemon_id=desk&install=i1", { headers: { [RELAY_KEY_HASH]: "k" } });
+		const r = await o.stub.fetch("https://tenant/op/dial?daemon_id=desk&install=i1", { headers: { [RELAY_KEY_HASH]: "k" } });
 		expect([r.status, await r.text()]).toEqual([426, 'WebSocket protocol violation: Connection header "" does not contain Upgrade\n']);
 		expect((await o.stub.daemons()).map((d) => d.daemon_id)).toEqual(["desk"]);
-		const pending = o.stub.fetch("https://relay/peers");
+		const pending = o.stub.tunnelRequest(new Request("https://relay/peers"));
 		answer(desk, await waitFor(desk, "http_request"), 200, "still desk");
 		expect(await (await pending).text()).toBe("still desk");
 	});
@@ -105,7 +149,7 @@ describe("limits", () => {
 				controller.enqueue(new Uint8Array(1 << 20)); // endless: only a capped read ends
 			},
 		});
-		const r = await o.stub.fetch("https://relay/attachments", { method: "POST", body, duplex: "half" } as RequestInit);
+		const r = await o.stub.tunnelRequest(new Request("https://relay/attachments", { method: "POST", body, duplex: "half" } as RequestInit));
 		expect([r.status, await r.text()]).toEqual([413, `{"detail":"Request body is larger than the tunnel carries (${proto.RelayFrameLimit} bytes)"}\n`]);
 	});
 
@@ -113,7 +157,7 @@ describe("limits", () => {
 		const o = await owner();
 		const desk = await dial(o, "desk", "i1");
 		for (const status of [204, 205, 304]) {
-			const pending = o.stub.fetch("https://relay/peers");
+			const pending = o.stub.tunnelRequest(new Request("https://relay/peers"));
 			const request = await waitFor(desk, "http_request", desk.frames.length);
 			answer(desk, request, status, "not allowed");
 			const r = await pending;
@@ -124,7 +168,7 @@ describe("limits", () => {
 	it("closes a stream that starts in its key's overlap when the key ends, with nothing else armed", async () => {
 		const o = await owner();
 		const desk = await dial(o, "desk", "i1");
-		const pending = o.stub.fetch("https://relay/events/stream", { headers: { [RELAY_KEY_HASH]: "phone", [RELAY_KEY_ENDS]: String(Date.now() + 100) } });
+		const pending = o.stub.streamRequest(new Request("https://relay/events/stream"), { hash: "phone", ends: Date.now() + 100 });
 		const request = await waitFor(desk, proto.RelayStreamRequest);
 		desk.ws.send(JSON.stringify({ type: proto.RelayStreamStart, request_id: request.request_id, status: 200, headers: {} }));
 		await pending;

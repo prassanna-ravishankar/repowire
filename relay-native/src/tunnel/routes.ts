@@ -2,7 +2,7 @@
 import type { Env } from "../env";
 import { type APIKey, DEVICE_KEY_ERROR, cookieKey, headerKey, requestKey, sendsHeaderKey, validKeyShape, validate } from "../keys";
 import { type Route, route } from "../route";
-import { RELAY_KEY_ENDS, RELAY_KEY_HASH } from "./conn";
+import { dialTenant, streamTenant, toTenant } from "./ops";
 import { goError, goJSON } from "../wire";
 
 // Lane A's REST views read the Tenant's live state, so they live here, ahead
@@ -48,7 +48,7 @@ export async function tunnel(request: Request, env: Env, url: URL): Promise<Resp
 			// A paired device is a client of its owner's machines, never one.
 			return new Response(DEVICE_KEY_ERROR + "\n", { status: 403, headers: { "Content-Type": "text/plain; charset=utf-8", "X-Content-Type-Options": "nosniff" } });
 		}
-		return toTenant(env, request, valid);
+		return dialTenant(env, request, valid);
 	}
 	if (!isTunnelPath(url.pathname)) return notFound();
 	const valid = await validated(env, requestKey(request), request);
@@ -77,7 +77,7 @@ async function eventsStream(request: Request, env: Env): Promise<Response> {
 	const valid = await validated(env, requestKey(request), request);
 	if (valid instanceof Response) return valid;
 	if (!valid) return goError(401, "Unauthorized");
-	return toTenant(env, request, valid);
+	return streamTenant(env, request, valid);
 }
 
 // paneStream is GET /peers/:peer/pane/stream: a peer's read-only pane view,
@@ -98,24 +98,7 @@ async function paneStream(request: Request, env: Env, url: URL): Promise<Respons
 	}
 	const target = new URL(url);
 	target.pathname = `/peers/${goPathEscape(peer)}/pane/stream`;
-	return toTenant(env, new Request(target, request), valid);
-}
-
-// toTenant hands a request to its key's Tenant (lane B's /d/ legacy tunnel
-// calls it too): the tenant validate() chose, with the key by its hash and by
-// when it stops working, in headers the Worker sets over any a caller sent (the Tenant drops them before a daemon
-// toTenant hands a request to its key's Tenant: the tenant validate() chose,
-// and the key by its hash and by when it stops working, in headers the
-// Worker sets over any a caller sent (the Tenant drops them before a daemon
-// sees the request).
-export async function toTenant(env: Env, request: Request, valid: APIKey): Promise<Response> {
-	const headers = new Headers(request.headers);
-	headers.set(RELAY_KEY_HASH, valid.hash);
-	headers.delete("X-Relay-Share"); // a client's never means anything (shares use the share RPCs)
-	const ends = valid.ends;
-	if (ends) headers.set(RELAY_KEY_ENDS, String(ends));
-	else headers.delete(RELAY_KEY_ENDS);
-	return env.TENANT.getByName(valid.tenant).fetch(new Request(request, { headers }));
+	return streamTenant(env, new Request(target, request), valid);
 }
 
 // listDaemons is GET /api/v1/daemons: a header key only, as in Go.

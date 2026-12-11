@@ -24,7 +24,7 @@ export function call(o: Owner, path: string, init: RequestInit = {}): Promise<Re
 }
 
 export async function dial(o: Owner, daemon: string, install: string): Promise<Daemon> {
-	const r = await o.stub.fetch(`https://relay/ws/relay?daemon_id=${daemon}&install=${install}`, {
+	const r = await o.stub.fetch(`https://tenant/op/dial?daemon_id=${daemon}&install=${install}`, {
 		headers: { Upgrade: "websocket", [RELAY_KEY_HASH]: "k" },
 	});
 	expect(r.status).toBe(101);

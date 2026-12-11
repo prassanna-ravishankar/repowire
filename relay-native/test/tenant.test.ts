@@ -15,7 +15,7 @@ function tenant(): DurableObjectStub<Tenant> {
 async function dialResponse(stub: DurableObjectStub<Tenant>, daemon: string, install: string, keyHash = "k1", ends = 0): Promise<Response> {
 	const headers: Record<string, string> = { Upgrade: "websocket", [RELAY_KEY_HASH]: keyHash };
 	if (ends) headers[RELAY_KEY_ENDS] = String(ends);
-	return stub.fetch(`https://relay/ws/relay?daemon_id=${encodeURIComponent(daemon)}&install=${install}`, { headers });
+	return stub.fetch(`https://tenant/op/dial?daemon_id=${encodeURIComponent(daemon)}&install=${install}`, { headers });
 }
 
 async function dial(stub: DurableObjectStub<Tenant>, daemon: string, install: string, keyHash = "k1", ends = 0): Promise<Daemon> {
@@ -68,7 +68,7 @@ describe("dial", () => {
 		const stub = tenant();
 		const desk = await dial(stub, "desk", "one");
 		const other = await dial(stub, "other", "two");
-		const answer = stub.fetch("https://relay/peers?machine=desk");
+		const answer = stub.tunnelRequest(new Request("https://relay/peers?machine=desk"));
 		const request = await frame(desk, "http_request");
 		other.ws.send(JSON.stringify({ type: "http_response", request_id: request.request_id, status: 200, body: btoa("forged") }));
 		await scheduler.wait(50);
@@ -79,7 +79,7 @@ describe("dial", () => {
 	it("fails a request in flight on the replaced socket with 502", async () => {
 		const stub = tenant();
 		const old = await dial(stub, "desk", "one");
-		const answer = stub.fetch("https://relay/peers");
+		const answer = stub.tunnelRequest(new Request("https://relay/peers"));
 		await frame(old, "http_request");
 		await dial(stub, "desk", "one");
 		const r = await answer;
@@ -106,7 +106,7 @@ describe("keysInUse", () => {
 	it("names the hashes with a live socket or stream", async () => {
 		const stub = tenant();
 		const desk = await dial(stub, "desk", "", "daemon-key");
-		const answer = stub.fetch("https://relay/events/stream", { headers: { [RELAY_KEY_HASH]: "phone-key" } });
+		const answer = stub.streamRequest(new Request("https://relay/events/stream"), { hash: "phone-key", ends: 0 });
 		const request = await frame(desk, "http_stream_request");
 		desk.ws.send(JSON.stringify({ type: "http_stream_start", request_id: request.request_id, status: 200, headers: {} }));
 		await answer;
@@ -211,7 +211,7 @@ describe("endKey", () => {
 	it("ends the key's event streams and cancels them at the daemon", async () => {
 		const stub = tenant();
 		const desk = await dial(stub, "desk", "", "daemon-key");
-		const answer = stub.fetch("https://relay/events/stream", { headers: { [RELAY_KEY_HASH]: "phone-key" } });
+		const answer = stub.streamRequest(new Request("https://relay/events/stream"), { hash: "phone-key", ends: 0 });
 		const request = await frame(desk, "http_stream_request");
 		desk.ws.send(JSON.stringify({ type: "http_stream_start", request_id: request.request_id, status: 200, headers: {} }));
 		const body = (await answer).text();
