@@ -254,3 +254,37 @@ func TestAFileOnlyReplyCarriesTheFile(t *testing.T) {
 	}
 	mustReadInStore(t, alphaStore, paths[0], "ok 42")
 }
+
+// #1217: an ask from alpha held on beta and delegated on to gamma. Gamma's
+// file goes to beta under beta's carrier ask, and beta's delegated close
+// re-ships it to alpha before settling alpha's ask: two hops, each
+// authorized by its own ask.
+func TestAFileFromAThirdMachineReachesTheAskerThroughTheDelegation(t *testing.T) {
+	mesh := newMesh()
+	dir := t.TempDir()
+	alpha := newRemoteDaemon(t, mesh, "alpha", filepath.Join(dir, "alpha.db"))
+	beta := newRemoteDaemon(t, mesh, "beta", filepath.Join(dir, "beta.db"))
+	gamma := newRemoteDaemon(t, mesh, "gamma", filepath.Join(dir, "gamma.db"))
+	alphaStore := withStore(t, alpha)
+	withStore(t, beta)
+	withStore(t, gamma)
+	carol := alpha.agent(t, "carol", "team", nil)
+	bob := beta.agent(t, "bob", "team", nil)
+	gina := gamma.agent(t, "gina", "team", nil)
+	_, asked := alpha.post(t, "/ask", map[string]any{"from_peer": string(carol.id), "to_peer": bob.name + "@beta", "text": "which port?"})
+	cid := asked["correlation_id"].(string)
+	bob.next(t, "which port?")
+	if code, out := beta.post(t, "/forward", map[string]any{"from_peer": string(bob.id), "message_id": cid, "to": gina.name + "@gamma"}); code != http.StatusOK || out["outcome"] != "delegated" {
+		t.Fatalf("bob's forward = %d %+v", code, out)
+	}
+	carrier, _ := gina.next(t, "which port?")["correlation_id"].(string)
+	file := gamma.upload(t, "ports.txt", "8377")
+	if code, out := gamma.post(t, "/ack", map[string]any{"correlation_id": carrier, "from_peer": string(gina.id), "message": "8377", "attachments": []map[string]any{file}}); code != http.StatusOK {
+		t.Fatalf("gina's reply = %d %+v", code, out)
+	}
+	paths := attachmentPaths(carol.next(t, "#"+cid))
+	if len(paths) != 1 {
+		t.Fatalf("carol got %v", paths)
+	}
+	mustReadInStore(t, alphaStore, paths[0], "8377")
+}
