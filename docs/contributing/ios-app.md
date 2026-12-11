@@ -10,7 +10,7 @@ The native client lives in `ios/`. It is a SwiftUI app that reaches a daemon thr
 | `ios/Config/` | `Base.xcconfig` (signing defaults) and your gitignored `Local.xcconfig` |
 | `ios/scripts/` | `check.sh`, `live-relay-e2e.sh`, `design-lint.py`, `contact-sheet.py`, `montage.swift`, `mark-dots.py`, `render-icon.swift` |
 
-Requirements: Xcode 26 or later with an iOS simulator runtime. The project uses folder-synchronized groups, so new Swift files under `ios/Repowire/` join the target without editing the project file.
+Requirements: Xcode 26.6 or later with the iOS 26.5 simulator runtime. Two toolchains build the app, and code must compile on both. The app ships (TestFlight) with Xcode 27.2, the shipping toolchain. CI compiles and tests with Xcode 26.6 (`XCODE_FLOOR` in `.github/workflows/ios.yml`), the newest on the `macos-26` runner image, so 26.6 is the floor. They disagree at the edges: Xcode 27 accepted a main-actor static referenced from a geometry closure that 26.6 refused, and that showed only in CI (#1242). Xcode 27 runs only on the `xcode-27` runner images, which have no iOS 26.5 runtime or iPhone 17 Pro, so moving CI to it would change the simulator too. The project uses folder-synchronized groups, so new Swift files under `ios/Repowire/` join the target without editing the project file.
 
 ## Install on your iPhone
 
