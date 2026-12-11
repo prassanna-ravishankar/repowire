@@ -19,3 +19,11 @@ X-Repowire-Timeout sets the deadline, capped at 90s
 pane stream takes the cookie only
 pane stream reaches the daemon as one escaped segment
 a dial without Upgrade is 426 and leaves the daemon connected
+machine_list names the other machines
+machine_request reaches the machine as remote_request and its answer comes back
+machine_request refuses itself, non-/remote/ paths and offline machines
+8 concurrent 10 MiB transfers in one tenant
+a small request is answered at once while they are in flight
+4 concurrent 10 MiB cross-machine requests, both ways
+a small cross-machine request is answered at once while they wait
+the body budget's edge (62.7 MiB of tunnel and cross-machine frames) never resets the Tenant

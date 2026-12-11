@@ -138,6 +138,75 @@ describe("hasTarget", () => {
 	});
 });
 
+describe("machine_request", () => {
+	const ask = (d: Daemon, frame: Record<string, unknown>) => d.ws.send(JSON.stringify({ type: "machine_request", method: "POST", ...frame }));
+	const answered = async (d: Daemon, id: string) => {
+		for (let i = 0; i < 200; i++) {
+			const f = d.frames.find((f) => f.type === "machine_response" && f.id === id);
+			if (f) return { status: f.status, body: atob(f.body as string) };
+			await scheduler.wait(10);
+		}
+		throw new Error(`no machine_response ${id}`);
+	};
+
+	it("re-issues to the named machine and answers the source", async () => {
+		const stub = tenant();
+		const alpha = await dial(stub, "alpha", "a");
+		const beta = await dial(stub, "beta", "b");
+		ask(alpha, { id: "m1", machine: "beta", path: "/remote/ping", body: btoa("hi") });
+		const remote = await frame(beta, "remote_request");
+		expect(remote).toMatchObject({ from_machine: "alpha", method: "POST", path: "/remote/ping", body: btoa("hi") });
+		expect(String(remote.request_id)).toMatch(/^mreq_/);
+		alpha.ws.send(JSON.stringify({ type: "http_response", request_id: remote.request_id, status: 200, body: btoa("forged") }));
+		// A round trip on alpha's socket after the forgery: its frames are
+		// handled in order, so the forgery has been seen (and dropped) before
+		// beta answers.
+		alpha.ws.send(JSON.stringify({ type: "machine_list", id: "barrier" }));
+		await answered(alpha, "barrier");
+		expect(alpha.frames.some((f) => f.type === "machine_response" && f.id === "m1")).toBe(false);
+		beta.ws.send(JSON.stringify({ type: "http_response", request_id: remote.request_id, status: 201, body: btoa("pong") }));
+		expect(await answered(alpha, "m1")).toEqual({ status: 201, body: "pong" });
+	});
+
+	it("refuses what Go refuses, in Go's words", async () => {
+		const stub = tenant();
+		const alpha = await dial(stub, "alpha", "a");
+		await dial(stub, "beta", "b");
+		ask(alpha, { id: "self", machine: "alpha", path: "/remote/x" });
+		ask(alpha, { id: "path", machine: "beta", path: "/remote/../peers" });
+		ask(alpha, { id: "gone", machine: "zz", path: "/remote/x" });
+		expect(await answered(alpha, "self")).toEqual({ status: 400, body: '{"detail":"machine must name another machine"}' });
+		expect(await answered(alpha, "path")).toEqual({ status: 403, body: '{"detail":"only /remote/ paths cross machines"}' });
+		expect(await answered(alpha, "gone")).toEqual({ status: 404, body: '{"detail":"machine offline"}' });
+	});
+
+	it("refuses a duplicate id in flight with 409, and fails 502 when the target goes", async () => {
+		const stub = tenant();
+		const alpha = await dial(stub, "alpha", "a");
+		const beta = await dial(stub, "beta", "b");
+		ask(alpha, { id: "dup", machine: "beta", path: "/remote/slow" });
+		await frame(beta, "remote_request");
+		ask(alpha, { id: "dup", machine: "beta", path: "/remote/slow" });
+		expect(await answered(alpha, "dup")).toEqual({ status: 409, body: '{"detail":"request id already in flight"}' });
+		alpha.frames.length = 0;
+		beta.ws.close(1000);
+		expect(await answered(alpha, "dup")).toEqual({ status: 502, body: '{"detail":"machine disconnected"}' });
+	});
+
+	it("lists the other machines and describes every one", async () => {
+		const stub = tenant();
+		const alpha = await dial(stub, "alpha", "a");
+		await dial(stub, "beta", "b");
+		alpha.ws.send(JSON.stringify({ type: "machine_list", id: "l1" }));
+		const listed = await answered(alpha, "l1");
+		expect(listed.status).toBe(200);
+		const body = JSON.parse(listed.body);
+		expect(Object.keys(body)).toEqual(["machines", "descriptors", "home_id"]);
+		expect(body.machines).toEqual(["beta"]);
+		expect(body.descriptors.map((d: { id: string }) => d.id)).toEqual(["alpha", "beta"]);
+	});
+});
+
 describe("endKey", () => {
 	it("ends the key's event streams and cancels them at the daemon", async () => {
 		const stub = tenant();

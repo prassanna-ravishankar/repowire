@@ -18,6 +18,9 @@ export const RelayMachineHelloAck = "machine_hello_ack";
 export const RelayMachineList = "machine_list";
 export const RelayMachineRequest = "machine_request";
 export const RelayMachineResponse = "machine_response";
+// Relay -> daemon: another machine's machine_request, re-issued under a
+// relay-minted request_id with from_machine set; answered by http_response.
+export const RelayRemoteRequest = "remote_request";
 // Daemon -> relay: a push notification to send; relay -> daemon: its result.
 export const RelayPush = "push";
 export const RelayPushResult = "push_result";
@@ -47,6 +50,7 @@ export type RelayFrameType =
 	| typeof RelayMachineList
 	| typeof RelayMachineRequest
 	| typeof RelayMachineResponse
+	| typeof RelayRemoteRequest
 	| typeof RelayPush
 	| typeof RelayPushResult
 	| typeof RelayPing

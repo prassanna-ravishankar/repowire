@@ -25,6 +25,9 @@ const (
 	RelayMachineList     = "machine_list"
 	RelayMachineRequest  = "machine_request"
 	RelayMachineResponse = "machine_response"
+	// Relay -> daemon: another machine's machine_request, re-issued under a
+	// relay-minted request_id with from_machine set; answered by http_response.
+	RelayRemoteRequest = "remote_request"
 	// Daemon -> relay: a push notification to send; relay -> daemon: its result.
 	RelayPush       = "push"
 	RelayPushResult = "push_result"
@@ -37,7 +40,7 @@ const (
 var RelayFrames = []string{
 	RelayHTTPRequest, RelayHTTPResponse,
 	RelayStreamRequest, RelayStreamCancel, RelayStreamStart, RelayStreamChunk, RelayStreamEnd,
-	RelayMachineHello, RelayMachineHelloAck, RelayMachineList, RelayMachineRequest, RelayMachineResponse,
+	RelayMachineHello, RelayMachineHelloAck, RelayMachineList, RelayMachineRequest, RelayMachineResponse, RelayRemoteRequest,
 	RelayPush, RelayPushResult,
 	RelayPing, RelayPong,
 }
