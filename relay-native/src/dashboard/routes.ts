@@ -2,7 +2,7 @@
 // relay (relayserver server.go: landing, auth, authCheck, dashboard); the
 // static paths, headers and cache rules match the stage-1 Worker
 // (deploy/cloudflare/src/index.ts), which ported repowire-web's nginx.
-import landingPage from "../../../daemon-go/relayserver/assets/landing.html";
+import landingPage from "../../assets/landing.html";
 import type { Env } from "../env";
 import { type APIKey, cookieKey, validate } from "../keys";
 import { type Handler, type Route, route } from "../route";

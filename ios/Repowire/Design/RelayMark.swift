@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// The Repowire R as dots, shared with the relay landing page
-/// (`daemon-go/relayserver/assets/landing.html`). On appear the dots orbit as a
+/// (`relay-native/assets/landing.html`). On appear the dots orbit as a
 /// tilted sphere, then settle into the mark once and hold it. Decorative: it
 /// does not reflect connection state. Under Reduce Motion it is the static R.
 struct RelayMark: View {
