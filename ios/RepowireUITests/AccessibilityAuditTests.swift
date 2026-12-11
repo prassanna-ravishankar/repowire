@@ -75,6 +75,25 @@ final class AccessibilityAuditTests: XCTestCase {
         }
     }
 
+    /// An agent's work with an approval pinned settles through the audit's
+    /// text-size pass: its pinned card measured its body's lines from its own
+    /// height less its body's, two heights that arrive apart, so each change
+    /// of lines changed the measure again and the app never went idle (#1233).
+    func testAPinnedAskSettlesThroughEveryTextSize() throws {
+        // A hang ends at the allowance, a minute or two, not the suite's five.
+        executionTimeAllowance = 120
+        let app = XCUIApplication.fixtures()
+        app.launch()
+        app.tab("Agents")
+        app.buttons["peer.backend"].waitToAppear().tap()
+        app.buttons["call.tc-race"].waitToAppear()
+        app.element("agent.needsYou").waitToAppear()
+        for _ in 0..<4 { app.scrollViews.firstMatch.swipeDown() }
+        // The text-size pass alone: its findings are the full audit's to judge.
+        try app.performAccessibilityAudit(for: .dynamicType) { _ in true }
+        XCTAssertTrue(app.element("agent.needsYou").waitToAppear().isHittable, "The approval is still pinned and the app answers")
+    }
+
     /// At the largest accessibility text size every element of a thread stays
     /// inside the screen's width: the audit's Dynamic Type pass found one that
     /// overflowed (its scroll-to-visible moved the thread 16 pt sideways, #846).

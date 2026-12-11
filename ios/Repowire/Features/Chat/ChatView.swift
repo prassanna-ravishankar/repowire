@@ -28,7 +28,8 @@ struct ChatView: View {
     @State private var landed = false
     /// The scroll view's visible height, for reading a message taller than it.
     @State private var viewport: CGFloat = 0
-    @State private var room: CGFloat = 0
+    /// The screen's height for the thread, bars included (`measuresRoom`).
+    @Environment(\.askRoom) private var room
     /// An older page is going in above: the size-change anchor lets go, so
     /// the rows on screen stay where they are, even on a thread that fits.
     @State private var prepending = false
@@ -39,18 +40,20 @@ struct ChatView: View {
     private var key: String? { model.chatKey }
     private var peer: Peer? { key.flatMap(model.peer(id:)) }
     /// The least height of the thread's ask cards, last measured, and the
-    /// bars' heights: the thread's free room is the room less the bars, the
-    /// strip counted as free (it is where the asks would go).
+    /// heights of the top bar and the composer: the thread's free room is the
+    /// room less those, the strip counted as free (it is where the asks would
+    /// go). The composer is measured itself, not as the bottom bar less the
+    /// strip: two heights that arrive apart, and the strip is what `held`
+    /// decides (#1233).
     @State private var askLeast: CGFloat = 0
     @State private var topHeight: CGFloat = 0
-    @State private var bottomHeight: CGFloat = 0
-    @State private var strip: CGFloat = 0
+    @State private var composerHeight: CGFloat = 0
 
     /// The thread can't show an ask card whole (a phone on its side): its
     /// open asks pin above the composer, where the strip keeps their answers
     /// in view, as Expanded's Needs you does.
     private var held: [ConversationItem] {
-        guard askLeast > 0, room > 0, askLeast > room - topHeight - bottomHeight + strip else { return [] }
+        guard askLeast > 0, room > 0, askLeast > room - topHeight - composerHeight else { return [] }
         return feed.items.openAsks
     }
     /// The thread's items, less the asks held above the composer.
@@ -64,14 +67,11 @@ struct ChatView: View {
         NavigationStack {
             thread
                 .safeAreaBar(edge: .bottom) {
-                    bottomBar.onGeometryChange(for: CGFloat.self, of: \.size.height) { bottomHeight = $0 }
+                    bottomBar
                 }
                 .onPreferenceChange(AskLeast.self) { least in
                     MainActor.assumeIsolated { if least > 0 { askLeast = least } }
                 }
-                // Outside the bar, so the strip never takes from its own share.
-                .onGeometryChange(for: CGFloat.self, of: \.size.height) { room = $0 }
-                .environment(\.askRoom, room)
                 // The agent's Simplified view; Expanded opens its work.
                 .safeAreaBar(edge: .top) {
                     VStack(spacing: 0) {
@@ -290,8 +290,6 @@ struct ChatView: View {
                         ? "Needs you" : feed.pinned.count == 1 ? "Earlier question" : "\(feed.pinned.count) earlier questions",
                     items: feed.pinned + held, feed: feed, identifier: "chat.pinned", room: room
                 )
-                .onGeometryChange(for: CGFloat.self, of: \.size.height) { strip = $0 }
-                .onDisappear { strip = 0 }
             }
             if let key {
                 Composer(
@@ -300,6 +298,7 @@ struct ChatView: View {
                 ) {
                     chat.replyTo = nil
                 }
+                .onGeometryChange(for: CGFloat.self, of: \.size.height) { composerHeight = $0 }
             }
         }
     }
