@@ -61,6 +61,11 @@ fi
 stub_port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
 conformance/dev-vars.sh "$port" "$stub_port"
 stub=(--apns-stub "$stub_port" --apns-key apns-test.p8 --mcp-test-auth)
+# A relay already on the port would be tested in place of this one.
+if curl -s -o /dev/null "http://127.0.0.1:$port/"; then
+	echo "SEAM FAIL: port $port already answers (another seams run?); set PORT" >&2
+	exit 2
+fi
 npx wrangler dev --ip 127.0.0.1 --port "$port" --inspector-port $((port + 1000)) >"$work/dev.log" 2>&1 &
 dev_pid=$!
 for _ in $(seq 1 90); do curl -sf "http://127.0.0.1:$port/health" >/dev/null && break; sleep 1; done
