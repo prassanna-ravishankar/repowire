@@ -52,15 +52,34 @@ func startRelay(t *testing.T, onConnect func(ctx context.Context, c *websocket.C
 	return s, &conns
 }
 
+// tunnelIPHeaders are the headers a caller's edge or the caller itself sets
+// to claim an address: Forwarded and the X- family, Cloudflare's
+// CF-Connecting-IP and its True-Client-IP.
+var tunnelIPHeaders = []string{"X-Forwarded-For", "X-Forwarded-Proto", "X-Forwarded-Host", "X-Real-IP", "Forwarded", "CF-Connecting-IP", "True-Client-IP"}
+
+func tunnelIPHeaderValues() map[string]any {
+	headers := map[string]any{"X-Request-Mark": "kept"}
+	for _, h := range tunnelIPHeaders {
+		headers[h] = "1.2.3.4"
+	}
+	return headers
+}
+
 func TestClient_HTTPRequestTunnel(t *testing.T) {
 	local := fakeLocal(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/health" {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
-		// Proxy headers must have been stripped before reaching us.
-		if r.Header.Get("X-Forwarded-For") != "" {
-			t.Errorf("x-forwarded-for was not stripped")
+		// Every header naming the caller's address is one the caller's side
+		// chose, so none reaches the daemon (#1241); others pass through.
+		for _, h := range tunnelIPHeaders {
+			if r.Header.Get(h) != "" {
+				t.Errorf("%s was not stripped", h)
+			}
+		}
+		if r.Header.Get("X-Request-Mark") != "kept" {
+			t.Errorf("an ordinary header was dropped: %v", r.Header)
 		}
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(`{"ok":true}`))
@@ -70,7 +89,7 @@ func TestClient_HTTPRequestTunnel(t *testing.T) {
 	relay, _ := startRelay(t, func(ctx context.Context, c *websocket.Conn) {
 		_ = wsjson.Write(ctx, c, map[string]any{
 			"type": "http_request", "request_id": "r1", "method": "GET", "path": "/health",
-			"headers": map[string]any{"X-Forwarded-For": "1.2.3.4"},
+			"headers": tunnelIPHeaderValues(),
 		})
 		var resp map[string]any
 		if err := wsjson.Read(ctx, c, &resp); err != nil {
