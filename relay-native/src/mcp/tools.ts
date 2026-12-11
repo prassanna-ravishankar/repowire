@@ -8,21 +8,20 @@ import type { Env } from "../env";
 import type { HomeView } from "../tunnel/machines";
 import { goMarshal } from "../wire";
 import { type McpAuth, type McpScope, SCOPE_NAMES } from "./auth";
+import { type Json, ToolError, daemonCall, hasCapability, needCapability, pathEscape, validID, validMessage, validateMessage } from "./daemon";
 import golden from "./relay-tools.json";
 
 type ToolResult = { content: { type: "text"; text: string }[]; structuredContent?: unknown; isError?: true };
 type Tool = (env: Env, auth: McpAuth, args: Record<string, unknown>) => Promise<unknown>;
 
-// A tool's refusal, shown to the model as the tool's error text.
-class ToolError extends Error {}
 
 const TOOLS: Record<string, { scope: McpScope; run: Tool }> = {
 	machines: { scope: "read", run: machines },
-	peers: { scope: "read", run: notWired },
-	send: { scope: "write", run: notWired },
-	wait: { scope: "read", run: notWired },
-	inbox: { scope: "read", run: notWired },
-	reply: { scope: "write", run: notWired },
+	peers: { scope: "read", run: peers },
+	send: { scope: "write", run: send },
+	wait: { scope: "read", run: wait },
+	inbox: { scope: "read", run: inbox },
+	reply: { scope: "write", run: reply },
 };
 
 // The low-level Server, not McpServer: the tool list is the Go relay's,
@@ -83,10 +82,134 @@ function toolRow(descriptor: Record<string, unknown>): Record<string, unknown> {
 	return Object.fromEntries(Object.entries(row).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
 }
 
-// notWired answers for a tool that needs the daemon, until lane A's
-// Tenant.request seam lands: loud, and named.
-async function notWired(): Promise<never> {
-	throw new ToolError("this tool is not served by the native relay yet (it needs the Tenant request seam)");
+// The daemon tools, as relayserver registerRelayMCP writes them. Each
+// result is a Go map, so it marshals with its keys sorted, nested ones too
+// (goSorted).
+
+type Args = Record<string, unknown>;
+const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
+
+// peers is mcpPeers: the online, listed agents on a machine, each with the
+// fields a model needs to pick one, project lifted from metadata.
+async function peers(env: Env, auth: McpAuth, a: Args): Promise<unknown> {
+	const query: [string, string][] = [["listed", "true"], ["status", "online"]];
+	if (str(a.circle)) query.push(["circle", str(a.circle)!]);
+	const { machine, data } = await daemonCall(env, auth, str(a.machine), { method: "GET", path: "/peers", query });
+	const rows = [];
+	for (const p of Array.isArray(data.peers) ? data.peers : []) {
+		if (!p || typeof p !== "object" || Array.isArray(p)) continue;
+		const row: Json = {};
+		for (const k of PEER_KEYS) if (Object.hasOwn(p, k)) row[k] = p[k];
+		const metadata = p.metadata;
+		if (metadata && typeof metadata === "object" && !Array.isArray(metadata) && Object.hasOwn(metadata, "project")) row.project = metadata.project;
+		rows.push(row);
+	}
+	return goSorted({ machine, peers: rows });
+}
+
+const PEER_KEYS = ["peer_id", "display_name", "circle", "backend", "status", "description", "model", "path", "addressable", "source", "turn_state"];
+
+// send is mcpAsk (expect_reply) or mcpNotify: a checked recipient, then a
+// tracked ask from this connection, or a one-way note.
+async function send(env: Env, auth: McpAuth, a: Args): Promise<unknown> {
+	if (!validMessage(a.message) || !validID(a.to)) {
+		await refuse(env, auth, str(a.machine), "to (a peer_id) and a message of 1 to 64000 bytes are required");
+	}
+	const to = a.to as string;
+	const machine = await validateMessage(env, auth, str(a.machine), to, a.message);
+	if (a.expect_reply === true) {
+		await needCapability(env, auth, machine, "ask_pull_delivery", "it does not support pull-delivery asks; no task was sent");
+		const { data } = await daemonCall(env, auth, machine, { method: "POST", path: "/ask", body: { from_peer: auth.sender, reply_delivery: "pull", text: a.message, to_peer: to } });
+		const id = data.correlation_id;
+		if (typeof id !== "string" || id === "") throw new ToolError("daemon returned no message ID; delivery may have happened, so do not automatically resend");
+		return goSorted({ machine, to, message_id: id, status: "pending" });
+	}
+	const { data } = await daemonCall(env, auth, machine, { method: "POST", path: "/notify", body: { from_peer: auth.sender, text: a.message, to_peer: to } });
+	const out: Json = { machine, to };
+	for (const k of ["delivery_id", "delivery_state", "delivered", "queued"]) out[k] = data[k] ?? null;
+	return goSorted(out);
+}
+
+// wait is mcpWait: the reply to an ask this connection opened, waiting up to
+// timeout_seconds. A zero wait goes as a tenth of a second: a daemon from
+// before #1017 blocks on zero until the tunnel gives up.
+async function wait(env: Env, auth: McpAuth, a: Args): Promise<unknown> {
+	const seconds = typeof a.timeout_seconds === "number" ? a.timeout_seconds : 0;
+	if (seconds < 0 || seconds > 20 || !validID(a.message_id)) {
+		await refuse(env, auth, str(a.machine), "message_id is required and timeout_seconds must be 0 to 20");
+	}
+	const id = a.message_id as string;
+	const { machine, data } = await daemonCall(env, auth, str(a.machine), {
+		method: "POST",
+		path: `/asks/${pathEscape(id)}/wait`,
+		body: { peer_id: auth.sender, timeout_seconds: Math.max(seconds, 0.1) },
+		waitSeconds: seconds,
+	});
+	delete data.correlation_id;
+	return goSorted({ ...data, machine, message_id: id });
+}
+
+// inbox is mcpThreads: this connection's threads on a machine, open first,
+// then (a daemon with ask_answered_listing) the answered and closed ones.
+async function inbox(env: Env, auth: McpAuth, a: Args): Promise<unknown> {
+	const { machine, has: answered } = await hasCapability(env, auth, str(a.machine), "ask_answered_listing");
+	const query: [string, string][] = [["direction", "outbound"], ["peer_id", auth.sender]];
+	if (answered) query.push(["include", "answered"]);
+	const { data } = await daemonCall(env, auth, machine, { method: "GET", path: "/asks/pending", query });
+	const threads = [];
+	for (const ask of Array.isArray(data.asks) ? data.asks : []) {
+		if (!ask || typeof ask !== "object" || Array.isArray(ask)) continue;
+		const thread: Json = { message_id: ask.correlation_id ?? null, to: ask.to_peer ?? null, message: ask.text ?? null, created_at: ask.created_at ?? null, status: "pending" };
+		if (ask.status === "answered" || ask.status === "closed") {
+			thread.status = ask.status;
+			for (const k of ["close_reason", "responder", "reply_preview"]) {
+				if (typeof ask[k] === "string" && ask[k] !== "") thread[k] = ask[k];
+			}
+		}
+		threads.push(thread);
+	}
+	const out: Json = { machine, threads };
+	if (data.truncated === true) out.truncated = true;
+	if (!answered) out.note = "This machine's Repowire lists open threads only; update it to also list answered ones.";
+	return goSorted(out);
+}
+
+// reply adds a follow-up to a thread this connection started.
+async function reply(env: Env, auth: McpAuth, a: Args): Promise<unknown> {
+	if (!validID(a.message_id) || !validMessage(a.message)) {
+		await refuse(env, auth, str(a.machine), "message_id and a message of 1 to 64000 bytes are required");
+	}
+	await needCapability(env, auth, str(a.machine), "asker_follow_up", "it cannot add to a thread from a remote app; nothing was sent");
+	const { machine, data } = await daemonCall(env, auth, str(a.machine), { method: "POST", path: "/reply", body: { from_peer: auth.sender, message: a.message, message_id: a.message_id } });
+	const out: Json = { machine, message_id: a.message_id, outcome: data.outcome ?? null };
+	const sent = data.sent;
+	if (sent && typeof sent === "object" && !Array.isArray(sent)) {
+		out.to = (sent as Json).to ?? null;
+		out.delivery_state = (sent as Json).state ?? null;
+	}
+	return goSorted(out);
+}
+
+// Go resolves the machine (mcpCall) before it checks a tool's arguments, so
+// with no machine to reach, that is the error. Here the machine is resolved
+// by the first daemon call; refuse makes one, only on this failing path, to
+// keep Go's precedence.
+async function refuse(env: Env, auth: McpAuth, machine: string | undefined, message: string): Promise<never> {
+	await daemonCall(env, auth, machine, { method: "GET", path: "/health" });
+	throw new ToolError(message);
+}
+
+// goSorted is a Go map marshalled: keys sorted, at every depth.
+function goSorted(value: unknown): unknown {
+	if (Array.isArray(value)) return value.map(goSorted);
+	if (value && typeof value === "object") {
+		return Object.fromEntries(
+			Object.keys(value)
+				.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+				.map((k) => [k, goSorted((value as Json)[k])]),
+		);
+	}
+	return value;
 }
 
 // The tools' input schemas use only these keywords (a test pins it), so this
