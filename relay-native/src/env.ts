@@ -1,11 +1,24 @@
-// The Worker's bindings, shared by every lane. Owned by the integrator: a
-// lane adding a binding adds its line here in its own PR.
+// The Worker's bindings, shared by every lane. Owned by the integrator. A lane
+// adds its bindings in its own block below (or extends Env with its own
+// interface, as lane D does), never in another's, so two lanes' PRs never
+// touch the same lines.
 import type { PushEnv } from "./push/env";
 import type { Tenant } from "./tenant";
 
 export interface Env extends PushEnv {
+	// ---- shared (integrator) ----
 	TENANT: DurableObjectNamespace<Tenant>;
 	RELAY_DB: D1Database;
-	ASSETS: Fetcher; // lane F: the dashboard build (web/out)
 	RELAY_HOLD?: string; // "1": answer 503 to everything, write nothing (rollback)
+
+	// ---- lane A (tunnel, machines) ----
+
+	// ---- lane B (keys, pairing, shares) ----
+
+	// ---- lane C (OAuth) ----
+
+	// ---- lane D (push): PushEnv, in src/push/env.ts ----
+
+	// ---- lane F (dashboard) ----
+	ASSETS: Fetcher; // the dashboard build (web/out)
 }

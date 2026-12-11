@@ -26,6 +26,7 @@ import json
 import secrets
 import sys
 import time
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 import httpx
@@ -195,11 +196,27 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
     async with httpx.AsyncClient(base_url=base, timeout=60, follow_redirects=False) as http:
         key = desk = cookie = again = None
 
+        # Sections register themselves and run in the order they are defined;
+        # one that raises fails alone and the next still runs. A lane adds its
+        # sections under its own marker at the end, never in the middle, so
+        # two lanes' PRs never touch the same lines. A section there must not
+        # depend on state left by another lane's (take a new_key()).
+        sections: list[tuple[str, Callable[[], Awaitable[None]]]] = []
+
+        def section(name: str) -> Callable[[Callable[[], Awaitable[None]]], Callable[[], Awaitable[None]]]:
+            def register(fn: Callable[[], Awaitable[None]]) -> Callable[[], Awaitable[None]]:
+                sections.append((name, fn))
+                return fn
+
+            return register
+
+        @section("health")
         async def health():
             nonlocal key, desk, cookie, again
             r = await http.get("/health")
             check("health", r.status_code == 200 and r.json().get("status") == "ok", f"{r.status_code} {r.text.strip()}")
 
+        @section("handshake")
         async def handshake():
             nonlocal key, desk, cookie, again
             # Handshake refusals the daemon reads by status.
@@ -209,6 +226,7 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
             await wait_listed(http, key, "desk")
             check("dial as a taken id from another install is 409", await dial_status(base, key, "desk", "other-install") == 409)
 
+        @section("tunnel")
         async def tunnel():
             nonlocal key, desk, cookie, again
             # Tunnel: headers, big frames both ways.
@@ -234,6 +252,7 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
             r = await http.post("/messages", cookies=cookie, content=b"z" * (FRAME + 1))
             check("over-limit body refused with 413", r.status_code == 413, str(r.status_code))
 
+        @section("stream")
         async def stream():
             nonlocal key, desk, cookie, again
             # A stream that sits idle, as an event stream does between events.
@@ -253,6 +272,7 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
                 text = (await s.aread()).decode()
             check(f"event stream survives {idle:.0f}s idle", "data: one" in text and "data: two" in text, f"{time.monotonic() - t0:.0f}s")
 
+        @section("dashboard")
         async def dashboard():
             nonlocal key, desk, cookie, again
             # Dashboard sign-in and static paths.
@@ -268,6 +288,7 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
             r = await http.get("/favicon.ico")
             check("favicon served", r.status_code == 200, str(r.status_code))
 
+        @section("oauth")
         async def oauth():
             nonlocal key, desk, cookie, again
             # OAuth discovery and registration.
@@ -276,6 +297,7 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
             r = await http.post("/oauth/register", json={"redirect_uris": ["https://client.example/callback"]})
             check("oauth DCR is 201", r.status_code == 201, str(r.status_code))
 
+        @section("pairing")
         async def pairing():
             nonlocal key, desk, cookie, again
             # Pairing records the claimant's address (rate limits and the owner's
@@ -299,6 +321,7 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
             status, ip = await claim({"X-Repowire-Edge-Secret": "forged-" + "x" * 40, "X-Forwarded-For": "203.0.113.78", "X-Real-IP": "203.0.113.79", "True-Client-IP": "203.0.113.80"})
             check("forged edge secret never chooses the address", status == 200 and ip == real_ip, f"{status} {'same' if ip == real_ip else 'differs'}")
 
+        @section("replace")
         async def replace():
             nonlocal key, desk, cookie, again
             # Same install replaces itself: the old socket closes 4000.
@@ -306,6 +329,7 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
             code, reason = await desk.closed(10)
             check("same install reconnecting closes the old socket 4000", code == 4000, f"{code} {reason}")
 
+        @section("errors")
         async def errors():
             nonlocal key, desk, cookie, again
             # Refusals clients read, in the Go relay's shapes: a browser with no
@@ -315,6 +339,7 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
             r = await http.get("/peers", headers={"X-API-Key": new_key()})
             check("a request with no daemon connected is 502 with a detail", r.status_code == 502 and r.json().get("detail") == "No daemon connected", f"{r.status_code} {r.text[:60]}")
 
+        @section("rotate")
         async def rotate():
             nonlocal key, desk, cookie, again
             # Rotation with a 1 s overlap: the old key's socket closes 4001.
@@ -333,6 +358,7 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
             r = await http.post("/auth", data={"token": key})
             check("sign-in refuses a rotated-away key", r.status_code == 303 and r.headers.get("location") == "/?error=invalid_key", f"{r.status_code} {r.headers.get('location')}")
 
+        @section("registry")
         async def registry():
             # The dial refusal and the daemons list, byte for byte as Go writes
             # them: map keys sorted, HTML characters escaped, a trailing newline.
@@ -353,6 +379,7 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
             check("daemons lists a replaced daemon once, Go's key order", r.status_code == 200 and [d.get("daemon_id") for d in rows] == ["<desk>"] and raw.startswith(b'[{"connected_at":"') and raw.endswith(b'","daemon_id":"\\u003cdesk\\u003e"}]\n'), f"{r.status_code} {raw[:80]!r}")
             await again.close()
 
+        @section("machines")
         async def machines():
             # Home election and targeting (rfcs/machines.md): the first machine
             # with an inbox becomes home, requests naming no machine go there,
@@ -401,6 +428,7 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
             check("home offline is 503 home_offline, never another machine", r.status_code == 503 and body.get("error") == "home_offline" and body.get("machines") == ["alpha"], f"{r.status_code} {r.text[:120]}")
             await alpha.close()
 
+        @section("push")
         async def push():
             # Push (lane D). Any relay: the verify endpoint's refusals, and a
             # daemon's push frame answered under its id (with push off, the
@@ -547,6 +575,7 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
                 stub.server.shutdown()
                 await phone.close()
 
+        @section("tunnel rules")
         async def tunnel_rules():
             # Who reaches the tunnel and how: paths outside the daemon's roots,
             # a browser without a key, an app with a bad one, the caller's
@@ -597,6 +626,7 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
             check("a dial without Upgrade is 426 and leaves the daemon connected", r.status_code == 426 and r2.status_code == 200 and any(m.get("path") == "/peers" for m in seen), f"{r.status_code} {r2.status_code}")
             await d.close()
 
+        @section("signin_origin")
         async def signin_origin():
             # Login CSRF (#1261): another site's form must not sign a browser in
             # to the attacker's key, and the sign-in page must not be framed.
@@ -608,10 +638,22 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
             r = await http.get("/")
             check("sign-in page cannot be framed", r.headers.get("x-frame-options") == "DENY" and "frame-ancestors 'none'" in r.headers.get("content-security-policy", ""), f"{r.headers.get('x-frame-options')} {r.headers.get('content-security-policy')}")
 
-        # A section that cannot run (an endpoint missing, say) fails, and the next still runs.
-        for name, section in [("health", health), ("handshake", handshake), ("tunnel", tunnel), ("stream", stream), ("dashboard", dashboard), ("oauth", oauth), ("pairing", pairing), ("replace", replace), ("errors", errors), ("rotate", rotate), ("registry", registry), ("machines", machines), ("push", push), ("tunnel rules", tunnel_rules), ("signin_origin", signin_origin)]:
+        # ---- lane A (tunnel, machines): new sections below this line ----
+
+        # ---- lane B (keys, pairing, shares): new sections below this line ----
+
+        # ---- lane C (OAuth): new sections below this line ----
+
+        # ---- lane D (push): new sections below this line ----
+
+        # ---- lane E (migration): new sections below this line ----
+
+        # ---- lane F (dashboard): new sections below this line ----
+
+        # ---- end of sections ----
+        for name, run_section in sections:
             try:
-                await section()
+                await run_section()
             except Exception as e:  # noqa: BLE001
                 check(f"{name} section ran", False, f"{type(e).__name__}: {e}"[:200])
 
