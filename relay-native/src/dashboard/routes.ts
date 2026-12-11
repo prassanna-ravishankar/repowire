@@ -6,8 +6,11 @@ import landingPage from "../../assets/landing.html";
 import type { Env } from "../env";
 import { type APIKey, cookieKey, validate } from "../keys";
 import { type Handler, type Route, route } from "../route";
+import { goError } from "../wire";
 
 const COOKIE_MAX_AGE = 30 * 24 * 3600;
+// Go's ParseForm reads at most 10 MB of a urlencoded body.
+const FORM_LIMIT = 10 << 20;
 // RFC 6265 cookie-octet.
 const COOKIE_VALUE = /^[\x21\x23-\x2B\x2D-\x3A\x3C-\x5B\x5D-\x7E]+$/;
 
@@ -49,24 +52,61 @@ const landing: Handler = async (request, env, url) => {
 // POST /auth: the landing form's key becomes the dashboard cookie, once a
 // daemon of its tenant is connected.
 const signIn: Handler = async (request, env, url) => {
-	const token = (await formValue(request, url, "token")).trim();
+	const token = (await formValue(request, url, "token"))?.trim();
 	if (!token) return redirect("/?error=missing_token", 303);
 	const key = await validKey(env, token);
 	if (!key) return redirect("/?error=invalid_key", 303);
-	const daemons = await env.TENANT.getByName(key.tenant).daemons();
+	let daemons: unknown[];
+	try {
+		daemons = await env.TENANT.getByName(key.tenant).daemons();
+	} catch (error) {
+		// The tenant's object failed mid-call (a reset). Say so rather than
+		// claim no daemon is connected; the browser can simply try again.
+		console.error("sign-in: tenant daemons() failed:", error);
+		return goError(503, "Could not reach this key's daemons; try again");
+	}
 	if (daemons.length === 0) return redirect("/?error=no_daemon", 303);
 	const setCookie = `rw_token=${token}; Path=/; Max-Age=${COOKIE_MAX_AGE}; HttpOnly; Secure; SameSite=Lax`;
 	return redirect("/dashboard", 303, { "Set-Cookie": setCookie });
 };
 
 // formValue reads a field as Go's ParseForm does: a urlencoded body first,
-// then the query string. A body that does not parse reads as empty.
-async function formValue(request: Request, url: URL, name: string): Promise<string> {
+// then the query string. null is ParseForm's error, such as a body over its
+// 10 MB cap.
+async function formValue(request: Request, url: URL, name: string): Promise<string | null> {
 	if ((request.headers.get("Content-Type") ?? "").startsWith("application/x-www-form-urlencoded")) {
-		const body = new URLSearchParams(await request.text());
+		const text = await readCapped(request, FORM_LIMIT);
+		if (text === null) return null;
+		const body = new URLSearchParams(text);
 		if (body.has(name)) return body.get(name) ?? "";
 	}
 	return url.searchParams.get(name) ?? "";
+}
+
+// readCapped reads a body as text, or null once it passes limit bytes.
+async function readCapped(request: Request, limit: number): Promise<string | null> {
+	if (Number(request.headers.get("Content-Length") ?? 0) > limit) return null;
+	if (!request.body) return "";
+	const chunks: Uint8Array[] = [];
+	let size = 0;
+	const reader = request.body.getReader();
+	for (;;) {
+		const { done, value } = await reader.read();
+		if (done) break;
+		size += value.byteLength;
+		if (size > limit) {
+			await reader.cancel();
+			return null;
+		}
+		chunks.push(value);
+	}
+	const bytes = new Uint8Array(size);
+	let at = 0;
+	for (const chunk of chunks) {
+		bytes.set(chunk, at);
+		at += chunk.byteLength;
+	}
+	return new TextDecoder().decode(bytes);
 }
 
 // GET /auth/check: 204 or 401, nothing else. The page asks as it opens and

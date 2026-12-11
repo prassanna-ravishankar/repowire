@@ -1,7 +1,7 @@
 // Lane F: dashboard sign-in and its static files, through the Worker's front
 // door. The assets binding serves ../web/out, so build the dashboard first.
-import { exports } from "cloudflare:workers";
-import { describe, expect, it } from "vitest";
+import { env, exports } from "cloudflare:workers";
+import { describe, expect, it, vi } from "vitest";
 
 const BASE = "https://relay.test";
 
@@ -84,6 +84,24 @@ describe("sign-in", () => {
 	it("reads the key from the query when the body has none, as ParseForm does", async () => {
 		const r = await signIn("", "?token=" + newKey());
 		expect(r.headers.get("Location")).toBe("/?error=no_daemon");
+	});
+
+	it("treats a body over ParseForm's 10 MB cap as no key", async () => {
+		const r = await signIn("token=" + newKey() + "&pad=" + "x".repeat(10 << 20));
+		expect(r.headers.get("Location")).toBe("/?error=missing_token");
+	});
+
+	it("answers 503 when the tenant fails mid-call, rather than claim no daemon", async () => {
+		const spy = vi.spyOn(env.TENANT, "getByName").mockReturnValue({
+			daemons: () => Promise.reject(new Error("reset")),
+		} as unknown as ReturnType<typeof env.TENANT.getByName>);
+		try {
+			const r = await signIn("token=" + newKey());
+			expect(r.status).toBe(503);
+			expect(await r.json()).toEqual({ detail: "Could not reach this key's daemons; try again" });
+		} finally {
+			spy.mockRestore();
+		}
 	});
 
 	it("answers other methods 405, as Go's ServeMux does", async () => {
