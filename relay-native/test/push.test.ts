@@ -299,13 +299,29 @@ describe("POST /push/devices/verify", () => {
 
 	it("answers byte for byte as Go does: 401, 400, 403, then 200 bound", async () => {
 		const key = "rw_unit-" + unique();
-		const { tenantOf } = await import("../src/keys");
+		const { validate } = await import("../src/keys");
 		const t = token();
-		const nonce = (await openChallenge(db, t, await tenantOf(key)))!;
+		const nonce = (await openChallenge(db, t, (await validate(env as never, key))!.tenant))!;
 		const body = async (r: Response) => [r.status, r.headers.get("Content-Type"), await r.text()];
 		expect(await body(await verify({ token: t, nonce }, undefined))).toEqual([401, "application/json", '{"detail":"Invalid API key"}\n']);
 		expect(await body(await verify({ token: t }, key))).toEqual([400, "application/json", '{"detail":"token and nonce are required"}\n']);
 		expect(await body(await verify({ token: t, nonce: "pv_wrong" }, key))).toEqual([403, "application/json", '{"detail":"no matching challenge for this device"}\n']);
 		expect(await body(await verify({ token: t.toUpperCase(), nonce }, key))).toEqual([200, "application/json", '{"bound":true,"ok":true}\n']);
+	});
+
+	it("binds a paired device's key in its owner's tenant, where the registration opened the challenge", async () => {
+		const { secretHash, validate } = await import("../src/keys");
+		const owner = "rw_unit-" + unique();
+		const tenant = (await validate(env as never, owner))!.tenant;
+		const device = "rw_unit-" + unique();
+		const hash = await secretHash(device);
+		await db
+			.prepare("INSERT INTO relay_keys(key_hash,tenant_id,key_id,origin,label,created_at) VALUES(?,?,?,?,?,?)")
+			.bind(hash, tenant, "key_" + unique(), "device", "phone", Date.now() * 1e6)
+			.run();
+		const t = token();
+		const nonce = (await openChallenge(db, t, tenant))!;
+		expect((await verify({ token: t, nonce }, device)).status).toBe(200);
+		expect(await db.prepare("SELECT user_id, key_hash FROM push_bindings WHERE token = ?").bind(t).first()).toEqual({ user_id: tenant, key_hash: hash });
 	});
 });
