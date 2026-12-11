@@ -133,6 +133,17 @@ async def make_canaries(base: str) -> dict:
             r = await http.post("/api/v1/share", headers=owner, json={"peer_name": "drill-peer", "permissions": "ro"})
             r.raise_for_status()
             c["share_id"] = r.json()["share_id"]
+        # The owner moves home off the first machine to elect itself (Go's PUT):
+        # the choice a cutover must not lose to whichever machine says hello first.
+        moved = f"{base.replace('http', 'ws', 1)}/ws/relay?daemon_id=drill-moved&install=drill-drill-moved"
+        async with websockets.connect(moved, additional_headers=owner) as ws:
+            await ws.send(json.dumps({"type": "machine_hello", "kind": "daemon", "version": "drill", "schema": 1, "capabilities": {"inbox": True}}))
+            async for raw in ws:
+                if json.loads(raw).get("type") == "machine_hello_ack":
+                    break
+            r = await http.put("/api/v1/machines/home", headers=owner, json={"id": "drill-moved"})
+            assert r.status_code == 200, f"move home: {r.status_code} {r.text}"
+        c["home"] = "drill-moved"
 
         async def pair() -> dict:
             p = (await http.post("/api/v1/pair", headers=owner)).json()
@@ -189,6 +200,9 @@ async def canaries(relay: str, base: str, c: dict) -> None:
         check("share kept", any(s.get("share_id") == c["share_id"] for s in shares), f"{r.status_code} {len(shares)} shares")
         r = await http.get(f"/api/v1/pair/{c['pending_pair']}", headers=owner)
         check("pending pairing readable by its owner", r.status_code == 200 and r.json().get("pair_id") == c["pending_pair"], f"{r.status_code} {r.text[:60]}")
+        r = await http.get("/api/v1/machines", headers=owner)
+        home = r.json().get("home_id") if r.status_code == 200 else None
+        check("moved home survives", home == c["home"], f"{r.status_code} home_id={home}")
 
 
 def rows_of(path: Path, table: str) -> list[tuple]:
