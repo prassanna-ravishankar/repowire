@@ -109,7 +109,7 @@ func (s *Server) noteRetired(r *http.Request, raw string) {
 // /48 for IPv6, read as the abuse limits read it (behind a verified proxy,
 // the address it forwards).
 func (s *Server) callerNetwork(r *http.Request) string {
-	host := registrationClientIP(r, s.tokens.keyLimit.proxyMode, s.tokens.keyLimit.gclbForwardingIP)
+	host := s.tokens.keyLimit.proxy.clientIP(r)
 	ip, ok := plainIP(host)
 	if !ok {
 		return "an unknown address"

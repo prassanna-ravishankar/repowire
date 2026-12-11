@@ -50,7 +50,7 @@ func TestOAuthRegistrationClientIPTrustChain(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := registrationClientIP(proxyRequest(tt.remote, tt.xff, tt.cf), tt.mode, lb)
+			got := clientProxy{mode: tt.mode, forwardingIP: lb}.clientIP(proxyRequest(tt.remote, tt.xff, tt.cf))
 			if got != tt.want {
 				t.Fatalf("got %s, want %s", got, tt.want)
 			}
@@ -58,19 +58,22 @@ func TestOAuthRegistrationClientIPTrustChain(t *testing.T) {
 	}
 }
 func TestOAuthProxyConfigurationAndIPv6Budgets(t *testing.T) {
+	secret := strings.Repeat("s", minEdgeSecret)
 	for _, tt := range []struct {
-		mode, ip string
-		valid    bool
-	}{{"", "", true}, {"direct", "", true}, {"gclb", "192.0.2.10", true}, {"gclb", "", false}, {"gclb", "garbage", false}, {"gclb", "192.0.2.10:443", false}, {"anything", "", false}} {
-		l := newOAuthRegistrationLimit()
-		if err := l.configureProxy(tt.mode, tt.ip); (err == nil) != tt.valid {
+		mode, ip, secret string
+		valid            bool
+	}{{"", "", "", true}, {"direct", "", "", true}, {"gclb", "192.0.2.10", "", true}, {"gclb", "", "", false}, {"gclb", "garbage", "", false}, {"gclb", "192.0.2.10:443", "", false}, {"anything", "", "", false},
+		{"cloudflare-worker", "", secret, true}, {"cloudflare-worker", "", "", false}, {"cloudflare-worker", "", secret[1:], false}} {
+		p, err := newClientProxy(tt.mode, tt.ip, tt.secret)
+		if (err == nil) != tt.valid {
 			t.Fatalf("mode=%q ip=%q err=%v", tt.mode, tt.ip, err)
+		}
+		if err != nil && p.mode != proxyDirect {
+			t.Fatalf("mode=%q: a refused setting must fall back to direct, got %q", tt.mode, p.mode)
 		}
 	}
 	l := newOAuthRegistrationLimit()
-	if err := l.configureProxy("gclb", "192.0.2.10"); err != nil {
-		t.Fatal(err)
-	}
+	l.proxy = mustProxy(t, "gclb", "192.0.2.10", "")
 	for i := 0; i < 6; i++ {
 		r := proxyRequest("35.191.1.2:1234", []string{"172.64.1.2, 192.0.2.10"}, []string{fmt.Sprintf("2001:db8:1::%x", i+1)})
 		if got := l.allow(r); got != (i < 5) {
@@ -82,7 +85,7 @@ func TestOAuthProxyConfigurationAndIPv6Budgets(t *testing.T) {
 	}
 	// A direct-origin caller cannot reset its bucket by rotating a forged CF header.
 	l = newOAuthRegistrationLimit()
-	_ = l.configureProxy("gclb", "192.0.2.10")
+	l.proxy = mustProxy(t, "gclb", "192.0.2.10", "")
 	for i := 0; i < 6; i++ {
 		if got := l.allow(proxyRequest("35.191.1.2:1234", []string{"198.51.100.9, 192.0.2.10"}, []string{fmt.Sprintf("203.0.113.%d", i+1)})); got != (i < 5) {
 			t.Fatal("direct origin spoof reset bucket")
@@ -98,9 +101,7 @@ func TestOAuthProxyRegistrationHTTPBudgets(t *testing.T) {
 		f.s.Handler().ServeHTTP(w, r)
 	}))
 	defer proxy.Close()
-	if err := f.s.oauth.registrationLimit.configureProxy("gclb", "192.0.2.10"); err != nil {
-		t.Fatal(err)
-	}
+	f.s.oauth.registrationLimit.proxy = mustProxy(t, "gclb", "192.0.2.10", "")
 	post := func(xff, cf string) int {
 		r, _ := http.NewRequest("POST", proxy.URL+"/oauth/register", strings.NewReader(`{"redirect_uris":["https://client.example/callback"]}`))
 		r.Header.Set("X-Forwarded-For", xff)
@@ -159,4 +160,13 @@ func TestOAuthGlobalLimitPreservesClientBudget(t *testing.T) {
 			t.Fatal("global denial consumed client budget")
 		}
 	}
+}
+
+func mustProxy(t *testing.T, mode, ip, secret string) clientProxy {
+	t.Helper()
+	p, err := newClientProxy(mode, ip, secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
 }

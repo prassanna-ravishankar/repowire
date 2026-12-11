@@ -205,6 +205,19 @@ published ranges may `CF-Connecting-IP` supply the visitor address. Thus callers
 bypassing Cloudflare cannot forge their rate-limit identity with that header.
 Missing or malformed headers fall back to the last verified source address.
 
+For a relay run in a Cloudflare Container behind its own Worker, set
+`REPOWIRE_RELAY_OAUTH_PROXY_MODE=cloudflare-worker` and
+`REPOWIRE_RELAY_EDGE_SECRET` to a secret of at least 32 bytes that the Worker
+also holds. The Worker sends it in `X-Repowire-Edge-Secret` with each request.
+Only when that header matches does the relay take the caller's address from a
+single `CF-Connecting-IP`; otherwise it uses the socket address. The relay
+removes `X-Repowire-Edge-Secret` before any route runs, in every mode, so it is
+never tunnelled to a daemon. Without a valid secret the relay falls back to
+`direct`, and a relay with OAuth enabled refuses to start.
+
+The same setting decides the address for the new-key limit, pairing claims and
+the network shown in refused-key logs.
+
 The hosted workflow reads the gateway IP from Kubernetes and enables this mode.
 Self-hosted defaults and local daemon MCP remain unchanged. A sidecar proxy or
 regional load balancer needs a different trust configuration; do not enable this
