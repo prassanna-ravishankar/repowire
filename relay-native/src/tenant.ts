@@ -7,12 +7,9 @@
 // taken id, 1012 on restart, key-end 4001), machine_* frames and homes.
 import { DurableObject } from "cloudflare:workers";
 import { decodeBody, encodeBody } from "./codec";
+import type { Env } from "./env";
 import * as proto from "./proto.gen";
 
-export interface Env {
-	TENANT: DurableObjectNamespace<Tenant>;
-	RELAY_DB: D1Database;
-}
 
 // The Go relay's default tunnel deadline (relayserver tunnelDeadline).
 const TUNNEL_TIMEOUT_MS = 30_000;

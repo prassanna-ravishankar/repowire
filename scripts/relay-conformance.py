@@ -227,6 +227,9 @@ async def run(base: str, idle: float) -> None:
             code, reason = await again.closed(15)
             check("rotated key's socket closes 4001 at overlap end", code == 4001, f"{code} {reason}")
             check("rotated-away key now refused 401", await dial_status(base, key, "desk2") == 401)
+            # The same validate() decides a dashboard sign-in.
+            r = await http.post("/auth", data={"token": key})
+            check("sign-in refuses a rotated-away key", r.status_code == 303 and r.headers.get("location") == "/?error=invalid_key", f"{r.status_code} {r.headers.get('location')}")
 
         # A section that cannot run (an endpoint missing, say) fails, and the next still runs.
         for name, section in [("health", health), ("handshake", handshake), ("tunnel", tunnel), ("stream", stream), ("dashboard", dashboard), ("oauth", oauth), ("pairing", pairing), ("replace", replace), ("rotate", rotate)]:

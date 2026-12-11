@@ -1,7 +1,7 @@
 // A route: a method and path pattern, and the handler that owns it. Each lane
 // owns one module of routes (tunnel/, api/, oauth/, push/, dashboard/), and
 // index.ts only composes them, so lanes never edit the same table.
-import type { Env } from "./tenant";
+import type { Env } from "./env";
 
 export type Handler = (request: Request, env: Env, url: URL) => Promise<Response>;
 
