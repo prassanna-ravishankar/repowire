@@ -10,7 +10,7 @@ import { loadMcpModule } from "../mcp-server";
 import { SCOPE_NAMES } from "../mcp/auth";
 import { type Handler, type Route, notBuilt, route } from "../route";
 import { goJSON } from "../wire";
-import { consentPost } from "./consent";
+import { consentGet, consentPost } from "./consent";
 import { oauthError, withOAuthHeaders } from "./http";
 
 // Client registrations (newOAuthRegistrationLimit): 5 per client, one more a
@@ -134,6 +134,7 @@ export const oauthRoutes: Route[] = [
 	route("POST", "/oauth/register", protocol),
 	route("POST", "/oauth/token", protocol),
 	route("POST", "/oauth/revoke", protocol),
+	route("GET", "/oauth/authorize", consentGet),
 	route("POST", "/oauth/authorize", consentPost),
 	route("*", "/.well-known/*", notBuilt("C (oauth)")),
 	route("*", "/oauth/*", notBuilt("C (oauth)")),
