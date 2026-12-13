@@ -5,6 +5,7 @@ reverse against a fake D1. Run: python3 -m unittest relay-native/migrate/test_mi
 import importlib.util
 import json
 import os
+import re
 import sqlite3
 import stat
 import sys
@@ -48,8 +49,24 @@ class FakeD1:
     rows_by_table: ClassVar[dict[str, list[list[str]]]] = {}
     fail_on: ClassVar[str | None] = None
 
-    def __init__(self, persist_to, remote):
-        pass
+    executed: ClassVar[list[str]] = []
+
+    def __init__(self, persist_to, remote, config=None):
+        if remote != bool(config):
+            migrate.fail("--remote and --config go together")
+        self.name = migrate.remote_target(config)[0] if remote else "local"
+
+    def count(self, table):
+        return len(FakeD1.rows_by_table.get(table, []))
+
+    def execute_file(self, path):
+        sql = Path(path).read_text()
+        FakeD1.executed.append(sql)
+        for table in re.findall(r"^DELETE FROM (\w+);$", sql, re.MULTILINE):
+            FakeD1.rows_by_table[table] = []
+
+    def bookmark(self):
+        return "00000085-0000024c-00004c6d-8e61117bf38d7adb71b934ebbf891683"
 
     def tables(self):
         return [t.target for t in migrate.TABLES] + ["d1_migrations"]
@@ -66,6 +83,7 @@ class MigrateTest(unittest.TestCase):
         self.umask = os.umask(0o022)  # an operator's usual umask; main() must tighten it
         FakeD1.rows_by_table = {"relay_keys": [KEY], "relay_homes_seed": [["'token-aa'", "'moved'", "''", "1"]]}
         FakeD1.fail_on = None
+        FakeD1.executed = []
 
     def tearDown(self):
         os.umask(self.umask)
@@ -119,6 +137,53 @@ class MigrateTest(unittest.TestCase):
         self.assertIn("refusing to overwrite", self.refuses("export", str(self.dir / "snap.db"), "--out", str(self.dir / "import.sql")))
         self.assertFalse((self.dir / "import.sql").exists())
         self.assertEqual((self.dir / "import.sql.manifest.json").read_text(), "{}")
+
+    # --- the remote target, and clear -------------------------------------------
+
+    def config(self, ident: str) -> Path:
+        path = self.dir / "wrangler.shadow.jsonc"
+        path.write_text(f'''{{
+  // a comment, as wrangler.jsonc has: https://example.invalid
+  "name": "repowire-relay-shadow",
+  "d1_databases": [{{ "binding": "RELAY_DB", "database_name": "repowire-relay-native-shadow", "database_id": "{ident}" }}],
+}}''')
+        return path
+
+    def test_remote_target_is_the_configs_relay_db(self):
+        cfg = self.config("6d78135c-f806-4ac6-b80d-dcaf6eb2c12b")
+        self.assertEqual(migrate.remote_target(str(cfg)), ("repowire-relay-native-shadow", "6d78135c-f806-4ac6-b80d-dcaf6eb2c12b"))
+
+    def test_remote_refuses_the_placeholder_and_a_missing_config(self):
+        with self.assertRaises(SystemExit) as e:
+            migrate.remote_target(str(self.config(migrate.PLACEHOLDER_ID)))
+        self.assertIn("placeholder", str(e.exception.code))
+        self.assertIn("--config", self.refuses("verify", "m.json", "--remote"))
+        self.assertIn("--config", self.refuses("verify", "m.json", "--config", str(self.config("6d78135c-f806-4ac6-b80d-dcaf6eb2c12b"))))
+
+    def test_clear_empties_only_migrated_tables_after_a_bookmark(self):
+        cfg = self.config("6d78135c-f806-4ac6-b80d-dcaf6eb2c12b")
+        FakeD1.rows_by_table["push_challenges"] = [["'c'"]]
+        with mock.patch("builtins.print") as out:
+            self.main("clear", "--remote", "--config", str(cfg), "--confirm", "repowire-relay-native-shadow")
+        said = [str(c.args[0]) for c in out.call_args_list]
+        self.assertTrue(any(line.startswith("bookmark before clear: 00000085-") for line in said))
+        self.assertEqual(len(FakeD1.executed), 1)  # one file: atomic remotely
+        self.assertEqual(sorted(re.findall(r"DELETE FROM (\w+);", FakeD1.executed[0])), sorted(t.target for t in migrate.TABLES))
+        self.assertTrue(all(not FakeD1.rows_by_table.get(t.target) for t in migrate.TABLES))
+        self.assertEqual(FakeD1.rows_by_table["push_challenges"], [["'c'"]])  # native-only: untouched
+
+    def test_clear_refuses_without_a_bookmark(self):
+        cfg = self.config("6d78135c-f806-4ac6-b80d-dcaf6eb2c12b")
+        with mock.patch.object(FakeD1, "bookmark", lambda self: migrate.fail("no Time Travel bookmark")):
+            self.assertIn("bookmark", self.refuses("clear", "--remote", "--config", str(cfg), "--confirm", "repowire-relay-native-shadow"))
+        self.assertEqual(FakeD1.executed, [])
+
+    def test_clear_wants_the_database_named(self):
+        cfg = self.config("6d78135c-f806-4ac6-b80d-dcaf6eb2c12b")
+        self.assertIn("--confirm", self.refuses("clear", "--remote", "--config", str(cfg), "--confirm", "local"))
+        self.assertIn("--confirm", self.refuses("clear", "--confirm", "repowire-relay-native-shadow"))
+        self.assertEqual(FakeD1.executed, [])
+        self.assertEqual(FakeD1.rows_by_table["relay_keys"], [KEY])
 
     # --- reverse --------------------------------------------------------------
 
