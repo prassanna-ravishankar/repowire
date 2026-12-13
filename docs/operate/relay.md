@@ -158,6 +158,14 @@ Three tunnel details differ as well:
 
 Native's path handling is deliberate: an escaped `/`, `?` or `#` in a client's path cannot change which daemon route it reaches, or split the path into a query or a fragment.
 
+Remote MCP sign-in uses Cloudflare's OAuth library (`workers-oauth-provider`) instead of a port of Go's, so OAuth grants do not carry over: each remote MCP client signs in again once after the switch. Scopes (`agents:read`, `agents:write`), the 15-minute access token, the 30-day grant, Go's client registration limits and its protected-resource metadata are kept. These details differ:
+
+| | Go relay | Native relay |
+|---|---|---|
+| A refresh token used twice | refused, and the whole grant is revoked | the token just replaced stays usable until its successor is first used, then is refused; the grant is not revoked |
+| Revocation endpoint in the metadata | `/oauth/revoke` | `/oauth/token` (RFC 7009 on the token endpoint). `/oauth/revoke` still works. |
+| `POST /oauth/revoke` without a `token` | `200` | `400 invalid_request`, as RFC 7009 has it |
+
 Frames to the daemon are the same bytes from either relay: keys sorted at every level, as Go writes its maps, and the 16 MiB frame limit counted in UTF-8 bytes. A test pins this against a golden captured from the Go relay (`relay-native/test/fixtures/frames.golden.json`).
 
 ## Self-hosted relay

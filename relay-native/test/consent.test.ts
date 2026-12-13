@@ -37,7 +37,7 @@ describe("consent page", () => {
 });
 
 describe("POST /oauth/authorize", () => {
-	const consent = oauthRoutes.find((r) => r.method === "POST")!;
+	const consent = oauthRoutes.find((r) => r.method === "POST" && r.pattern.pathname === "/oauth/authorize")!;
 
 	function post(body: string, init: { query?: string; type?: string; origin?: string; issuer?: string } = {}): Promise<Response> {
 		const url = new URL(ISSUER + "/oauth/authorize" + (init.query ?? ""));

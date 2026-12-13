@@ -22,6 +22,7 @@ export interface Env extends PushEnv {
 	// ---- lane C (OAuth) ----
 	OAUTH_ISSUER?: string; // this relay's public origin, as the Go relay's REPOWIRE_RELAY_OAUTH_ISSUER
 	MCP_TEST_AUTH?: string; // "1": a relay key is an MCP bearer (dev and CI only; src/mcp/auth.ts fails closed)
+	OAUTH_KV: KVNamespace; // workers-oauth-provider's store: clients, grants, tokens (src/oauth/server.ts)
 
 	// ---- lane D (push): PushEnv, in src/push/env.ts ----
 

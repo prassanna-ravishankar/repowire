@@ -45,5 +45,9 @@
       "migrations_dir": "migrations"
     }
   ],
+  // Lane C: remote MCP's OAuth store (workers-oauth-provider: clients,
+  // grants, tokens). Created by clusterkit Terraform; set its id before the
+  // first remote deploy. `wrangler dev` and the tests use a local namespace.
+  "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "00000000000000000000000000000000" }],
   "observability": { "enabled": true }
 }
