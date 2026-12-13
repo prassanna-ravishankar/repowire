@@ -17,6 +17,7 @@ import { oauthError, withOAuthHeaders } from "./http";
 // minute; 20 at once over all clients, 5 a second after.
 const REGISTRATIONS: Limit = { name: "oauth-clients", client: { everyMs: 60_000, burst: 5 }, global: { everyMs: 200, burst: 20 } };
 const REGISTRATION_LIMIT = 16 << 10; // oauthRegister's MaxBytesReader
+const FORM_LIMIT = 16 << 10; // parseOAuthForm's MaxBytesReader
 
 // resource is relayserver oauthResource (RFC 9728).
 const resource: Handler = async (_request, env) => {
@@ -43,11 +44,55 @@ const protocol: Handler = async (request, env, url) => {
 		if (body === null) return oauthError(400, "invalid_client_metadata", "Public clients with redirect_uris are required");
 		request = new Request(request, { body: publicClient(body) });
 	}
-	if (url.pathname === "/oauth/revoke") request = new Request(new URL("/oauth/token", url), request);
+	// A refresh is checked against the tokens already exchanged (Go's replay
+	// rule; src/oauth/server.ts refreshReplayed) before the library sees it.
+	// A revocation by any live token of a grant ends the whole grant, as Go's
+	// does (revokedByToken); the library alone would end one access token.
+	let refresh = "";
+	let revoke: { token: string; client: string } | null = null;
+	if (url.pathname === "/oauth/token" || url.pathname === "/oauth/revoke") {
+		const body = await readCapped(request, FORM_LIMIT);
+		if (body === null) return oauthError(400, "invalid_request", "Invalid form");
+		request = new Request(new URL("/oauth/token", url), { method: "POST", headers: request.headers, body });
+		const form = new URLSearchParams(body);
+		if (form.get("grant_type") === "refresh_token") refresh = form.get("refresh_token") ?? "";
+		if (url.pathname === "/oauth/revoke" || (!form.has("grant_type") && form.has("token"))) revoke = { token: form.get("token") ?? "", client: form.get("client_id") ?? "" };
+	}
 	const module = await loadMcpModule();
 	if (!module) return oauthError(503, "temporarily_unavailable", "OAuth unavailable, try again");
-	return withOAuthHeaders(await module.authorizationServer(issuer).fetch(request, env, context()));
+	try {
+		if (refresh && (await module.refreshReplayed(env, issuer, refresh))) return replayed();
+		if (revoke?.token && (await module.revokedByToken(env, issuer, revoke.token, revoke.client))) return withOAuthHeaders(new Response(null, { status: 200 }));
+		const response = await module.authorizationServer(issuer).fetch(request, env, context());
+		if (url.pathname === "/.well-known/oauth-authorization-server" && response.ok) return withOAuthHeaders(await publicOnly(response));
+		// Two exchanges of one token raced: the second is the replay.
+		if (refresh && response.status === 200 && !(await module.refreshUsed(env, refresh))) {
+			await module.refreshReplayed(env, issuer, refresh);
+			return replayed();
+		}
+		return withOAuthHeaders(response);
+	} catch (err) {
+		console.error("oauth: storage unavailable:", err);
+		return oauthError(503, "temporarily_unavailable", "OAuth storage unavailable");
+	}
 };
+
+// publicOnly advertises what the relay registers: public clients only
+// (token_endpoint_auth_methods "none", as Go's metadata has it), where the
+// library lists its confidential methods too.
+async function publicOnly(response: Response): Promise<Response> {
+	const meta = (await response.json()) as Record<string, unknown>;
+	meta.token_endpoint_auth_methods_supported = ["none"];
+	if ("revocation_endpoint_auth_methods_supported" in meta) meta.revocation_endpoint_auth_methods_supported = ["none"];
+	const headers = new Headers(response.headers);
+	headers.delete("Content-Length");
+	return Response.json(meta, { status: response.status, headers });
+}
+
+// replayed is the Go relay's answer to a reused refresh token.
+function replayed(): Response {
+	return oauthError(400, "invalid_grant", "Refresh token was already used; reconnect");
+}
 
 // publicClient makes a registration that names no token_endpoint_auth_method
 // a public one ("none"), as the Go relay registers every client; RFC 7591's

@@ -3,4 +3,4 @@
 // the first request that needs it, never at Worker startup.
 export { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/server";
 export { mcpServer } from "./tools";
-export { authorizationServer, bearerAuth, grantUser, mcpResource } from "../oauth/server";
+export { authorizationServer, bearerAuth, grantUser, mcpResource, refreshReplayed, refreshUsed, revokedByToken } from "../oauth/server";
