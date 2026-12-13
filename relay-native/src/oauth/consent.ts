@@ -95,11 +95,12 @@ export async function consentPost(request: Request, env: Env, url: URL): Promise
 	if (!issuer) return oauthError(403, "access_denied", "Invalid origin");
 	const secret = form.get("relay_secret") ?? "";
 	const key = await validate(env, secret !== "" ? secret : cookieKey(request));
-	// A key in its rotation overlap still connects daemons, but approves no
-	// app: a rotation often answers a leak (Go approves with it; relay.md).
-	if (key && key.ends !== null) return oauthError(409, "access_denied", KEY_ROTATED);
 	const decision = form.get("decision");
 	if (decision !== "allow" && decision !== "deny") return oauthError(400, "invalid_request", "Choose allow or deny");
+	// A key in its rotation overlap still connects daemons, but approves no
+	// app: a rotation often answers a leak (Go approves with it; relay.md).
+	// A deny needs no key, as in Go.
+	if (decision === "allow" && key && key.ends !== null) return oauthError(409, "access_denied", KEY_ROTATED);
 	const module = await loadMcpModule();
 	if (!module) return oauthError(503, "temporarily_unavailable", "OAuth unavailable, try again");
 	try {

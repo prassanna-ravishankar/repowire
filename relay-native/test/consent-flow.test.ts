@@ -232,4 +232,16 @@ describe("a key in its rotation overlap", () => {
 		expect(r.status).toBe(409);
 		expect(await r.json()).toEqual({ error: "access_denied", error_description: "this key was rotated; use its successor" });
 	});
+
+	it("still denies with it, as Go needs no key to deny", async () => {
+		const key = newKey();
+		const page = await open();
+		const r = await online(key, async () => {
+			const rotated = await worker.fetch(new Request(ISSUER + "/api/v1/keys/rotate", { method: "POST", body: JSON.stringify({ keep_shares: true }), headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json", "CF-Connecting-IP": "192.0.2.252" } }), vars());
+			expect(rotated.status).toBe(200);
+			return decide(unescape(page.sealed), page.nonce, { decision: "deny" }, { cookie: `rw_token=${key}` });
+		});
+		expect(r.status).toBe(303);
+		expect(new URL(r.headers.get("Location")!).searchParams.get("error")).toBe("access_denied");
+	});
 });
