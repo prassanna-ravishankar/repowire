@@ -206,3 +206,27 @@ describe("disconnects", () => {
 		expect(raw.find((t) => t.includes("machine_hello_ack"))).toContain('"id":"a\\u003cb"');
 	});
 });
+
+describe("cutover seed", () => {
+	it("takes the Go relay's home on first wake and deletes the seed row", async () => {
+		const o = await owner();
+		await env.RELAY_DB.prepare("INSERT INTO relay_homes_seed (user_id, machine, install, seen_at) VALUES (?, 'moved', 'i9', 1700000000)").bind(o.tenant).run();
+		const r = await call(o, "/api/v1/machines");
+		expect(await r.text()).toBe('{"machines":[],"home_id":"moved","home_seen_at":"2023-11-14T22:13:20Z"}\n');
+		expect(await env.RELAY_DB.prepare("SELECT 1 FROM relay_homes_seed WHERE user_id = ?").bind(o.tenant).first()).toBeNull();
+		const laptop = await dial(o, "laptop", "i2");
+		expect((await hello(laptop, true)).home_id).toBe("moved"); // never re-elected over the seed
+	});
+
+	it("is in before the first event is handled: a dial and hello that would elect themselves find the seed", async () => {
+		const o = await owner();
+		await env.RELAY_DB.prepare("INSERT INTO relay_homes_seed (user_id, machine, install, seen_at) VALUES (?, 'moved', 'i9', 1700000000)").bind(o.tenant).run();
+		// The object's first event is this dial. (It does not by itself prove
+		// the seed blocks: a dial's own work gives an unblocked seed time to
+		// land. The test above, whose first event is a read, fails if the seed
+		// runs outside blockConcurrencyWhile.)
+		const laptop = await dial(o, "laptop", "i2");
+		expect((await hello(laptop, true)).home_id).toBe("moved");
+		expect(await env.RELAY_DB.prepare("SELECT 1 FROM relay_homes_seed WHERE user_id = ?").bind(o.tenant).first()).toBeNull();
+	});
+});
