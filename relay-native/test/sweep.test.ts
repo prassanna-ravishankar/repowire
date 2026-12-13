@@ -101,6 +101,20 @@ describe("the key sweep", () => {
 		expect(desk.ws.readyState).toBe(WebSocket.OPEN);
 	});
 
+	it("arms nothing on a held wake, sockets or not", async () => {
+		const o = await owner();
+		const desk = await dial(o, "desk", "i1");
+		await inside(o, (t) => t.alarms.cancel("sweep", ""));
+		const woke = await runInDurableObject(o.stub, async (instance: Tenant, state) => {
+			const Woken = instance.constructor as new (ctx: DurableObjectState, env: unknown) => Tenant;
+			new Woken(state, { ...env, RELAY_HOLD: "1" });
+			await state.blockConcurrencyWhile(async () => {});
+			return [state.storage.sql.exec("SELECT kind FROM alarms").toArray(), await state.storage.getAlarm()];
+		});
+		expect(woke).toEqual([[], null]);
+		expect(desk.ws.readyState).toBe(WebSocket.OPEN);
+	});
+
 	it("arms nothing on a wake with no sockets", async () => {
 		const o = await owner();
 		const desk = await dial(o, "desk", "i1");
