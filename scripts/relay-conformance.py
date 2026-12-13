@@ -42,7 +42,8 @@ RESULTS: list[tuple[str, bool, str]] = []
 # saw, so ACCESS_GO can be read from a Go relay rather than written by hand.
 ACCESS_DUMP: str | None = None
 # Each row: the status Go answers for none, owner, device, rotated, revoked,
-# guest ("a|b" accepts either: a 429 is the order of this suite, not access).
+# guest ("a|b" accepts either: a limit that runs before any credential is read
+# answers 429 by this suite's order, not by access).
 ACCESS_CREDS = ("none", "owner", "device", "rotated", "revoked", "guest")
 ACCESS_GO: dict[str, str] = {
     "GET /health": "200 200 200 200 200 200",
@@ -62,7 +63,9 @@ ACCESS_GO: dict[str, str] = {
     "GET /api/v1/devices": "401 200 403 401 401 401",
     "DELETE /api/v1/devices/key_none": "401 404 403 401 401 401",
     "POST /api/v1/pair": "401 200 403 401 401 401",
-    "POST /api/v1/pair/claim": "404 404 404 404 404 404",
+    # Go's claimPairing (and native's) spends the client's claim limit before
+    # it reads anything: a 429 is "not reached", whatever earlier sections spent.
+    "POST /api/v1/pair/claim": "404|429 404|429 404|429 404|429 404|429 404|429",
     "POST /api/v1/pair/collect": "404 404 404 404 404 404",
     "GET /api/v1/pair/{pair}": "401 200 403 401 401 401",
     "POST /api/v1/pair/{pair}/approve": "401 410 403 401 401 401",
