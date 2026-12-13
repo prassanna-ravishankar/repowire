@@ -53,9 +53,9 @@ type ConnectionInfo struct {
 	HookBuild string
 
 	// AwaitReady marks a socket that is not ready for frames until its
-	// owner calls Ready (the hub writes the connected frame first). A frame
-	// re-sent to it after a replacement waits for that. Without it the socket
-	// is ready on Connect.
+	// owner calls Ready (the hub writes the connected frame first): every
+	// frame sent to it waits for that, so none reaches the client ahead of
+	// its connected frame. Without it the socket is ready on Connect.
 	AwaitReady bool
 
 	// ended closes when this socket stops being the peer's connection
@@ -176,7 +176,22 @@ func (t *WebSocketTransport) send(ctx context.Context, id proto.PeerID, v any) (
 	if !ok {
 		return nil, fmt.Errorf("%w: %s", ErrNotConnected, id)
 	}
-	return info, write(ctx, info, v)
+	return info, writeReady(ctx, info, v)
+}
+
+// writeReady writes v once info may take frames: no frame reaches a socket
+// ahead of its connected frame. It waits holding no lock, so Connect, Ready
+// and the socket's end go on meanwhile; a socket that ends first was never
+// this frame's, and the hub bounds the handshake, so the wait ends.
+func writeReady(ctx context.Context, info *ConnectionInfo, v any) error {
+	select {
+	case <-info.ready:
+	case <-info.ended:
+		return fmt.Errorf("%w: %s: socket closed before its handshake", ErrNotConnected, info.SessionID)
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	return write(ctx, info, v)
 }
 
 // write sends one frame. A frame too large for any client to read is
@@ -238,21 +253,27 @@ func (t *WebSocketTransport) SendAndWaitDeliveryAck(ctx context.Context, id prot
 		t.mu.Unlock()
 	}()
 
-	info, err := t.send(ctx, id, v)
+	// The ack wait, and a re-send's wait for its socket's handshake, share
+	// one deadline.
+	ackCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	info, err := t.send(ackCtx, id, v)
 	if err != nil {
+		if ackCtx.Err() != nil && ctx.Err() == nil {
+			return nil, nil // no ack in time, as below
+		}
 		return nil, err
 	}
-	timer := time.NewTimer(timeout)
-	defer timer.Stop()
 	resent := false
 	for {
 		select {
 		case data := <-ch:
 			return data, nil
-		case <-timer.C:
+		case <-ackCtx.Done():
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
 			return nil, nil
-		case <-ctx.Done():
-			return nil, ctx.Err()
 		case <-info.ended:
 			select {
 			case data := <-ch: // the ack beat the close
@@ -260,19 +281,17 @@ func (t *WebSocketTransport) SendAndWaitDeliveryAck(ctx context.Context, id prot
 			default:
 			}
 			if next := t.current(id); next != nil && next != info && !resent {
-				// The replacement takes frames only once its handshake is
-				// done; a frame ahead of its connected frame would break it.
-				select {
-				case <-next.ready:
-				case <-next.ended:
-					return nil, fmt.Errorf("%w: %s: socket closed before delivery_ack", ErrNotConnected, id)
-				case <-timer.C:
-					return nil, fmt.Errorf("%w: %s: socket closed before delivery_ack and its replacement was not ready", ErrNotConnected, id)
-				case <-ctx.Done():
-					return nil, ctx.Err()
-				}
 				resent, info = true, next
-				if err := write(ctx, info, v); err != nil {
+				if err := writeReady(ackCtx, info, v); err != nil {
+					if ctx.Err() != nil {
+						return nil, ctx.Err()
+					}
+					if ackCtx.Err() != nil {
+						return nil, fmt.Errorf("%w: %s: socket closed before delivery_ack and its replacement was not ready", ErrNotConnected, id)
+					}
+					if errors.Is(err, ErrNotConnected) {
+						return nil, fmt.Errorf("%w: %s: socket closed before delivery_ack", ErrNotConnected, id)
+					}
 					return nil, err
 				}
 				continue
