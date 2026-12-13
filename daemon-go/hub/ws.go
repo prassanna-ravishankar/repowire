@@ -34,6 +34,10 @@ const maxNameLen = 64
 // path: a wedged client must not park the connect handshake forever.
 const flushWriteTimeout = 10 * time.Second
 
+// connectedWriteTimeout bounds the connected frame's write: frames to a new
+// socket wait for it, so a handshake must end one way or the other.
+const connectedWriteTimeout = 10 * time.Second
+
 // defaultQueueMax duplicates service/delivery.go's defaultQueueMax (the queued-
 // delivery producer's per-peer cap): the connect-path flush lists at most this
 // many rows. Not worth an exported seam for one shared magic number.
@@ -306,11 +310,17 @@ func (h *Hub) HandleWS(w http.ResponseWriter, r *http.Request) {
 	})
 	h.reg.SocketAttached(peerID) // registered attaching, so lazy repair could not demote it meanwhile
 
-	if err := wsjson.Write(ctx, conn, proto.ConnectedFrame{
+	// Every frame to this socket waits for Ready, so the handshake is
+	// bounded: a client that does not take its connected frame in time ends
+	// the socket (the deferred Disconnect), and the frames waiting with it.
+	connectedCtx, cancelConnected := context.WithTimeout(ctx, connectedWriteTimeout)
+	err = wsjson.Write(connectedCtx, conn, proto.ConnectedFrame{
 		Type:        proto.FrameConnected,
 		SessionID:   peerID,
 		DisplayName: assignedName,
-	}); err != nil {
+	})
+	cancelConnected()
+	if err != nil {
 		return
 	}
 	h.transport.Ready(peerID, conn)
