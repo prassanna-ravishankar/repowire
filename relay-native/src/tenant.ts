@@ -97,9 +97,6 @@ export class Tenant extends DurableObject<Env> {
 	// The bodies held by requests waiting on a daemon, tunnel and
 	// cross-machine alike (tunnel/budget.ts).
 	private budget = new Budget();
-	// Whether this instance has armed the sweep since it woke (keepSweeping,
-	// sweep), so a daemon's frames arm it once, not on every frame.
-	private sweeping = false;
 	// How long a cross-machine request may take once it runs (a field, so a
 	// test can shorten it).
 	private machineDeadlineMs = MACHINE_DEADLINE_MS;
@@ -120,6 +117,18 @@ export class Tenant extends DurableObject<Env> {
 		ctx.blockConcurrencyWhile(() => seedHome(ctx, env.RELAY_DB, this.homes));
 		// When each key stops working, for the alarm that closes its sockets.
 		this.alarms = new Alarms(ctx);
+		// Sockets that outlived the last instance (a deploy, an eviction) get
+		// their sweep on this wake, whatever woke the object, when no sweep row
+		// is armed or no alarm is set (a row left due by a held alarm, which
+		// spent the alarm). arm keeps a row's time and points the alarm at the
+		// earliest row. The daemon itself sends nothing periodic that wakes the
+		// object: its keepalive is a protocol ping the runtime answers
+		// (relay/client.go keepalive).
+		if (ctx.getWebSockets().length) {
+			ctx.blockConcurrencyWhile(async () => {
+				if (!this.alarms.pending().some((a) => a.kind === "sweep") || (await ctx.storage.getAlarm()) === null) await this.keepSweeping();
+			});
+		}
 	}
 
 	// The Tenant's three entries, one per kind of request, which the Worker's
@@ -275,15 +284,11 @@ export class Tenant extends DurableObject<Env> {
 		const used = new Set<string>();
 		for (const l of this.live()) if (l.conn.keyHash) used.add(l.conn.keyHash);
 		for (const entry of this.pending.values()) if (entry.keyHash) used.add(entry.keyHash);
-		if (!used.size) {
-			this.sweeping = false;
-			return;
-		}
+		if (!used.size) return;
 		// The next sweep a minute on, replacing this one's row (arm would keep
 		// the earlier time, and run would then delete it). Should this throw,
 		// run keeps the row and retries it shortly: still armed.
 		await this.alarms.rearm("sweep", "", Date.now() + KEY_SWEEP_MS);
-		this.sweeping = true;
 		let states: Map<string, KeyState>;
 		try {
 			states = await keyStates(this.env, [...used]);
@@ -308,9 +313,16 @@ export class Tenant extends DurableObject<Env> {
 	}
 
 	// keepSweeping arms the next sweep a minute on, unless one is due sooner.
-	private async keepSweeping(): Promise<void> {
-		await this.alarms.arm("sweep", "", Date.now() + KEY_SWEEP_MS);
-		this.sweeping = true;
+	//
+	// A dial arms before it accepts, and a sweep that finds no key in use is
+	// not re-armed, so the two must not interleave with the dial's socket
+	// missed. They cannot: the arm ends in setAlarm, a storage operation, and
+	// the input gate delivers no event (the alarm included) until it is done;
+	// the dial's check and accept then follow with no await. So a sweep runs
+	// either before the dial arms (the dial's arm then sets a fresh row) or
+	// after its socket is accepted (and sees it).
+	private keepSweeping(): Promise<void> {
+		return this.alarms.arm("sweep", "", Date.now() + KEY_SWEEP_MS);
 	}
 
 	// closeKey ends a key now: its sockets close 4001 and its streams end,
@@ -702,10 +714,6 @@ export class Tenant extends DurableObject<Env> {
 		if (this.held()) return this.closeHeld();
 		const conn = ws.deserializeAttachment() as Conn | null;
 		if (!conn) return; // replaced or ended: what it still sends is dropped
-		// A socket that outlived a wake (a deploy, an eviction) with no sweep
-		// armed for it gets one on its first frame. arm, not rearm: a frame
-		// never pushes a due sweep later.
-		if (!this.sweeping) await this.keepSweeping();
 		const frame = JSON.parse(typeof message === "string" ? message : new TextDecoder().decode(message)) as Frame;
 		if (frame.type === proto.RelayMachineHello) return this.onHello(ws, conn, frame);
 		if (frame.type === proto.RelayMachineList) return this.onMachineList(ws, conn, frame);

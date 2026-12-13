@@ -11,7 +11,7 @@ import type { Tenant } from "../src/tenant";
 import { RELAY_KEY_HASH } from "../src/tunnel/conn";
 import { type Owner, dial, leave, owner, waitFor } from "./daemon";
 
-type Internals = { env: Env; alarms: Alarms; sweeping: boolean; endKey(hash: string, at: number): Promise<void> };
+type Internals = { env: Env; alarms: Alarms; endKey(hash: string, at: number): Promise<void> };
 const inside = <T>(o: Owner, fn: (t: Internals) => T | Promise<T>) => runInDurableObject(o.stub, (instance: Tenant) => fn(instance as unknown as Internals));
 
 // keyRow records a key (the test daemons dial with hash "k").
@@ -65,30 +65,74 @@ describe("the key sweep", () => {
 		expect(await o.stub.daemons()).toEqual([]);
 	});
 
-	it("is armed by a socket's first frame after a wake that left none armed, and only pulled earlier by it", async () => {
+	it("is armed on any wake of an object holding sockets with none armed, as after a deploy", async () => {
 		const o = await owner();
 		const desk = await dial(o, "desk", "i1");
-		// As after a deploy: the socket outlived the instance and no sweep is armed.
-		await inside(o, async (t) => {
-			await t.alarms.cancel("sweep", "");
-			t.sweeping = false;
+		// As after a deploy: the socket outlives the instance, and no sweep is
+		// armed. A new instance on the same state is what a wake constructs.
+		await inside(o, (t) => t.alarms.cancel("sweep", ""));
+		const woke = await runInDurableObject(o.stub, async (instance: Tenant, state) => {
+			const Woken = instance.constructor as new (ctx: DurableObjectState, env: unknown) => Tenant;
+			new Woken(state, env);
+			await state.blockConcurrencyWhile(async () => {}); // its constructor's arm is done
+			return state.storage.sql.exec("SELECT kind FROM alarms").toArray();
 		});
-		desk.ws.send(JSON.stringify({ type: proto.RelayMachineList, id: "nudge" }));
-		await waitFor(desk, proto.RelayMachineResponse);
-		const [first] = (await armed(o)).filter((a) => a.kind === "sweep");
-		expect(first).toBeDefined();
-		desk.ws.send(JSON.stringify({ type: proto.RelayMachineList, id: "again" }));
-		await scheduler.wait(50);
-		expect((await armed(o)).filter((a) => a.kind === "sweep")).toEqual([first]); // never pushed later
+		expect(woke).toEqual([{ kind: "sweep" }]);
+		expect(desk.ws.readyState).toBe(WebSocket.OPEN);
+	});
+
+	it("re-arms on the first unheld wake after a held alarm spent it, its overdue sweep row kept", async () => {
+		const o = await owner();
+		const desk = await dial(o, "desk", "i1");
+		await inside(o, async (t) => {
+			await t.alarms.rearm("sweep", "", Date.now() - 1);
+			t.env = { ...t.env, RELAY_HOLD: "1" } as Env;
+		});
+		await runDurableObjectAlarm(o.stub); // held: spent, the row kept
+		const held = await runInDurableObject(o.stub, async (_: Tenant, state) => [state.storage.sql.exec("SELECT kind FROM alarms").toArray(), await state.storage.getAlarm()]);
+		expect(held).toEqual([[{ kind: "sweep" }], null]);
+		const alarm = await runInDurableObject(o.stub, async (instance: Tenant, state) => {
+			const Woken = instance.constructor as new (ctx: DurableObjectState, env: unknown) => Tenant;
+			new Woken(state, env); // the hold lifted
+			await state.blockConcurrencyWhile(async () => {});
+			return state.storage.getAlarm();
+		});
+		expect(alarm).not.toBeNull();
+		expect(desk.ws.readyState).toBe(WebSocket.OPEN);
+	});
+
+	it("arms nothing on a held wake, sockets or not", async () => {
+		const o = await owner();
+		const desk = await dial(o, "desk", "i1");
+		await inside(o, (t) => t.alarms.cancel("sweep", ""));
+		const woke = await runInDurableObject(o.stub, async (instance: Tenant, state) => {
+			const Woken = instance.constructor as new (ctx: DurableObjectState, env: unknown) => Tenant;
+			new Woken(state, { ...env, RELAY_HOLD: "1" });
+			await state.blockConcurrencyWhile(async () => {});
+			return [state.storage.sql.exec("SELECT kind FROM alarms").toArray(), await state.storage.getAlarm()];
+		});
+		expect(woke).toEqual([[], null]);
+		expect(desk.ws.readyState).toBe(WebSocket.OPEN);
+	});
+
+	it("arms nothing on a wake with no sockets", async () => {
+		const o = await owner();
+		const desk = await dial(o, "desk", "i1");
+		await leave(desk);
+		await inside(o, (t) => t.alarms.cancel("sweep", ""));
+		const woke = await runInDurableObject(o.stub, async (instance: Tenant, state) => {
+			const Woken = instance.constructor as new (ctx: DurableObjectState, env: unknown) => Tenant;
+			new Woken(state, env);
+			await state.blockConcurrencyWhile(async () => {});
+			return state.storage.sql.exec("SELECT kind FROM alarms").toArray();
+		});
+		expect(woke).toEqual([]);
 	});
 
 	it("is armed by a keyed stream", async () => {
 		const o = await owner();
 		const desk = await dial(o, "desk", "i1");
-		await inside(o, async (t) => {
-			await t.alarms.cancel("sweep", "");
-			t.sweeping = false;
-		});
+		await inside(o, (t) => t.alarms.cancel("sweep", ""));
 		const answer = o.stub.streamRequest(new Request("https://relay/events/stream"), { hash: "phone", ends: 0 });
 		const request = await waitFor(desk, proto.RelayStreamRequest);
 		// Armed by the stream itself, before the daemon has sent a frame.
