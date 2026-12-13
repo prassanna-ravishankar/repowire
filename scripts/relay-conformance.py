@@ -342,7 +342,7 @@ async def mcp_bearer(http: httpx.AsyncClient, base: str, key: str) -> str:
     return g["access_token"]
 
 
-async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: str | None = None, mcp_test_auth: bool = False) -> None:
+async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: str | None = None, mcp_test_auth: bool = False, only: set[str] | None = None) -> None:
     async with httpx.AsyncClient(base_url=base, timeout=60, follow_redirects=False) as http:
         key = desk = cookie = again = None
 
@@ -1520,7 +1520,11 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
         # ---- lane F (dashboard): new sections below this line ----
 
         # ---- end of sections ----
+        if only and (unknown := only - {name for name, _ in sections}):
+            raise SystemExit(f"--only names no such section: {', '.join(sorted(unknown))}")
         for name, run_section in sections:
+            if only and name not in only:
+                continue
             try:
                 await run_section()
             except Exception as e:  # noqa: BLE001
@@ -1550,6 +1554,7 @@ def main() -> None:
     p.add_argument("--apns-stub", type=int, metavar="PORT", help="run a stub APNs on this port (the relay's APNS_ENDPOINT must point at it) for the push checks")
     p.add_argument("--apns-key", metavar="PEM", help="the relay's throwaway APNs key, to verify its ES256 signature (needs --with cryptography)")
     p.add_argument("--mcp-test-auth", action="store_true", help="this run started the relay with MCP test auth (conformance/dev-vars.sh): skip the check that a relay key is refused as the MCP bearer")
+    p.add_argument("--only", help="comma-separated section names: run just those (a drill, never a parity run)")
     p.add_argument("--access-dump", metavar="JSON", help="write the access matrix this relay answered (to read ACCESS_GO from a Go relay)")
     a = p.parse_args()
     global ACCESS_DUMP
@@ -1557,7 +1562,7 @@ def main() -> None:
     if "relay.repowire.io" in a.url:
         sys.exit("refusing: never run against the production relay")
     url = a.url.rstrip("/")
-    asyncio.run(run_held(url) if a.held else run(url, a.idle, a.apns_stub, Path(a.apns_key).read_text() if a.apns_key else None, a.mcp_test_auth))
+    asyncio.run(run_held(url) if a.held else run(url, a.idle, a.apns_stub, Path(a.apns_key).read_text() if a.apns_key else None, a.mcp_test_auth, set(a.only.split(",")) if a.only else None))
     failed = [n for n, ok, _ in RESULTS if not ok]
     print(f"\n{len(RESULTS) - len(failed)}/{len(RESULTS)} passed")
     if not a.expect:
