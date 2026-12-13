@@ -272,7 +272,9 @@ export class Tenant extends DurableObject<Env> {
 	// key that works. So the key is read first, and cut only if it is revoked
 	// or its end has passed. A later end is armed instead; no end (an undone
 	// rotation) cuts nothing. A registry outage cuts nothing either (a 4001
-	// would make a daemon drop a good key) and reads again a minute on.
+	// would make a daemon drop a good key) and reads again a minute on; that
+	// holds for a revocation's end too, so one that meets an outage right after
+	// its write is cut a minute later, while new requests with the key get 503.
 	private async keyDue(keyHash: string): Promise<void> {
 		let state: KeyState | undefined;
 		try {
