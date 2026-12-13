@@ -151,18 +151,19 @@ MAX_LIVE_SHARES = 100
 
 def share_caps(db: sqlite3.Connection) -> dict[str, int]:
     """What native's share cap will meet, as counts (runbook step 4b): shares
-    with no expiry, and accounts already past the cap in live shares (no
-    expiry, or one still ahead). Go has no cap; native refuses a new share
-    past it. Reported, never a failure: what to do is Prass's decision."""
+    with no expiry, and accounts already at or over the cap in live shares
+    (no expiry, or one still ahead): native inserts a share only while the
+    live count is below the cap (shares.ts), so their next share is refused.
+    Go has no cap. Reported, never a failure: what to do is Prass's decision."""
     if "relay_shares" not in tables_of(db):
-        return {"no_expiry": 0, "accounts_over_cap": 0}
+        return {"no_expiry": 0, "accounts_at_cap": 0}
     now = time.time_ns()
     no_expiry = db.execute("SELECT COUNT(*) FROM relay_shares WHERE expires_at IS NULL").fetchone()[0]
     over = db.execute(
-        "SELECT COUNT(*) FROM (SELECT user_id FROM relay_shares WHERE expires_at IS NULL OR expires_at > ? GROUP BY user_id HAVING COUNT(*) > ?)",
+        "SELECT COUNT(*) FROM (SELECT user_id FROM relay_shares WHERE expires_at IS NULL OR expires_at > ? GROUP BY user_id HAVING COUNT(*) >= ?)",
         (now, MAX_LIVE_SHARES),
     ).fetchone()[0]
-    return {"no_expiry": no_expiry, "accounts_over_cap": over}
+    return {"no_expiry": no_expiry, "accounts_at_cap": over}
 
 
 def read_go(snapshot: str, bindings: str | None) -> tuple[dict[str, list[list[str]]], dict[str, int], dict[str, int]]:
@@ -304,7 +305,7 @@ def export(a) -> None:
     for name, n in left.items():
         print(f"{name:22} {n:>7} rows NOT migrated: {NOT_MIGRATED[name]}")
     print(f"relay_shares with no expiry (expires_at IS NULL): {caps['no_expiry']}")
-    print(f"accounts over {MAX_LIVE_SHARES} live shares: {caps['accounts_over_cap']}")
+    print(f"accounts at or over {MAX_LIVE_SHARES} live shares (their next share is refused): {caps['accounts_at_cap']}")
     print(f"wrote {out} and {out}.manifest.json")
 
 
