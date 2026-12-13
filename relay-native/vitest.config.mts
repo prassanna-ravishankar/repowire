@@ -8,6 +8,7 @@ import { defineConfig } from "vitest/config";
 // migrations/ in order, the same set `wrangler d1 migrations apply` does, so a
 // lane's migration that clashes with another's fails here first.
 export default defineConfig(async () => {
+	await import("./build-mcp.mjs"); // /mcp loads the server from its build (wrangler builds it for dev and deploy)
 	const migrations = await readD1Migrations(path.join(import.meta.dirname, "migrations"));
 	return {
 		plugins: [cloudflareTest({ wrangler: { configPath: "./wrangler.jsonc" }, miniflare: { bindings: { TEST_MIGRATIONS: migrations } } })],
