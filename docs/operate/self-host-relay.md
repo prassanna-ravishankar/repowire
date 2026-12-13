@@ -95,7 +95,7 @@ The relay reads these from the Worker's environment. Set plain values under `var
 | Name | Kind | Meaning |
 |---|---|---|
 | `OAUTH_ISSUER` | var | The relay's public origin, `https://relay.example.com`, with no trailing slash. Remote MCP clients sign in against it, and `/mcp` and the OAuth consent page refuse a browser request from any other origin. Leave it unset and remote MCP refuses every browser origin. It matches the Go relay's `REPOWIRE_RELAY_OAUTH_ISSUER`. |
-| `OAUTH_KEY` | secret | Signs the consent page's pending request and keys the ids the OAuth store files grants under. Without it, remote MCP sign-in answers `503`. To change it, see below. |
+| `OAUTH_KEY` | secret | Signs the consent page's pending request and keys the ids the OAuth store files grants under. Without it, remote MCP sign-in answers `503`. Changing it ends every grant (see below). |
 | `APNS_KEY` | secret | Push notifications: the `.p8` key from Apple, as PEM or as its base64 body on one line. |
 | `APNS_TEAM_ID`, `APNS_KEY_ID`, `APNS_TOPIC` | var | Push notifications: the Apple team, the key's id, and the app's bundle id. |
 | `RELAY_HOLD` | var | `"1"` holds the relay: every new HTTP request and daemon dial gets `503` with `Retry-After: 30`. Use it while you copy data in or out. <!-- TODO(hold): state what happens to daemons already connected once the hold's socket behaviour is settled; a deploy only resets busy objects. --> |
@@ -103,10 +103,9 @@ The relay reads these from the Worker's environment. Set plain values under `var
 
 Push is off unless all four `APNS_*` values are set. If only some are set, push requests are refused with `push is misconfigured on this relay`, naming the four it needs. An APNs key only signs pushes for apps in its own Apple team, so a self-hosted relay cannot push to the published Repowire iOS app. Leave push off unless you build the app under your own team.
 
-To change `OAUTH_KEY`, end every OAuth grant first: a new key files grants under new ids, so the old grants could no longer be listed or revoked by account. One row in D1 refuses every grant approved before it, then the new secret takes over, and every remote MCP client signs in again:
+Changing `OAUTH_KEY` ends every OAuth grant: the relay refuses a token filed under another key, so every remote MCP client signs in again. To change it:
 
 ```bash
-npx wrangler d1 execute RELAY_DB --remote --command "INSERT INTO oauth_tenant_revoked(tenant,at) VALUES('*', $(date +%s)000) ON CONFLICT(tenant) DO UPDATE SET at=excluded.at"
 openssl rand -hex 32 | npx wrangler secret put OAUTH_KEY
 ```
 
