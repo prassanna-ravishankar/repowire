@@ -4,6 +4,7 @@ import { type APIKey, DEVICE_KEY_ERROR, cookieKey, headerKey, requestKey, sendsH
 import { type Route, route } from "../route";
 import { dialTenant, streamTenant, toTenant } from "./ops";
 import { goError, goJSON } from "../wire";
+import { isObject, readJSON } from "../api/http";
 
 // Lane A's REST views read the Tenant's live state, so they live here, ahead
 // of lane B's /api/v1/* (index.ts puts these first).
@@ -112,13 +113,24 @@ async function listMachines(request: Request, env: Env): Promise<Response> {
 async function setHome(request: Request, env: Env): Promise<Response> {
 	const valid = await validate(env, requestKey(request), request);
 	if (!valid) return goError(401, "Invalid API key");
-	const id = await request
-		.json<{ id?: unknown }>()
-		.then((body) => (typeof body?.id === "string" ? body.id : ""))
-		.catch(() => "");
+	const body = await readJSON(request);
+	const id = isObject(body) && body ? goStringField(body, "id") : "";
 	if (!id.trim()) return goError(400, "id is required");
 	const answer = await env.TENANT.getByName(valid.tenant).setHome(id);
 	return goJSON(answer.status, answer.body);
+}
+
+// goStringField is a string field as Go's decoder fills one: every key that
+// matches the name case-insensitively assigns it, the last one winning, and
+// a match that is not a string fails the decode (""), as Go's does.
+function goStringField(body: Record<string, unknown>, name: string): string {
+	let out = "";
+	for (const [key, value] of Object.entries(body)) {
+		if (key.toLowerCase() !== name) continue;
+		if (typeof value !== "string") return "";
+		out = value;
+	}
+	return out;
 }
 
 // goPathEscape is Go's url.PathEscape: a path segment, "/" escaped too.

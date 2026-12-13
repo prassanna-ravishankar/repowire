@@ -234,8 +234,14 @@ export class Tenant extends DurableObject<Env> {
 		}
 		const [client, server] = Object.values(new WebSocketPair());
 		const conn: Conn = { id: crypto.randomUUID(), daemon, install, connectedAt: Date.now(), keyHash, recorded };
+		// The attachment first: one over its 16 KiB limit (a daemon_id or
+		// install that long) throws, and then no socket has been accepted.
+		try {
+			server.serializeAttachment(conn);
+		} catch {
+			return goError(400, "daemon_id or install is too long");
+		}
 		this.ctx.acceptWebSocket(server, [keyTag(keyHash)]);
-		server.serializeAttachment(conn);
 		if (existing) {
 			// Work sent to the replaced socket fails now, not at its deadline,
 			// and it is no longer the daemon's, even before its close lands.
@@ -533,7 +539,9 @@ export class Tenant extends DurableObject<Env> {
 	// header or ?machine=, which is the relay's, so it leaves the URL before
 	// the request is tunnelled.
 	private requestTarget(request: Request, url: URL): Live | Response {
-		let named = (request.headers.get(MACHINE_HEADER) ?? "").trim();
+		// Go's Header.Get: the first value. The runtime joins a repeated
+		// header with ", ", so the first is what precedes the first comma.
+		let named = (request.headers.get(MACHINE_HEADER) ?? "").split(",")[0].trim();
 		const query = parseQuery(url.search.slice(1));
 		const machine = query.get("machine");
 		if (machine) {
