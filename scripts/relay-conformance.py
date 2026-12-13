@@ -270,6 +270,12 @@ async def mcp_rpc(http: httpx.AsyncClient, bearer: str, method: str, params: dic
         return r.status_code, {}
 
 
+# One registered client per relay, reused by every grant: registration is
+# limited (Go: 5 at once per client network, then one a minute), and the
+# access matrix spends most of that allowance.
+OAUTH_CLIENTS: dict[str, dict] = {}
+
+
 async def oauth_grant(http: httpx.AsyncClient, base: str, key: str) -> dict:
     """The connector journey a client such as claude.ai takes, for key's
     tenant (its daemon online): DCR, consent with the relay secret in its own
@@ -277,7 +283,12 @@ async def oauth_grant(http: httpx.AsyncClient, base: str, key: str) -> dict:
     the client id and the exchange's status."""
     redirect = "https://client.example/callback"
     resource = base + "/mcp"
-    c = (await http.post("/oauth/register", json={"redirect_uris": [redirect], "client_name": "conformance", "token_endpoint_auth_method": "none"})).json()
+    if base not in OAUTH_CLIENTS:
+        r = await http.post("/oauth/register", json={"redirect_uris": [redirect], "client_name": "conformance", "token_endpoint_auth_method": "none"})
+        if r.status_code != 201:
+            raise RuntimeError(f"client registration {r.status_code}")
+        OAUTH_CLIENTS[base] = r.json()
+    c = OAUTH_CLIENTS[base]
     verifier = secrets.token_urlsafe(48)
     challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
     state = secrets.token_urlsafe(12)
@@ -294,6 +305,29 @@ async def oauth_grant(http: httpx.AsyncClient, base: str, key: str) -> dict:
         raise RuntimeError(f"consent {r.status_code} {r.headers.get('location', '')[:80]}")
     t = await http.post("/oauth/token", data={"grant_type": "authorization_code", "code": got["code"], "redirect_uri": redirect, "client_id": c["client_id"], "code_verifier": verifier, "resource": resource})
     return {"client": c["client_id"], "status": t.status_code, **(t.json() if t.status_code == 200 else {})}
+
+
+async def pair_device(http: httpx.AsyncClient, owner_key: str, name: str) -> dict:
+    """A device key for owner_key's tenant, paired end to end (open, claim,
+    approve, collect). Returns the collect answer: api_key and key_id."""
+    owner = {"Authorization": f"Bearer {owner_key}"}
+    p = (await http.post("/api/v1/pair", headers=owner)).json()
+    # Claims are limited per client (10, then one every 6 s, on both
+    # relays); earlier sections spend the burst, so wait out a 429.
+    for _ in range(4):
+        r = await http.post("/api/v1/pair/claim", json={"code": p["code"], "device_name": name})
+        if r.status_code != 429:
+            break
+        await asyncio.sleep(7)
+    if r.status_code != 200:
+        raise RuntimeError(f"pairing claim {r.status_code} {r.text[:80]}")
+    c = r.json()
+    await http.post(f"/api/v1/pair/{p['pair_id']}/approve", headers=owner, json={"approve": True})
+    r = await http.post("/api/v1/pair/collect", json={"claim_secret": c["claim_secret"], "wait": 0})
+    got = r.json() if r.status_code == 200 else {}
+    if not got.get("api_key"):
+        raise RuntimeError(f"pairing collect {r.status_code} {r.text[:80]}")
+    return got
 
 
 async def mcp_bearer(http: httpx.AsyncClient, base: str, key: str) -> str:
@@ -1446,6 +1480,36 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
                 listed_ids = [m.get("id") for m in (result.get("structuredContent") or {}).get("machines", [])]
                 text = (result.get("content") or [{}])[0].get("text", "")
                 check("mcp machines lists the caller's daemon, as structured content and its JSON text", status == 200 and listed_ids == ["mcp-desk"] and json.loads(text or "null") == result.get("structuredContent"), f"{status} {listed_ids}")
+                # Last, and guarded: pairing a device spends limited claims, and
+                # a failure here must cost only these rows.
+                try:
+                    # A paired device's key is a client of its owner's machines:
+                    # never an MCP bearer (Go takes no relay key there; native's
+                    # test auth refuses a device's), live or revoked.
+                    phone = await pair_device(http, owner, "mcp phone")
+                    status, _ = await mcp_rpc(http, phone["api_key"], "initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "conformance", "version": "1"}})
+                    check("mcp refuses a device key as the bearer", status == 401, str(status))
+                    # Go's consent takes any live key of a tenant whose daemon is
+                    # online, a device's included (relayserver oauthConsent:
+                    # keyFor, no device check). Pinned as Go does it; whether a
+                    # device should grant at all is an open question (lane C).
+                    try:
+                        g = await oauth_grant(http, base, phone["api_key"])
+                        device_grant = (g["status"], "access_token" in g)
+                    except Exception as e:  # a relay without OAuth must not end the section
+                        device_grant = (0, str(e)[:60])
+                    check("oauth consent takes a device key's relay secret, as Go does", device_grant == (200, True), str(device_grant))
+                    revoked = await http.delete(f"/api/v1/devices/{phone['key_id']}", headers={"Authorization": f"Bearer {owner}"})
+                    status, _ = await mcp_rpc(http, phone["api_key"], "initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "conformance", "version": "1"}})
+                    check("mcp refuses a revoked device key", revoked.status_code == 200 and status == 401, f"revoke {revoked.status_code}, then {status}")
+                    try:
+                        g = await oauth_grant(http, base, phone["api_key"])
+                        revoked_grant = f"granted {g['status']}"
+                    except Exception as e:
+                        revoked_grant = str(e)
+                    check("oauth consent refuses a revoked device key's relay secret", revoked_grant.startswith("consent 403"), revoked_grant[:80])
+                except Exception as e:
+                    check("mcp device-key checks ran", False, f"{type(e).__name__}: {e}"[:120])
             finally:
                 await desk.close()
 

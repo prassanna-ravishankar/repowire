@@ -11,6 +11,8 @@ mcp refuses a JSON-RPC batch
 mcp machines lists the caller's daemon, as structured content and its JSON text
 mcp peers lists the daemon's agents
 mcp send delivers a note through the daemon, from this connection
+mcp refuses a device key as the bearer
+mcp refuses a revoked device key
 consent POST from another origin is refused
 consent POST without a decision is 400
 consent POST with a query string is an invalid form
