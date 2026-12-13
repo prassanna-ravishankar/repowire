@@ -257,10 +257,9 @@ export class Tenant extends DurableObject<Env> {
 		for (const l of this.live()) if (l.conn.keyHash) used.add(l.conn.keyHash);
 		for (const entry of this.pending.values()) if (entry.keyHash) used.add(entry.keyHash);
 		if (!used.size) return;
-		// Re-armed by replacing its own row: arm only ever moves a time earlier,
-		// and run keeps a row whose time its handler changed.
-		await this.alarms.cancel("sweep", "");
-		await this.keepSweeping();
+		// The next sweep a minute on, replacing this one's row (arm would keep
+		// the earlier time, and run would then delete it).
+		await this.alarms.rearm("sweep", "", Date.now() + KEY_SWEEP_MS);
 		try {
 			const now = Date.now();
 			for (const [hash, state] of await keyStates(this.env, [...used])) {
