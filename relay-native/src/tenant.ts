@@ -10,7 +10,7 @@ import { Alarms } from "./alarms";
 import { decodeBody, encodeBody } from "./codec";
 import type { Env } from "./env";
 import * as proto from "./proto.gen";
-import { type Conn, RELAY_KEY_ENDS, RELAY_KEY_HASH, goFrame, keyTag, sameMachine } from "./tunnel/conn";
+import { type Conn, RELAY_KEY_ENDS, RELAY_KEY_HASH, RELAY_KEY_RECORDED, goFrame, keyTag, sameMachine } from "./tunnel/conn";
 import { DIAL_OP, type KeyUse } from "./tunnel/ops";
 import { handlePush, observeRegistration } from "./push";
 import { seedHome } from "./homes-seed";
@@ -51,6 +51,7 @@ const DROPPED_HEADERS = new Set([
 	"x-repowire-machine",
 	RELAY_KEY_HASH.toLowerCase(),
 	RELAY_KEY_ENDS.toLowerCase(),
+	RELAY_KEY_RECORDED.toLowerCase(),
 ]);
 // The header naming the machine a client request is for. EventSource cannot
 // send headers, so ?machine= does the same; the header wins.
@@ -72,7 +73,7 @@ const SOURCE_GONE = "source_gone";
 // deliverPending, failPendingLocked).
 // A stream also names its key, so the key's end closes it (relayserver
 // keyUses: a daemon connection and an event stream are a key's long uses).
-type Pending = { conn: string; resolve: (frame: Frame) => void; stream?: ReadableStreamDefaultController<Uint8Array>; keyHash?: string };
+type Pending = { conn: string; resolve: (frame: Frame) => void; stream?: ReadableStreamDefaultController<Uint8Array>; keyHash?: string; recorded?: boolean };
 type Live = { ws: WebSocket; conn: Conn };
 // request's answer: the daemon's, with the machine that gave it; or the
 // online machines to choose from; or the relay's refusal.
@@ -117,14 +118,14 @@ export class Tenant extends DurableObject<Env> {
 		ctx.blockConcurrencyWhile(() => seedHome(ctx, env.RELAY_DB, this.homes));
 		// When each key stops working, for the alarm that closes its sockets.
 		this.alarms = new Alarms(ctx);
-		// Sockets that outlived the last instance (a deploy, an eviction) get
+		// Swept sockets that outlived the last instance (a deploy, an eviction) get
 		// their sweep on this wake, whatever woke the object, when no sweep row
 		// is armed or no alarm is set (a row left due by a held alarm, which
 		// spent the alarm). arm keeps a row's time and points the alarm at the
 		// earliest row. The daemon itself sends nothing periodic that wakes the
 		// object: its keepalive is a protocol ping the runtime answers
 		// (relay/client.go keepalive).
-		if (ctx.getWebSockets().length) {
+		if (this.swept().size) {
 			ctx.blockConcurrencyWhile(async () => {
 				if (!this.alarms.pending().some((a) => a.kind === "sweep") || (await ctx.storage.getAlarm()) === null) await this.keepSweeping();
 			});
@@ -166,7 +167,7 @@ export class Tenant extends DurableObject<Env> {
 		const to = this.requestTarget(request, url);
 		if (to instanceof Response) return to;
 		if (key.ends > 0) await this.endKey(key.hash, key.ends);
-		return this.stream(to, url, key.hash);
+		return this.stream(to, url, key);
 	}
 
 	// live is every connected daemon of the tenant, as its socket and Conn.
@@ -216,12 +217,13 @@ export class Tenant extends DurableObject<Env> {
 		const install = url.searchParams.get("install") ?? "";
 		const keyHash = request.headers.get(RELAY_KEY_HASH) ?? "";
 		const ends = Number(request.headers.get(RELAY_KEY_ENDS) ?? 0);
+		const recorded = request.headers.get(RELAY_KEY_RECORDED) === "1";
 		// A key still in its rotation overlap closes the socket when it ends.
 		// Armed first, so a failure leaves no socket accepted without it; an
 		// end armed for a dial refused below finds no socket and is dropped.
 		if (ends > 0) await this.endKey(keyHash, ends);
-		// The sweep, for the same reason: no socket is accepted unswept.
-		await this.keepSweeping();
+		// The sweep, for the same reason: no swept socket is accepted unarmed.
+		if (recorded) await this.keepSweeping();
 		const existing = this.connected(daemon);
 		if (existing && !sameMachine(existing.conn.install, install)) {
 			return goJSON(409, {
@@ -231,7 +233,7 @@ export class Tenant extends DurableObject<Env> {
 			});
 		}
 		const [client, server] = Object.values(new WebSocketPair());
-		const conn: Conn = { id: crypto.randomUUID(), daemon, install, connectedAt: Date.now(), keyHash };
+		const conn: Conn = { id: crypto.randomUUID(), daemon, install, connectedAt: Date.now(), keyHash, recorded };
 		this.ctx.acceptWebSocket(server, [keyTag(keyHash)]);
 		server.serializeAttachment(conn);
 		if (existing) {
@@ -256,10 +258,34 @@ export class Tenant extends DurableObject<Env> {
 	// endKey closes every socket dialled with the key whose hash this is,
 	// 4001, at `at` (epoch ms; now if it has passed). Lane B calls it on
 	// rotation and revocation; a dial with a key in its overlap calls it too.
-	// An end only ever moves earlier.
+	// An end only ever moves earlier. A key with an end armed is swept from
+	// then on (swept), so the sweep is armed when the key has a use here.
 	async endKey(keyHash: string, at: number): Promise<void> {
 		this.refuseHeld();
 		await this.alarms.arm("endKey", keyHash, at);
+		if (this.swept().has(keyHash)) await this.keepSweeping();
+	}
+
+	// keyDue is a key's end coming due. The row is a hint and the registry the
+	// truth: an endKey can arm here and still be reported failed (a timeout, a
+	// lost answer), and the rotation that sent it is then undone, leaving a
+	// key that works. So the key is read first, and cut only if it is revoked
+	// or its end has passed. A later end is armed instead; no end (an undone
+	// rotation) cuts nothing. A registry outage cuts nothing either (a 4001
+	// would make a daemon drop a good key) and reads again a minute on; that
+	// holds for a revocation's end too, so one that meets an outage right after
+	// its write is cut a minute later, while new requests with the key get 503.
+	private async keyDue(keyHash: string): Promise<void> {
+		let state: KeyState | undefined;
+		try {
+			state = (await keyStates(this.env, [keyHash])).get(keyHash);
+		} catch (e) {
+			console.error(`relay: key end ${keyHash.slice(0, 8)}: registry unavailable, its uses kept, read again in a minute: ${e}`);
+			await this.alarms.rearm("endKey", keyHash, Date.now() + KEY_SWEEP_MS);
+			return;
+		}
+		if (state && (state.revoked || (state.ends !== null && state.ends <= Date.now()))) this.closeKey(keyHash);
+		else if (state && state.ends !== null) await this.alarms.rearm("endKey", keyHash, state.ends);
 	}
 
 	async alarm(): Promise<void> {
@@ -269,7 +295,7 @@ export class Tenant extends DurableObject<Env> {
 		// overdue key end runs then. A redialling daemon's dial arms; an idle
 		// socket's first frame on the new instance arms (sweeping starts false).
 		if (this.held()) return;
-		await this.alarms.run({ endKey: (keyHash) => this.closeKey(keyHash), sweep: () => this.sweep() });
+		await this.alarms.run({ endKey: (keyHash) => this.keyDue(keyHash), sweep: () => this.sweep() });
 	}
 
 	// sweep is the backstop for a key end that never reached this object
@@ -279,11 +305,9 @@ export class Tenant extends DurableObject<Env> {
 	// end; a key that has gained an end gets it armed. A registry that cannot
 	// answer ends nothing and the next sweep tries again, since a 4001 for an
 	// outage would make a daemon drop a good key. With no key in use it is not
-	// re-armed; the next dial or keyed stream starts it again.
+	// re-armed; the next dial or stream with a swept key starts it again.
 	private async sweep(): Promise<void> {
-		const used = new Set<string>();
-		for (const l of this.live()) if (l.conn.keyHash) used.add(l.conn.keyHash);
-		for (const entry of this.pending.values()) if (entry.keyHash) used.add(entry.keyHash);
+		const used = this.swept();
 		if (!used.size) return;
 		// The next sweep a minute on, replacing this one's row (arm would keep
 		// the earlier time, and run would then delete it). Should this throw,
@@ -310,6 +334,29 @@ export class Tenant extends DurableObject<Env> {
 				console.error(`relay: key sweep: ${hash.slice(0, 8)}: ${e}`);
 			}
 		}
+	}
+
+	// swept is the keys the sweep reads: those in use here that had a registry
+	// row when their socket or stream began, or that have an end armed here.
+	// The sweep is what makes "cut within a minute" true when a key-ending
+	// action's endKey fails (END_ERROR), so every key that can be ended
+	// without this Tenant hearing must be in it:
+	//   - a key with a row at dial or stream time: recorded;
+	//   - a key that had none (an invented key, or a plain key before its
+	//     first rotation) gets one only by that first rotation, which delivers
+	//     its end here before it succeeds, or is refused and undone (api/keys.ts
+	//     rotate). The end's row then puts the key in this set, so a later
+	//     revoke-previous whose endKey fails is still cut within a minute.
+	// A key with neither changes only by that rotation, so an invented key's
+	// socket costs no wake or D1 read while it is held, and a plain key drops
+	// out again once its end has fired. Recorded keys are bounded by the limits
+	// that mint them (NEW_KEYS, the device cap).
+	private swept(): Set<string> {
+		const ending = new Set(this.alarms.pending().flatMap((a) => (a.kind === "endKey" ? [a.key] : [])));
+		const keys = new Set<string>();
+		for (const l of this.live()) if (l.conn.keyHash && (l.conn.recorded !== false || ending.has(l.conn.keyHash))) keys.add(l.conn.keyHash);
+		for (const entry of this.pending.values()) if (entry.keyHash && (entry.recorded || ending.has(entry.keyHash))) keys.add(entry.keyHash);
+		return keys;
 	}
 
 	// keepSweeping arms the next sweep a minute on, unless one is due sooner.
@@ -440,7 +487,7 @@ export class Tenant extends DurableObject<Env> {
 		const to = this.target(machine.trim());
 		if (to instanceof Response) return to;
 		console.log(`relay: share ${shareId} streams from ${to.conn.daemon}`);
-		return this.stream(to, new URL("https://relay/events/stream"), "");
+		return this.stream(to, new URL("https://relay/events/stream"), null);
 	}
 
 	async shareAsk(shareId: string, machine: string, body: string): Promise<Response> {
@@ -585,14 +632,14 @@ export class Tenant extends DurableObject<Env> {
 		return new Response(bodyless ? null : decodeBody(response.body as string | undefined), { status, headers: daemonHeaders(response.headers) });
 	}
 
-	private async stream(to: Live, url: URL, keyHash: string): Promise<Response> {
+	private async stream(to: Live, url: URL, key: KeyUse | null): Promise<Response> {
 		const id = crypto.randomUUID();
-		const entry: Pending = { conn: to.conn.id, resolve: () => {}, keyHash };
+		const entry: Pending = { conn: to.conn.id, resolve: () => {}, keyHash: key?.hash, recorded: key?.recorded };
 		const started = new Promise<Frame>((resolve) => {
 			entry.resolve = resolve;
 		});
 		this.pending.set(id, entry);
-		if (keyHash) await this.keepSweeping();
+		if (key?.recorded) await this.keepSweeping();
 		const body = new ReadableStream<Uint8Array>({
 			start: (controller) => {
 				entry.stream = controller;

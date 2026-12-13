@@ -57,8 +57,11 @@ export class Alarms {
 		await this.sync();
 	}
 
-	// pending lists what is armed, earliest first (tests and diagnostics).
+	// pending lists what is armed, earliest first. A read creates nothing:
+	// an object that never armed one stores nothing.
 	pending(): { kind: string; key: string; at: number }[] {
+		const sql = this.ctx.storage.sql;
+		if (!this.ready && !sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'alarms'").toArray().length) return [];
 		return this.table().exec<{ kind: string; key: string; at: number }>("SELECT kind, key, at FROM alarms ORDER BY at, kind, key").toArray();
 	}
 

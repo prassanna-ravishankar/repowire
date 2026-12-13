@@ -24,15 +24,19 @@ export interface Conn {
 	install: string; // the daemon's install id ("" from a daemon too old to send it)
 	connectedAt: number; // epoch ms
 	keyHash: string; // sha256 of the key it dialled with, for endKey
+	// Whether that key had a registry row at dial time, so the sweep reads it
+	// (Tenant.swept). Absent on a socket accepted before it was kept: swept.
+	recorded?: boolean;
 	hello?: Hello; // what it said in machine_hello; absent from a daemon too old to say
 }
 
 // Headers the Worker sets on every request it forwards to the Tenant,
 // replacing any a caller sent, and the Tenant drops before a daemon sees the
-// request: the key's hash, and when the key stops working (epoch
-// ms, for a key in its rotation overlap).
+// request: the key's hash, when the key stops working (epoch ms, for a key
+// in its rotation overlap), and "1" when the key has a registry row.
 export const RELAY_KEY_HASH = "X-Relay-Key-Hash";
 export const RELAY_KEY_ENDS = "X-Relay-Key-Ends";
+export const RELAY_KEY_RECORDED = "X-Relay-Key-Recorded";
 
 // keyTag is the socket tag endKey finds a key's sockets by.
 export function keyTag(keyHash: string): string {

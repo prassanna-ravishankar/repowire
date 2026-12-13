@@ -5,7 +5,7 @@ import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import { HomeStore, ownerOf } from "../src/tunnel/machines";
 import { encodeQuery, parseQuery } from "../src/tunnel/query";
-import { type Owner, call, dial, hello, leave, owner, waitFor } from "./daemon";
+import { type Owner, call, dial, hello, keyRow, leave, owner, waitFor } from "./daemon";
 
 async function homeOf(o: Owner): Promise<string> {
 	return ((await (await call(o, "/api/v1/machines")).json()) as { home_id: string }).home_id;
@@ -205,6 +205,7 @@ describe("disconnects", () => {
 			const homes = new HomeStore(state.storage.sql);
 			homes.put({ ...homes.get(), seenAt: 1 });
 		});
+		await keyRow(o, "k", { revoked: true });
 		await o.stub.endKey("k", Date.now() - 1);
 		await runDurableObjectAlarm(o.stub);
 		expect(await desk.closed).toBe(4001);
