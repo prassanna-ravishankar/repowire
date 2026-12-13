@@ -201,6 +201,8 @@ export class Tenant extends DurableObject<Env> {
 		// Armed first, so a failure leaves no socket accepted without it; an
 		// end armed for a dial refused below finds no socket and is dropped.
 		if (ends > 0) await this.endKey(keyHash, ends);
+		// The sweep, for the same reason: no socket is accepted unswept.
+		await this.keepSweeping();
 		const existing = this.connected(daemon);
 		if (existing && !sameMachine(existing.conn.install, install)) {
 			return goJSON(409, {
@@ -213,7 +215,6 @@ export class Tenant extends DurableObject<Env> {
 		const conn: Conn = { id: crypto.randomUUID(), daemon, install, connectedAt: Date.now(), keyHash };
 		this.ctx.acceptWebSocket(server, [keyTag(keyHash)]);
 		server.serializeAttachment(conn);
-		await this.keepSweeping();
 		if (existing) {
 			// Work sent to the replaced socket fails now, not at its deadline,
 			// and it is no longer the daemon's, even before its close lands.

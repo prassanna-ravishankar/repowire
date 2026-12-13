@@ -44,6 +44,17 @@ describe("the key sweep", () => {
 		expect(sweep.at).toBeLessThanOrEqual(Date.now() + 60_000);
 	});
 
+	it("is armed before a socket is accepted: a dial whose sweep cannot be armed leaves no socket", async () => {
+		const o = await owner();
+		await inside(o, (t) => {
+			t.alarms.arm = async () => {
+				throw new Error("storage unavailable");
+			};
+		});
+		await expect(dial(o, "desk", "i1")).rejects.toThrow();
+		expect(await o.stub.daemons()).toEqual([]);
+	});
+
 	it("closes an idle socket 4001 once its key is revoked, with no frame from the daemon", async () => {
 		const o = await owner();
 		const desk = await dial(o, "desk", "i1");
