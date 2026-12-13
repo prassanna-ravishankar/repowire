@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 import type { Env } from "../src/env";
 import worker from "../src/index";
 import * as proto from "../src/proto.gen";
+import frames from "./fixtures/frames.golden.json";
 import { RELAY_KEY_ENDS, RELAY_KEY_HASH } from "../src/tunnel/conn";
 import { secretHash, validate } from "../src/keys";
 import type { Tenant } from "../src/tenant";
@@ -341,23 +342,25 @@ describe("request (an MCP tool's call)", () => {
 });
 
 describe("frames on the wire", () => {
-	// Every frame the Go relay writes is a map, so json.Marshal sorts its keys,
-	// nested maps' too: the daemon sees the same bytes from either relay.
-	it("go out with their keys sorted, headers included, as Go's maps do", async () => {
+	// The Go relay's frames, captured from it (daemon-go/relayserver
+	// frames_golden_test.go): every frame there is a map, so json.Marshal
+	// sorts its keys, nested maps' too, and the daemon sees the same bytes
+	// from either relay.
+	const golden = Object.fromEntries((frames as { name: string; raw: string }[]).map((c) => [c.name, c.raw]));
+
+	it("match the Go relay's bytes: keys sorted, headers included", async () => {
 		const o = await owner();
 		const desk = await dial(o, "desk", "i1");
 		const raw: string[] = [];
 		desk.ws.addEventListener("message", (e) => raw.push(e.data as string));
-		const pending = o.stub.tunnelRequest(new Request("https://relay/peers?b=2", { method: "POST", headers: { "X-Zeta": "z", Accept: "a" }, body: "hi" }));
+		await hello(desk, true);
+		expect(raw.find((t) => t.includes("machine_hello_ack"))).toBe(golden["machine_hello_ack, home elected"]);
+		const headers = { "X-Zeta": "z", Accept: "a", "Content-Type": "text/plain;charset=UTF-8", "User-Agent": "golden", "Accept-Encoding": "identity", "Content-Length": "2" };
+		const pending = o.stub.tunnelRequest(new Request("https://relay/peers?b=2", { method: "POST", headers, body: "hi" }));
 		const f = await waitFor(desk, proto.RelayHTTPRequest);
 		const text = raw.find((t) => t.includes('"http_request"'))!;
-		expect(text).toBe(
-			`{"body":"aGk=","headers":{"Accept":"a","Content-Type":"text/plain;charset=UTF-8","X-Zeta":"z"},"method":"POST","path":"/peers","query_string":"b=2","request_id":"${f.request_id}","timeout_ms":30000,"type":"http_request"}`,
-		);
+		expect(text.replace(String(f.request_id), "REQ")).toBe(golden["http_request with a body and unordered headers"]);
 		answer(desk, f, 200);
 		await pending;
-		await hello(desk, true);
-		expect(raw.find((t) => t.includes("machine_hello_ack"))).toBe('{"home":true,"home_id":"desk","id":"desk","type":"machine_hello_ack"}');
 	});
 });
-
