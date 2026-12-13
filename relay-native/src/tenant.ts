@@ -17,7 +17,7 @@ import { seedHome } from "./homes-seed";
 import { HomeStore, type HomeView, byString, descriptor, homeOfflineDetail, homeView, ownerOf, parseHello } from "./tunnel/machines";
 import { type Answer, MACHINE_DEADLINE_MS, MACHINE_QUEUE, MACHINE_WORKERS, answer, machineResponse, passBody, remotePath, remoteRequest, stringValue } from "./tunnel/crossmachine";
 import { Budget } from "./tunnel/budget";
-import { RegistryUnavailable, keyStates } from "./keys";
+import { type KeyState, RegistryUnavailable, keyStates } from "./keys";
 import { byteLength, goError, goJSON, goMarshal, rfc3339Nano } from "./wire";
 import { encodeQuery, parseQuery } from "./tunnel/query";
 
@@ -269,18 +269,26 @@ export class Tenant extends DurableObject<Env> {
 		// run keeps the row and retries it shortly: still armed.
 		await this.alarms.rearm("sweep", "", Date.now() + KEY_SWEEP_MS);
 		this.sweeping = true;
+		let states: Map<string, KeyState>;
 		try {
-			const now = Date.now();
-			for (const [hash, state] of await keyStates(this.env, [...used])) {
+			states = await keyStates(this.env, [...used]);
+		} catch (e) {
+			console.error(`relay: key sweep: ${e instanceof RegistryUnavailable ? "registry unavailable, every use kept" : "read failed"}: ${e}`);
+			return;
+		}
+		// Each key on its own: one that fails is logged, and the rest still end.
+		const now = Date.now();
+		for (const [hash, state] of states) {
+			try {
 				if (state.revoked || (state.ends !== null && state.ends <= now)) {
 					console.log(`relay: key sweep: ${hash.slice(0, 8)} ${state.revoked ? "revoked" : "ended"}, its sockets and streams end`);
 					this.closeKey(hash);
 				} else if (state.ends !== null) {
 					await this.endKey(hash, state.ends);
 				}
+			} catch (e) {
+				console.error(`relay: key sweep: ${hash.slice(0, 8)}: ${e}`);
 			}
-		} catch (e) {
-			console.error(`relay: key sweep: ${e instanceof RegistryUnavailable ? "registry unavailable, every use kept" : "failed"}: ${e}`);
 		}
 	}
 

@@ -8,9 +8,10 @@ import type { Alarms } from "../src/alarms";
 import { keyStates } from "../src/keys";
 import * as proto from "../src/proto.gen";
 import type { Tenant } from "../src/tenant";
+import { RELAY_KEY_HASH } from "../src/tunnel/conn";
 import { type Owner, dial, leave, owner, waitFor } from "./daemon";
 
-type Internals = { env: Env; alarms: Alarms; sweeping: boolean };
+type Internals = { env: Env; alarms: Alarms; sweeping: boolean; endKey(hash: string, at: number): Promise<void> };
 const inside = <T>(o: Owner, fn: (t: Internals) => T | Promise<T>) => runInDurableObject(o.stub, (instance: Tenant) => fn(instance as unknown as Internals));
 
 // keyRow records a key (the test daemons dial with hash "k").
@@ -19,6 +20,15 @@ async function keyRow(o: Owner, hash: string, { revoked = false, ends = null as 
 	await env.RELAY_DB.prepare("INSERT INTO relay_keys(key_hash,tenant_id,key_id,origin,label,created_at,revoked_at,expires_at) VALUES(?,?,?,?,?,?,?,?)")
 		.bind(hash, o.tenant, "key_" + hash, "rotation", "desk", Date.now() * 1e6, revoked ? Date.now() * 1e6 : null, ends === null ? null : ends * 1e6)
 		.run();
+}
+
+// dialKeyed dials a daemon under its own key hash.
+async function dialKeyed(o: Owner, daemon: string, hash: string) {
+	const r = await o.stub.fetch(`https://tenant/op/dial?daemon_id=${daemon}&install=i-${daemon}`, { headers: { Upgrade: "websocket", [RELAY_KEY_HASH]: hash } });
+	const ws = r.webSocket!;
+	const closed = new Promise<number>((resolve) => ws.addEventListener("close", (e) => resolve(e.code)));
+	ws.accept();
+	return { ws, closed };
 }
 
 // sweepNow brings the armed sweep forward and runs the object's alarm.
@@ -32,7 +42,7 @@ const armed = (o: Owner) => inside(o, (t) => t.alarms.pending());
 describe("the key sweep", () => {
 	// D1 rows outlive a test here: each starts with no record of its keys.
 	beforeEach(async () => {
-		await env.RELAY_DB.prepare("DELETE FROM relay_keys WHERE key_hash IN ('k', 'phone')").run();
+		await env.RELAY_DB.prepare("DELETE FROM relay_keys WHERE key_hash IN ('k', 'phone') OR key_hash LIKE 'k-%'").run();
 	});
 
 	it("is armed a minute on by a dial", async () => {
@@ -160,6 +170,35 @@ describe("the key sweep", () => {
 		await scheduler.wait(100);
 		expect(desk.ws.readyState).toBe(WebSocket.OPEN);
 		expect(await armed(o)).toContainEqual({ kind: "endKey", key: "k", at: ends });
+	});
+
+	it("ends every revoked or expired key though one key's end fails, an expired key as a revoked one", async () => {
+		const o = await owner();
+		const later = await dialKeyed(o, "later", "k-later");
+		const expired = await dialKeyed(o, "expired", "k-expired");
+		const revoked = await dialKeyed(o, "revoked", "k-revoked");
+		await keyRow(o, "k-later", { ends: Math.ceil((Date.now() + 3_600_000) / 1000) * 1000 });
+		await keyRow(o, "k-expired", { ends: Math.floor((Date.now() - 5_000) / 1000) * 1000 });
+		await keyRow(o, "k-revoked", { revoked: true });
+		await inside(o, (t) => {
+			t.endKey = async () => {
+				throw new Error("storage unavailable");
+			};
+		});
+		await sweepNow(o);
+		expect([await expired.closed, await revoked.closed]).toEqual([proto.RelayCloseKeyEnded, proto.RelayCloseKeyEnded]);
+		expect(later.ws.readyState).toBe(WebSocket.OPEN);
+	});
+
+	it("reads past 100 keys in use", async () => {
+		const o = await owner();
+		const sockets = [];
+		for (let i = 0; i < 101; i++) sockets.push(await dialKeyed(o, `m${i}`, `k-many-${i}`));
+		// Every key revoked, so whichever of them falls past the first 100 bound
+		// values must still be read.
+		for (let i = 0; i < 101; i++) await keyRow(o, `k-many-${i}`, { revoked: true });
+		await sweepNow(o);
+		expect(new Set(await Promise.all(sockets.map((s) => s.closed)))).toEqual(new Set([proto.RelayCloseKeyEnded]));
 	});
 
 	it("is not re-armed once no key is in use", async () => {
