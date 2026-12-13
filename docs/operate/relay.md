@@ -139,6 +139,15 @@ The relay landing page accepts the relay key from setup and redirects to the das
 
 The logged-out landing page plays a decorative dotted orb → Repowire R reveal once on arrival, then holds the mark. It does not reflect peer or connection status. Reduced-motion preferences show the static R, which also remains visible without JavaScript. The relay-key form is available throughout.
 
+### Cloudflare-native relay: intentional differences
+
+The hosted relay is being moved to a Cloudflare-native build (`relay-native/`), which answers as the Go relay does. Its conformance suite (`scripts/relay-conformance.py`) checks that. Where it differs on purpose, the difference is listed here. On Cloudflare every stored row is billed, and any well-formed key is an account, so the native relay bounds what one account can store:
+
+| | Go relay | Native relay |
+|---|---|---|
+| Live share links per account | no limit | 100. One more is refused with `429 too many live share links (100); revoke some first`. Expired links don't count. |
+| Share link lifetime (`ttl_secs`, `repowire advanced share --ttl`) | any positive number of seconds | at most 2592000 (30 days), the default. More is refused with `400 ttl_secs must be at most 2592000 (30 days)`. |
+
 ## Self-hosted relay
 
 Self-hosting runs the same relay server under your own deployment and points the daemon at your relay URL.
