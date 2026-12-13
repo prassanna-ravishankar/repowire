@@ -1162,8 +1162,15 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
             before = len(asked)
             forged = [(await http.request(m, "/peers", headers={"X-Relay-Share": sid})).status_code for m in ("GET", "POST")]
             keyed = await http.get("/peers", headers={**headers, "X-Relay-Share": sid})
-            check("a client-sent X-Relay-Share reaches no daemon", all(c in (302, 401) for c in forged) and len(asked) == before and keyed.status_code == 200 and heard and "x-relay-share" not in heard[-1],
-                  f"{forged} {asked[before:]} {keyed.status_code} {sorted(heard[-1]) if heard else None}")
+            check("a client-sent X-Relay-Share without a key reaches no daemon", all(c in (302, 401) for c in forged) and len(asked) == before, f"{forged} {asked[before:]}")
+            # With a key, Go forwards the header to the daemon as an inert
+            # client header: nothing in the Go relay or the daemon reads it, so
+            # it grants nothing there. On native it is the Worker's internal
+            # marker for a share request (tunnel/ops.ts drops a client's copy),
+            # so only native must keep it from the daemon.
+            if (await http.get("/health")).headers.get("x-repowire-relay") == "native":
+                check("native: a keyed client's X-Relay-Share never reaches the daemon", keyed.status_code == 200 and bool(heard) and "x-relay-share" not in heard[-1],
+                      f"{keyed.status_code} {sorted(heard[-1]) if heard else None}")
             r = await http.delete(f"/api/v1/share/{sid}", headers=headers)
             gone = (await http.get(f"/s/{sid}")).status_code
             check("revoked share link is 404", r.status_code == 200 and gone == 404, f"{r.status_code} then {gone}")

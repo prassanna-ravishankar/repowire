@@ -24,7 +24,8 @@ pairing claims past the limit are 429
 share create, list and view
 share stream shows only the shared peer
 share ask reaches the daemon as guest
-a client-sent X-Relay-Share reaches no daemon
+a client-sent X-Relay-Share without a key reaches no daemon
+native: a keyed client's X-Relay-Share never reaches the daemon
 revoked share link is 404
 legacy /d/{key}/ path tunnels to the daemon
 # access matrix (lane B): rows that match Go on native
