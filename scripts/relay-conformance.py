@@ -1331,6 +1331,10 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
             async def status(method, path, how, body, cred, key):
                 path = path.replace("{pair}", pending).replace("{sid}", sid if cred == "guest" else "sh_none")
                 path = path.replace("{expired}", expired).replace("{revoked}", gone)  # every credential, the guest's included
+                # Each cell carries only its own credential. The owner's POST /auth
+                # cell signs in, and over HTTPS the jar keeps that Secure cookie:
+                # without this, every later cell would also send the owner's.
+                http.cookies.clear()
                 headers, cookies, data = {}, {}, None
                 if path == "/mcp":
                     headers["Accept"] = "application/json, text/event-stream"  # streamable HTTP's, or 406 before access
