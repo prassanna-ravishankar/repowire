@@ -166,10 +166,16 @@ extension XCUIApplication {
     func reveal(_ element: XCUIElement, in container: XCUIElement? = nil, swipes: Int = 12) -> XCUIElement {
         var left = swipes
         let list = container ?? self
-        func clear() -> Bool { element.frame.maxY < frame.maxY - 120 }
+        // Clear of the bars at both ends: on a phone on its side a third of
+        // the screen is one row, and a drag that overshoots leaves the row
+        // under a sheet's header, where a tap lands on the header.
+        func low() -> Bool { element.frame.maxY > frame.maxY - 120 }
+        func high() -> Bool { element.frame.minY < frame.minY + 100 }
         let from = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7))
-        while !element.waitForExistence(timeout: 2) || !element.isHittable || !clear(), left > 0 {
-            from.press(forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: 0, dy: -frame.height / 3)))
+        while !element.waitForExistence(timeout: 2) || !element.isHittable || low() || high(), left > 0 {
+            // Up a third to bring a row from below; down a sixth to undo an overshoot.
+            let step = element.exists && high() ? frame.height / 6 : -frame.height / 3
+            from.press(forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: 0, dy: step)))
             left -= 1
         }
         // A tap while the list still coasts only stops it: wait until it is still.
