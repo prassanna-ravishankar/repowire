@@ -36,16 +36,25 @@ export class Alarms {
 	}
 
 	// arm sets (kind, key) to fire at `at` (epoch ms), keeping the earlier
-	// time when one is already armed: a deadline only ever moves earlier.
+	// time when one is already armed: a deadline only ever moves earlier (a
+	// key's end, which a later write must not postpone).
 	async arm(kind: string, key: string, at: number): Promise<void> {
 		this.table().exec("INSERT INTO alarms (kind, key, at) VALUES (?, ?, ?) ON CONFLICT(kind, key) DO UPDATE SET at = min(at, excluded.at)", kind, key, at);
-		await this.rearm();
+		await this.sync();
+	}
+
+	// rearm sets (kind, key) to fire at exactly `at`, earlier or later than
+	// before: a recurring deadline (a sweep, an idle timer), including one
+	// that re-arms itself from its own handler.
+	async rearm(kind: string, key: string, at: number): Promise<void> {
+		this.table().exec("INSERT INTO alarms (kind, key, at) VALUES (?, ?, ?) ON CONFLICT(kind, key) DO UPDATE SET at = excluded.at", kind, key, at);
+		await this.sync();
 	}
 
 	// cancel drops (kind, key), if armed.
 	async cancel(kind: string, key: string): Promise<void> {
 		this.table().exec("DELETE FROM alarms WHERE kind = ? AND key = ?", kind, key);
-		await this.rearm();
+		await this.sync();
 	}
 
 	// pending lists what is armed, earliest first (tests and diagnostics).
@@ -54,8 +63,9 @@ export class Alarms {
 	}
 
 	// run is the object's alarm(): it runs every due row's handler, deletes the
-	// rows that succeeded and re-arms for the next. A row re-armed by its own
-	// handler (for a later time) is kept. A handler that throws keeps its row,
+	// rows that succeeded and re-arms for the next. A row its own handler set
+	// to a new time with rearm() is kept; arm() to a later time changes
+	// nothing, so that row is done and deleted. A handler that throws keeps its row,
 	// pushed RETRY_MS on. A kind with no handler is a bug: it is logged loudly
 	// and dropped, so it cannot refire forever. A handler may end with
 	// deleteAll(); run then stops, leaving the object empty.
@@ -79,10 +89,11 @@ export class Alarms {
 				sql.exec("UPDATE alarms SET at = ? WHERE kind = ? AND key = ? AND at = ?", now + RETRY_MS, row.kind, row.key, row.at);
 			}
 		}
-		await this.rearm();
+		await this.sync();
 	}
 
-	private async rearm(): Promise<void> {
+	// sync points the object's one alarm at the earliest row, or clears it.
+	private async sync(): Promise<void> {
 		const next = this.table().exec<{ at: number | null }>("SELECT min(at) AS at FROM alarms").one().at;
 		if (next === null) await this.ctx.storage.deleteAlarm();
 		else await this.ctx.storage.setAlarm(next);
