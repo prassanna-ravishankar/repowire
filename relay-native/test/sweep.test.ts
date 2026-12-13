@@ -5,6 +5,7 @@ import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Alarms } from "../src/alarms";
+import { keyStates } from "../src/keys";
 import * as proto from "../src/proto.gen";
 import type { Tenant } from "../src/tenant";
 import { type Owner, dial, leave, owner, waitFor } from "./daemon";
@@ -90,8 +91,11 @@ describe("the key sweep", () => {
 	it("arms a key's far end and leaves its socket open meanwhile", async () => {
 		const o = await owner();
 		const desk = await dial(o, "desk", "i1");
-		const ends = Date.now() + 3_600_000;
+		// A whole second: ends * 1e6 ns is then an exact double, so the stored
+		// end reads back as written (a millisecond time near now passes 2^53).
+		const ends = Math.ceil((Date.now() + 3_600_000) / 1000) * 1000;
 		await keyRow(o, "k", { ends });
+		expect((await keyStates(env as unknown as import("../src/env").Env, ["k"])).get("k")?.ends).toBe(ends);
 		await sweepNow(o);
 		await scheduler.wait(100);
 		expect(desk.ws.readyState).toBe(WebSocket.OPEN);
