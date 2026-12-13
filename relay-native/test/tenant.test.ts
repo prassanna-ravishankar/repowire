@@ -106,7 +106,7 @@ describe("keysInUse", () => {
 	it("names the hashes with a live socket or stream", async () => {
 		const stub = tenant();
 		const desk = await dial(stub, "desk", "", "daemon-key");
-		const answer = stub.streamRequest(new Request("https://relay/events/stream"), { hash: "phone-key", ends: 0 });
+		const answer = stub.streamRequest(new Request("https://relay/events/stream"), { hash: "phone-key", ends: 0, recorded: true });
 		const request = await frame(desk, "http_stream_request");
 		desk.ws.send(JSON.stringify({ type: "http_stream_start", request_id: request.request_id, status: 200, headers: {} }));
 		await answer;
@@ -211,7 +211,7 @@ describe("endKey", () => {
 	it("ends the key's event streams and cancels them at the daemon", async () => {
 		const stub = tenant();
 		const desk = await dial(stub, "desk", "", "daemon-key");
-		const answer = stub.streamRequest(new Request("https://relay/events/stream"), { hash: "phone-key", ends: 0 });
+		const answer = stub.streamRequest(new Request("https://relay/events/stream"), { hash: "phone-key", ends: 0, recorded: true });
 		const request = await frame(desk, "http_stream_request");
 		desk.ws.send(JSON.stringify({ type: "http_stream_start", request_id: request.request_id, status: 200, headers: {} }));
 		const body = (await answer).text();
@@ -234,9 +234,10 @@ describe("endKey", () => {
 		expect(await a.closed).toEqual({ code: 4001, reason: "relay key expired or revoked" });
 		expect(await b.closed).toEqual({ code: 4001, reason: "relay key expired or revoked" });
 		expect((await stub.daemons()).map((r) => r.daemon_id)).toEqual(["c"]);
-		// No key end is left to fire (c's connection keeps only the sweep armed).
+		// No key end is left to fire, and c's key has no registry row, so no
+		// sweep is armed for it either.
 		await runInDurableObject(stub, async (_, state) => {
-			expect(state.storage.sql.exec("SELECT kind FROM alarms").toArray()).toEqual([{ kind: "sweep" }]);
+			expect(state.storage.sql.exec("SELECT kind FROM alarms").toArray()).toEqual([]);
 		});
 		c.ws.close();
 	});

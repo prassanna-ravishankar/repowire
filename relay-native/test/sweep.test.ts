@@ -5,10 +5,11 @@ import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Alarms } from "../src/alarms";
-import { keyStates } from "../src/keys";
+import { keyStates, secretHash } from "../src/keys";
 import * as proto from "../src/proto.gen";
 import type { Tenant } from "../src/tenant";
-import { RELAY_KEY_HASH } from "../src/tunnel/conn";
+import { RELAY_KEY_HASH, RELAY_KEY_RECORDED } from "../src/tunnel/conn";
+import worker from "../src/index";
 import { type Owner, dial, leave, owner, waitFor } from "./daemon";
 
 type Internals = { env: Env; alarms: Alarms; endKey(hash: string, at: number): Promise<void> };
@@ -24,7 +25,7 @@ async function keyRow(o: Owner, hash: string, { revoked = false, ends = null as 
 
 // dialKeyed dials a daemon under its own key hash.
 async function dialKeyed(o: Owner, daemon: string, hash: string) {
-	const r = await o.stub.fetch(`https://tenant/op/dial?daemon_id=${daemon}&install=i-${daemon}`, { headers: { Upgrade: "websocket", [RELAY_KEY_HASH]: hash } });
+	const r = await o.stub.fetch(`https://tenant/op/dial?daemon_id=${daemon}&install=i-${daemon}`, { headers: { Upgrade: "websocket", [RELAY_KEY_HASH]: hash, [RELAY_KEY_RECORDED]: "1" } });
 	const ws = r.webSocket!;
 	const closed = new Promise<number>((resolve) => ws.addEventListener("close", (e) => resolve(e.code)));
 	ws.accept();
@@ -133,7 +134,7 @@ describe("the key sweep", () => {
 		const o = await owner();
 		const desk = await dial(o, "desk", "i1");
 		await inside(o, (t) => t.alarms.cancel("sweep", ""));
-		const answer = o.stub.streamRequest(new Request("https://relay/events/stream"), { hash: "phone", ends: 0 });
+		const answer = o.stub.streamRequest(new Request("https://relay/events/stream"), { hash: "phone", ends: 0, recorded: true });
 		const request = await waitFor(desk, proto.RelayStreamRequest);
 		// Armed by the stream itself, before the daemon has sent a frame.
 		expect((await armed(o)).some((a) => a.kind === "sweep")).toBe(true);
@@ -170,7 +171,7 @@ describe("the key sweep", () => {
 	it("ends a revoked device's live stream, under the stream's key, not the daemon's", async () => {
 		const o = await owner();
 		const desk = await dial(o, "desk", "i1");
-		const answer = o.stub.streamRequest(new Request("https://relay/events/stream"), { hash: "phone", ends: 0 });
+		const answer = o.stub.streamRequest(new Request("https://relay/events/stream"), { hash: "phone", ends: 0, recorded: true });
 		const request = await waitFor(desk, proto.RelayStreamRequest);
 		desk.ws.send(JSON.stringify({ type: proto.RelayStreamStart, request_id: request.request_id, status: 200, headers: {} }));
 		const reader = (await answer).body!.getReader();
@@ -251,5 +252,82 @@ describe("the key sweep", () => {
 		await leave(desk);
 		await sweepNow(o);
 		expect((await armed(o)).some((a) => a.kind === "sweep")).toBe(false);
+	});
+
+	it("reads only keys that had a registry row when their socket began", async () => {
+		const o = await owner();
+		const kept = await dialKeyed(o, "desk", "k-rec");
+		const plain = await dial(o, "laptop", "i2", false); // key "k", no row at dial time
+		// Both now revoked, as if a row for "k" appeared after its dial.
+		await keyRow(o, "k-rec", { revoked: true });
+		await keyRow(o, "k", { revoked: true });
+		await sweepNow(o);
+		expect(await kept.closed).toBe(4001);
+		await scheduler.wait(50);
+		expect(plain.ws.readyState).toBe(WebSocket.OPEN); // not read: its holder's rotation ends it, through endKey
+		await sweepNow(o); // the next sweep finds no swept key, and stops
+		expect((await armed(o)).some((a) => a.kind === "sweep")).toBe(false);
+		await leave(plain);
+	});
+
+	it("arms nothing for a socket or stream whose key had no row, so an invented key's socket writes nothing", async () => {
+		const o = await owner();
+		const desk = await dial(o, "desk", "i1", false);
+		expect(await armed(o)).toEqual([]);
+		const answer = o.stub.streamRequest(new Request("https://relay/events/stream"), { hash: "phone", ends: 0, recorded: false });
+		const request = await waitFor(desk, proto.RelayStreamRequest);
+		expect(await armed(o)).toEqual([]);
+		desk.ws.send(JSON.stringify({ type: proto.RelayStreamStart, request_id: request.request_id, status: 200, headers: {} }));
+		await answer;
+		expect(await runInDurableObject(o.stub, (_: Tenant, state) => state.storage.getAlarm())).toBeNull();
+		await leave(desk);
+	});
+
+	it("is told by the front door which keys have a row, whatever the dial sent", async () => {
+		const front = (key: string, forged: boolean) =>
+			worker.fetch(
+				new Request("https://relay.test/ws/relay?daemon_id=desk&install=i1", {
+					headers: { Upgrade: "websocket", Authorization: `Bearer ${key}`, ...(forged ? { [RELAY_KEY_RECORDED]: "1" } : {}) },
+				}),
+				env as unknown as import("../src/env").Env,
+			);
+		// An invented key claiming a row: none is armed.
+		const invented = await owner();
+		const a = await front(invented.key, true);
+		expect(a.status).toBe(101);
+		a.webSocket!.accept();
+		expect(await armed(invented)).toEqual([]);
+		a.webSocket!.close(1000);
+		// A key with a row: armed, though the dial said nothing.
+		const recorded = await owner();
+		const hash = await secretHash(recorded.key);
+		await env.RELAY_DB.prepare("DELETE FROM relay_keys WHERE key_hash=?").bind(hash).run();
+		await env.RELAY_DB.prepare("INSERT INTO relay_keys(key_hash,tenant_id,key_id,origin,label,created_at,revoked_at,expires_at) VALUES(?,?,?,?,?,?,?,?)")
+			.bind(hash, recorded.tenant, "key_rec", "rotation", "desk", Date.now() * 1e6, null, null)
+			.run();
+		const b = await front(recorded.key, false);
+		expect(b.status).toBe(101);
+		b.webSocket!.accept();
+		expect((await armed(recorded)).map((x) => x.kind)).toEqual(["sweep"]);
+		b.webSocket!.close(1000);
+		await env.RELAY_DB.prepare("DELETE FROM relay_keys WHERE key_hash=?").bind(hash).run();
+	});
+
+	it("is armed by a client stream through the front door when the client's key has a row", async () => {
+		const o = await owner();
+		const hash = await secretHash(o.key);
+		await env.RELAY_DB.prepare("DELETE FROM relay_keys WHERE key_hash=?").bind(hash).run();
+		await env.RELAY_DB.prepare("INSERT INTO relay_keys(key_hash,tenant_id,key_id,origin,label,created_at,revoked_at,expires_at) VALUES(?,?,?,?,?,?,?,?)")
+			.bind(hash, o.tenant, "key_rec", "rotation", "phone", Date.now() * 1e6, null, null)
+			.run();
+		const desk = await dial(o, "desk", "i1", false); // the daemon's own key: no row, nothing armed
+		expect(await armed(o)).toEqual([]);
+		const answer = worker.fetch(new Request("https://relay.test/events/stream", { headers: { "X-API-Key": o.key } }), env as unknown as import("../src/env").Env);
+		const request = await waitFor(desk, proto.RelayStreamRequest);
+		expect((await armed(o)).map((x) => x.kind)).toEqual(["sweep"]);
+		desk.ws.send(JSON.stringify({ type: proto.RelayStreamStart, request_id: request.request_id, status: 200, headers: {} }));
+		await answer;
+		await leave(desk);
+		await env.RELAY_DB.prepare("DELETE FROM relay_keys WHERE key_hash=?").bind(hash).run();
 	});
 });

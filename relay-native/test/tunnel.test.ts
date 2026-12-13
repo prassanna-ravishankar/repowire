@@ -88,7 +88,7 @@ describe("the Tenant's entries", () => {
 	it("opens a stream only at a stream path", async () => {
 		const o = await owner();
 		await dial(o, "desk", "i1");
-		const r = await o.stub.streamRequest(new Request("https://relay/peers"), { hash: "k", ends: 0 });
+		const r = await o.stub.streamRequest(new Request("https://relay/peers"), { hash: "k", ends: 0, recorded: true });
 		expect(r.status).toBe(404);
 	});
 });
@@ -201,7 +201,7 @@ describe("limits", () => {
 	it("closes a stream that starts in its key's overlap when the key ends, with nothing else armed", async () => {
 		const o = await owner();
 		const desk = await dial(o, "desk", "i1");
-		const pending = o.stub.streamRequest(new Request("https://relay/events/stream"), { hash: "phone", ends: Date.now() + 100 });
+		const pending = o.stub.streamRequest(new Request("https://relay/events/stream"), { hash: "phone", ends: Date.now() + 100, recorded: true });
 		const request = await waitFor(desk, proto.RelayStreamRequest);
 		desk.ws.send(JSON.stringify({ type: proto.RelayStreamStart, request_id: request.request_id, status: 200, headers: {} }));
 		await pending;

@@ -6,7 +6,7 @@ import type { Env } from "../src/env";
 import worker from "../src/index";
 import { secretHash } from "../src/keys";
 import type { Tenant } from "../src/tenant";
-import { RELAY_KEY_HASH } from "../src/tunnel/conn";
+import { RELAY_KEY_HASH, RELAY_KEY_RECORDED } from "../src/tunnel/conn";
 
 export type Daemon = { ws: WebSocket; frames: Record<string, unknown>[]; closed: Promise<number> };
 export type Owner = { key: string; tenant: string; stub: DurableObjectStub<Tenant> };
@@ -23,9 +23,11 @@ export function call(o: Owner, path: string, init: RequestInit = {}): Promise<Re
 	return worker.fetch(new Request("https://relay.test" + path, { ...init, headers }), env as unknown as Env);
 }
 
-export async function dial(o: Owner, daemon: string, install: string): Promise<Daemon> {
+// dial connects a daemon with key "k", a recorded key (one with a registry
+// row) unless recorded is false.
+export async function dial(o: Owner, daemon: string, install: string, recorded = true): Promise<Daemon> {
 	const r = await o.stub.fetch(`https://tenant/op/dial?daemon_id=${daemon}&install=${install}`, {
-		headers: { Upgrade: "websocket", [RELAY_KEY_HASH]: "k" },
+		headers: { Upgrade: "websocket", [RELAY_KEY_HASH]: "k", ...(recorded ? { [RELAY_KEY_RECORDED]: "1" } : {}) },
 	});
 	expect(r.status).toBe(101);
 	const ws = r.webSocket!;
