@@ -70,6 +70,8 @@ All three Durable Object classes use SQLite storage, which the free plan support
     npx wrangler deploy
     ```
 
+    The deploy also builds the MCP server module (`node build-mcp.mjs`, wrangler's `build.command`), which the Worker loads on the first `/mcp` call; a deploy that cannot build it fails instead of shipping without it.
+
     The Worker answers at `https://my-relay.<your-subdomain>.workers.dev`. To serve it on your own domain, add a custom domain in `wrangler.jsonc` (`"routes": [{ "pattern": "relay.example.com", "custom_domain": true }]`) and deploy again.
 
 7. Check it:
@@ -92,7 +94,8 @@ The relay reads these from the Worker's environment. Set plain values under `var
 
 Push is off unless all four `APNS_*` values are set. If only some are set, push requests are refused with `push is misconfigured on this relay`, naming the four it needs. An APNs key only signs pushes for apps in its own Apple team, so a self-hosted relay cannot push to the published Repowire iOS app. Leave push off unless you build the app under your own team.
 
-<!-- TODO(decision 1): name the OAuth consent secret (a Worker secret either way) and its `wrangler secret put` step, once lane C's OAuth store is settled. -->
+Remote MCP sign-in needs one Worker secret, the key that signs the consent page.
+<!-- TODO(decision 1): name the consent signing secret and give its `wrangler secret put` step once the OAuth code exists. -->
 
 ## Point the daemons at it
 
@@ -127,7 +130,7 @@ Cloudflare Access does not fit in front of the whole relay: it admits a signed-i
 
 If you run the Go relay (`repowire advanced relay start`), `relay-native/migrate/migrate.py` copies its state into the native relay's D1 database, and back. Keys, rotations, home machines, pairings, paired devices, share links and push bindings carry over, so daemons, signed-in browsers and paired phones keep working with the keys they hold.
 
-<!-- TODO(decision 1): say whether OAuth grants carry over or remote MCP clients sign in again once. -->
+OAuth grants do not carry over: each remote MCP client signs in again once after the switch.
 
 The tool needs Python 3 (standard library only; the examples run it with `uv`), and runs `wrangler` from `relay-native/`, so `wrangler.jsonc` must already name your database. It refuses to import into a database that holds rows, and every file it writes is readable only by you: they hold key hashes, pairing hashes and push tokens.
 
@@ -162,7 +165,7 @@ To go back, hold the native relay (`RELAY_HOLD="1"`), then rebuild a Go state da
 uv run python relay-native/migrate/migrate.py reverse snapshot.db --out rollback.db [--bindings-out rollback-bindings.db] --remote
 ```
 
-Start the Go relay on `rollback.db` with its old settings unchanged, including `REPOWIRE_RELAY_OAUTH_ISSUER`, and move the hostname back. `reverse` leaves home machines out on purpose, so each account picks its home again the first time a daemon connects, rather than keeping a home that may have gone stale.
+Start the Go relay on `rollback.db` with its old settings unchanged, including `REPOWIRE_RELAY_OAUTH_ISSUER`, and move the hostname back. `reverse` leaves home machines out on purpose, so each account picks its home again the first time a daemon connects, rather than keeping a home that may have gone stale. OAuth grants do not come back either, so remote MCP clients sign in again after a rollback too.
 
 ## Differences from the Go relay
 
