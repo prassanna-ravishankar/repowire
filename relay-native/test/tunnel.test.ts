@@ -13,7 +13,7 @@ import type { Tenant } from "../src/tenant";
 import { Budget } from "../src/tunnel/budget";
 import { ownerOf } from "../src/tunnel/machines";
 import { toTenant } from "../src/tunnel/ops";
-import { type Daemon, type Owner, call, dial, hello, owner, waitFor } from "./daemon";
+import { type Daemon, type Owner, call, dial, hello, keyRow, owner, waitFor } from "./daemon";
 
 const front = (path: string, init: RequestInit = {}) => worker.fetch(new Request("https://relay.test" + path, init), env as unknown as Env);
 
@@ -201,7 +201,9 @@ describe("limits", () => {
 	it("closes a stream that starts in its key's overlap when the key ends, with nothing else armed", async () => {
 		const o = await owner();
 		const desk = await dial(o, "desk", "i1");
-		const pending = o.stub.streamRequest(new Request("https://relay/events/stream"), { hash: "phone", ends: Date.now() + 100, recorded: true });
+		const ends = Date.now() + 100;
+		await keyRow(o, "phone", { ends });
+		const pending = o.stub.streamRequest(new Request("https://relay/events/stream"), { hash: "phone", ends, recorded: true });
 		const request = await waitFor(desk, proto.RelayStreamRequest);
 		desk.ws.send(JSON.stringify({ type: proto.RelayStreamStart, request_id: request.request_id, status: 200, headers: {} }));
 		await pending;

@@ -241,25 +241,49 @@ export function ipv6Groups(ip: string): string[] | null {
 // idempotent, and only ever moves an end earlier), the caller says so in its
 // response, and lane A's sweep of the keys a tenant's sockets and streams
 // use (keyStates, once a minute) is the backstop.
-export async function endKey(env: Env, tenant: string, hash: string, at: number): Promise<boolean> {
+//
+// inline makes all three tries before answering, for a caller that must
+// know the end arrived (a key's first rotation, which the sweep does not
+// back). Each try is bounded by END_TRY_MS, so the three take at most about
+// 3 x 3 s plus the gaps between them, well inside a client's patience. A try
+// reported failed may still have armed the end (a timeout, a lost answer):
+// the Tenant reads the registry before it cuts (Tenant.keyDue), so an end
+// left by an undone rotation cuts nothing.
+export async function endKey(env: Env, tenant: string, hash: string, at: number, inline = false): Promise<boolean> {
 	const stub = env.TENANT.getByName(tenant) as unknown as { endKey(hash: string, at: number): Promise<void> };
 	const attempt = async (n: number): Promise<boolean> => {
+		let timer: ReturnType<typeof setTimeout> | undefined;
 		try {
-			await stub.endKey(hash, at);
+			const late = new Promise<never>((_, reject) => {
+				timer = setTimeout(() => reject(new Error(`no answer in ${END_TRY_MS} ms`)), END_TRY_MS);
+			});
+			await Promise.race([stub.endKey(hash, at), late]);
 			return true;
 		} catch (e) {
 			console.error(`relay: could not end key uses for ${shortTenant(tenant)} (try ${n} of 3): ${e}`);
 			return false;
+		} finally {
+			if (timer !== undefined) clearTimeout(timer);
 		}
 	};
 	if (await attempt(1)) return true;
+	if (inline) return (await attempt(2)) || (await attempt(3));
 	waitUntil((async () => (await attempt(2)) || (await attempt(3)))());
 	return false;
 }
 
+// END_TRY_MS bounds one endKey try (one Tenant RPC, normally milliseconds).
+export const END_TRY_MS = 3_000;
+
 // END_ERROR is a response's note that a key ended in the registry but some
 // of its live connections may stay up until the tenant re-checks them.
 export const END_ERROR = "the key was ended, but not every live connection using it was cut; they are cut within a minute";
+
+// END_UNDELIVERED is rotation's note when a key's first rotation could
+// neither tell its tenant nor be undone: the rotation stands, but the old
+// key's connections from before it are no sweep's (Tenant.swept), so no
+// minute is promised.
+export const END_UNDELIVERED = "the key was rotated, but connections using the old key may stay connected until they reconnect: restart the daemons that use it";
 
 // keysInUse is which of hashes hold a live use (a stream or a connection) in
 // the tenant's object: a device's "connected". Lane A's Tenant.keysInUse;

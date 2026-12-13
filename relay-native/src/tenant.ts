@@ -258,10 +258,32 @@ export class Tenant extends DurableObject<Env> {
 	// endKey closes every socket dialled with the key whose hash this is,
 	// 4001, at `at` (epoch ms; now if it has passed). Lane B calls it on
 	// rotation and revocation; a dial with a key in its overlap calls it too.
-	// An end only ever moves earlier.
+	// An end only ever moves earlier. A key with an end armed is swept from
+	// then on (swept), so the sweep is armed when the key has a use here.
 	async endKey(keyHash: string, at: number): Promise<void> {
 		this.refuseHeld();
 		await this.alarms.arm("endKey", keyHash, at);
+		if (this.swept().has(keyHash)) await this.keepSweeping();
+	}
+
+	// keyDue is a key's end coming due. The row is a hint and the registry the
+	// truth: an endKey can arm here and still be reported failed (a timeout, a
+	// lost answer), and the rotation that sent it is then undone, leaving a
+	// key that works. So the key is read first, and cut only if it is revoked
+	// or its end has passed. A later end is armed instead; no end (an undone
+	// rotation) cuts nothing. A registry outage cuts nothing either (a 4001
+	// would make a daemon drop a good key) and reads again a minute on.
+	private async keyDue(keyHash: string): Promise<void> {
+		let state: KeyState | undefined;
+		try {
+			state = (await keyStates(this.env, [keyHash])).get(keyHash);
+		} catch (e) {
+			console.error(`relay: key end ${keyHash.slice(0, 8)}: registry unavailable, its uses kept, read again in a minute: ${e}`);
+			await this.alarms.rearm("endKey", keyHash, Date.now() + KEY_SWEEP_MS);
+			return;
+		}
+		if (state && (state.revoked || (state.ends !== null && state.ends <= Date.now()))) this.closeKey(keyHash);
+		else if (state && state.ends !== null) await this.alarms.rearm("endKey", keyHash, state.ends);
 	}
 
 	async alarm(): Promise<void> {
@@ -271,7 +293,7 @@ export class Tenant extends DurableObject<Env> {
 		// overdue key end runs then. A redialling daemon's dial arms; an idle
 		// socket's first frame on the new instance arms (sweeping starts false).
 		if (this.held()) return;
-		await this.alarms.run({ endKey: (keyHash) => this.closeKey(keyHash), sweep: () => this.sweep() });
+		await this.alarms.run({ endKey: (keyHash) => this.keyDue(keyHash), sweep: () => this.sweep() });
 	}
 
 	// sweep is the backstop for a key end that never reached this object
@@ -313,17 +335,25 @@ export class Tenant extends DurableObject<Env> {
 	}
 
 	// swept is the keys the sweep reads: those in use here that had a registry
-	// row when their socket or stream began. Only those can change without
-	// this Tenant hearing (an endKey whose every retry failed). A key with no
-	// row, an invented one or a never-rotated plain key, changes only by its
-	// holder rotating it, which writes its row and calls endKey here; so an
-	// invented key's socket costs no wake or D1 read while it is held.
-	// Recorded keys are bounded by the limits that mint them (NEW_KEYS, the
-	// device cap).
+	// row when their socket or stream began, or that have an end armed here.
+	// The sweep is what makes "cut within a minute" true when a key-ending
+	// action's endKey fails (END_ERROR), so every key that can be ended
+	// without this Tenant hearing must be in it:
+	//   - a key with a row at dial or stream time: recorded;
+	//   - a key that had none (an invented key, or a plain key before its
+	//     first rotation) gets one only by that first rotation, which delivers
+	//     its end here before it succeeds, or is refused and undone (api/keys.ts
+	//     rotate). The end's row then puts the key in this set, so a later
+	//     revoke-previous whose endKey fails is still cut within a minute.
+	// A key with neither changes only by that rotation, so an invented key's
+	// socket costs no wake or D1 read while it is held, and a plain key drops
+	// out again once its end has fired. Recorded keys are bounded by the limits
+	// that mint them (NEW_KEYS, the device cap).
 	private swept(): Set<string> {
+		const ending = new Set(this.alarms.pending().flatMap((a) => (a.kind === "endKey" ? [a.key] : [])));
 		const keys = new Set<string>();
-		for (const l of this.live()) if (l.conn.keyHash && l.conn.recorded !== false) keys.add(l.conn.keyHash);
-		for (const entry of this.pending.values()) if (entry.keyHash && entry.recorded) keys.add(entry.keyHash);
+		for (const l of this.live()) if (l.conn.keyHash && (l.conn.recorded !== false || ending.has(l.conn.keyHash))) keys.add(l.conn.keyHash);
+		for (const entry of this.pending.values()) if (entry.keyHash && (entry.recorded || ending.has(entry.keyHash))) keys.add(entry.keyHash);
 		return keys;
 	}
 

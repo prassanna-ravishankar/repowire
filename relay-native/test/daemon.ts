@@ -60,3 +60,13 @@ export async function leave(d: Daemon): Promise<void> {
 	await scheduler.wait(20);
 }
 
+
+// keyRow records a key in the registry under o's tenant, revoked or with an
+// end (epoch ms) if given: the Tenant reads it when a key's end comes due
+// and in its sweep (the test daemons dial with hash "k").
+export async function keyRow(o: { tenant: string }, hash: string, { revoked = false, ends = null as number | null } = {}): Promise<void> {
+	await env.RELAY_DB.prepare("DELETE FROM relay_keys WHERE key_hash=?").bind(hash).run();
+	await env.RELAY_DB.prepare("INSERT INTO relay_keys(key_hash,tenant_id,key_id,origin,label,created_at,revoked_at,expires_at) VALUES(?,?,?,?,?,?,?,?)")
+		.bind(hash, o.tenant, "key_" + crypto.randomUUID(), "rotation", "desk", Date.now() * 1e6, revoked ? Date.now() * 1e6 : null, ends === null ? null : ends * 1e6)
+		.run();
+}
