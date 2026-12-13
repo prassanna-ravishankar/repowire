@@ -4,6 +4,14 @@
     uv run python relay-native/migrate/migrate.py import import.sql [--persist-to DIR | --remote]
     uv run python relay-native/migrate/migrate.py verify import.sql.manifest.json [--persist-to DIR | --remote]
     uv run python relay-native/migrate/migrate.py reverse SNAPSHOT --out rollback.db [--bindings-out DB] [--persist-to DIR | --remote]
+    uv run python relay-native/migrate/migrate.py clear --confirm DATABASE_NAME [--persist-to DIR | --remote]
+
+--remote takes --config, the wrangler config whose RELAY_DB names the deployed
+D1 by id (relay-native/wrangler.jsonc holds only a placeholder): the target
+is printed before anything is read or written, and the placeholder refused.
+clear empties every migrated table (and nothing else) in one file, for an
+import that failed partway or a rehearsal on a used D1; remote, it first
+records a Time Travel bookmark, the undo, and refuses without one.
 
 SNAPSHOT is the Go relay's state DB as frozen at the freeze: a `litestream
 restore` or a backup-API copy, never a raw copy of the live file. It is
@@ -27,9 +35,11 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import sqlite3
 import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -166,10 +176,37 @@ def redacted(output: str, limit: int = 1500) -> str:
 
 
 
+PLACEHOLDER_ID = "00000000-0000-0000-0000-000000000000"
+
+
+def remote_target(config: str) -> tuple[str, str]:
+    """The RELAY_DB database a wrangler config names: (database_name, database_id)."""
+    text = Path(config).read_text()
+    block = re.search(r'\{[^{}]*"binding"\s*:\s*"RELAY_DB"[^{}]*\}', text)
+    if not block:
+        fail(f"{config} names no RELAY_DB D1 database")
+    pick = lambda k: (m.group(1) if (m := re.search(rf'"{k}"\s*:\s*"([^"]*)"', block.group(0))) else "")
+    name, ident = pick("database_name"), pick("database_id")
+    if not name or not re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", ident) or ident == PLACEHOLDER_ID:
+        fail(f"{config}: RELAY_DB needs a database_name and a real database_id (got {name!r}, {ident!r}); the repo's wrangler.jsonc holds only a placeholder")
+    return name, ident
+
+
 class D1:
-    def __init__(self, persist_to: str | None, remote: bool):
-        # wrangler runs from relay-native/, so a relative directory is resolved here, where the operator gave it.
-        self.where = ["--remote"] if remote else ["--local"] + (["--persist-to", str(Path(persist_to).resolve())] if persist_to else [])
+    def __init__(self, persist_to: str | None, remote: bool, config: str | None = None):
+        if remote != bool(config):
+            fail("--remote and --config go together: --config names the deployed D1 that --remote writes")
+        if remote and persist_to:
+            fail("--persist-to is local only")
+        # wrangler runs from relay-native/, so a relative path is resolved here, where the operator gave it.
+        if remote:
+            self.name, ident = remote_target(config)
+            self.config = str(Path(config).resolve())
+            self.where = ["--remote", "-c", self.config]
+            print(f"D1: remote {self.name} ({ident}) from {config}", flush=True)
+        else:
+            self.name, self.config = "local", None
+            self.where = ["--local"] + (["--persist-to", str(Path(persist_to).resolve())] if persist_to else [])
 
     def _run(self, *args: str) -> str:
         cmd = ["npx", "wrangler", "d1", "execute", "RELAY_DB", *self.where, *args]
@@ -199,6 +236,15 @@ class D1:
 
     def count(self, table: str) -> int:
         return self.query(f"SELECT COUNT(*) AS n FROM {table}")[0]["n"]
+
+    def bookmark(self) -> str:
+        """The remote database's current Time Travel bookmark: a restore point."""
+        cmd = ["npx", "wrangler", "d1", "time-travel", "info", self.name, "-c", self.config]
+        done = subprocess.run(cmd, check=False, cwd=RELAY_NATIVE, capture_output=True, text=True)
+        m = re.search(r"bookmark is '([0-9a-f-]+)'", done.stdout)
+        if done.returncode or not m:
+            fail(f"no Time Travel bookmark for {self.name}, so nothing is cleared:\n{redacted(done.stdout + done.stderr)}")
+        return m.group(1)
 
 
 # --- commands --------------------------------------------------------------------
@@ -233,7 +279,7 @@ def export(a) -> None:
 
 
 def import_(a) -> None:
-    d1 = D1(a.persist_to, a.remote)
+    d1 = D1(a.persist_to, a.remote, a.config)
     full = {t.target: n for t in TABLES if (n := d1.count(t.target))}
     if full:
         fail(f"D1 targets are not empty, refusing to import over them: {full}")
@@ -242,7 +288,7 @@ def import_(a) -> None:
 
 
 def verify(a) -> None:
-    d1 = D1(a.persist_to, a.remote)
+    d1 = D1(a.persist_to, a.remote, a.config)
     want = json.loads(Path(a.manifest).read_text())["tables"]
     bad = 0
     for t in TABLES:
@@ -273,7 +319,7 @@ def reverse(a) -> None:
     out = Path(a.out)
     bindings_out = Path(a.bindings_out) if a.bindings_out else None
     fresh(out, *([bindings_out] if bindings_out else []))
-    d1 = D1(a.persist_to, a.remote)
+    d1 = D1(a.persist_to, a.remote, a.config)
     known = {t.target for t in TABLES} | set(NATIVE_ONLY)
     unknown = sorted(set(d1.tables()) - known)
     if unknown:
@@ -364,6 +410,31 @@ def _value(literal: str):
     return int(literal) if literal.lstrip("-").isdigit() else float(literal)
 
 
+def clear(a) -> None:
+    """Empty every migrated table, in one file (atomic remotely), and nothing
+    else: the D1 import can then run again. --confirm must name the database
+    (\"local\" for a local one)."""
+    d1 = D1(a.persist_to, a.remote, a.config)
+    if a.confirm != d1.name:
+        fail(f"--confirm must name the database being cleared ({d1.name!r}), not {a.confirm!r}")
+    before = {t.target: d1.count(t.target) for t in TABLES}
+    for name, n in before.items():
+        print(f"{name:22} {n:>7} rows before")
+    if a.remote:
+        print(f"bookmark before clear: {d1.bookmark()} (restore: wrangler d1 time-travel restore {d1.name} --bookmark=<it> -c <config>)", flush=True)
+    if any(before.values()):
+        sql = Path(tempfile.mkdtemp()) / "clear.sql"
+        sql.write_text("".join(f"DELETE FROM {t.target};\n" for t in TABLES))
+        try:
+            d1.execute_file(str(sql))
+        finally:
+            shutil.rmtree(sql.parent, ignore_errors=True)
+    left = {t.target: n for t in TABLES if (n := d1.count(t.target))}
+    if left:
+        fail(f"tables not empty after clear: {left}")
+    print(f"cleared {d1.name}: every migrated table is empty")
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -371,6 +442,7 @@ def main() -> None:
     def d1_args(s):
         s.add_argument("--persist-to", help="local D1 state directory (wrangler's --persist-to)")
         s.add_argument("--remote", action="store_true", help="the deployed D1: the cutover runbook only")
+        s.add_argument("--config", help="with --remote: the wrangler config whose RELAY_DB has the deployed database's id")
 
     s = sub.add_parser("export")
     s.add_argument("snapshot")
@@ -392,6 +464,10 @@ def main() -> None:
     s.add_argument("--bindings-out")
     d1_args(s)
     s.set_defaults(run=reverse)
+    s = sub.add_parser("clear")
+    s.add_argument("--confirm", required=True, help="the database's name (from --config), or \"local\"")
+    d1_args(s)
+    s.set_defaults(run=clear)
     a = p.parse_args()
     os.umask(0o077)  # every file written here is private: see the module docstring
     a.run(a)
