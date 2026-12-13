@@ -132,6 +132,9 @@ If you run the Go relay (`repowire advanced relay start`), `relay-native/migrate
 The tool needs Python 3 (standard library only; the examples run it with `uv`), and runs `wrangler` from `relay-native/`, so `wrangler.jsonc` must already name your database. It refuses to import into a database that holds rows, and every file it writes is readable only by you: they hold key hashes, pairing hashes and push tokens.
 
 1. **Deploy the native relay** as above, on its own `workers.dev` URL, with its tables created and empty. Do not move your hostname yet.
+
+    !!! warning "Send it nothing until verify passes"
+        Until step 5's verify passes, send no request at all to the native relay: no daemon, no browser, not even a `curl` of `/health`. Each account reads its imported home machine once, the first time a request reaches it. If that happens before the import, it never picks up its home.
 2. **Stop the Go relay.** From here nothing writes its database. Daemons lose the relay until step 6.
 3. **Take a consistent copy** of its state database (`REPOWIRE_RELAY_STATE_DB`), and of its push bindings database (`REPOWIRE_RELAY_APNS_BINDINGS_DB`) if push was on. With the relay stopped, `sqlite3 state.db ".backup snapshot.db"` makes one; if it is replicated with Litestream, use `litestream restore`. Do not copy the live file: `migrate.py` opens the copy read-only and ignores any `-wal` file beside it, so rows still in the WAL would be lost.
 4. **Export** (add `--bindings bindings-snapshot.db` if you copied one):
@@ -151,7 +154,7 @@ The tool needs Python 3 (standard library only; the examples run it with `uv`), 
 
     Verify must report that D1 holds every migrated row exactly. If import fails partway, delete the rows it wrote and run it again.
 
-6. **Move the hostname** to the Worker (the custom domain above), and set `OAUTH_ISSUER` to it if you have not.
+6. **Move the hostname** to the Worker (the custom domain above). Set `OAUTH_ISSUER` to the hostname's origin in the same deploy: until it matches, remote MCP clients and the OAuth consent page are refused with `403`. Dashboard sign-in checks the page's own origin, so it is not affected.
 
 To go back, hold the native relay (`RELAY_HOLD="1"`), then rebuild a Go state database from D1 with `reverse`. Give it the snapshot from step 3, since it reuses that snapshot's schema:
 
@@ -159,7 +162,7 @@ To go back, hold the native relay (`RELAY_HOLD="1"`), then rebuild a Go state da
 uv run python relay-native/migrate/migrate.py reverse snapshot.db --out rollback.db [--bindings-out rollback-bindings.db] --remote
 ```
 
-Start the Go relay on `rollback.db` with its old settings unchanged, including `REPOWIRE_RELAY_OAUTH_ISSUER`, and move the hostname back.
+Start the Go relay on `rollback.db` with its old settings unchanged, including `REPOWIRE_RELAY_OAUTH_ISSUER`, and move the hostname back. `reverse` leaves home machines out on purpose, so each account picks its home again the first time a daemon connects, rather than keeping a home that may have gone stale.
 
 ## Differences from the Go relay
 
