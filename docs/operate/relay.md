@@ -148,12 +148,13 @@ The hosted relay is being moved to a Cloudflare-native build (`relay-native/`), 
 | Live share links per account | no limit | 100. One more is refused with `429 too many live share links (100); revoke some first`. Expired links don't count. |
 | Share link lifetime (`ttl_secs`, `repowire advanced share --ttl`) | any positive number of seconds | at most 2592000 (30 days), the default. More is refused with `400 ttl_secs must be at most 2592000 (30 days)`. |
 
-Two tunnel details differ as well:
+Three tunnel details differ as well:
 
 | | Go relay | Native relay |
 |---|---|---|
 | Path of a tunneled request | sent to the daemon decoded (`r.URL.Path`), so an escaped character takes effect at the daemon: `%2F` becomes a path separator, `%3F` starts a query, `%23` starts a fragment | sent as the client wrote it, escapes kept, so an escaped character stays inside its path segment |
 | `X-Repowire-Timeout` | read with Go's `ParseFloat` | read the same for decimal seconds and `inf`. Other spellings may differ: native reads `0x10`, `0b1` and `0o7` as numbers and caps `1e400` at 90 seconds, where Go uses the 30-second default for all four |
+| A daemon's `daemon_id` and install id | any length | at most about 16 KiB together, the limit on what a socket can keep through hibernation. A longer dial is refused with `400 daemon_id or install is too long`. |
 
 Native's path handling is deliberate: an escaped `/`, `?` or `#` in a client's path cannot change which daemon route it reaches, or split the path into a query or a fragment.
 
