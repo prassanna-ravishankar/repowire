@@ -288,7 +288,7 @@ struct ChatView: View {
                 PinnedAsks(
                     title: !held.isEmpty
                         ? "Needs you" : feed.pinned.count == 1 ? "Earlier question" : "\(feed.pinned.count) earlier questions",
-                    items: feed.pinned + held, feed: feed, identifier: "chat.pinned", room: room
+                    items: feed.pinned + held, feed: feed, identifier: "chat.pinned", room: room, restatesCards: !held.isEmpty
                 )
             }
             if let key {
@@ -332,25 +332,34 @@ struct PinnedAsks: View {
     /// third of it at every size and on either side: its cards' bodies give
     /// way to fit, down to a line, and their chips always show.
     let room: CGFloat
+    /// The title says only what each card's own header does (Needs you over
+    /// Approval needed or Question): on a phone on its side, where a line is
+    /// an eighth of the height, it gives way (#1203).
+    var restatesCards = false
+    @Environment(\.verticalSizeClass) private var verticalSize
     /// Grows with the text size; only until the room is measured.
     @ScaledMetric(relativeTo: .body) private var maxHeight = Theme.Size.pinnedAsks
     @State private var titleHeight: CGFloat = 0
     /// The first card, whole: the strip never cuts it, however short the room.
     @State private var firstHeight: CGFloat = 0
 
+    private var showsTitle: Bool { !(restatesCards && verticalSize == .compact) }
+
     /// The room for its cards: a third of the room, less its title.
     private var cardRoom: CGFloat {
         guard room > 0 else { return min(maxHeight, Theme.Size.pinnedAsksMax) }
-        return room / 3 - titleHeight - Theme.Space.xs
+        return room / 3 - (showsTitle ? titleHeight + Theme.Space.xs : 0)
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Space.xs) {
-            Text(title)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(Theme.Palette.muted)
-                .padding(.horizontal, Theme.Space.xs)
-                .onGeometryChange(for: CGFloat.self, of: \.size.height) { titleHeight = $0 }
+            if showsTitle {
+                Text(title)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Theme.Palette.muted)
+                    .padding(.horizontal, Theme.Space.xs)
+                    .onGeometryChange(for: CGFloat.self, of: \.size.height) { titleHeight = $0 }
+            }
             // As tall as its cards (a scroll view's ideal height), scrolling
             // only past its room; never shorter than the first card.
             ScrollView {

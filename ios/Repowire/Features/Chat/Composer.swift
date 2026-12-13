@@ -68,6 +68,7 @@ nonisolated struct PendingAttachment: Equatable, Identifiable {
 struct Composer: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.verticalSizeClass) private var verticalSize
     /// The conversation the message goes to.
     let key: String
     @Binding var focused: Bool
@@ -98,6 +99,14 @@ struct Composer: View {
                 error = nil
                 edits += 1
             })
+    }
+
+    /// Send and Attach grow with the text (#936), up to the first
+    /// accessibility size on a phone on its side: past it, at about 100 pt,
+    /// they'd set the bar's height and push it under the tab bar (#1203).
+    /// The field keeps the text size; the size class alone sets the cap.
+    private var controlSizes: PartialRangeThrough<DynamicTypeSize> {
+        ...(verticalSize == .compact ? DynamicTypeSize.accessibility1 : .accessibility5)
     }
 
     private var text: String { textBinding.wrappedValue }
@@ -135,12 +144,14 @@ struct Composer: View {
                         }
                         .accessibilityLabel("Attach")
                         .accessibilityIdentifier("composer.attach")
+                        .dynamicTypeSize(controlSizes)
                     }
 
                     MessageField(text: textBinding, focused: $focused, label: label, placeholder: placeholder) { data, name, type in
                         Task { await attachDropped(data, name: name, type: type) }
                     }
                     sendButton
+                        .dynamicTypeSize(controlSizes)
                 }
             }
             .padding(.horizontal, Theme.Space.xs)
