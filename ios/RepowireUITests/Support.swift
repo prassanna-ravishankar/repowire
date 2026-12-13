@@ -21,9 +21,8 @@ extension XCUIApplication {
         buttons["chat.switcher"].waitToAppear().tap()
         reveal(buttons["switcher.\(name)"]).tap()
         let picked = NSPredicate(format: "label CONTAINS[c] %@", name)
-        XCTAssertEqual(
-            XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: picked, object: buttons["chat.switcher"])], timeout: 5), .completed,
-            "Chat did not switch to \(name)")
+        let switched = UIWait.until(5, "Chat to switch to \(name)") { picked.evaluate(with: self.buttons["chat.switcher"]) }
+        XCTAssertTrue(switched.held, "Chat did not switch to \(name) (\(switched))")
     }
 
     /// Taps a tab and waits for its screen. Every tab is always there: the bar
@@ -38,8 +37,8 @@ extension XCUIApplication {
         default: return XCTFail("No screen known for the \(name) tab")
         }
         // Hittable, not just there: a tab's screen can stay in the tree behind another.
-        let shown = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND hittable == true"), object: screen)
-        XCTAssertEqual(XCTWaiter.wait(for: [shown], timeout: 20), .completed, "\(name) did not show its screen after its tab's tap")
+        let shown = UIWait.until(20, "the \(name) tab's screen") { screen.exists && screen.isHittable }
+        XCTAssertTrue(shown.held, "\(name) did not show its screen after its tab's tap (\(shown))")
     }
 
     /// Some text of the thread is on screen, between the navigation bar and
@@ -70,51 +69,66 @@ extension XCUIApplication {
         _ newest: XCUIElement, above field: XCUIElement, _ moment: String, slack: CGFloat = 30, file: StaticString = #filePath,
         line: UInt = #line
     ) {
-        // The newest row ends at its turn line, or its done card, when its
-        // turn has them.
-        let bottom = { () -> CGFloat in
+        // One snapshot per poll: a query per frame was a round trip each,
+        // and on a slow runner a poll took seconds (#1249).
+        struct End { var bottom: CGFloat, top: CGFloat, controls: [String] }
+        let measure = { () -> End in
+            let found = self.frames(of: ["turn.line", "turn.result", "turn.pr", "composer.send", "composer.attach"])
             let row = newest.frame
-            let lines = ["turn.line", "turn.result", "turn.pr"].flatMap {
-                self.descendants(matching: .any).matching(identifier: $0).allElementsBoundByIndex.map(\.frame)
-            }
-            return lines.filter { $0.minY >= row.minY && $0.maxY <= self.composerTop(field) + 1 }.map(\.maxY).reduce(row.maxY, max)
+            let controls = (found["composer.send"] ?? []) + (found["composer.attach"] ?? [])
+            let top = Self.composerTop(field.frame, controls: controls)
+            // The newest row ends at its turn line, or its done card, when its
+            // turn has them.
+            let lines = ["turn.line", "turn.result", "turn.pr"].flatMap { found[$0] ?? [] }
+            let bottom = lines.filter { $0.minY >= row.minY && $0.maxY <= top + 1 }.map(\.maxY).reduce(row.maxY, max)
+            return End(bottom: bottom, top: top, controls: controls.map { "\($0)" })
         }
-        let atEnd = NSPredicate { _, _ in
-            let gap = self.composerTop(field) - bottom()
+        var last = End(bottom: 0, top: 0, controls: [])
+        let waited = UIWait.until(5, "the end \(moment)") {
+            last = measure()
+            let gap = last.top - last.bottom
             return gap >= 0 && gap <= slack
         }
-        let waited = XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: atEnd, object: nil)], timeout: 5)
         // The composer's top is the field's or a control's beside it: name them,
         // so a failure says which one it measured (#1249).
-        let controls = ["composer.send", "composer.attach"].flatMap { id in
-            self.buttons.matching(identifier: id).allElementsBoundByIndex.map { "\(id) \($0.frame)" }
-        }
-        XCTAssertEqual(
-            waited, .completed,
-            "Not at its end \(moment): newest \(newest.frame) ending at \(bottom()), composer top \(composerTop(field)), "
-                + "field \(field.frame), controls \(controls)",
+        XCTAssertTrue(
+            waited.held,
+            "Not at its end \(moment) (\(waited)): newest \(newest.frame) ending at \(last.bottom), composer top \(last.top), "
+                + "field \(field.frame), controls \(last.controls)",
             file: file, line: line)
+    }
+
+    /// Frames by identifier, from one snapshot of the app.
+    func frames(of identifiers: Set<String>) -> [String: [CGRect]] {
+        guard let root = try? snapshot() else { return [:] }
+        var found: [String: [CGRect]] = [:]
+        var stack = [root]
+        while let node = stack.popLast() {
+            if identifiers.contains(node.identifier) { found[node.identifier, default: []].append(node.frame) }
+            stack.append(contentsOf: node.children)
+        }
+        return found
     }
 
     /// The top of the composer's row: its field, or a round control taller
     /// than the field (Send and Attach grow with the text, #936).
     func composerTop(_ field: XCUIElement) -> CGFloat {
-        let row = field.frame
-        let controls = ["composer.send", "composer.attach"].flatMap { id in
-            buttons.matching(identifier: id).allElementsBoundByIndex.map(\.frame).filter {
-                abs($0.maxY - row.maxY) < 60 && $0.minY < row.maxY
-            }
-        }
-        return controls.map(\.minY).reduce(row.minY, min)
+        let found = frames(of: ["composer.send", "composer.attach"])
+        return Self.composerTop(field.frame, controls: (found["composer.send"] ?? []) + (found["composer.attach"] ?? []))
+    }
+
+    /// The same from frames: controls beside the field's row count (the
+    /// other tab's composer stays alive off screen).
+    static func composerTop(_ row: CGRect, controls: [CGRect]) -> CGFloat {
+        controls.filter { abs($0.maxY - row.maxY) < 60 && $0.minY < row.maxY }.map(\.minY).reduce(row.minY, min)
     }
 
     /// The composer on screen: Chat and an agent's Expanded view each have
     /// one, and the other tab stays alive off screen.
     func visibleComposer(file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
-        let shown = NSPredicate { _, _ in
+        UIWait.until(5, "a composer on screen") {
             self.textViews.matching(identifier: "composer.text").allElementsBoundByIndex.contains { $0.isHittable }
         }
-        _ = XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: shown, object: nil)], timeout: 5)
         let field = textViews.matching(identifier: "composer.text").allElementsBoundByIndex.first { $0.isHittable }
         XCTAssertNotNil(field, "A composer on screen", file: file, line: line)
         return field ?? textViews["composer.text"]
@@ -172,7 +186,9 @@ extension XCUIApplication {
         func low() -> Bool { element.frame.maxY > frame.maxY - 120 }
         func high() -> Bool { element.frame.minY < frame.minY + 100 }
         let from = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7))
-        while !element.waitForExistence(timeout: 2) || !element.isHittable || low() || high(), left > 0 {
+        // After each drag a short look, not a wait: if the row isn't there
+        // yet, the next drag is the remedy, so the look isn't scaled.
+        while !element.waitForExistence(timeout: 1) || !element.isHittable || low() || high(), left > 0 {
             // Up a third to bring a row from below; down a sixth to undo an overshoot.
             let step = element.exists && high() ? frame.height / 6 : -frame.height / 3
             from.press(forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: 0, dy: step)))
@@ -180,10 +196,10 @@ extension XCUIApplication {
         }
         // A tap while the list still coasts only stops it: wait until it is still.
         var last = element.frame
-        for _ in 0..<10 {
-            Thread.sleep(forTimeInterval: 0.3)
-            if element.frame == last { break }
-            last = element.frame
+        UIWait.until(3, "\(element) to come to rest", poll: 0.3) {
+            let now = element.frame
+            defer { last = now }
+            return now == last
         }
         return element
     }
@@ -192,12 +208,13 @@ extension XCUIApplication {
 extension XCUIElement {
     @discardableResult
     func waitToAppear(_ timeout: TimeInterval = 5, file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
-        XCTAssertTrue(waitForExistence(timeout: timeout), "\(self) did not appear", file: file, line: line)
+        XCTAssertTrue(appears(within: timeout), "\(self) did not appear within \(UIWait.budget(timeout)) s", file: file, line: line)
         return self
     }
 
     func waitToDisappear(_ timeout: TimeInterval = 5, file: StaticString = #filePath, line: UInt = #line) {
         let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: self)
-        XCTAssertEqual(XCTWaiter().wait(for: [gone], timeout: timeout), .completed, "\(self) did not disappear", file: file, line: line)
+        let result = UIWait.wait(for: [gone], timeout, "\(self) to disappear")
+        XCTAssertEqual(result, .completed, "\(self) did not disappear within \(UIWait.budget(timeout)) s", file: file, line: line)
     }
 }

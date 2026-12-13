@@ -58,6 +58,11 @@ case "${1:-}" in
     exit 2 ;;
 esac
 rm -rf "$RESULT" "$OUT"
+# Every UI wait's budget is scaled by this (RepowireUITests/UIWait.swift): 1
+# on a laptop, 3 on CI's slower hosted runner. xcodebuild hands TEST_RUNNER_
+# variables to the test runner without the prefix.
+export TEST_RUNNER_UITEST_TIME_SCALE="${UITEST_TIME_SCALE:-1}"
+echo "UI wait scale: $TEST_RUNNER_UITEST_TIME_SCALE"
 # A stall shows within minutes: each test is killed past its allowance (the
 # tour asks for more itself), and every start, finish and build phase prints
 # as it happens. A run once sat silent for 54 minutes until the job was killed.
@@ -66,7 +71,7 @@ xcodebuild test -project Repowire.xcodeproj -scheme Repowire \
   -derivedDataPath build/DerivedData -resultBundlePath "$RESULT" \
   ${SELECT[@]+"${SELECT[@]}"} \
   -test-timeouts-enabled YES -default-test-execution-time-allowance 300 -maximum-test-execution-time-allowance 1200 \
-  2>&1 | grep --line-buffered -E "Test Case|Test run with|✘|Test Suite .* started|Testing started|Testing failed|error:|\*\* (TEST|BUILD)" || true
+  2>&1 | grep --line-buffered -E "UIWait|Test Case|Test run with|✘|Test Suite .* started|Testing started|Testing failed|error:|\*\* (TEST|BUILD)" || true
 xcrun xcresulttool get test-results summary --path "$RESULT" --compact > build/summary.json
 # The sheet is built even when a test fails: the screens are the evidence.
 tests_ok=0

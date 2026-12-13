@@ -65,10 +65,10 @@ final class TypesettingTests: XCTestCase {
         app.reveal(app.buttons["peer.backend"]).tap()
         app.viewSwitch("Simplified").waitToAppear()
         let link = app.links["the schema notes"]
-        XCTAssertTrue(link.waitForExistence(timeout: 5), "The link is an element of its own")
+        XCTAssertTrue(link.appears(within: 5), "The link is an element of its own")
         let paragraph = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Starting with the migration'")).firstMatch
         paragraph.press(forDuration: 1)
-        XCTAssertTrue(app.descendants(matching: .any)["Copy"].waitForExistence(timeout: 3), "The paragraph offers Copy")
+        XCTAssertTrue(app.descendants(matching: .any)["Copy"].appears(within: 3), "The paragraph offers Copy")
     }
 
     /// A tool call's command, output and diff are exact: they read in the
@@ -89,7 +89,7 @@ final class TypesettingTests: XCTestCase {
         XCTAssertEqual(audit(app), "zxx: 0", "Command and output")
         XCTAssertGreaterThan(output.frame.width, app.frame.width, "One line per line at this size: \(output.frame)")
         output.press(forDuration: 1)
-        XCTAssertTrue(app.descendants(matching: .any)["Copy"].waitForExistence(timeout: 3), "The output offers Copy")
+        XCTAssertTrue(app.descendants(matching: .any)["Copy"].appears(within: 3), "The output offers Copy")
     }
 
     /// An agent's row is one button, read whole; tapping its name opens the
@@ -104,7 +104,7 @@ final class TypesettingTests: XCTestCase {
             row.label.hasPrefix("Backend, Migrating the session store to SQLite, Needs you · studio · Claude Code"), row.label)
         XCTAssertEqual(app.buttons.matching(identifier: "peer.backend").count, 1, "One button per row")
         row.press(forDuration: 1)
-        XCTAssertFalse(app.descendants(matching: .any)["Copy"].waitForExistence(timeout: 1), "A long press selects nothing")
+        XCTAssertFalse(app.descendants(matching: .any)["Copy"].appears(within: 1), "A long press selects nothing")
         if app.buttons["peer.backend"].isHittable { app.buttons["peer.backend"].tap() }
         app.viewSwitch("Simplified").waitToAppear()
     }
@@ -118,7 +118,7 @@ final class TypesettingTests: XCTestCase {
         app.buttons["agent.info"].waitToAppear().tap()
         let folder = app.reveal(app.staticTexts.matching(NSPredicate(format: "label CONTAINS '~/src/repowire'")).firstMatch)
         folder.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5)).press(forDuration: 1)
-        let offered = app.descendants(matching: .any)["Copy"].waitForExistence(timeout: 3)
+        let offered = app.descendants(matching: .any)["Copy"].appears(within: 3)
         XCTAssertTrue(offered, "The folder offers Copy: \(app.debugDescription)")
     }
 }

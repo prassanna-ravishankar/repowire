@@ -57,6 +57,10 @@ jobs:
       XCODE_FLOOR: "26.6"
       IOS_SIM_DEVICE: iPhone 17 Pro
       IOS_SIM_OS: "26.5"
+      # The hosted runner is about twice as slow as a laptop, and less steady:
+      # every UI wait gets three times its laptop budget (#1249). Not retries:
+      # a test that fails still fails.
+      UITEST_TIME_SCALE: "3"
     steps:
       - uses: actions/checkout@v5
 

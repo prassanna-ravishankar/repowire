@@ -43,7 +43,7 @@ final class ComposerDraftTests: XCTestCase {
             field.exists && field.isHittable && header.exists && header.label.localizedCaseInsensitiveContains(viewing)
                 && field.value as? String == expected
         }
-        let result = XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: ready, object: nil)], timeout: 10)
+        let result = UIWait.wait(for: [XCTNSPredicateExpectation(predicate: ready, object: nil)], 10)
         XCTAssertEqual(
             result, .completed,
             "Expected '\(expected)' for \(viewing); header '\(header.exists ? header.label : "absent")', field '\(String(describing: field.value))'"
