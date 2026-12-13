@@ -4,6 +4,7 @@
 // daemon's JSON, with Go's refusals in Go's words.
 import type { Env } from "../env";
 import { encodeQuery } from "../tunnel/query";
+import { goMarshal } from "../wire";
 import type { McpAuth } from "./auth";
 
 // A tool's refusal, shown to the model as the tool's error text.
@@ -31,7 +32,7 @@ export async function daemonCall(env: Env, auth: McpAuth, machine: string | unde
 		call.method,
 		call.path,
 		encodeQuery(query),
-		JSON.stringify(call.body ?? null),
+		goMarshal(call.body ?? null), // json.Marshal: <, >, & and U+2028/9 escaped
 		(call.waitSeconds ?? 0) * 1000,
 	);
 	// request() answers the daemon's response and the machine that gave it;
@@ -81,9 +82,10 @@ function machineRefusal(text: string): string {
 }
 
 // validID is a peer or message id fit to put in a daemon path. Go counts
-// bytes.
+// bytes. Unlike Go's validID it also refuses "." and "..": PathEscape keeps
+// them, and a daemon's mux would clean /asks/../wait into another route.
 export function validID(id: unknown): id is string {
-	return typeof id === "string" && id !== "" && bytes(id).length <= 256 && !/[/?#%\\]/.test(id);
+	return typeof id === "string" && id !== "" && id !== "." && id !== ".." && bytes(id).length <= 256 && !/[/?#%\\]/.test(id);
 }
 
 // validMessage is 1 to 64000 bytes, not only blanks (Go's TrimSpace).
@@ -145,7 +147,11 @@ function goQuote(s: string): string {
 	return JSON.stringify(s);
 }
 
-// goTrimSpace trims Unicode white space, as strings.TrimSpace does.
+// goTrimSpace is strings.TrimSpace: unicode.IsSpace's set, which is
+// narrower than JS's \s (U+FEFF is not space to Go).
+const GO_SPACE = "[\\t\\n\\v\\f\\r \\u0085\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]";
+const GO_TRIM = new RegExp(`^${GO_SPACE}+|${GO_SPACE}+$`, "g");
+
 function goTrimSpace(s: string): string {
-	return s.replace(/^[\s\u0085]+|[\s\u0085]+$/gu, "");
+	return s.replace(GO_TRIM, "");
 }

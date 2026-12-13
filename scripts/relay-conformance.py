@@ -1424,10 +1424,19 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
                 check("mcp peers lists the daemon's agents", status == 200 and peers_out.get("machine") == "mcp-desk" and [p.get("peer_id") for p in peers_out.get("peers", [])] == ["repow-mcp-1"], f"{status} {peers_out}")
                 status, sent = await mcp_rpc(http, bearer, "tools/call", {"name": "send", "arguments": {"machine": "mcp-desk", "to": "repow-mcp-1", "message": "conformance note"}})
                 sent_out = (sent.get("result") or {}).get("structuredContent") or {}
+                again, _ = await mcp_rpc(http, bearer, "tools/call", {"name": "send", "arguments": {"machine": "mcp-desk", "to": "repow-mcp-1", "message": "conformance note 2"}})
                 notes = [json.loads(b) for m, p, b in got if m == "POST" and p == "/notify"]
-                sender = notes[0].get("from_peer", "") if notes else ""
-                check("mcp send delivers a note through the daemon, from this connection", status == 200 and sent_out.get("delivery_state") == "delivered" and len(notes) == 1 and notes[0].get("to_peer") == "repow-mcp-1" and sender != "" and owner not in sender,
-                      f"{status} {sent_out} notes={len(notes)}")
+                senders = {n.get("from_peer") for n in notes}
+                # The sender is the connection's (Go's "relay-mcp-" + grant
+                # id; under test auth, "test-" + the key's hash prefix), the
+                # same on every call, and never the key itself.
+                if bearer == owner:
+                    want_sender = "test-" + hashlib.sha256(owner.encode()).hexdigest()[:16]
+                    sender_ok = senders == {want_sender}
+                else:
+                    sender_ok = len(senders) == 1 and re.fullmatch(r"relay-mcp-rwg_[A-Za-z0-9_-]+", next(iter(senders)) or "") is not None
+                check("mcp send delivers a note through the daemon, from this connection", status == 200 and again == 200 and sent_out.get("delivery_state") == "delivered" and len(notes) == 2 and notes[0].get("to_peer") == "repow-mcp-1" and sender_ok and not any(owner in (x or "") for x in senders),
+                      f"{status} {sent_out} notes={len(notes)} senders={sorted(x or '' for x in senders)}")
                 desk.handler = None
                 status, called = await mcp_rpc(http, bearer, "tools/call", {"name": "machines", "arguments": {}})
                 result = called.get("result") or {}

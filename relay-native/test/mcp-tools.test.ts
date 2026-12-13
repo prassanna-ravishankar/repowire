@@ -7,6 +7,7 @@ import { env } from "cloudflare:workers";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Env } from "../src/env";
 import type { McpAuth } from "../src/mcp/auth";
+import { goMarshal } from "../src/wire";
 import { mcpServer } from "../src/mcp/tools";
 import { type Daemon, type Owner, dial, owner } from "./daemon";
 import golden from "./fixtures/mcp-script.golden.json";
@@ -42,7 +43,7 @@ async function serve(): Promise<void> {
 		if (timeout !== undefined) got.timeout = timeout;
 		seen.push(got);
 		const answer = current?.daemon[key] ?? { status: 599, body: { detail: "unscripted" } };
-		const out = btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify(answer.body))));
+		const out = btoa(String.fromCharCode(...new TextEncoder().encode(goMarshal(answer.body)))); // as the Go test's json.Marshal
 		desk.ws.send(JSON.stringify({ type: "http_response", request_id: frame.request_id, status: answer.status, headers: { "Content-Type": "application/json" }, body: out }));
 	}
 }

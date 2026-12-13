@@ -445,5 +445,86 @@
       ],
       "isError": true
     }
+  },
+  {
+    "name": "wait, a reply with markup",
+    "requests": [
+      {
+        "body": "{\"peer_id\":\"SENDER\",\"timeout_seconds\":0.1}",
+        "request": "POST /asks/ask-3/wait"
+      }
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "{\"machine\":\"desk\",\"message_id\":\"ask-3\",\"reply\":\"\\u003cb\\u003ea \\u0026 b\\u003c/b\\u003e \\u2028 done\",\"status\":\"resolved\"}",
+          "type": "text"
+        }
+      ],
+      "structuredContent": {
+        "machine": "desk",
+        "message_id": "ask-3",
+        "reply": "\u003cb\u003ea \u0026 b\u003c/b\u003e \u2028 done",
+        "status": "resolved"
+      }
+    }
+  },
+  {
+    "name": "send a note with markup",
+    "requests": [
+      {
+        "body": "null",
+        "request": "GET /peers/repow-1-aa"
+      },
+      {
+        "body": "{\"from_peer\":\"SENDER\",\"text\":\"\\u003cscript\\u003e\\u0026\\u003c/script\\u003e \\u2029\",\"to_peer\":\"repow-1-aa\"}",
+        "request": "POST /notify"
+      }
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "{\"delivered\":null,\"delivery_id\":null,\"delivery_state\":\"queued\",\"machine\":\"desk\",\"queued\":true,\"to\":\"repow-1-aa\"}",
+          "type": "text"
+        }
+      ],
+      "structuredContent": {
+        "delivered": null,
+        "delivery_id": null,
+        "delivery_state": "queued",
+        "machine": "desk",
+        "queued": true,
+        "to": "repow-1-aa"
+      }
+    }
+  },
+  {
+    "name": "send a byte-order mark",
+    "requests": [
+      {
+        "body": "null",
+        "request": "GET /peers/repow-1-aa"
+      },
+      {
+        "body": "{\"from_peer\":\"SENDER\",\"text\":\"﻿\",\"to_peer\":\"repow-1-aa\"}",
+        "request": "POST /notify"
+      }
+    ],
+    "result": {
+      "content": [
+        {
+          "text": "{\"delivered\":null,\"delivery_id\":null,\"delivery_state\":\"delivered\",\"machine\":\"desk\",\"queued\":null,\"to\":\"repow-1-aa\"}",
+          "type": "text"
+        }
+      ],
+      "structuredContent": {
+        "delivered": null,
+        "delivery_id": null,
+        "delivery_state": "delivered",
+        "machine": "desk",
+        "queued": null,
+        "to": "repow-1-aa"
+      }
+    }
   }
 ]

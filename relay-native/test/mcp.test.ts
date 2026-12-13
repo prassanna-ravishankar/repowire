@@ -216,10 +216,30 @@ describe("tools", () => {
 
 	it("refuses a write tool without the write scope", async () => {
 		const read: McpAuth = { tenant: "t-" + crypto.randomUUID(), scopes: ["read"], sender: "relay-mcp-test" };
-		const { result } = await direct(read, "send", { to: "someone", message: "hi" });
-		expect(result).toEqual({ content: [{ type: "text", text: "missing agents:write scope; reconnect and approve messaging access" }], isError: true });
 		const both: McpAuth = { ...read, scopes: ["read", "write"] };
-		expect(JSON.stringify((await direct(both, "send", { to: "someone", message: "hi" })).result)).not.toContain("scope");
+		const writes: [string, Record<string, unknown>][] = [
+			["send", { to: "someone", message: "hi" }],
+			["reply", { message_id: "ask-1", message: "more" }],
+		];
+		for (const [name, args] of writes) {
+			const { result } = await direct(read, name, args);
+			expect(result, name).toEqual({ content: [{ type: "text", text: "missing agents:write scope; reconnect and approve messaging access" }], isError: true });
+			expect(JSON.stringify((await direct(both, name, args)).result), name).not.toContain("scope");
+		}
+		// The read tools need only read.
+		for (const name of ["peers", "wait", "inbox"]) {
+			const args = name === "wait" ? { message_id: "ask-1" } : {};
+			expect(JSON.stringify((await direct(read, name, args)).result), name).not.toContain("scope");
+		}
+	});
+
+	it("refuses the ids a daemon's mux would clean into another route", async () => {
+		const auth: McpAuth = { tenant: "t-" + crypto.randomUUID(), scopes: ["read", "write"], sender: "relay-mcp-test" };
+		for (const id of [".", ".."]) {
+			expect((await direct(auth, "wait", { message_id: id })).result, `wait ${id}`).toMatchObject({ isError: true, content: [{ text: "message_id is required and timeout_seconds must be 0 to 20" }] });
+			expect((await direct(auth, "reply", { message_id: id, message: "x" })).result, `reply ${id}`).toMatchObject({ isError: true, content: [{ text: "message_id and a message of 1 to 64000 bytes are required" }] });
+			expect((await direct(auth, "send", { to: id, message: "x" })).result, `send ${id}`).toMatchObject({ isError: true, content: [{ text: "to (a peer_id) and a message of 1 to 64000 bytes are required" }] });
+		}
 	});
 
 	it("shows an internal failure as a generic tool error, and logs it", async () => {
