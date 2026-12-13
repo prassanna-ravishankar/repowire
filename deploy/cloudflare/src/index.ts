@@ -32,6 +32,12 @@ const INACTIVITY_TIMEOUT_MS = 6 * 60 * 60 * 1000;
 // The relay drains in about 8 s and Litestream's final sync is bounded at
 // 10 s (litestream.yml); past this the old relay is destroyed.
 const DRAIN_MS = 30_000;
+
+// A relay this object did not just start, that fails /health this many times
+// in a row (about 30 s), is wedged: drain it and start a fresh one. Without
+// this, a running but unresponsive relay is never replaced (2026-12-13: a
+// load test wedged the shadow until the next deploy).
+const WEDGED_AFTER = 25;
 const SIGTERM = 15;
 const LAUNCH_KEY = "launch"; // DO storage: fingerprint of the running launch
 
@@ -169,8 +175,15 @@ export class Relay extends DurableObject<Env> {
 			await this.drain();
 		}
 		let lastError: unknown;
+		let started = false; // whether this call started the relay it is waiting for
+		let failures = 0;
 		for (let attempt = 0; attempt < 150; attempt++) {
+			if (!started && failures >= WEDGED_AFTER && container.running) {
+				console.error(`relay wedged: /health failed ${failures} times in a row; draining and restarting it`, lastError);
+				await this.drain();
+			}
 			if (!container.running) {
+				started = true;
 				container.start({ image: launch.image, instance: INSTANCE, enableInternet: true, env: launch.env });
 				this.running = launch.fingerprint;
 				await this.ctx.storage.put(LAUNCH_KEY, launch.fingerprint);
@@ -187,6 +200,7 @@ export class Relay extends DurableObject<Env> {
 			} catch (error) {
 				lastError = error;
 			}
+			failures++;
 			await scheduler.wait(200);
 		}
 		throw new Error("relay did not become ready on port 8000", { cause: lastError });
