@@ -48,6 +48,7 @@ func activityProtocolRoundTrip(t *testing.T, initializedVersion string) {
 	activityProtocolRoundTripKind(t, initializedVersion, "command")
 }
 func activityProtocolRoundTripKind(t *testing.T, initializedVersion, kind string) {
+	begun := time.Now()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	store, err := state.NewStore(filepath.Join(t.TempDir(), "daemon.sqlite"))
@@ -113,6 +114,7 @@ func activityProtocolRoundTripKind(t *testing.T, initializedVersion, kind string
 	key := "rw_test-activity-roundtrip"
 	connector := relay.NewClient("ws"+strings.TrimPrefix(remote.URL, "http"), key, "fixture-machine", local.URL).WithAuthToken(token)
 	connector.Start(ctx)
+	relayStarted := time.Since(begun)
 	defer connector.Stop()
 	request := func(method, url, auth string, body any) *http.Response {
 		t.Helper()
@@ -137,18 +139,23 @@ func activityProtocolRoundTripKind(t *testing.T, initializedVersion, kind string
 		return resp
 	}
 	// Bounded fixture registration wait; never a production daemon or provider.
+	// A timeout says where the budget went: a CI run once timed out here with
+	// no relay client log at all (neither connected nor a dial failure).
 	for {
-		resp := request("GET", remote.URL+"/api/v1/daemons", key, nil)
 		var daemons []map[string]any
-		_ = json.NewDecoder(resp.Body).Decode(&daemons)
-		resp.Body.Close()
+		req, _ := http.NewRequestWithContext(ctx, "GET", remote.URL+"/api/v1/daemons", nil)
+		req.Header.Set("Authorization", "Bearer "+key)
+		if resp, err := http.DefaultClient.Do(req); err == nil {
+			_ = json.NewDecoder(resp.Body).Decode(&daemons)
+			resp.Body.Close()
+		}
 		if len(daemons) == 1 {
 			break
 		}
 		select {
 		case <-ctx.Done():
-			t.Fatal("fake relay registration timed out")
-		case <-time.After(time.Millisecond):
+			t.Fatalf("fake relay registration timed out: the connector started %s into the 15s budget; its status %+v", relayStarted.Round(time.Millisecond), connector.Status())
+		case <-time.After(10 * time.Millisecond):
 		}
 	}
 	resp := request("POST", remote.URL+"/api/v1/share", key, map[string]any{"peer_name": string(pinfo.DisplayName), "peer_id": who, "permissions": "ro"})
