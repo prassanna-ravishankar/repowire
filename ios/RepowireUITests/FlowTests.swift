@@ -93,7 +93,7 @@ final class FlowTests: XCTestCase {
         // its label straddled its end (#1249).
         let waiting = app.descendants(matching: .any)
             .matching(NSPredicate(format: "identifier == 'pair.waiting' AND label CONTAINS 'ABCDE-12345'")).firstMatch
-        XCTAssertTrue(waiting.waitForExistence(timeout: 5), "The code as the computer shows it, L read as 1")
+        XCTAssertTrue(waiting.appears(within: 5), "The code as the computer shows it, L read as 1")
         app.buttons["chat.switcher"].waitToAppear(15)
     }
 
@@ -204,7 +204,7 @@ final class FlowTests: XCTestCase {
         app.buttons["composer.send"].tap()
         let read = NSPredicate(format: "label CONTAINS 'Is the relay fix out?' AND value BEGINSWITH 'Read'")
         let sent = app.descendants(matching: .any).matching(read)
-        XCTAssertTrue(sent.firstMatch.waitForExistence(timeout: 10), "Read under it once its agent has it")
+        XCTAssertTrue(sent.firstMatch.appears(within: 10), "Read under it once its agent has it")
     }
 
     /// A question with nothing to choose closes with Done: an empty reply,
@@ -239,7 +239,7 @@ final class FlowTests: XCTestCase {
         app.viewSwitch("Expanded").tap()
         app.buttons["agent.info"].waitToAppear().tap()
         let grant = app.descendants(matching: .any)["grant.Bash"]
-        XCTAssertTrue(app.reveal(grant).waitForExistence(timeout: 5), "About lists the session's grant")
+        XCTAssertTrue(app.reveal(grant).appears(within: 5), "About lists the session's grant")
         app.buttons["grant.revoke.Bash"].tap()
         grant.waitToDisappear()
     }
@@ -304,7 +304,7 @@ final class FlowTests: XCTestCase {
         app.launch()
         app.chat(with: "infra")
         let card = app.element("question.ask-infra-1").waitToAppear()
-        XCTAssertFalse(app.element("composer.replyTo").waitForExistence(timeout: 2), "No question is attached by default")
+        XCTAssertFalse(app.element("composer.replyTo").appears(within: 2), "No question is attached by default")
         let field = app.textViews["composer.text"]
         field.tap()
         field.typeText("Unrelated: is the backup done?")
@@ -334,7 +334,7 @@ final class FlowTests: XCTestCase {
         XCTAssertEqual(pill.label, "1 open")
         pill.tap()
         let shown = NSPredicate { _, _ in card.exists && card.isHittable }
-        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: shown, object: nil)], timeout: 5), .completed)
+        XCTAssertEqual(UIWait.wait(for: [XCTNSPredicateExpectation(predicate: shown, object: nil)], 5), .completed)
         card.buttons["question.ack"].tap()
         pill.waitToDisappear(10)
     }
@@ -349,7 +349,7 @@ final class FlowTests: XCTestCase {
         let needs = app.element("agent.needsYou").waitToAppear()
         XCTAssertTrue(needs.staticTexts["Needs you"].exists)
         let card = needs.descendants(matching: .any)["question.ask-backend-1"]
-        XCTAssertTrue(card.waitForExistence(timeout: 5), "The approval waits above the composer")
+        XCTAssertTrue(card.appears(within: 5), "The approval waits above the composer")
         XCTAssertFalse(app.element("composer.replyTo").exists, "An approval is not answered in words")
         card.buttons["question.allow"].tap()
         app.element("agent.needsYou").waitToDisappear(10)
@@ -364,7 +364,7 @@ final class FlowTests: XCTestCase {
         app.reveal(app.buttons["peer.backend"]).tap()
         let needs = app.element("agent.needsYou").waitToAppear()
         let card = needs.descendants(matching: .any)["question.ask-backend-1"]
-        XCTAssertTrue(card.waitForExistence(timeout: 5))
+        XCTAssertTrue(card.appears(within: 5))
         Thread.sleep(forTimeInterval: 1)
         let allow = card.buttons["question.allow"]
         let field = app.visibleComposer()
@@ -397,7 +397,7 @@ final class FlowTests: XCTestCase {
         app.chat(with: "backend")
         let cards = app.descendants(matching: .any).matching(identifier: "question.ask-backend-1")
         let shown = NSPredicate { _, _ in cards.allElementsBoundByIndex.contains { $0.buttons["question.allow"].isHittable } }
-        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: shown, object: nil)], timeout: 10), .completed)
+        XCTAssertEqual(UIWait.wait(for: [XCTNSPredicateExpectation(predicate: shown, object: nil)], 10), .completed)
         Thread.sleep(forTimeInterval: 1)
         guard let card = cards.allElementsBoundByIndex.first(where: { $0.buttons["question.allow"].isHittable }) else { return }
         XCTAssertLessThanOrEqual(card.frame.height, app.frame.height / 3 + 40, "The card takes about a third: \(card.frame)")
@@ -420,7 +420,7 @@ final class FlowTests: XCTestCase {
         XCTAssertFalse(app.element("composer.replyTo").exists, "Chat's composer does not reply to a choice")
         app.viewSwitch("Expanded").tap()
         let needs = app.element("agent.needsYou").waitToAppear()
-        XCTAssertTrue(needs.descendants(matching: .any)["question.ask-docs-1"].waitForExistence(timeout: 5))
+        XCTAssertTrue(needs.descendants(matching: .any)["question.ask-docs-1"].appears(within: 5))
         XCTAssertFalse(app.element("composer.replyTo").isHittable, "Nor does Expanded's")
     }
 
@@ -436,7 +436,7 @@ final class FlowTests: XCTestCase {
         func shown(_ id: String) -> XCUIElement {
             let query = app.descendants(matching: .any).matching(identifier: id)
             let found = NSPredicate { _, _ in query.allElementsBoundByIndex.contains { $0.isHittable } }
-            _ = XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: found, object: nil)], timeout: 10)
+            _ = UIWait.wait(for: [XCTNSPredicateExpectation(predicate: found, object: nil)], 10)
             return query.allElementsBoundByIndex.first { $0.isHittable } ?? query.firstMatch
         }
         let pinned = app.element("agent.needsYou").waitToAppear()
@@ -447,7 +447,7 @@ final class FlowTests: XCTestCase {
         field.typeText("Yes, after nine")
         shown("composer.send").tap()
         let gone = NSPredicate { _, _ in !attached.allElementsBoundByIndex.contains { $0.isHittable } }
-        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: gone, object: nil)], timeout: 10), .completed)
+        XCTAssertEqual(UIWait.wait(for: [XCTNSPredicateExpectation(predicate: gone, object: nil)], 10), .completed)
         app.viewSwitch("Simplified").tap()
         app.bubble("Yes, after nine").waitToAppear(10)
         app.element("question.ask-infra-1").waitToDisappear(10)
@@ -481,7 +481,7 @@ final class FlowTests: XCTestCase {
         app.buttons["chat.switcher"].tap()
         let read = NSPredicate(format: "NOT (label CONTAINS 'unread')")
         XCTAssertEqual(
-            XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: read, object: app.buttons["switcher.infra"])], timeout: 5),
+            UIWait.wait(for: [XCTNSPredicateExpectation(predicate: read, object: app.buttons["switcher.infra"])], 5),
             .completed, "Seen, it is read: \(app.buttons["switcher.infra"].label)")
     }
 
@@ -664,7 +664,7 @@ final class FlowTests: XCTestCase {
         guard let reading else { return XCTFail("A row in view") }
         let before = reading.frame
         let counted = NSPredicate(format: "value CONTAINS 'new'")
-        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: counted, object: jump)], timeout: 15), .completed)
+        XCTAssertEqual(UIWait.wait(for: [XCTNSPredicateExpectation(predicate: counted, object: jump)], 15), .completed)
         Thread.sleep(forTimeInterval: 1)
         XCTAssertEqual(reading.frame.minY, before.minY, accuracy: 1, "The row being read stays where it was")
     }
@@ -796,12 +796,12 @@ final class FlowTests: XCTestCase {
         let jump = app.buttons["conversation.jump"].waitToAppear()
         let counted = NSPredicate(format: "value CONTAINS 'new'")
         XCTAssertEqual(
-            XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: counted, object: jump)], timeout: 15), .completed,
+            UIWait.wait(for: [XCTNSPredicateExpectation(predicate: counted, object: jump)], 15), .completed,
             "Arrivals while scrolled up are counted: \(String(describing: jump.value))")
         jump.tap()
         jump.waitToDisappear(15)
         let newest = app.bubble("Progress note").firstMatch
-        XCTAssertTrue(newest.waitForExistence(timeout: 5) && newest.frame.maxY <= field.frame.minY)
+        XCTAssertTrue(newest.appears(within: 5) && newest.frame.maxY <= field.frame.minY)
     }
 
     func testAJumpButtonReturnsToTheNewestMessage() {
@@ -1027,7 +1027,7 @@ final class FlowTests: XCTestCase {
         field.typeText("Run the race tests again")
         app.buttons.matching(identifier: "composer.send").allElementsBoundByIndex.first { $0.isHittable }?.tap()
         let cleared = NSPredicate(format: "value == '' OR value == nil OR placeholderValue == value")
-        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: cleared, object: field)], timeout: 5), .completed)
+        XCTAssertEqual(UIWait.wait(for: [XCTNSPredicateExpectation(predicate: cleared, object: field)], 5), .completed)
         app.viewSwitch("Simplified").tap()
         XCTAssertTrue(app.buttons["chat.switcher"].waitToAppear().label.localizedCaseInsensitiveContains("backend"))
         app.bubble("Run the race tests again").waitToAppear()
@@ -1123,7 +1123,7 @@ final class FlowTests: XCTestCase {
         XCTAssertTrue(turn.staticTexts["1 tool · 1 subagent"].exists, "Its header counts as Chat's line does")
         // A prompt's header reads its parts, not the dot between them.
         let prompt = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'typed in terminal'")).firstMatch
-        XCTAssertTrue(prompt.waitForExistence(timeout: 5))
+        XCTAssertTrue(prompt.appears(within: 5))
         XCTAssertFalse(prompt.label.contains("·"), "No dot read aloud: \(prompt.label)")
     }
 
@@ -1221,7 +1221,7 @@ final class FlowTests: XCTestCase {
         app.reveal(app.buttons["peer.gpu-runner"]).tap()
         app.viewSwitch("Simplified").waitToAppear().tap()
         app.textViews["composer.text"].waitToAppear()
-        XCTAssertTrue(app.buttons["composer.attach"].waitForExistence(timeout: 5), "Attach for a machine that takes files")
+        XCTAssertTrue(app.buttons["composer.attach"].appears(within: 5), "Attach for a machine that takes files")
     }
 
     /// Expanded reads an agent's work again on its chat turns: the answer
@@ -1236,7 +1236,7 @@ final class FlowTests: XCTestCase {
         field.typeText("How fast is the relay?")
         app.descendants(matching: .any).matching(identifier: "composer.send").allElementsBoundByIndex.first { $0.isHittable }?.tap()
         let answer = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Benchmarks done'")).firstMatch
-        XCTAssertTrue(answer.waitForExistence(timeout: 15), "The agent's new turn shows in Expanded")
+        XCTAssertTrue(answer.appears(within: 15), "The agent's new turn shows in Expanded")
     }
 
     /// A relay without the machine registry: nothing is on another machine,
@@ -1255,7 +1255,7 @@ final class FlowTests: XCTestCase {
         field.typeText("Local after all")
         app.buttons["composer.send"].tap()
         app.bubble("Local after all").waitToAppear()
-        XCTAssertFalse(app.element("conversation.retry").waitForExistence(timeout: 3), "Sent to its own id")
+        XCTAssertFalse(app.element("conversation.retry").appears(within: 3), "Sent to its own id")
     }
 
     /// An old daemon (no registry, no default_circle) still spawns where

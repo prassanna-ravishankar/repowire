@@ -25,11 +25,11 @@ final class LandscapeTests: XCTestCase {
     ) {
         let card = scope.descendants(matching: .any)["question.ask-backend-1"].waitToAppear()
         let allow = card.buttons["question.allow"]
-        XCTAssertTrue(allow.waitForExistence(timeout: 5), "\(place): Allow exists", file: file, line: line)
+        XCTAssertTrue(allow.appears(within: 5), "\(place): Allow exists", file: file, line: line)
         // Chat pins the ask once it has measured the card: wait for it to settle.
         let top0 = app.segmentedControls["view.switch"].frame.maxY
         let settled = NSPredicate { _, _ in allow.isHittable && allow.frame.minY >= top0 }
-        _ = XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: settled, object: nil)], timeout: 3)
+        _ = UIWait.wait(for: [XCTNSPredicateExpectation(predicate: settled, object: nil)], 3)
         let top = app.segmentedControls["view.switch"].frame.maxY
         let bottom = app.visibleComposer(file: file, line: line).frame.minY
         XCTAssertTrue(allow.isHittable, "\(place): Allow is hittable: \(allow.frame)", file: file, line: line)
@@ -46,7 +46,7 @@ final class LandscapeTests: XCTestCase {
             // is out of view, takes you to it.
             app.descendants(matching: .any)["question.ask-backend-1"].waitToAppear()
             let open = app.buttons["conversation.open"]
-            if open.waitForExistence(timeout: 2) { open.tap() }
+            if open.appears(within: 2) { open.tap() }
             assertAnswersInView(app, in: app, "Chat, \(label)")
             app.tab("Agents")
             app.reveal(app.buttons["peer.backend"]).tap()

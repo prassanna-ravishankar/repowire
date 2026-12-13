@@ -31,7 +31,7 @@ final class ScreenshotTour: XCTestCase {
             // The tour captures; FlowTests asserts the keyboard. A simulator that
             // keeps its software keyboard down skips this one screen only.
             app.textViews["composer.text"].tap()
-            if app.keyboards.firstMatch.waitForExistence(timeout: 5) {
+            if app.keyboards.firstMatch.appears(within: 5) {
                 capture(app, variant.name, "3-chat-keyboard")
                 // A drag down the thread puts the keyboard away.
                 app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
@@ -60,7 +60,7 @@ final class ScreenshotTour: XCTestCase {
 
             app.swipeDown()
             app.swipeDown()
-            if app.buttons["conversation.jump"].waitForExistence(timeout: 3) { capture(app, variant.name, "7-chat-jump") }
+            if app.buttons["conversation.jump"].appears(within: 3) { capture(app, variant.name, "7-chat-jump") }
 
             app.tab("Agents")
             app.reveal(app.buttons["peer.backend"])
@@ -70,7 +70,7 @@ final class ScreenshotTour: XCTestCase {
             capture(app, variant.name, "9-agent")
             // Its composer, with the keyboard up.
             app.visibleComposer().tap()
-            if app.keyboards.firstMatch.waitForExistence(timeout: 5) {
+            if app.keyboards.firstMatch.appears(within: 5) {
                 capture(app, variant.name, "9-agent-keyboard")
                 app.bubble("Building the state package").tap()
                 app.keyboards.firstMatch.waitToDisappear()
