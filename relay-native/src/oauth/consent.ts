@@ -2,13 +2,26 @@
 // byte: consent-golden.json is Go's own rendering, kept current by
 // relayserver's TestConsentPageGolden). Every field is the client's or the
 // request's, so every field is escaped as html/template escapes it.
-import { KEY_ROTATED } from "../api/keys";
+//
+// The consent and Connected apps pages are in the lazy module (src/mcp/
+// server.ts), outside Worker startup. The main module hands them its key
+// checks (KeyChecks): the key registry stays in one copy, so its
+// RegistryUnavailable is the one index.ts answers 503 for.
+import { authorizationErrorRedirect } from "@cloudflare/workers-oauth-provider";
 import { parseGoForm, readCapped } from "../body";
 import type { Env } from "../env";
-import { cookieKey, validate } from "../keys";
-import { loadMcpModule } from "../mcp-server";
+import type { cookieKey, validate } from "../keys";
 import { SCOPE_NAMES } from "../mcp/auth";
 import { oauthError, withOAuthHeaders } from "./http";
+import { authorizationServer, consentUsed, consentWasUsed, grantUser, seal, sha256, unseal } from "./server";
+
+// KeyChecks is what the main module lends the pages: its key validation, the
+// dashboard cookie's key, and lane B's wording for a rotated key.
+export interface KeyChecks {
+	validate: typeof validate;
+	cookieKey: typeof cookieKey;
+	keyRotated: string;
+}
 
 export interface ConsentView {
 	name: string; // the client's registered name (client-provided, so shown as such)
@@ -47,7 +60,7 @@ export function esc(s: string): string {
 // consentGet is relayserver oauthAuthorize: Go's checks on the request, a
 // browser nonce, the client and its callback (the library's), then the page
 // with the request sealed into its form.
-export async function consentGet(request: Request, env: Env, url: URL): Promise<Response> {
+export async function consentGet(request: Request, env: Env, url: URL, keys: KeyChecks): Promise<Response> {
 	const issuer = env.OAUTH_ISSUER;
 	if (!issuer) return notConfigured();
 	const q = url.searchParams;
@@ -55,11 +68,9 @@ export async function consentGet(request: Request, env: Env, url: URL): Promise<
 	if (q.get("response_type") !== "code" || q.get("resource") !== issuer + "/mcp" || q.get("code_challenge_method") !== "S256" || !challenge32(q.get("code_challenge") ?? "") || !validScopes(scope) || (q.get("state") ?? "").length > 2048) {
 		return oauthError(400, "invalid_request", "Require code, S256 PKCE, relay MCP resource and supported scopes");
 	}
-	const module = await loadMcpModule();
-	if (!module) return oauthError(503, "temporarily_unavailable", "OAuth unavailable, try again");
 	const nonce = browserNonce(request);
 	const setNonce = nonceCookie(nonce, issuer);
-	const oauth = module.authorizationServer(issuer).getOAuthApi(env);
+	const oauth = authorizationServer(issuer).getOAuthApi(env);
 	try {
 		const client = await oauth.lookupClient(q.get("client_id") ?? "");
 		if (!client) return withCookie(oauthError(400, "invalid_request", "Client registration expired or is unknown. Remove and re-add this connector in your MCP client, then reconnect"), setNonce);
@@ -72,8 +83,8 @@ export async function consentGet(request: Request, env: Env, url: URL): Promise<
 			return withCookie(oauthError(400, "invalid_request", "Redirect URI is not registered for this client"), setNonce);
 		}
 		parsed.scope = scope.split(" ").filter(Boolean);
-		const sealed = await module.seal(env, { id: crypto.randomUUID(), request: parsed, browser: await module.sha256(nonce), expires: Date.now() + PENDING_MS });
-		const loggedIn = (await validate(env, cookieKey(request))) !== null;
+		const sealed = await seal(env, { id: crypto.randomUUID(), request: parsed, browser: await sha256(nonce), expires: Date.now() + PENDING_MS });
+		const loggedIn = (await keys.validate(env, keys.cookieKey(request))) !== null;
 		return withCookie(page(200, { name: client.clientName || "MCP client", redirect: parsed.redirectUri, request: sealed, loggedIn, write: parsed.scope.includes(SCOPE_NAMES.write) }), setNonce);
 	} catch (err) {
 		return storeFailure(err);
@@ -86,7 +97,7 @@ export async function consentGet(request: Request, env: Env, url: URL): Promise<
 // browser's, not expired), then for allow: not a paired device's key, and a
 // daemon of the key's account connected. Allow issues the code and signs the
 // browser in to the dashboard, as Go's does; deny says so to the client.
-export async function consentPost(request: Request, env: Env, url: URL): Promise<Response> {
+export async function consentPost(request: Request, env: Env, url: URL, keys: KeyChecks): Promise<Response> {
 	const form = await oauthForm(request, url);
 	if (!form) return oauthError(400, "invalid_request", "Invalid form");
 	const origin = request.headers.get("Origin");
@@ -94,36 +105,34 @@ export async function consentPost(request: Request, env: Env, url: URL): Promise
 	const issuer = env.OAUTH_ISSUER;
 	if (!issuer) return oauthError(403, "access_denied", "Invalid origin");
 	const secret = form.get("relay_secret") ?? "";
-	const key = await validate(env, secret !== "" ? secret : cookieKey(request));
+	const key = await keys.validate(env, secret !== "" ? secret : keys.cookieKey(request));
 	const decision = form.get("decision");
 	if (decision !== "allow" && decision !== "deny") return oauthError(400, "invalid_request", "Choose allow or deny");
-	const module = await loadMcpModule();
-	if (!module) return oauthError(503, "temporarily_unavailable", "OAuth unavailable, try again");
 	try {
 		const sealed = form.get("request") ?? "";
-		const pending = await module.unseal(env, sealed);
+		const pending = await unseal(env, sealed);
 		const nonce = cookie(request, NONCE_COOKIE);
 		const now = Date.now();
-		if (!pending || now >= pending.expires || !nonce || (await module.sha256(nonce)) !== pending.browser) {
+		if (!pending || now >= pending.expires || !nonce || (await sha256(nonce)) !== pending.browser) {
 			return oauthError(400, "invalid_request", "Authorization expired or browser session changed");
 		}
-		const oauth = module.authorizationServer(issuer).getOAuthApi(env);
+		const oauth = authorizationServer(issuer).getOAuthApi(env);
 		const client = await oauth.lookupClient(pending.request.clientId);
 		if (!client) return oauthError(400, "invalid_request", "Unknown client");
-		if (decision === "deny" && (await module.consentWasUsed(env, pending))) return oauthError(400, "invalid_request", "Consent was already used");
-		if (decision === "deny") return redirect(module.authorizationErrorRedirect(pending.request, "access_denied"));
+		if (decision === "deny" && (await consentWasUsed(env, pending))) return oauthError(400, "invalid_request", "Consent was already used");
+		if (decision === "deny") return redirect(authorizationErrorRedirect(pending.request, "access_denied"));
 		// A key in its rotation overlap still connects daemons, but approves no
 		// app: a rotation often answers a leak (Go approves with it; relay.md).
 		// A deny needs no key, as in Go, so this is past the deny.
 		const rotated = key !== null && !key.device && key.ends !== null;
-		const refusal = key?.device ? CONSENT_DEVICE_KEY : rotated ? KEY_ROTATED : !key || !(await daemonOnline(env, key.tenant)) ? CONSENT_NO_DAEMON : "";
+		const refusal = key?.device ? CONSENT_DEVICE_KEY : rotated ? keys.keyRotated : !key || !(await daemonOnline(env, key.tenant)) ? CONSENT_NO_DAEMON : "";
 		if (refusal) {
 			return page(rotated ? 409 : 403, { name: client.clientName || "MCP client", redirect: pending.request.redirectUri, request: sealed, loggedIn: false, write: pending.request.scope.includes(SCOPE_NAMES.write), error: refusal });
 		}
-		if (!(await module.consentUsed(env, pending, now))) return oauthError(400, "invalid_request", "Consent was already used");
+		if (!(await consentUsed(env, pending, now))) return oauthError(400, "invalid_request", "Consent was already used");
 		const at = Date.now();
 		const props = { tenant: key!.tenant, keyId: key!.keyId, at };
-		const { redirectTo } = await oauth.completeAuthorization({ request: pending.request, userId: await module.grantUser(env, key!.tenant), scope: pending.request.scope, props, metadata: { at }, revokeExistingGrants: false });
+		const { redirectTo } = await oauth.completeAuthorization({ request: pending.request, userId: await grantUser(env, key!.tenant), scope: pending.request.scope, props, metadata: { at }, revokeExistingGrants: false });
 		const secure = issuer.startsWith("https:") ? "; Secure" : "";
 		return withCookie(redirect(redirectTo), `rw_token=${key!.key}; Path=/; Max-Age=${GRANT_SECONDS}; HttpOnly${secure}; SameSite=Lax`);
 	} catch (err) {

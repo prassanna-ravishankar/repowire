@@ -3,15 +3,15 @@
 // registration and the token endpoint are the library's (src/oauth/server.ts,
 // loaded with the MCP module); the consent page (consent.ts) is the relay's.
 import { waitUntil } from "cloudflare:workers";
+import { KEY_ROTATED } from "../api/keys";
 import { readCapped } from "../body";
 import type { Env } from "../env";
+import { cookieKey, validate } from "../keys";
 import { type Limit, allow } from "../limiter";
 import { loadMcpModule } from "../mcp-server";
 import { SCOPE_NAMES } from "../mcp/auth";
 import { type Handler, type Route, notBuilt, route } from "../route";
 import { goJSON } from "../wire";
-import { connectionsGet, connectionsPost } from "./connections";
-import { consentGet, consentPost } from "./consent";
 import { oauthError, withOAuthHeaders } from "./http";
 
 // Client registrations (newOAuthRegistrationLimit): 5 per client, one more a
@@ -128,6 +128,17 @@ function context(): ExecutionContext {
 	return { waitUntil, passThroughOnException() {}, props: {} } as unknown as ExecutionContext;
 }
 
+// page serves the consent or Connected apps page from the lazy module,
+// lending it the main module's key checks (src/oauth/consent.ts KeyChecks).
+const KEYS = { validate, cookieKey, keyRotated: KEY_ROTATED };
+function page(name: "consentGet" | "consentPost" | "connectionsGet" | "connectionsPost"): Handler {
+	return async (request, env, url) => {
+		const module = await loadMcpModule();
+		if (!module) return oauthError(503, "temporarily_unavailable", "OAuth unavailable, try again");
+		return module[name](request, env, url, KEYS);
+	};
+}
+
 export const oauthRoutes: Route[] = [
 	route("GET", "/.well-known/oauth-protected-resource", resource),
 	route("GET", "/.well-known/oauth-protected-resource/mcp", resource),
@@ -135,10 +146,10 @@ export const oauthRoutes: Route[] = [
 	route("POST", "/oauth/register", protocol),
 	route("POST", "/oauth/token", protocol),
 	route("POST", "/oauth/revoke", protocol),
-	route("GET", "/oauth/authorize", consentGet),
-	route("POST", "/oauth/authorize", consentPost),
-	route("GET", "/oauth/connections", connectionsGet),
-	route("POST", "/oauth/connections", connectionsPost),
+	route("GET", "/oauth/authorize", page("consentGet")),
+	route("POST", "/oauth/authorize", page("consentPost")),
+	route("GET", "/oauth/connections", page("connectionsGet")),
+	route("POST", "/oauth/connections", page("connectionsPost")),
 	route("*", "/.well-known/*", notBuilt("C (oauth)")),
 	route("*", "/oauth/*", notBuilt("C (oauth)")),
 ];

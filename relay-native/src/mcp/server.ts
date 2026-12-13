@@ -4,4 +4,6 @@
 export { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/server";
 export { mcpServer } from "./tools";
 export { authorizationErrorRedirect } from "@cloudflare/workers-oauth-provider";
+export { connectionsGet, connectionsPost } from "../oauth/connections";
+export { consentGet, consentPost } from "../oauth/consent";
 export { OAuthKeyMissing, authorizationServer, bearerAuth, consentUsed, consentWasUsed, disconnect, grantUser, liveGrants, mcpResource, refreshReplayed, refreshUsed, revokeAllGrants, revokedByToken, seal, sha256, unseal } from "../oauth/server";
