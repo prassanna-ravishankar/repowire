@@ -3,7 +3,7 @@
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import type { Env } from "../src/env";
-import { consentPage } from "../src/oauth/consent";
+import { CONSENT_DEVICE_KEY, consentPage } from "../src/oauth/consent";
 import golden from "../src/oauth/consent-golden.json";
 import { oauthRoutes } from "../src/oauth/routes";
 
@@ -24,6 +24,11 @@ describe("consent page", () => {
 			});
 			expect(page, c.name).toBe(c.rendered);
 		}
+	});
+
+	it("refuses a device key in Go's words", () => {
+		const view = golden.find((c) => c.name === "device key refused")?.view as Record<string, unknown> | undefined;
+		expect(view?.Error).toBe(CONSENT_DEVICE_KEY);
 	});
 
 	it("asks for the relay secret only when signed out, and never echoes markup", () => {

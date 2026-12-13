@@ -302,7 +302,8 @@ async def oauth_grant(http: httpx.AsyncClient, base: str, key: str) -> dict:
     back = urllib.parse.urlparse(r.headers.get("location", ""))
     got = dict(urllib.parse.parse_qsl(back.query))
     if r.status_code != 303 or got.get("state") != state or "code" not in got:
-        raise RuntimeError(f"consent {r.status_code} {r.headers.get('location', '')[:80]}")
+        alert = re.search(r'<p role="alert">(.*?)</p>', r.text)  # the consent page's refusal
+        raise RuntimeError(f"consent {r.status_code} {r.headers.get('location', '')[:80]}{html.unescape(alert.group(1)) if alert else r.text[:80]}")
     t = await http.post("/oauth/token", data={"grant_type": "authorization_code", "code": got["code"], "redirect_uri": redirect, "client_id": c["client_id"], "code_verifier": verifier, "resource": resource})
     return {"client": c["client_id"], "status": t.status_code, **(t.json() if t.status_code == 200 else {})}
 
@@ -1531,16 +1532,15 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
                     phone = await pair_device(http, owner, "mcp phone")
                     status, _ = await mcp_rpc(http, phone["api_key"], "initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "conformance", "version": "1"}})
                     check("mcp refuses a device key as the bearer", status == 401, str(status))
-                    # Go's consent takes any live key of a tenant whose daemon is
-                    # online, a device's included (relayserver oauthConsent:
-                    # keyFor, no device check). Pinned as Go does it; whether a
-                    # device should grant at all is an open question (lane C).
+                    # Consent is the account's act: a device's key never grants
+                    # (relayserver oauthConsent, errConsentDeviceKey), so no
+                    # grant can outlive the device's revocation.
                     try:
                         g = await oauth_grant(http, base, phone["api_key"])
-                        device_grant = (g["status"], "access_token" in g)
+                        device_grant = f"granted {g['status']}"
                     except Exception as e:  # a relay without OAuth must not end the section
-                        device_grant = (0, str(e)[:60])
-                    check("oauth consent takes a device key's relay secret, as Go does", device_grant == (200, True), str(device_grant))
+                        device_grant = str(e)
+                    check("oauth consent refuses a device key's relay secret", device_grant.startswith("consent 403") and "paired device's key" in device_grant, device_grant[:120])
                     revoked = await http.delete(f"/api/v1/devices/{phone['key_id']}", headers={"Authorization": f"Bearer {owner}"})
                     status, _ = await mcp_rpc(http, phone["api_key"], "initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "conformance", "version": "1"}})
                     check("mcp refuses a revoked device key", revoked.status_code == 200 and status == 401, f"revoke {revoked.status_code}, then {status}")
@@ -1549,7 +1549,7 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
                         revoked_grant = f"granted {g['status']}"
                     except Exception as e:
                         revoked_grant = str(e)
-                    check("oauth consent refuses a revoked device key's relay secret", revoked_grant.startswith("consent 403"), revoked_grant[:80])
+                    check("oauth consent refuses a revoked device key's relay secret", revoked_grant.startswith("consent 403") and "No connected daemon matches" in revoked_grant, revoked_grant[:120])
                 except Exception as e:
                     check("mcp device-key checks ran", False, f"{type(e).__name__}: {e}"[:120])
             finally:
