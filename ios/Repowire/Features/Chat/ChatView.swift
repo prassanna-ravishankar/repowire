@@ -6,6 +6,7 @@ import SwiftUI
 /// switches agent and says who else needs you.
 struct ChatView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.verticalSizeClass) private var verticalSize
     @Environment(\.scenePhase) private var scenePhase
     @State private var feed = ChatFeed()
     @State private var chat = ChatContext()
@@ -75,7 +76,7 @@ struct ChatView: View {
                 // The agent's Simplified view; Expanded opens its work.
                 .safeAreaBar(edge: .top) {
                     VStack(spacing: 0) {
-                        if let key, let peer = model.peer(id: key) {
+                        if verticalSize != .compact, let key, let peer = model.peer(id: key) {
                             ViewSwitch(current: .simplified) { _ in model.showAgent(peer.peerId) }
                         }
                         if openCount > 0 {
@@ -309,6 +310,11 @@ struct ChatView: View {
         ToolbarItem(placement: .principal) {
             SwitcherTitle(key: key, elsewhere: model.needsYouElsewhere(than: key), unread: model.unreadElsewhere(than: key)) {
                 switching = true
+            }
+        }
+        if verticalSize == .compact, let key, let peer = model.peer(id: key) {
+            ToolbarItem(placement: .topBarTrailing) {
+                ViewSwitch(current: .simplified, inBar: true) { _ in model.showAgent(peer.peerId) }
             }
         }
         ToolbarItem(placement: .topBarTrailing) {

@@ -11,9 +11,9 @@ final class LandscapeTests: XCTestCase {
         super.tearDown()
     }
 
-    private func sideways(_ textSize: String? = nil) -> XCUIApplication {
+    private func sideways(_ textSize: String? = nil, extra: [String] = []) -> XCUIApplication {
         XCUIDevice.shared.orientation = .portrait
-        let app = XCUIApplication.fixtures(textSize: textSize)
+        let app = XCUIApplication.fixtures(textSize: textSize, extra: extra)
         app.launch()
         XCUIDevice.shared.orientation = .landscapeLeft
         return app
@@ -72,6 +72,67 @@ final class LandscapeTests: XCTestCase {
         // buttons are the floating pill you see.
         let pill = app.tabBars.buttons["Agents"].frame
         XCTAssertLessThanOrEqual(composer.frame.maxY, pill.minY, "Composer \(composer.frame) above the tab bar's pill \(pill)")
+    }
+
+    /// On its side the view switch sits in the navigation bar beside the
+    /// title, not on a row of its own below it (#1195): the header ends with
+    /// the bar, and the switch never meets the title or the status line.
+    func testTheViewSwitchSitsInTheBarOnItsSide() {
+        for size in [nil, Self.largest] {
+            let app = sideways(size)
+            let label = size == nil ? "default" : "largest"
+            app.chat(with: "backend")
+            assertSwitchInTheBar(app, "Chat, \(label)")
+            app.tab("Agents")
+            app.reveal(app.buttons["peer.backend"]).tap()
+            app.buttons["agent.info"].waitToAppear()
+            assertSwitchInTheBar(app, "Expanded, \(label)")
+            app.terminate()
+        }
+    }
+
+    /// With the switch beside it at the largest size, a long agent name
+    /// still shows a readable start, not just an ellipsis.
+    func testALongNameKeepsAReadableStartBesideTheSwitchOnItsSide() {
+        let app = sideways(Self.largest, extra: ["-rowSamples"])
+        let name = "Backend storage migration and recovery"
+        app.chat(with: "backend")
+        assertReadableTitle(app, name, "Chat")
+        app.tab("Agents")
+        app.reveal(app.buttons["peer.backend"]).tap()
+        app.buttons["agent.info"].waitToAppear()
+        assertReadableTitle(app, name, "Expanded")
+    }
+
+    private func assertReadableTitle(
+        _ app: XCUIApplication, _ name: String, _ place: String, file: StaticString = #filePath, line: UInt = #line
+    ) {
+        app.segmentedControls["view.switch"].waitToAppear()
+        Thread.sleep(forTimeInterval: 1)
+        let title = app.navigationBars.firstMatch.staticTexts[name]
+        XCTAssertTrue(title.exists, "\(place): the title is in the bar", file: file, line: line)
+        // About ten letters of the headline at its largest bar size.
+        XCTAssertGreaterThanOrEqual(
+            title.frame.width, 120, "\(place): the title shows a readable start: \(title.frame)", file: file, line: line)
+    }
+
+    private func assertSwitchInTheBar(_ app: XCUIApplication, _ place: String, file: StaticString = #filePath, line: UInt = #line) {
+        let toggle = app.segmentedControls["view.switch"].waitToAppear()
+        Thread.sleep(forTimeInterval: 1)
+        let bar = app.navigationBars.firstMatch.frame
+        let frame = toggle.frame
+        XCTAssertLessThanOrEqual(frame.maxY, bar.maxY, "\(place): the switch \(frame) ends within the bar \(bar)", file: file, line: line)
+        // A bar item's frame is its glass capsule, which can start a point
+        // above the bar's own frame: hold its middle to the bar instead.
+        XCTAssertTrue(bar.minY...bar.maxY ~= frame.midY, "\(place): the switch \(frame) is in the bar \(bar)", file: file, line: line)
+        let modes = Set(["Simplified", "Expanded"])
+        let texts = app.navigationBars.firstMatch.staticTexts.allElementsBoundByIndex
+            .filter { !modes.contains($0.label) && !$0.frame.isEmpty }
+        XCTAssertFalse(texts.isEmpty, "\(place): the title and status are in the bar", file: file, line: line)
+        for text in texts {
+            XCTAssertFalse(
+                frame.intersects(text.frame), "\(place): the switch \(frame) clears '\(text.label)' \(text.frame)", file: file, line: line)
+        }
     }
 
     /// On its side the composer grows to two lines, not six, so a long

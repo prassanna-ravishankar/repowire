@@ -14,6 +14,7 @@ nonisolated struct AgentLink: Hashable {
 /// older work paged in stays (TimelineWindow). Message opens its Chat.
 struct AgentView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.verticalSizeClass) private var verticalSize
     let peerId: String
     /// A turn to open at (`session_id:turn_id`), from Chat's turn line.
     var turn: String?
@@ -130,7 +131,9 @@ struct AgentView: View {
         }
         // Its Expanded view; Simplified opens its conversation in Chat.
         .safeAreaBar(edge: .top) {
-            ViewSwitch(current: .expanded) { _ in model.showChat(model.conversationKey(peer)) }
+            if verticalSize != .compact {
+                ViewSwitch(current: .expanded) { _ in model.showChat(model.conversationKey(peer)) }
+            }
         }
         // Chat's composer: a plain send unless a question's Reply attached
         // it. A send brings the reader to the newest work, where it lands as
@@ -174,6 +177,11 @@ struct AgentView: View {
                     .lineLimit(1)
                 }
                 .accessibilityElement(children: .combine)
+            }
+            if verticalSize == .compact {
+                ToolbarItem(placement: .topBarTrailing) {
+                    ViewSwitch(current: .expanded, inBar: true) { _ in model.showChat(model.conversationKey(peer)) }
+                }
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Button("About", systemImage: "info.circle") { info = true }
