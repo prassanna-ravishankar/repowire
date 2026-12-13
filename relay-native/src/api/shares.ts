@@ -20,6 +20,11 @@ import { anyDaemon, shareAsk as askOwner, shareStream as streamOwner, shareTarge
 // A share made without a TTL lasts 30 days (#666: one used to last until
 // revoked, so the list only grew).
 const DEFAULT_SHARE_TTL_S = 30 * 24 * 60 * 60;
+// Native bounds what one tenant can store (an intentional difference: Go has
+// neither cap). Any well-formed key is a tenant, so without them an invented
+// key with a dialled socket could add rows without end.
+const MAX_SHARE_TTL_S = DEFAULT_SHARE_TTL_S;
+const MAX_LIVE_SHARES = 100;
 
 export interface Share {
 	share_id: string;
@@ -76,6 +81,7 @@ export async function createShare(request: Request, env: Env): Promise<Response>
 	const permissions = (req.permissions as string | null) || "ro";
 	if (permissions !== "ro" && permissions !== "rw") return goError(400, "permissions must be 'ro' or 'rw'");
 	if (req.ttl_secs != null && (req.ttl_secs as number) <= 0) return goError(400, "ttl_secs must be a positive integer");
+	if (req.ttl_secs != null && (req.ttl_secs as number) > MAX_SHARE_TTL_S) return goError(400, `ttl_secs must be at most ${MAX_SHARE_TTL_S} (30 days)`);
 	const ttl = (req.ttl_secs as number | null) ?? DEFAULT_SHARE_TTL_S;
 	if (!(await anyDaemon(env, key.tenant))) return goError(502, "No daemon connected");
 	const now = Date.now();
@@ -89,14 +95,20 @@ export async function createShare(request: Request, env: Env): Promise<Response>
 		created_at: nanos(now),
 		expires_at: nanos(now + ttl * 1000),
 	};
+	// The cap is counted in the INSERT itself, so concurrent creates cannot
+	// pass it together.
+	let added: number;
 	try {
-		await env.RELAY_DB.prepare(`INSERT INTO relay_shares(${SHARE_COLUMNS}) VALUES(?,?,?,?,?,?,?,?)`)
-			.bind(s.share_id, s.user_id, s.peer_name, s.peer_id, s.machine, s.permissions, s.created_at, s.expires_at)
+		const live = "SELECT count(*) FROM relay_shares WHERE user_id=? AND (expires_at IS NULL OR expires_at>?)";
+		const r = await env.RELAY_DB.prepare(`INSERT INTO relay_shares(${SHARE_COLUMNS}) SELECT ?,?,?,?,?,?,?,? WHERE (${live}) < ${MAX_LIVE_SHARES}`)
+			.bind(s.share_id, s.user_id, s.peer_name, s.peer_id, s.machine, s.permissions, s.created_at, s.expires_at, s.user_id, nanos(now))
 			.run();
+		added = r.meta.changes;
 	} catch (e) {
 		console.error(`relay: share store: ${e}`);
 		return goError(503, "Share store unavailable");
 	}
+	if (!added) return goError(429, `too many live share links (${MAX_LIVE_SHARES}); revoke some first`);
 	return goJSON(200, shareView(s));
 }
 
