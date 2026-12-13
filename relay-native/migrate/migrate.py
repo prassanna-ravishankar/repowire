@@ -239,12 +239,15 @@ class D1:
 
     def bookmark(self) -> str:
         """The remote database's current Time Travel bookmark: a restore point."""
-        cmd = ["npx", "wrangler", "d1", "time-travel", "info", self.name, "-c", self.config]
+        cmd = ["npx", "wrangler", "d1", "time-travel", "info", self.name, "--json", "-c", self.config]
         done = subprocess.run(cmd, check=False, cwd=RELAY_NATIVE, capture_output=True, text=True)
-        m = re.search(r"bookmark is '([0-9a-f-]+)'", done.stdout)
-        if done.returncode or not m:
+        try:
+            mark = json.loads(done.stdout[done.stdout.index("{") :])["bookmark"]
+        except (ValueError, KeyError, TypeError):
+            mark = ""
+        if done.returncode or not re.fullmatch(r"[0-9a-f-]{16,}", str(mark)):
             fail(f"no Time Travel bookmark for {self.name}, so nothing is cleared:\n{redacted(done.stdout + done.stderr)}")
-        return m.group(1)
+        return mark
 
 
 # --- commands --------------------------------------------------------------------
