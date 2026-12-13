@@ -274,3 +274,30 @@ describe("endKey", () => {
 		d.ws.close();
 	});
 });
+
+// An invented key is a tenant (any well-formed key is, as in Go), so every
+// route that wakes one must leave nothing stored for a tenant that never had
+// a daemon: storage kept per invented key would grow without bound.
+describe("a tenant that never had a daemon", () => {
+	it("stores nothing, whichever route woke it", async () => {
+		const { default: worker } = await import("../src/index");
+		const { secretHash } = await import("../src/keys");
+		const key = "rw_stored-" + crypto.randomUUID().replaceAll("-", "");
+		const E = env as unknown as import("../src/env").Env;
+		const get = (path: string, headers: Record<string, string> = { Authorization: `Bearer ${key}` }) => worker.fetch(new Request("https://relay.test" + path, { headers }), E);
+		const answers = [
+			(await get("/api/v1/daemons")).status,
+			(await get("/api/v1/machines")).status,
+			(await get("/peers")).status,
+			(await get(`/d/${key}/peers`, {})).status,
+			(await worker.fetch(new Request("https://relay.test/api/v1/machines/home", { method: "PUT", headers: { Authorization: `Bearer ${key}` }, body: '{"id":"desk"}' }), E)).status,
+		];
+		expect(answers).toEqual([200, 200, 502, 502, 404]); // Go's, for a tenant with no daemon
+		const stub = env.TENANT.getByName("token-" + (await secretHash(key)));
+		const stored = await runInDurableObject(stub, (_o, state) => ({
+			tables: state.storage.sql.exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '\\_cf\\_%' ESCAPE '\\' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'").toArray().map((r) => r.name),
+			kv: [...state.storage.kv.list()].length,
+		}));
+		expect(stored).toEqual({ tables: [], kv: 0 });
+	});
+});

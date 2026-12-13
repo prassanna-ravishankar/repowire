@@ -8,18 +8,19 @@ import { type HomeRow, seedHome } from "../src/homes-seed";
 
 const db = env.RELAY_DB;
 
-// A HomeStore stand-in: what the Tenant keeps, here in memory.
-function store(initial: HomeRow = { machine: "", install: "", seenAt: 0 }) {
+// A HomeStore stand-in: what the Tenant keeps, here in memory. has is
+// whether a home was ever stored, as the real one's table is.
+function store(initial?: HomeRow) {
 	let home = initial;
-	return { get: () => home, put: vi.fn((h: HomeRow) => (home = h)) };
+	return { has: () => home !== undefined, get: () => home ?? { machine: "", install: "", seenAt: 0 }, put: vi.fn((h: HomeRow) => (home = h)) };
 }
 
-// name wakes a fresh tenant first: once the Tenant constructor seeds itself
-// (lane A's hook), it would consume a row inserted before the first wake. It
-// then clears the marker, so each test drives seedHome itself.
+// name wakes a fresh tenant first: the Tenant constructor seeds itself (lane
+// A's hook), and would consume a row inserted before the first wake. With no
+// row then, nothing is stored, so each test drives seedHome itself.
 async function name(): Promise<string> {
 	const tenant = "token-seed-" + crypto.randomUUID();
-	await runInDurableObject(env.TENANT.getByName(tenant), (_, state) => state.storage.kv.delete("home_seeded"));
+	await runInDurableObject(env.TENANT.getByName(tenant), () => {});
 	return tenant;
 }
 
@@ -37,16 +38,16 @@ describe("a Go home seed", () => {
 		expect(await db.prepare(`SELECT 1 FROM relay_homes_seed WHERE user_id = ?`).bind(tenant).first()).toBeNull();
 	});
 
-	it("never replaces a home the tenant elected natively, and is still dropped", async () => {
+	it("is never read once the tenant has a home: one elected natively wins", async () => {
 		const tenant = await name();
 		await db.prepare(`INSERT INTO relay_homes_seed VALUES (?, 'go-home', '', 1)`).bind(tenant).run();
 		const homes = store({ machine: "native-home", install: "i", seenAt: 2 });
-		await seed(tenant, homes);
-		expect(homes.put).not.toHaveBeenCalled();
-		expect(await db.prepare(`SELECT 1 FROM relay_homes_seed WHERE user_id = ?`).bind(tenant).first()).toBeNull();
+		const reads = vi.fn(() => db);
+		await seed(tenant, homes, { prepare: (q: string) => (reads(), db.prepare(q)) } as unknown as D1Database);
+		expect([homes.put.mock.calls.length, reads.mock.calls.length]).toEqual([0, 0]);
 	});
 
-	it("reads only its own row, and D1 once per tenant", async () => {
+	it("reads only its own row, on each wake until it has a home, so a row imported late is still taken", async () => {
 		const [tenant, other] = [await name(), await name()];
 		await db.prepare(`INSERT INTO relay_homes_seed VALUES (?, 'theirs', '', 1)`).bind(other).run();
 		const homes = store();
@@ -54,11 +55,13 @@ describe("a Go home seed", () => {
 		expect(homes.put).not.toHaveBeenCalled();
 		expect(await db.prepare(`SELECT machine FROM relay_homes_seed WHERE user_id = ?`).bind(other).first()).toEqual({ machine: "theirs" });
 		await db.prepare(`INSERT INTO relay_homes_seed VALUES (?, 'late', '', 1)`).bind(tenant).run();
-		await seed(tenant, homes); // the marker is set: no second read
-		expect(homes.put).not.toHaveBeenCalled();
+		await seed(tenant, homes);
+		expect(homes.get().machine).toBe("late");
+		await seed(tenant, homes); // it has a home now: no more reads
+		expect(homes.put).toHaveBeenCalledTimes(1);
 	});
 
-	it("keeps the home when the row's delete fails, and finishes on the next wake", async () => {
+	it("keeps the home when the row's delete fails; the row is left, never read again", async () => {
 		const tenant = await name();
 		await db.prepare(`INSERT INTO relay_homes_seed VALUES (?, 'desk', 'i', 7)`).bind(tenant).run();
 		// D1 reads, then refuses the delete.
@@ -66,10 +69,8 @@ describe("a Go home seed", () => {
 		const homes = store();
 		await expect(seed(tenant, homes, noDelete)).resolves.toBeUndefined();
 		expect(homes.get()).toEqual({ machine: "desk", install: "i", seenAt: 7 });
-		expect(await db.prepare(`SELECT 1 FROM relay_homes_seed WHERE user_id = ?`).bind(tenant).first()).not.toBeNull();
-		await seed(tenant, homes); // no marker yet: read again, the home already set is kept, the row goes
+		await seed(tenant, homes);
 		expect(homes.put).toHaveBeenCalledTimes(1);
-		expect(await db.prepare(`SELECT 1 FROM relay_homes_seed WHERE user_id = ?`).bind(tenant).first()).toBeNull();
 	});
 
 	it("never throws when D1 fails, and tries again on the next wake", async () => {
