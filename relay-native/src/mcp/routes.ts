@@ -7,7 +7,7 @@ import { readCapped } from "../body";
 import type { Env } from "../env";
 import { type Handler, type Route, route } from "../route";
 import { goError } from "../wire";
-import { loadMcpServer } from "../mcp-server";
+import { mcpServerModule } from "../mcp-server";
 import { withOAuthHeaders } from "../oauth/http";
 import { testAuth } from "./auth";
 
@@ -50,7 +50,16 @@ async function serve(request: Request, env: Env): Promise<Response> {
 		const why = version >= "2025-06-18" ? "in 2025-06-18 and later" : "by this relay";
 		return plainError(400, `JSON-RPC batching is not supported ${why} (request version: ${version})`);
 	}
-	const { WebStandardStreamableHTTPServerTransport, mcpServer } = await loadMcpServer();
+	// A failed load is not kept: each call imports again, and meanwhile /mcp
+	// says to retry rather than that the relay is broken.
+	let server: Awaited<ReturnType<typeof mcpServerModule.load>>;
+	try {
+		server = await mcpServerModule.load();
+	} catch (err) {
+		console.error("mcp: the server module did not load; the next call tries again:", err);
+		return plainError(503, "MCP server unavailable, try again", { "Retry-After": "1" });
+	}
+	const { WebStandardStreamableHTTPServerTransport, mcpServer } = server;
 	const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
 	await mcpServer(env, auth).connect(transport);
 	return transport.handleRequest(new Request(request, { body: text }), { parsedBody });
