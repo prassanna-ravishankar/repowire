@@ -71,6 +71,8 @@ describe("discovery", () => {
 			authorization_endpoint: ISSUER + "/oauth/authorize",
 			token_endpoint: ISSUER + "/oauth/token",
 			registration_endpoint: ISSUER + "/oauth/register",
+			revocation_endpoint: ISSUER + "/oauth/revoke",
+			revocation_endpoint_auth_methods_supported: ["none"],
 			scopes_supported: ["agents:read", "agents:write"],
 			code_challenge_methods_supported: ["S256"],
 			token_endpoint_auth_methods_supported: ["none"],
@@ -238,6 +240,17 @@ describe("review fixes", () => {
 		expect(await r.text()).toBe("");
 		expect((await refresh(g.refresh_token, g.client)).status).toBe(400);
 		expect((await mcp(g.access_token)).status).toBe(401);
+	});
+
+	it("answers 200 to any revocation, as Go and RFC 7009 do", async () => {
+		const g = await grant("tenant-" + crypto.randomUUID());
+		const empty = async (r: Response) => [r.status, await r.text()];
+		expect(await empty(await revoke("not-a-token", g.client))).toEqual([200, ""]);
+		expect(await empty(await call("POST", "/oauth/revoke", { type: "application/x-www-form-urlencoded", body: "" }))).toEqual([200, ""]);
+		expect(await empty(await revoke(g.access_token, g.client))).toEqual([200, ""]);
+		expect(await empty(await revoke(g.access_token, g.client))).toEqual([200, ""]); // already revoked
+		// RFC 7009 at the token endpoint answers the same.
+		expect(await empty(await call("POST", "/oauth/token", { type: "application/x-www-form-urlencoded", body: form({ token: "not-a-token", client_id: g.client }) }))).toEqual([200, ""]);
 	});
 
 	it("leaves a grant alone when another client presents its token to revoke", async () => {

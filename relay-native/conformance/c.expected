@@ -29,3 +29,5 @@ access: GET /.well-known/oauth-protected-resource/mcp
 access: GET /.well-known/oauth-authorization-server
 access: POST /oauth/register
 access: POST /oauth/token
+# Go's /oauth/revoke: 200 whatever the token.
+access: POST /oauth/revoke

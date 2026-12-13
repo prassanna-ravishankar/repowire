@@ -29,8 +29,8 @@ const resource: Handler = async (_request, env) => {
 
 // protocol hands an endpoint the library serves to its authorization server:
 // discovery, registration (after Go's limit and body cap), the token
-// endpoint, and Go's /oauth/revoke, which the library serves at the token
-// endpoint (RFC 7009).
+// endpoint, and Go's /oauth/revoke, which the relay answers itself
+// (revokedByToken; also RFC 7009's form at the token endpoint).
 const protocol: Handler = async (request, env, url) => {
 	const issuer = env.OAUTH_ISSUER;
 	if (!issuer) return notConfigured();
@@ -62,7 +62,12 @@ const protocol: Handler = async (request, env, url) => {
 	if (!module) return oauthError(503, "temporarily_unavailable", "OAuth unavailable, try again");
 	try {
 		if (refresh && (await module.refreshReplayed(env, issuer, refresh))) return replayed();
-		if (revoke?.token && (await module.revokedByToken(env, issuer, revoke.token, revoke.client))) return withOAuthHeaders(new Response(null, { status: 200 }));
+		// Go's oauthRevoke: 200 whatever the token (unknown, invalid, another
+		// client's, already revoked, none at all), as RFC 7009 has it.
+		if (revoke) {
+			if (revoke.token) await module.revokedByToken(env, issuer, revoke.token, revoke.client);
+			return withOAuthHeaders(new Response(null, { status: 200 }));
+		}
 		const response = await module.authorizationServer(issuer).fetch(request, env, context());
 		if (url.pathname === "/.well-known/oauth-authorization-server" && response.ok) return withOAuthHeaders(await publicOnly(response));
 		// Two exchanges of one token raced: the second is the replay.
@@ -83,7 +88,9 @@ const protocol: Handler = async (request, env, url) => {
 async function publicOnly(response: Response): Promise<Response> {
 	const meta = (await response.json()) as Record<string, unknown>;
 	meta.token_endpoint_auth_methods_supported = ["none"];
-	if ("revocation_endpoint_auth_methods_supported" in meta) meta.revocation_endpoint_auth_methods_supported = ["none"];
+	// Go's revocation endpoint (the relay serves it, never the library).
+	meta.revocation_endpoint = String(meta.issuer) + "/oauth/revoke";
+	meta.revocation_endpoint_auth_methods_supported = ["none"];
 	const headers = new Headers(response.headers);
 	headers.delete("Content-Length");
 	return Response.json(meta, { status: response.status, headers });
