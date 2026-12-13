@@ -31,3 +31,12 @@ access: POST /oauth/register
 access: POST /oauth/token
 # Go's /oauth/revoke: 200 whatever the token.
 access: POST /oauth/revoke
+# Decision 1: the consent page and the scripted flow.
+access: GET /oauth/authorize (cookie)
+oauth flow: consent and PKCE exchange issue tokens
+oauth flow: MCP tools/list with the access token
+oauth flow: refresh issues new tokens
+oauth flow: a reused refresh token is refused
+oauth flow: refresh reuse revokes the whole grant
+oauth flow: revoke ends the grant
+oauth consent refuses a revoked device key's relay secret

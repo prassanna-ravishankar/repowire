@@ -3,7 +3,7 @@
 // endpoint (exchange, refresh, revocation) and its store (OAUTH_KV); this
 // relay owns the consent page and /mcp, which checks its bearer here. Part of
 // the separately loaded MCP module (build-mcp.mjs), never Worker startup.
-import { GrantType, OAuthAuthorizationServer } from "@cloudflare/workers-oauth-provider";
+import { type AuthRequest, GrantType, OAuthAuthorizationServer } from "@cloudflare/workers-oauth-provider";
 import type { Env } from "../env";
 import { type McpAuth, type McpScope, SCOPE_NAMES, unauthorized } from "../mcp/auth";
 import { oauthError } from "./http";
@@ -45,6 +45,7 @@ export async function hmac(env: Env, label: string, data: string): Promise<Uint8
 export class OAuthKeyMissing extends Error {
 	constructor() {
 		super("OAUTH_KEY is not set");
+		this.name = "OAuthKeyMissing";
 	}
 }
 
@@ -136,7 +137,67 @@ export async function revokedByToken(env: Env, issuer: string, token: string, cl
 	return true;
 }
 
-async function sha256(s: string): Promise<string> {
+// Pending is a consent request between the page and its POST (relayserver
+// oauthPending): the library's parsed request, the browser it was shown to
+// (the hash of its rw_oauth_csrf nonce), and when it lapses. Sealed: signed
+// under OAUTH_KEY, not encrypted, since nothing in it is secret.
+export interface Pending {
+	id: string;
+	request: AuthRequest;
+	browser: string;
+	expires: number; // ms
+}
+
+const PENDING_LIMIT = 12 << 10; // securecookie MaxLength, as Go seals it
+
+export async function seal(env: Env, pending: Pending): Promise<string> {
+	const body = b64url(new TextEncoder().encode(JSON.stringify(pending)));
+	return body + "." + b64url(await hmac(env, "consent", body));
+}
+
+// unseal is the pending request, or null when it is forged, malformed or
+// too long. Expiry and browser are the caller's checks.
+export async function unseal(env: Env, sealed: string): Promise<Pending | null> {
+	const [body, mac, extra] = sealed.split(".");
+	if (!body || !mac || extra !== undefined || sealed.length > PENDING_LIMIT) return null;
+	const want = await hmac(env, "consent", body);
+	const got = unb64url(mac);
+	if (!got || !timingSafeEqual(got, want)) return null;
+	try {
+		return JSON.parse(new TextDecoder().decode(unb64url(body) ?? new Uint8Array())) as Pending;
+	} catch {
+		return null;
+	}
+}
+
+function timingSafeEqual(a: Uint8Array, b: Uint8Array): boolean {
+	return a.byteLength === b.byteLength && crypto.subtle.timingSafeEqual(a, b);
+}
+
+function b64url(bytes: Uint8Array): string {
+	let s = "";
+	for (const b of bytes) s += String.fromCharCode(b);
+	return btoa(s).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+}
+
+function unb64url(s: string): Uint8Array | null {
+	if (!/^[A-Za-z0-9_-]*$/.test(s)) return null;
+	const bin = atob(s.replaceAll("-", "+").replaceAll("_", "/") + "=".repeat((4 - (s.length % 4)) % 4));
+	return Uint8Array.from(bin, (c) => c.charCodeAt(0));
+}
+
+// consentUsed records an approved consent request; false when it already was
+// (Go: "Consent was already used"). Expired rows go on the way.
+export async function consentUsed(env: Env, pending: Pending): Promise<boolean> {
+	const now = Date.now();
+	const [, inserted] = await env.RELAY_DB.batch([
+		env.RELAY_DB.prepare("DELETE FROM oauth_consent_used WHERE id IN (SELECT id FROM oauth_consent_used WHERE expires_at<=? LIMIT 50)").bind(now),
+		env.RELAY_DB.prepare("INSERT INTO oauth_consent_used(id,expires_at) VALUES(?,?) ON CONFLICT(id) DO NOTHING RETURNING id").bind(pending.id, pending.expires),
+	]);
+	return inserted.results.length === 1;
+}
+
+export async function sha256(s: string): Promise<string> {
 	return hex(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s))));
 }
 

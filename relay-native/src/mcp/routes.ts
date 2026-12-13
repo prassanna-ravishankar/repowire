@@ -26,9 +26,9 @@ async function serve(request: Request, env: Env): Promise<Response> {
 	}
 	const server = await loadMcpModule();
 	if (!server) return plainError(503, "MCP server unavailable, try again", { "Retry-After": "1" });
-	// Test auth (wrangler dev, CI) when it is on; otherwise an OAuth access
-	// token for this relay's /mcp.
-	const auth = test ?? (await server.bearerAuth(env, request));
+	// An OAuth access token for this relay's /mcp; with test auth on (wrangler
+	// dev, CI), an owner's relay key as well.
+	const auth = test && !(test instanceof Response) ? test : await server.bearerAuth(env, request);
 	if (auth instanceof Response) return auth;
 	// The Go SDK's stateless handler takes POST only: no event stream to GET,
 	// no session to DELETE.
