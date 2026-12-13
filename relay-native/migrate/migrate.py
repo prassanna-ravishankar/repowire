@@ -59,11 +59,18 @@ TABLES = [
 
 # Go tables that are not carried, and why. A Go table in neither list stops the migration.
 NOT_MIGRATED = {
-    "oauth_records": "OAuth waits on decision 1 (library: clients re-authorize once; port: lane C adds it here)",
-    "oauth_settings": "OAuth waits on decision 1 (the consent key becomes a Worker secret either way)",
+    "oauth_records": "decision 1: clients re-sign-in (native's OAuth library keeps its own clients and grants)",
+    "oauth_settings": "decision 1: clients re-sign-in (native signs consent with a Worker secret)",
     "_litestream_seq": "Litestream's bookkeeping",
     "_litestream_lock": "Litestream's bookkeeping",
     "sqlite_sequence": "SQLite's own",
+}
+# Of NOT_MIGRATED, the tables a rollback leaves empty, and why; the rest come
+# back from the snapshot. Go's grants: native revokes grants (a key rotated, a
+# device revoked) in its library's storage, never here, so the snapshot's
+# would bring back grants revoked since the freeze.
+ROLLBACK_EMPTY = {
+    "oauth_records": "decision 1: clients re-sign-in after a rollback too (the snapshot's grants may since have been revoked)",
 }
 # D1 tables a rollback to Go does not carry, and why. Any other D1 table stops a reverse export.
 NATIVE_ONLY = {
@@ -252,7 +259,8 @@ def verify(a) -> None:
 def reverse(a) -> None:
     """D1 back into the Go relay's own schema (taken from the snapshot), so a
     rollback to the Go relay loses nothing native wrote. The tables never
-    migrated come from the snapshot.
+    migrated come from the snapshot, but for ROLLBACK_EMPTY's: Go's OAuth
+    grants and clients are left empty, so MCP clients sign in again.
 
     relay_homes is left empty, so every tenant's first machine with an inbox
     is elected home again. Native keeps homes in its Tenant objects, not D1,
@@ -298,6 +306,8 @@ def reverse(a) -> None:
             p.unlink(missing_ok=True)
             p.with_name(p.name + "-journal").unlink(missing_ok=True)
     print("--   relay_homes                  0 rows: every tenant re-elects its home on connect")
+    for name, why in ROLLBACK_EMPTY.items():
+        print(f"--   {name:22}       0 rows: {why}")
     print(f"wrote {out}")
 
 
@@ -330,7 +340,7 @@ def _fill(db: sqlite3.Connection, snapshot: str, snap: sqlite3.Connection, d1: "
     db.commit()
     db.execute("ATTACH DATABASE ? AS snap", (f"file:{snapshot}?immutable=1",))
     for name in NOT_MIGRATED:
-        if name in tables_of(snap) and not name.startswith("_litestream") and name != "sqlite_sequence":
+        if name in tables_of(snap) and not name.startswith("_litestream") and name != "sqlite_sequence" and name not in ROLLBACK_EMPTY:
             db.execute(f"INSERT INTO main.{name} SELECT * FROM snap.{name}")
     db.commit()
     db.execute("DETACH DATABASE snap")

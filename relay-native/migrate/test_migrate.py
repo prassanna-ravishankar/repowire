@@ -31,6 +31,9 @@ def go_snapshot(path: Path, keys: bool = True, homes: bool = True) -> None:
             db.execute(f"CREATE TABLE {t.source} ({', '.join(t.columns)}, PRIMARY KEY ({t.key}))")
     db.execute("CREATE TABLE oauth_settings (k TEXT PRIMARY KEY, v TEXT)")
     db.execute("INSERT INTO oauth_settings VALUES ('consent_key', 'secret')")
+    # Go's own schema (relayserver/oauth_store.go), with one grant.
+    db.execute("CREATE TABLE oauth_records (kind TEXT NOT NULL,key TEXT NOT NULL,data TEXT NOT NULL,expires INTEGER NOT NULL,owner TEXT NOT NULL,PRIMARY KEY(kind,key))")
+    db.execute("INSERT INTO oauth_records VALUES ('grant', 'g1', '{}', 9999999999999999999 / 1000, 'token-aa')")
     if keys:
         db.execute(f"INSERT INTO relay_keys VALUES ({', '.join(KEY)})")
     if homes:
@@ -88,7 +91,15 @@ class MigrateTest(unittest.TestCase):
         self.assertEqual(self.mode(self.dir / "import.sql.manifest.json"), 0o600)
         manifest = json.loads((self.dir / "import.sql.manifest.json").read_text())
         self.assertEqual(manifest["tables"]["relay_keys"]["rows"], 1)
-        self.assertEqual(manifest["not_migrated"], {"oauth_settings": 1})
+        self.assertEqual(manifest["not_migrated"], {"oauth_records": 1, "oauth_settings": 1})
+
+    def test_export_says_why_oauth_is_not_carried(self):
+        go_snapshot(self.dir / "snap.db")
+        with mock.patch("builtins.print") as out:
+            self.main("export", str(self.dir / "snap.db"), "--out", str(self.dir / "import.sql"))
+        said = "\n".join(str(c.args[0]) for c in out.call_args_list)
+        for table in ("oauth_records", "oauth_settings"):
+            self.assertRegex(said, rf"{table} +1 rows NOT migrated: decision 1: clients re-sign-in")
 
     def test_export_refuses_a_file_that_is_not_a_go_relay_db(self):
         sqlite3.connect(self.dir / "empty.db").close()
@@ -119,6 +130,8 @@ class MigrateTest(unittest.TestCase):
         self.assertEqual(db.execute("SELECT COUNT(*) FROM relay_homes").fetchone(), (0,))
         self.assertEqual(db.execute("SELECT key_hash FROM relay_keys").fetchall(), [("aa",)])
         self.assertEqual(db.execute("SELECT v FROM oauth_settings").fetchall(), [("secret",)])
+        # Go's grants stay behind: native may have revoked them since the freeze.
+        self.assertEqual(db.execute("SELECT COUNT(*) FROM oauth_records").fetchone(), (0,))
         self.assertEqual(self.mode(self.dir / "rollback.db"), 0o600)
         self.assertEqual([p.name for p in self.dir.iterdir() if p.name.startswith(".")], [])
 
