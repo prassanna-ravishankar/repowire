@@ -81,6 +81,26 @@ describe("the key sweep", () => {
 		expect(desk.ws.readyState).toBe(WebSocket.OPEN);
 	});
 
+	it("re-arms on the first unheld wake after a held alarm spent it, its overdue sweep row kept", async () => {
+		const o = await owner();
+		const desk = await dial(o, "desk", "i1");
+		await inside(o, async (t) => {
+			await t.alarms.rearm("sweep", "", Date.now() - 1);
+			t.env = { ...t.env, RELAY_HOLD: "1" } as Env;
+		});
+		await runDurableObjectAlarm(o.stub); // held: spent, the row kept
+		const held = await runInDurableObject(o.stub, async (_: Tenant, state) => [state.storage.sql.exec("SELECT kind FROM alarms").toArray(), await state.storage.getAlarm()]);
+		expect(held).toEqual([[{ kind: "sweep" }], null]);
+		const alarm = await runInDurableObject(o.stub, async (instance: Tenant, state) => {
+			const Woken = instance.constructor as new (ctx: DurableObjectState, env: unknown) => Tenant;
+			new Woken(state, env); // the hold lifted
+			await state.blockConcurrencyWhile(async () => {});
+			return state.storage.getAlarm();
+		});
+		expect(alarm).not.toBeNull();
+		expect(desk.ws.readyState).toBe(WebSocket.OPEN);
+	});
+
 	it("arms nothing on a wake with no sockets", async () => {
 		const o = await owner();
 		const desk = await dial(o, "desk", "i1");

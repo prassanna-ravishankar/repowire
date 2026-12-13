@@ -117,12 +117,17 @@ export class Tenant extends DurableObject<Env> {
 		ctx.blockConcurrencyWhile(() => seedHome(ctx, env.RELAY_DB, this.homes));
 		// When each key stops working, for the alarm that closes its sockets.
 		this.alarms = new Alarms(ctx);
-		// Sockets that outlived the last instance (a deploy, an eviction) and
-		// have no sweep armed get one on this wake, whatever woke the object.
-		// The daemon itself sends nothing periodic that wakes it: its keepalive
-		// is a protocol ping the runtime answers (relay/client.go keepalive).
-		if (!this.held() && ctx.getWebSockets().length && !this.alarms.pending().some((a) => a.kind === "sweep")) {
-			ctx.blockConcurrencyWhile(() => this.keepSweeping());
+		// Sockets that outlived the last instance (a deploy, an eviction) get
+		// their sweep on this wake, whatever woke the object, when no sweep row
+		// is armed or no alarm is set (a row left due by a held alarm, which
+		// spent the alarm). arm keeps a row's time and points the alarm at the
+		// earliest row. The daemon itself sends nothing periodic that wakes the
+		// object: its keepalive is a protocol ping the runtime answers
+		// (relay/client.go keepalive).
+		if (ctx.getWebSockets().length) {
+			ctx.blockConcurrencyWhile(async () => {
+				if (!this.alarms.pending().some((a) => a.kind === "sweep") || (await ctx.storage.getAlarm()) === null) await this.keepSweeping();
+			});
 		}
 	}
 
