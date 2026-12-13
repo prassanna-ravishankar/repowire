@@ -87,7 +87,7 @@ The relay reads these from the Worker's environment. Set plain values under `var
 | `OAUTH_ISSUER` | var | The relay's public origin, `https://relay.example.com`, with no trailing slash. Remote MCP clients sign in against it, and `/mcp` and the OAuth consent page refuse a browser request from any other origin. Leave it unset and remote MCP refuses every browser origin. It matches the Go relay's `REPOWIRE_RELAY_OAUTH_ISSUER`. |
 | `APNS_KEY` | secret | Push notifications: the `.p8` key from Apple, as PEM or as its base64 body on one line. |
 | `APNS_TEAM_ID`, `APNS_KEY_ID`, `APNS_TOPIC` | var | Push notifications: the Apple team, the key's id, and the app's bundle id. |
-| `RELAY_HOLD` | var | `"1"` holds the relay: every request gets `503` with `Retry-After: 30`, and nothing is written. Deploying with it set drops every daemon's socket; they redial with backoff until you deploy without it. Use it while you copy data in or out. |
+| `RELAY_HOLD` | var | `"1"` holds the relay: every new HTTP request and daemon dial gets `503` with `Retry-After: 30`. Use it while you copy data in or out. <!-- TODO(hold): state what happens to daemons already connected once the hold's socket behaviour is settled; a deploy only resets busy objects. --> |
 | `MCP_TEST_AUTH` | var | Development and CI only. Never set it on a deployed relay: with any non-loopback `OAUTH_ISSUER`, every MCP request is refused with `500`. |
 
 Push is off unless all four `APNS_*` values are set. If only some are set, push requests are refused with `push is misconfigured on this relay`, naming the four it needs. An APNs key only signs pushes for apps in its own Apple team, so a self-hosted relay cannot push to the published Repowire iOS app. Leave push off unless you build the app under your own team.
@@ -177,7 +177,7 @@ npx wrangler d1 migrations apply RELAY_DB --remote
 npx wrangler deploy
 ```
 
-A deploy does not drop connected daemons: their sockets are held by hibernating Durable Objects, which pick up the new code on their next message.
+Daemons on an idle account stay connected through a deploy: their sockets are held by hibernating Durable Objects, which pick up the new code when they next wake. An account whose object is busy and does not hibernate within five minutes of the deploy is reset onto the new code, so its daemons are dropped once and redial. Do not deploy with `--durable-objects-code-update-mode immediate`: it resets every busy object at once and drops all of their daemons together.
 
 ## Related
 
