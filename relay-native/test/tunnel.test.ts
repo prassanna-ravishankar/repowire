@@ -339,3 +339,25 @@ describe("request (an MCP tool's call)", () => {
 		expect([over.response.status, await budgetOf(o)]).toEqual([429, 0]);
 	});
 });
+
+describe("frames on the wire", () => {
+	// Every frame the Go relay writes is a map, so json.Marshal sorts its keys,
+	// nested maps' too: the daemon sees the same bytes from either relay.
+	it("go out with their keys sorted, headers included, as Go's maps do", async () => {
+		const o = await owner();
+		const desk = await dial(o, "desk", "i1");
+		const raw: string[] = [];
+		desk.ws.addEventListener("message", (e) => raw.push(e.data as string));
+		const pending = o.stub.tunnelRequest(new Request("https://relay/peers?b=2", { method: "POST", headers: { "X-Zeta": "z", Accept: "a" }, body: "hi" }));
+		const f = await waitFor(desk, proto.RelayHTTPRequest);
+		const text = raw.find((t) => t.includes('"http_request"'))!;
+		expect(text).toBe(
+			`{"body":"aGk=","headers":{"Accept":"a","Content-Type":"text/plain;charset=UTF-8","X-Zeta":"z"},"method":"POST","path":"/peers","query_string":"b=2","request_id":"${f.request_id}","timeout_ms":30000,"type":"http_request"}`,
+		);
+		answer(desk, f, 200);
+		await pending;
+		await hello(desk, true);
+		expect(raw.find((t) => t.includes("machine_hello_ack"))).toBe('{"home":true,"home_id":"desk","id":"desk","type":"machine_hello_ack"}');
+	});
+});
+
