@@ -2,10 +2,11 @@
 // oauthDisconnect), and a key rotation revoking an account's grants (Go's
 // revokeGrants), at once in /mcp through the D1 watermark.
 import { env } from "cloudflare:workers";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { Env } from "../src/env";
 import worker from "../src/index";
 import { validate } from "../src/keys";
+import { mcpServerModule } from "../src/mcp-server";
 import { connectionsPage } from "../src/oauth/connections";
 import { revokeTenantGrants } from "../src/oauth/revoke";
 import { authorizationServer, bearerAuth, grantUser, liveGrants } from "../src/oauth/server";
@@ -126,6 +127,25 @@ describe("a key rotation", () => {
 		expect((await liveGrants(vars(), ISSUER, tenant)).grants).toEqual([]);
 	});
 
+	it("still rotates when the grants cannot all be cleared, refuses them, and says so", async () => {
+		const key = newKey();
+		const g = await grant(key);
+		await new Promise((r) => setTimeout(r, 2));
+		const load = vi.spyOn(mcpServerModule, "load").mockRejectedValueOnce(new Error("no module"));
+		try {
+			const r = await call("POST", "/api/v1/keys/rotate", { key, body: JSON.stringify({}), type: "application/json" });
+			expect(r.status).toBe(200);
+			const out = (await r.json()) as { api_key: string; shares_revoked: number; grants_revoked: number; revoke_error?: string };
+			expect(out.api_key).toMatch(/^rw_/);
+			expect(out.shares_revoked).toBe(0);
+			expect(out.grants_revoked).toBe(0);
+			expect(out.revoke_error).toBe("the key was rotated, but its shares and OAuth grants were not all revoked: rotate the new key to revoke them");
+		} finally {
+			load.mockRestore();
+		}
+		expect(await authorized(g.access)).toBe(false); // the watermark was written first
+	});
+
 	it("keeps them with keep_shares, as Go's does", async () => {
 		const key = newKey();
 		const g = await grant(key);
@@ -145,19 +165,10 @@ describe("a key rotation", () => {
 });
 
 describe("an OAUTH_KEY rotation", () => {
-	it("is preceded by the relay-wide watermark, which refuses every earlier grant of every account", async () => {
-		const a = await grant(newKey());
-		const b = await grant(newKey());
-		await new Promise((r) => setTimeout(r, 2));
-		await (env as Env).RELAY_DB.prepare("INSERT INTO oauth_tenant_revoked(tenant,at) VALUES('*',?) ON CONFLICT(tenant) DO UPDATE SET at=excluded.at").bind(Date.now()).run();
-		try {
-			expect(await authorized(a.access)).toBe(false);
-			expect(await authorized(b.access)).toBe(false);
-			await new Promise((r) => setTimeout(r, 2));
-			const after = await grant(newKey());
-			expect(await authorized(after.access)).toBe(true);
-		} finally {
-			await (env as Env).RELAY_DB.prepare("DELETE FROM oauth_tenant_revoked WHERE tenant='*'").run();
-		}
+	it("refuses every grant filed under the old key, with no other step", async () => {
+		const g = await grant(newKey());
+		const rotated = vars({ OAUTH_KEY: "another-oauth-key" });
+		expect(await authorized(g.access)).toBe(true);
+		expect(await bearerAuth(rotated, new Request(ISSUER + "/mcp", { headers: { Authorization: `Bearer ${g.access}` } }))).toBeInstanceOf(Response);
 	});
 });

@@ -22,8 +22,6 @@ CREATE INDEX IF NOT EXISTS oauth_grant_revoked_expires_at ON oauth_grant_revoked
 
 -- Per tenant: grants approved at or before this time (ms) are revoked, as a
 -- key rotation revokes all of an account's grants (relayserver revokeGrants).
--- The tenant '*' is every account: written before OAUTH_KEY is rotated, since
--- a new key changes every grant's user id (docs/operate/self-host-relay.md).
 CREATE TABLE IF NOT EXISTS oauth_tenant_revoked (
 	tenant TEXT PRIMARY KEY,
 	at INTEGER NOT NULL

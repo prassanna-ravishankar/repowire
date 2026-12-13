@@ -139,12 +139,11 @@ export async function revokedByToken(env: Env, issuer: string, token: string, cl
 
 // liveGrants lists a tenant's grants the relay still honours: in the
 // library's store, not revoked in D1, and approved after the tenant's
-// watermark or the relay-wide one (oauth_tenant_revoked, tenant '*', written
-// before OAUTH_KEY is rotated), so the list matches what /mcp accepts.
+// watermark (oauth_tenant_revoked), so the list matches what /mcp accepts.
 export async function liveGrants(env: Env, issuer: string, tenant: string) {
 	const oauth = authorizationServer(issuer).getOAuthApi(env);
 	const userId = await grantUser(env, tenant);
-	const since = (await env.RELAY_DB.prepare("SELECT MAX(at) AS at FROM oauth_tenant_revoked WHERE tenant IN (?, '*')").bind(tenant).first<{ at: number | null }>())?.at ?? 0;
+	const since = (await env.RELAY_DB.prepare("SELECT at FROM oauth_tenant_revoked WHERE tenant=?").bind(tenant).first<{ at: number }>())?.at ?? 0;
 	const out = [];
 	let cursor: string | undefined;
 	do {
@@ -323,7 +322,10 @@ export async function bearerAuth(env: Env, request: Request): Promise<McpAuth | 
 		const token = await authorizationServer(issuer).validateToken<GrantProps>(mcpResource(issuer), header.slice(7), env);
 		const props = token?.props;
 		if (!token || !props?.grantId) return unauthorized(issuer);
-		const revoked = await env.RELAY_DB.prepare("SELECT EXISTS(SELECT 1 FROM oauth_grant_revoked WHERE grant_id=?1) AS grant_gone, (SELECT MAX(at) FROM oauth_tenant_revoked WHERE tenant IN (?2, '*')) AS tenant_since")
+		// A grant filed under another OAUTH_KEY is refused: rotating the key
+		// ends every grant, in each colo as soon as the new key is live there.
+		if (token.userId !== (await grantUser(env, props.tenant))) return unauthorized(issuer);
+		const revoked = await env.RELAY_DB.prepare("SELECT EXISTS(SELECT 1 FROM oauth_grant_revoked WHERE grant_id=?1) AS grant_gone, (SELECT at FROM oauth_tenant_revoked WHERE tenant=?2) AS tenant_since")
 			.bind(props.grantId, props.tenant)
 			.first<{ grant_gone: number; tenant_since: number | null }>();
 		if (!revoked || revoked.grant_gone || (revoked.tenant_since !== null && props.at <= revoked.tenant_since)) return unauthorized(issuer);
