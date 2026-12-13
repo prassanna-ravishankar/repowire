@@ -40,3 +40,6 @@ oauth flow: a reused refresh token is refused
 oauth flow: refresh reuse revokes the whole grant
 oauth flow: revoke ends the grant
 oauth consent refuses a revoked device key's relay secret
+# Decision 1: Connected apps.
+access: GET /oauth/connections (cookie)
+access: POST /oauth/connections (cookie)

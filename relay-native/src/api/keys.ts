@@ -26,6 +26,7 @@ import {
 } from "../keys";
 import { NEW_KEYS, allow } from "../limiter";
 import type { Env } from "../env";
+import { revokeTenantGrants } from "../oauth/revoke";
 import { dropKeyBindings } from "../push/store";
 import { toTenant } from "../tunnel/ops";
 import { goError, goJSON, rfc3339 } from "../wire";
@@ -160,7 +161,8 @@ export async function rotate(request: Request, env: Env): Promise<Response> {
 		try {
 			const shares = await env.RELAY_DB.prepare("DELETE FROM relay_shares WHERE user_id=?").bind(caller.tenant).run();
 			out.shares_revoked = shares.meta.changes;
-			// OAuth grants: lane C revokes the tenant's here once OAuth lands.
+			// OAuth grants (lane C): refused in /mcp at once, then cleared.
+			out.grants_revoked = await revokeTenantGrants(env, caller.tenant);
 		} catch (e) {
 			console.error(`relay: key rotation: revoking shares and grants for ${caller.tenant}: ${e}`);
 			out.revoke_error = "the key was rotated, but its shares and OAuth grants were not all revoked: rotate the new key to revoke them";
