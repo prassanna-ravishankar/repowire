@@ -131,6 +131,16 @@ describe("what reaches a daemon", () => {
 		await pending;
 	});
 
+	it("keeps a path's escapes, and reads X-Repowire-Timeout as Number does (intentional differences, docs/operate/relay.md)", async () => {
+		const o = await owner();
+		const desk = await dial(o, "desk", "i1");
+		const pending = front("/peers/a%2Fb%3Fc", { headers: { Cookie: `rw_token=${o.key}`, "X-Repowire-Timeout": "0x10" } });
+		const request = await waitFor(desk, "http_request");
+		expect([request.path, request.query_string, request.timeout_ms]).toEqual(["/peers/a%2Fb%3Fc", "", 16_000]); // Go: "/peers/a/b?c" decoded, and 30000
+		answer(desk, request, 200);
+		await pending;
+	});
+
 	it("takes HEAD as GET on GET routes, so a header key cannot open the cookie-only pane stream", async () => {
 		const o = await owner();
 		const r = await front("/peers/desk/pane/stream", { method: "HEAD", headers: { "X-API-Key": o.key } });
