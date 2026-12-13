@@ -102,18 +102,20 @@ export async function consentPost(request: Request, env: Env, url: URL): Promise
 		const sealed = form.get("request") ?? "";
 		const pending = await module.unseal(env, sealed);
 		const nonce = cookie(request, NONCE_COOKIE);
-		if (!pending || Date.now() >= pending.expires || !nonce || (await module.sha256(nonce)) !== pending.browser) {
+		const now = Date.now();
+		if (!pending || now >= pending.expires || !nonce || (await module.sha256(nonce)) !== pending.browser) {
 			return oauthError(400, "invalid_request", "Authorization expired or browser session changed");
 		}
 		const oauth = module.authorizationServer(issuer).getOAuthApi(env);
 		const client = await oauth.lookupClient(pending.request.clientId);
 		if (!client) return oauthError(400, "invalid_request", "Unknown client");
+		if (decision === "deny" && (await module.consentWasUsed(env, pending))) return oauthError(400, "invalid_request", "Consent was already used");
 		if (decision === "deny") return redirect(module.authorizationErrorRedirect(pending.request, "access_denied"));
 		const refusal = key?.device ? CONSENT_DEVICE_KEY : !key || !(await daemonOnline(env, key.tenant)) ? CONSENT_NO_DAEMON : "";
 		if (refusal) {
 			return page(403, { name: client.clientName || "MCP client", redirect: pending.request.redirectUri, request: sealed, loggedIn: false, write: pending.request.scope.includes(SCOPE_NAMES.write), error: refusal });
 		}
-		if (!(await module.consentUsed(env, pending))) return oauthError(400, "invalid_request", "Consent was already used");
+		if (!(await module.consentUsed(env, pending, now))) return oauthError(400, "invalid_request", "Consent was already used");
 		const props = { tenant: key!.tenant, keyId: key!.keyId, at: Date.now() };
 		const { redirectTo } = await oauth.completeAuthorization({ request: pending.request, userId: await module.grantUser(env, key!.tenant), scope: pending.request.scope, props, metadata: {}, revokeExistingGrants: false });
 		const secure = issuer.startsWith("https:") ? "; Secure" : "";

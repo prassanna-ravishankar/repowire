@@ -3,13 +3,13 @@
 // this browser, the owner's key with a connected daemon, one code per
 // approval, and the refusals in Go's words.
 import { env, exports } from "cloudflare:workers";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { Env } from "../src/env";
 import { secretHash, validate } from "../src/keys";
 import { mcpRoutes } from "../src/mcp/routes";
 import { CONSENT_DEVICE_KEY } from "../src/oauth/consent";
 import { oauthRoutes } from "../src/oauth/routes";
-import { authorizationServer, grantUser, seal, unseal } from "../src/oauth/server";
+import { authorizationServer, consentUsed, grantUser, seal, unseal } from "../src/oauth/server";
 
 const ISSUER = "http://127.0.0.1:8788";
 const REDIRECT = "http://127.0.0.1:9/cb";
@@ -192,5 +192,29 @@ describe("refusing", () => {
 			const r = await decide(old, page.nonce, { decision: "allow", relay_secret: key });
 			expect(((await r.json()) as { error_description: string }).error_description).toBe(expired);
 		});
+	});
+});
+
+describe("one code per approval", () => {
+	it("keeps the used row at the 10-minute boundary, whatever the clock reads after the expiry check", async () => {
+		const expires = Date.now() + 1000;
+		const pending = { id: crypto.randomUUID(), request: {} as never, browser: "b", expires };
+		const clock = vi.spyOn(Date, "now").mockReturnValue(expires + 1); // the prune's clock has crossed the mark
+		try {
+			expect(await consentUsed(vars(), pending, expires - 1)).toBe(true);
+			expect(await consentUsed(vars(), pending, expires - 1)).toBe(false);
+		} finally {
+			clock.mockRestore();
+		}
+	});
+
+	it("refuses a deny replayed after the allow, as Go's does", async () => {
+		const key = newKey();
+		const page = await open();
+		const sealed = unescape(page.sealed);
+		expect((await online(key, () => decide(sealed, page.nonce, { decision: "allow", relay_secret: key }))).status).toBe(303);
+		const deny = await decide(sealed, page.nonce, { decision: "deny" });
+		expect(deny.status).toBe(400);
+		expect(((await deny.json()) as { error_description: string }).error_description).toBe("Consent was already used");
 	});
 });

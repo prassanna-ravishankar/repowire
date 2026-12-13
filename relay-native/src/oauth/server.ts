@@ -187,14 +187,21 @@ function unb64url(s: string): Uint8Array | null {
 }
 
 // consentUsed records an approved consent request; false when it already was
-// (Go: "Consent was already used"). Expired rows go on the way.
-export async function consentUsed(env: Env, pending: Pending): Promise<boolean> {
-	const now = Date.now();
+// (Go: "Consent was already used"). now is the time the caller checked the
+// request's expiry against, so the prune of lapsed rows can never take this
+// request's own row: its expires_at is still ahead of now.
+export async function consentUsed(env: Env, pending: Pending, now: number): Promise<boolean> {
 	const [, inserted] = await env.RELAY_DB.batch([
 		env.RELAY_DB.prepare("DELETE FROM oauth_consent_used WHERE id IN (SELECT id FROM oauth_consent_used WHERE expires_at<=? LIMIT 50)").bind(now),
 		env.RELAY_DB.prepare("INSERT INTO oauth_consent_used(id,expires_at) VALUES(?,?) ON CONFLICT(id) DO NOTHING RETURNING id").bind(pending.id, pending.expires),
 	]);
 	return inserted.results.length === 1;
+}
+
+// consentWasUsed: an approved request comes back (Go checks it for a deny
+// too, so a replayed deny after an allow is refused as well).
+export async function consentWasUsed(env: Env, pending: Pending): Promise<boolean> {
+	return (await env.RELAY_DB.prepare("SELECT 1 FROM oauth_consent_used WHERE id=?").bind(pending.id).first()) !== null;
 }
 
 export async function sha256(s: string): Promise<string> {
