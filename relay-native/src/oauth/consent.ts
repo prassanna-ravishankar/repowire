@@ -71,6 +71,9 @@ export async function consentGet(request: Request, env: Env, url: URL, keys: Key
 	const nonce = browserNonce(request);
 	const setNonce = nonceCookie(nonce, issuer);
 	const oauth = authorizationServer(issuer).getOAuthApi(env);
+	// Outside the try: a registry outage is index.ts's 503 "key registry
+	// unavailable", not storeFailure's OAuth storage error.
+	const loggedIn = (await keys.validate(env, keys.cookieKey(request))) !== null;
 	try {
 		const client = await oauth.lookupClient(q.get("client_id") ?? "");
 		if (!client) return withCookie(oauthError(400, "invalid_request", "Client registration expired or is unknown. Remove and re-add this connector in your MCP client, then reconnect"), setNonce);
@@ -84,7 +87,6 @@ export async function consentGet(request: Request, env: Env, url: URL, keys: Key
 		}
 		parsed.scope = scope.split(" ").filter(Boolean);
 		const sealed = await seal(env, { id: crypto.randomUUID(), request: parsed, browser: await sha256(nonce), expires: Date.now() + PENDING_MS });
-		const loggedIn = (await keys.validate(env, keys.cookieKey(request))) !== null;
 		return withCookie(page(200, { name: client.clientName || "MCP client", redirect: parsed.redirectUri, request: sealed, loggedIn, write: parsed.scope.includes(SCOPE_NAMES.write) }), setNonce);
 	} catch (err) {
 		return storeFailure(err);
