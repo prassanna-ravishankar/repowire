@@ -40,6 +40,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -144,8 +145,28 @@ def source_rows(db: sqlite3.Connection, t: Table) -> list[list[str]]:
     return [list(r) for r in db.execute(f"SELECT {select} FROM {t.source} ORDER BY {t.key}")]
 
 
-def read_go(snapshot: str, bindings: str | None) -> tuple[dict[str, list[list[str]]], dict[str, int]]:
-    """Every migrated table's rows, and the row counts of those left behind."""
+# Native's live-share cap (src/api/shares.ts MAX_LIVE_SHARES; a test keeps the two equal).
+MAX_LIVE_SHARES = 100
+
+
+def share_caps(db: sqlite3.Connection) -> dict[str, int]:
+    """What native's share cap will meet, as counts (runbook step 4b): shares
+    with no expiry, and accounts already past the cap in live shares (no
+    expiry, or one still ahead). Go has no cap; native refuses a new share
+    past it. Reported, never a failure: what to do is Prass's decision."""
+    if "relay_shares" not in tables_of(db):
+        return {"no_expiry": 0, "accounts_over_cap": 0}
+    now = time.time_ns()
+    no_expiry = db.execute("SELECT COUNT(*) FROM relay_shares WHERE expires_at IS NULL").fetchone()[0]
+    over = db.execute(
+        "SELECT COUNT(*) FROM (SELECT user_id FROM relay_shares WHERE expires_at IS NULL OR expires_at > ? GROUP BY user_id HAVING COUNT(*) > ?)",
+        (now, MAX_LIVE_SHARES),
+    ).fetchone()[0]
+    return {"no_expiry": no_expiry, "accounts_over_cap": over}
+
+
+def read_go(snapshot: str, bindings: str | None) -> tuple[dict[str, list[list[str]]], dict[str, int], dict[str, int]]:
+    """Every migrated table's rows, the row counts of those left behind, and the share-cap counts."""
     dbs = {"state": open_ro(snapshot), "bindings": open_ro(bindings) if bindings else None}
     rows: dict[str, list[list[str]]] = {}
     for role, db in dbs.items():
@@ -164,7 +185,7 @@ def read_go(snapshot: str, bindings: str | None) -> tuple[dict[str, list[list[st
     for name in NOT_MIGRATED:
         if name in tables_of(dbs["state"]):
             left[name] = dbs["state"].execute(f"SELECT COUNT(*) FROM {name}").fetchone()[0]
-    return rows, left
+    return rows, left, share_caps(dbs["state"])
 
 
 # --- the D1 side ---------------------------------------------------------------
@@ -267,7 +288,7 @@ def fresh(*paths: Path) -> None:
 def export(a) -> None:
     out, manifest_path = Path(a.out), Path(f"{a.out}.manifest.json")
     fresh(out, manifest_path)
-    rows, left = read_go(a.snapshot, a.bindings)
+    rows, left, caps = read_go(a.snapshot, a.bindings)
     if not rows["relay_keys"] and not a.allow_no_keys:
         fail(f"{a.snapshot} has no relay keys; a production relay has some. Pass --allow-no-keys if this one really has none")
     with out.open("x") as f:
@@ -277,11 +298,13 @@ def export(a) -> None:
                 f.write(f"INSERT INTO {t.target} ({', '.join(t.columns)}) VALUES ({', '.join(row)});\n")
     manifest = {t.target: {"rows": len(rows[t.target]), "sha256": checksum(rows[t.target])} for t in TABLES}
     with manifest_path.open("x") as f:
-        f.write(json.dumps({"tables": manifest, "not_migrated": left}, indent=2) + "\n")
+        f.write(json.dumps({"tables": manifest, "not_migrated": left, "share_caps": caps}, indent=2) + "\n")
     for t in TABLES:
         print(f"{t.target:22} {len(rows[t.target]):>7} rows")
     for name, n in left.items():
         print(f"{name:22} {n:>7} rows NOT migrated: {NOT_MIGRATED[name]}")
+    print(f"relay_shares with no expiry (expires_at IS NULL): {caps['no_expiry']}")
+    print(f"accounts over {MAX_LIVE_SHARES} live shares: {caps['accounts_over_cap']}")
     print(f"wrote {out} and {out}.manifest.json")
 
 

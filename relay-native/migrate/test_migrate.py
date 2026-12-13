@@ -111,6 +111,30 @@ class MigrateTest(unittest.TestCase):
         self.assertEqual(manifest["tables"]["relay_keys"]["rows"], 1)
         self.assertEqual(manifest["not_migrated"], {"oauth_records": 1, "oauth_settings": 1})
 
+    def test_export_reports_share_cap_counts(self):
+        go_snapshot(self.dir / "snap.db")
+        db = sqlite3.connect(self.dir / "snap.db")
+        later, past = 4_000_000_000_000_000_000, 1_000_000_000_000_000_000
+        share = "INSERT INTO relay_shares (share_id, user_id, peer_name, peer_id, permissions, created_at, expires_at, machine) VALUES (?, ?, 'p', '', 'ro', 1, ?, '')"
+        db.execute(share, ("s-null", "token-aa", None))  # no expiry: counted, and live
+        db.executemany(share, [(f"s-big-{i}", "token-big", later) for i in range(101)])  # 101 live: over the cap
+        db.execute(share, ("s-big-old", "token-big", past))  # expired: not live
+        db.executemany(share, [(f"s-at-{i}", "token-at", later) for i in range(100)])  # exactly the cap: not over
+        db.commit()
+        db.close()
+        with mock.patch("builtins.print") as out:
+            self.main("export", str(self.dir / "snap.db"), "--out", str(self.dir / "import.sql"))
+        said = [str(c.args[0]) for c in out.call_args_list]
+        self.assertIn("relay_shares with no expiry (expires_at IS NULL): 1", said)
+        self.assertIn("accounts over 100 live shares: 1", said)
+        manifest = json.loads((self.dir / "import.sql.manifest.json").read_text())
+        self.assertEqual(manifest["share_caps"], {"no_expiry": 1, "accounts_over_cap": 1})
+        self.assertEqual(manifest["tables"]["relay_shares"]["rows"], 203)  # reported, never refused
+
+    def test_share_cap_is_natives(self):
+        ts = (Path(__file__).resolve().parent.parent / "src" / "api" / "shares.ts").read_text()
+        self.assertEqual(int(re.search(r"const MAX_LIVE_SHARES = (\d+);", ts).group(1)), migrate.MAX_LIVE_SHARES)
+
     def test_export_says_why_oauth_is_not_carried(self):
         go_snapshot(self.dir / "snap.db")
         with mock.patch("builtins.print") as out:
