@@ -17,6 +17,7 @@ import { seedHome } from "./homes-seed";
 import { HomeStore, type HomeView, byString, descriptor, homeOfflineDetail, homeView, ownerOf, parseHello } from "./tunnel/machines";
 import { type Answer, MACHINE_DEADLINE_MS, MACHINE_QUEUE, MACHINE_WORKERS, answer, machineResponse, passBody, remotePath, remoteRequest, stringValue } from "./tunnel/crossmachine";
 import { Budget } from "./tunnel/budget";
+import { type KeyState, RegistryUnavailable, keyStates } from "./keys";
 import { byteLength, goError, goJSON, goMarshal, rfc3339Nano } from "./wire";
 import { encodeQuery, parseQuery } from "./tunnel/query";
 
@@ -27,6 +28,8 @@ const TUNNEL_TIMEOUT_MS = 30_000;
 // header that asks (TunnelTimeoutHeader): long-polling routes outlast 30s.
 const TUNNEL_MAX_MS = 90_000;
 const TIMEOUT_HEADER = "X-Repowire-Timeout";
+// How stale a socket's or stream's view of its key may get (sweep).
+const KEY_SWEEP_MS = 60_000;
 // What an MCP tool that asks the daemon to wait adds to the tunnel's wait
 // (relayserver tunnelWaitMargin).
 const TUNNEL_WAIT_MARGIN_MS = 10_000;
@@ -94,6 +97,9 @@ export class Tenant extends DurableObject<Env> {
 	// The bodies held by requests waiting on a daemon, tunnel and
 	// cross-machine alike (tunnel/budget.ts).
 	private budget = new Budget();
+	// Whether this instance has armed the sweep since it woke (keepSweeping,
+	// sweep), so a daemon's frames arm it once, not on every frame.
+	private sweeping = false;
 	// How long a cross-machine request may take once it runs (a field, so a
 	// test can shorten it).
 	private machineDeadlineMs = MACHINE_DEADLINE_MS;
@@ -198,6 +204,8 @@ export class Tenant extends DurableObject<Env> {
 		// Armed first, so a failure leaves no socket accepted without it; an
 		// end armed for a dial refused below finds no socket and is dropped.
 		if (ends > 0) await this.endKey(keyHash, ends);
+		// The sweep, for the same reason: no socket is accepted unswept.
+		await this.keepSweeping();
 		const existing = this.connected(daemon);
 		if (existing && !sameMachine(existing.conn.install, install)) {
 			return goJSON(409, {
@@ -237,7 +245,57 @@ export class Tenant extends DurableObject<Env> {
 	}
 
 	async alarm(): Promise<void> {
-		await this.alarms.run({ endKey: (keyHash) => this.closeKey(keyHash) });
+		await this.alarms.run({ endKey: (keyHash) => this.closeKey(keyHash), sweep: () => this.sweep() });
+	}
+
+	// sweep is the backstop for a key end that never reached this object
+	// (keys.ts endKey failed every try): once a minute while any key is in use
+	// here, every key a socket or a client's stream uses is read again, in one
+	// batched read. A revoked or ended key's sockets close 4001 and its streams
+	// end; a key that has gained an end gets it armed. A registry that cannot
+	// answer ends nothing and the next sweep tries again, since a 4001 for an
+	// outage would make a daemon drop a good key. With no key in use it is not
+	// re-armed; the next dial or keyed stream starts it again.
+	private async sweep(): Promise<void> {
+		const used = new Set<string>();
+		for (const l of this.live()) if (l.conn.keyHash) used.add(l.conn.keyHash);
+		for (const entry of this.pending.values()) if (entry.keyHash) used.add(entry.keyHash);
+		if (!used.size) {
+			this.sweeping = false;
+			return;
+		}
+		// The next sweep a minute on, replacing this one's row (arm would keep
+		// the earlier time, and run would then delete it). Should this throw,
+		// run keeps the row and retries it shortly: still armed.
+		await this.alarms.rearm("sweep", "", Date.now() + KEY_SWEEP_MS);
+		this.sweeping = true;
+		let states: Map<string, KeyState>;
+		try {
+			states = await keyStates(this.env, [...used]);
+		} catch (e) {
+			console.error(`relay: key sweep: ${e instanceof RegistryUnavailable ? "registry unavailable, every use kept" : "read failed"}: ${e}`);
+			return;
+		}
+		// Each key on its own: one that fails is logged, and the rest still end.
+		const now = Date.now();
+		for (const [hash, state] of states) {
+			try {
+				if (state.revoked || (state.ends !== null && state.ends <= now)) {
+					console.log(`relay: key sweep: ${hash.slice(0, 8)} ${state.revoked ? "revoked" : "ended"}, its sockets and streams end`);
+					this.closeKey(hash);
+				} else if (state.ends !== null) {
+					await this.endKey(hash, state.ends);
+				}
+			} catch (e) {
+				console.error(`relay: key sweep: ${hash.slice(0, 8)}: ${e}`);
+			}
+		}
+	}
+
+	// keepSweeping arms the next sweep a minute on, unless one is due sooner.
+	private async keepSweeping(): Promise<void> {
+		await this.alarms.arm("sweep", "", Date.now() + KEY_SWEEP_MS);
+		this.sweeping = true;
 	}
 
 	// closeKey ends a key now: its sockets close 4001 and its streams end,
@@ -491,6 +549,7 @@ export class Tenant extends DurableObject<Env> {
 			entry.resolve = resolve;
 		});
 		this.pending.set(id, entry);
+		if (keyHash) await this.keepSweeping();
 		const body = new ReadableStream<Uint8Array>({
 			start: (controller) => {
 				entry.stream = controller;
@@ -611,6 +670,10 @@ export class Tenant extends DurableObject<Env> {
 	async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
 		const conn = ws.deserializeAttachment() as Conn | null;
 		if (!conn) return; // replaced or ended: what it still sends is dropped
+		// A socket that outlived a wake (a deploy, an eviction) with no sweep
+		// armed for it gets one on its first frame. arm, not rearm: a frame
+		// never pushes a due sweep later.
+		if (!this.sweeping) await this.keepSweeping();
 		const frame = JSON.parse(typeof message === "string" ? message : new TextDecoder().decode(message)) as Frame;
 		if (frame.type === proto.RelayMachineHello) return this.onHello(ws, conn, frame);
 		if (frame.type === proto.RelayMachineList) return this.onMachineList(ws, conn, frame);

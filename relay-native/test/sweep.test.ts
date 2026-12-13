@@ -1,0 +1,211 @@
+// The key sweep: the backstop when a key's end never reached the Tenant. Once
+// a minute while keys are in use, every socket's and client stream's key is
+// read again; a revoked key's uses end, a registry outage ends nothing.
+import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
+import { env } from "cloudflare:workers";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { Alarms } from "../src/alarms";
+import { keyStates } from "../src/keys";
+import * as proto from "../src/proto.gen";
+import type { Tenant } from "../src/tenant";
+import { RELAY_KEY_HASH } from "../src/tunnel/conn";
+import { type Owner, dial, leave, owner, waitFor } from "./daemon";
+
+type Internals = { env: Env; alarms: Alarms; sweeping: boolean; endKey(hash: string, at: number): Promise<void> };
+const inside = <T>(o: Owner, fn: (t: Internals) => T | Promise<T>) => runInDurableObject(o.stub, (instance: Tenant) => fn(instance as unknown as Internals));
+
+// keyRow records a key (the test daemons dial with hash "k").
+async function keyRow(o: Owner, hash: string, { revoked = false, ends = null as number | null } = {}): Promise<void> {
+	await env.RELAY_DB.prepare("DELETE FROM relay_keys WHERE key_hash=?").bind(hash).run();
+	await env.RELAY_DB.prepare("INSERT INTO relay_keys(key_hash,tenant_id,key_id,origin,label,created_at,revoked_at,expires_at) VALUES(?,?,?,?,?,?,?,?)")
+		.bind(hash, o.tenant, "key_" + hash, "rotation", "desk", Date.now() * 1e6, revoked ? Date.now() * 1e6 : null, ends === null ? null : ends * 1e6)
+		.run();
+}
+
+// dialKeyed dials a daemon under its own key hash.
+async function dialKeyed(o: Owner, daemon: string, hash: string) {
+	const r = await o.stub.fetch(`https://tenant/op/dial?daemon_id=${daemon}&install=i-${daemon}`, { headers: { Upgrade: "websocket", [RELAY_KEY_HASH]: hash } });
+	const ws = r.webSocket!;
+	const closed = new Promise<number>((resolve) => ws.addEventListener("close", (e) => resolve(e.code)));
+	ws.accept();
+	return { ws, closed };
+}
+
+// sweepNow brings the armed sweep forward and runs the object's alarm.
+async function sweepNow(o: Owner): Promise<void> {
+	await inside(o, (t) => t.alarms.arm("sweep", "", Date.now()));
+	await runDurableObjectAlarm(o.stub);
+}
+
+const armed = (o: Owner) => inside(o, (t) => t.alarms.pending());
+
+describe("the key sweep", () => {
+	// D1 rows outlive a test here: each starts with no record of its keys.
+	beforeEach(async () => {
+		await env.RELAY_DB.prepare("DELETE FROM relay_keys WHERE key_hash IN ('k', 'phone') OR key_hash LIKE 'k-%'").run();
+	});
+
+	it("is armed a minute on by a dial", async () => {
+		const o = await owner();
+		const before = Date.now();
+		await dial(o, "desk", "i1");
+		const [sweep] = (await armed(o)).filter((a) => a.kind === "sweep");
+		expect(sweep.at).toBeGreaterThanOrEqual(before + 60_000);
+		expect(sweep.at).toBeLessThanOrEqual(Date.now() + 60_000);
+	});
+
+	it("is armed before a socket is accepted: a dial whose sweep cannot be armed leaves no socket", async () => {
+		const o = await owner();
+		await inside(o, (t) => {
+			t.alarms.arm = async () => {
+				throw new Error("storage unavailable");
+			};
+		});
+		await expect(dial(o, "desk", "i1")).rejects.toThrow();
+		expect(await o.stub.daemons()).toEqual([]);
+	});
+
+	it("is armed by a socket's first frame after a wake that left none armed, and only pulled earlier by it", async () => {
+		const o = await owner();
+		const desk = await dial(o, "desk", "i1");
+		// As after a deploy: the socket outlived the instance and no sweep is armed.
+		await inside(o, async (t) => {
+			await t.alarms.cancel("sweep", "");
+			t.sweeping = false;
+		});
+		desk.ws.send(JSON.stringify({ type: proto.RelayMachineList, id: "nudge" }));
+		await waitFor(desk, proto.RelayMachineResponse);
+		const [first] = (await armed(o)).filter((a) => a.kind === "sweep");
+		expect(first).toBeDefined();
+		desk.ws.send(JSON.stringify({ type: proto.RelayMachineList, id: "again" }));
+		await scheduler.wait(50);
+		expect((await armed(o)).filter((a) => a.kind === "sweep")).toEqual([first]); // never pushed later
+	});
+
+	it("is armed by a keyed stream", async () => {
+		const o = await owner();
+		const desk = await dial(o, "desk", "i1");
+		await inside(o, async (t) => {
+			await t.alarms.cancel("sweep", "");
+			t.sweeping = false;
+		});
+		const answer = o.stub.streamRequest(new Request("https://relay/events/stream"), { hash: "phone", ends: 0 });
+		const request = await waitFor(desk, proto.RelayStreamRequest);
+		// Armed by the stream itself, before the daemon has sent a frame.
+		expect((await armed(o)).some((a) => a.kind === "sweep")).toBe(true);
+		desk.ws.send(JSON.stringify({ type: proto.RelayStreamStart, request_id: request.request_id, status: 200, headers: {} }));
+		await answer;
+	});
+
+	it("re-arms itself a minute on after each sweep, and stays armed when its re-arm fails (run retries it)", async () => {
+		const o = await owner();
+		await dial(o, "desk", "i1");
+		const before = Date.now();
+		await sweepNow(o);
+		const [next] = (await armed(o)).filter((a) => a.kind === "sweep");
+		expect(next.at).toBeGreaterThanOrEqual(before + 60_000);
+		expect(next.at).toBeLessThanOrEqual(Date.now() + 60_000);
+		await inside(o, (t) => {
+			t.alarms.rearm = async () => {
+				throw new Error("storage unavailable");
+			};
+		});
+		await sweepNow(o);
+		expect((await armed(o)).some((a) => a.kind === "sweep")).toBe(true);
+	});
+
+	it("closes an idle socket 4001 once its key is revoked, with no frame from the daemon", async () => {
+		const o = await owner();
+		const desk = await dial(o, "desk", "i1");
+		await keyRow(o, "k", { revoked: true });
+		await sweepNow(o);
+		expect(await desk.closed).toBe(proto.RelayCloseKeyEnded);
+		expect(await o.stub.daemons()).toEqual([]);
+	});
+
+	it("ends a revoked device's live stream, under the stream's key, not the daemon's", async () => {
+		const o = await owner();
+		const desk = await dial(o, "desk", "i1");
+		const answer = o.stub.streamRequest(new Request("https://relay/events/stream"), { hash: "phone", ends: 0 });
+		const request = await waitFor(desk, proto.RelayStreamRequest);
+		desk.ws.send(JSON.stringify({ type: proto.RelayStreamStart, request_id: request.request_id, status: 200, headers: {} }));
+		const reader = (await answer).body!.getReader();
+		await keyRow(o, "phone", { revoked: true });
+		await sweepNow(o);
+		expect((await reader.read()).done).toBe(true);
+		expect((await waitFor(desk, proto.RelayStreamCancel)).request_id).toBe(request.request_id);
+		expect(desk.ws.readyState).toBe(WebSocket.OPEN); // the daemon's key is fine
+	});
+
+	it("keeps every use through a registry outage, logs no revoke, and ends it at the next sweep once the registry is back", async () => {
+		const o = await owner();
+		const desk = await dial(o, "desk", "i1");
+		await keyRow(o, "k", { revoked: true });
+		const log = vi.spyOn(console, "log");
+		await inside(o, (t) => {
+			t.env = { ...t.env, RELAY_DB: { prepare: () => { throw new Error("D1 unavailable"); } } as unknown as D1Database };
+		});
+		await sweepNow(o);
+		await scheduler.wait(100);
+		expect(desk.ws.readyState).toBe(WebSocket.OPEN);
+		expect(log.mock.calls.flat().join("\n")).not.toMatch(/revoked|ended/);
+		expect((await armed(o)).some((a) => a.kind === "sweep")).toBe(true);
+		log.mockRestore();
+		await inside(o, (t) => {
+			t.env = env as unknown as Env;
+		});
+		await sweepNow(o);
+		expect(await desk.closed).toBe(proto.RelayCloseKeyEnded);
+	});
+
+	it("arms a key's far end and leaves its socket open meanwhile", async () => {
+		const o = await owner();
+		const desk = await dial(o, "desk", "i1");
+		// A whole second: ends * 1e6 ns is then an exact double, so the stored
+		// end reads back as written (a millisecond time near now passes 2^53).
+		const ends = Math.ceil((Date.now() + 3_600_000) / 1000) * 1000;
+		await keyRow(o, "k", { ends });
+		expect((await keyStates(env as unknown as import("../src/env").Env, ["k"])).get("k")?.ends).toBe(ends);
+		await sweepNow(o);
+		await scheduler.wait(100);
+		expect(desk.ws.readyState).toBe(WebSocket.OPEN);
+		expect(await armed(o)).toContainEqual({ kind: "endKey", key: "k", at: ends });
+	});
+
+	it("ends every revoked or expired key though one key's end fails, an expired key as a revoked one", async () => {
+		const o = await owner();
+		const later = await dialKeyed(o, "later", "k-later");
+		const expired = await dialKeyed(o, "expired", "k-expired");
+		const revoked = await dialKeyed(o, "revoked", "k-revoked");
+		await keyRow(o, "k-later", { ends: Math.ceil((Date.now() + 3_600_000) / 1000) * 1000 });
+		await keyRow(o, "k-expired", { ends: Math.floor((Date.now() - 5_000) / 1000) * 1000 });
+		await keyRow(o, "k-revoked", { revoked: true });
+		await inside(o, (t) => {
+			t.endKey = async () => {
+				throw new Error("storage unavailable");
+			};
+		});
+		await sweepNow(o);
+		expect([await expired.closed, await revoked.closed]).toEqual([proto.RelayCloseKeyEnded, proto.RelayCloseKeyEnded]);
+		expect(later.ws.readyState).toBe(WebSocket.OPEN);
+	});
+
+	it("reads past 100 keys in use", async () => {
+		const o = await owner();
+		const sockets = [];
+		for (let i = 0; i < 101; i++) sockets.push(await dialKeyed(o, `m${i}`, `k-many-${i}`));
+		// Every key revoked, so whichever of them falls past the first 100 bound
+		// values must still be read.
+		for (let i = 0; i < 101; i++) await keyRow(o, `k-many-${i}`, { revoked: true });
+		await sweepNow(o);
+		expect(new Set(await Promise.all(sockets.map((s) => s.closed)))).toEqual(new Set([proto.RelayCloseKeyEnded]));
+	});
+
+	it("is not re-armed once no key is in use", async () => {
+		const o = await owner();
+		const desk = await dial(o, "desk", "i1");
+		await leave(desk);
+		await sweepNow(o);
+		expect((await armed(o)).some((a) => a.kind === "sweep")).toBe(false);
+	});
+});
