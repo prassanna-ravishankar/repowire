@@ -91,7 +91,7 @@ export class Tenant extends DurableObject<Env> {
 	// In memory only: a request in flight keeps the object awake, so nothing
 	// pending is lost to hibernation.
 	private pending = new Map<string, Pending>();
-	private readonly alarms: Alarms;
+	private readonly alarms!: Alarms; // unset while held: nothing may reach storage
 	// Each source connection's machine_requests: those running and waiting.
 	private work = new Map<string, Work>();
 	// The bodies held by requests waiting on a daemon, tunnel and
@@ -106,10 +106,14 @@ export class Tenant extends DurableObject<Env> {
 	// The tunnel's wait when a request names none (a field, so a test can
 	// shorten it).
 	private tunnelTimeoutMs = TUNNEL_TIMEOUT_MS;
-	private homes: HomeStore;
+	private homes!: HomeStore; // unset while held
 
 	constructor(ctx: DurableObjectState, env: Env) {
 		super(ctx, env);
+		// Held: no store is opened and the seed (D1 and storage writes) does
+		// not run, so a path that missed its check fails loudly on an unset
+		// store instead of writing.
+		if (this.held()) return;
 		this.homes = new HomeStore(ctx.storage.sql);
 		// A home carried over from the Go relay at cutover is in before any
 		// hello is settled (lane E, src/homes-seed.ts).
@@ -125,6 +129,7 @@ export class Tenant extends DurableObject<Env> {
 	// fetch is a daemon's dial and nothing else, at DIAL_OP (tunnel/ops.ts):
 	// a client's URL, forwarded, is never that.
 	async fetch(request: Request): Promise<Response> {
+		if (this.held()) return heldResponse();
 		const url = new URL(request.url);
 		if (url.origin + url.pathname !== DIAL_OP) return new Response("404 page not found\n", { status: 404, headers: { "Content-Type": "text/plain; charset=utf-8" } });
 		return this.dial(request, url);
@@ -134,6 +139,7 @@ export class Tenant extends DurableObject<Env> {
 	// machine it names, whatever its path: Go's /d/ tunnel carries /ws/relay
 	// and the stream paths this way too.
 	async tunnelRequest(request: Request): Promise<Response> {
+		this.refuseHeld();
 		const url = new URL(request.url);
 		const to = this.requestTarget(request, url);
 		if (to instanceof Response) return to;
@@ -145,6 +151,7 @@ export class Tenant extends DurableObject<Env> {
 	// dial: one that starts in its key's overlap ends with it, even after the
 	// key's alarm fired.
 	async streamRequest(request: Request, key: KeyUse): Promise<Response> {
+		this.refuseHeld();
 		const url = new URL(request.url);
 		if (!isStream(request.method, url.pathname)) return goError(404, "Not a stream");
 		const to = this.requestTarget(request, url);
@@ -230,6 +237,7 @@ export class Tenant extends DurableObject<Env> {
 	// daemons is GET /api/v1/daemons: the tenant's connected daemons by id,
 	// each a Go map (so its keys sorted: connected_at first).
 	async daemons(): Promise<{ connected_at: string; daemon_id: string }[]> {
+		this.refuseHeld();
 		return this.live()
 			.map((l) => l.conn)
 			.sort((a, b) => (a.daemon < b.daemon ? -1 : a.daemon > b.daemon ? 1 : 0))
@@ -241,10 +249,17 @@ export class Tenant extends DurableObject<Env> {
 	// rotation and revocation; a dial with a key in its overlap calls it too.
 	// An end only ever moves earlier.
 	async endKey(keyHash: string, at: number): Promise<void> {
+		this.refuseHeld();
 		await this.alarms.arm("endKey", keyHash, at);
 	}
 
 	async alarm(): Promise<void> {
+		// Held: nothing runs and nothing is re-armed (run itself deletes rows).
+		// The alarm is spent, but its rows stay: once the hold lifts, the next
+		// arm points the alarm at the earliest row again (Alarms.sync), so an
+		// overdue key end runs then. A redialling daemon's dial arms; an idle
+		// socket's first frame on the new instance arms (sweeping starts false).
+		if (this.held()) return;
 		await this.alarms.run({ endKey: (keyHash) => this.closeKey(keyHash), sweep: () => this.sweep() });
 	}
 
@@ -320,6 +335,7 @@ export class Tenant extends DurableObject<Env> {
 	// machines is GET /api/v1/machines: the tenant's online machines by id,
 	// home marked, and home_id naming home even while it is offline.
 	async machines(): Promise<{ machines: Record<string, unknown>[] } & HomeView> {
+		this.refuseHeld();
 		const home = this.homes.get();
 		const rows = this.live()
 			.map((l) => l.conn)
@@ -332,6 +348,7 @@ export class Tenant extends DurableObject<Env> {
 	// to an online machine with an inbox (one too old to say hello may still
 	// be home: capabilities are advice). Answers status and body.
 	async setHome(id: string): Promise<{ status: number; body: Record<string, string | boolean> }> {
+		this.refuseHeld();
 		const to = this.connected(id);
 		if (!to) {
 			return { status: 404, body: { detail: `Machine ${id} is not connected`, error: "machine_offline", machine: id } };
@@ -385,6 +402,7 @@ export class Tenant extends DurableObject<Env> {
 	// socket or a stream (relayserver keyUses.active). Lane B's device list
 	// shows a device as connected by it.
 	async keysInUse(hashes: string[]): Promise<string[]> {
+		this.refuseHeld();
 		const used = new Set(this.live().map((l) => l.conn.keyHash));
 		for (const entry of this.pending.values()) {
 			if (entry.keyHash) used.add(entry.keyHash);
@@ -396,6 +414,7 @@ export class Tenant extends DurableObject<Env> {
 	// daemon to go to (relayserver target != nil). Lane B's share viewer and
 	// ask answer for an owner that is not connected before they tunnel.
 	async hasTarget(machine: string): Promise<boolean> {
+		this.refuseHeld();
 		return !(this.target(machine.trim()) instanceof Response);
 	}
 
@@ -405,6 +424,7 @@ export class Tenant extends DurableObject<Env> {
 	// ("" for home). Lane B checks the link and filters the stream; a share is
 	// no key's use. shareId names the link in the logs.
 	async shareStream(shareId: string, machine: string): Promise<Response> {
+		this.refuseHeld();
 		const to = this.target(machine.trim());
 		if (to instanceof Response) return to;
 		console.log(`relay: share ${shareId} streams from ${to.conn.daemon}`);
@@ -412,6 +432,7 @@ export class Tenant extends DurableObject<Env> {
 	}
 
 	async shareAsk(shareId: string, machine: string, body: string): Promise<Response> {
+		this.refuseHeld();
 		const to = this.target(machine.trim());
 		if (to instanceof Response) return to;
 		console.log(`relay: share ${shareId} asks ${to.conn.daemon}`);
@@ -432,6 +453,7 @@ export class Tenant extends DurableObject<Env> {
 	// (machineRequired, sorted, for Go's "name a machine" text). The answer
 	// names the machine that served it.
 	async request(machine: string, method: string, path: string, query: string, body: string, waitMs = 0): Promise<MachineAnswer> {
+		this.refuseHeld();
 		const wrong = requestShapeError(method, path, query);
 		if (wrong) return { refused: goError(400, wrong) };
 		const named = machine.trim();
@@ -677,6 +699,7 @@ export class Tenant extends DurableObject<Env> {
 	}
 
 	async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
+		if (this.held()) return this.closeHeld();
 		const conn = ws.deserializeAttachment() as Conn | null;
 		if (!conn) return; // replaced or ended: what it still sends is dropped
 		// A socket that outlived a wake (a deploy, an eviction) with no sweep
@@ -717,7 +740,7 @@ export class Tenant extends DurableObject<Env> {
 	}
 
 	async webSocketClose(ws: WebSocket, code: number, reason: string): Promise<void> {
-		this.gone(ws);
+		if (!this.held()) this.gone(ws); // held: home's last-seen is not written
 		try {
 			// Echo the daemon's close. 1005 (no code sent) and the other
 			// reserved codes cannot be sent back, so those echo 1000.
@@ -728,7 +751,36 @@ export class Tenant extends DurableObject<Env> {
 	}
 
 	async webSocketError(ws: WebSocket): Promise<void> {
-		this.gone(ws);
+		if (!this.held()) this.gone(ws);
+	}
+
+	// held is the rollback hold (RELAY_HOLD "1", src/index.ts): while the
+	// Go relay's state is copied back, nothing here writes D1 or this
+	// object's storage. The Worker answers every request 503, but a socket
+	// accepted before the hold deploy outlives it (hibernation keeps it), so
+	// every wake path checks first: a frame closes every daemon socket 1012,
+	// which a daemon redials (every second for a minute, then backing off;
+	// relay/client.go reconnectPolicy) into the Worker's 503 until the hold
+	// lifts. Nothing else runs.
+	private held(): boolean {
+		return this.env.RELAY_HOLD === "1";
+	}
+
+	// refuseHeld is every RPC's first line: a request on the previous Worker
+	// version (during the hold deploy), or an endKey retry already in flight,
+	// can still reach a held Tenant. It fails loudly; it writes nothing.
+	private refuseHeld(): void {
+		if (this.held()) throw new Error("relay held");
+	}
+
+	private closeHeld(): void {
+		for (const ws of this.ctx.getWebSockets()) {
+			try {
+				ws.close(CLOSE_RESTART, "relay held");
+			} catch {
+				// already closing
+			}
+		}
 	}
 
 	// gone is a daemon connection ending, however it ends (relayserver's
@@ -804,6 +856,11 @@ function requestShapeError(method: string, path: string, query: string): string 
 	if (!path.startsWith("/") || /[?#\\\x00-\x1f\x7f]|%(?![0-9A-Fa-f]{2})/.test(path)) return "path is not a plain escaped path";
 	if (/[#\x00-\x1f\x7f]|%(?![0-9A-Fa-f]{2})/.test(query)) return "query is not a plain encoded query";
 	return "";
+}
+
+// heldResponse is the Worker's answer while held (src/index.ts).
+function heldResponse(): Response {
+	return new Response("relay held\n", { status: 503, headers: { "Retry-After": "30" } });
 }
 
 // bodyTooLarge is Go's answer to a body past the frame limit.
