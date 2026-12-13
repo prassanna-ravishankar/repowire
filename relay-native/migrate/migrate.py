@@ -86,6 +86,9 @@ ROLLBACK_EMPTY = {
 NATIVE_ONLY = {
     "push_challenges": "open for minutes; Go keeps them in memory, and the app re-registers",
     "push_provider_tokens": "a 1-hour APNs token; Go mints its own",
+    "oauth_refresh_used": "decision 1: refresh-token tombstones; Go's grants are not carried either way",
+    "oauth_grant_revoked": "decision 1: revoked native grants; a rollback drops every grant",
+    "oauth_tenant_revoked": "decision 1: per-account grant revocation watermark",
     "d1_migrations": "D1's migration ledger",
     "sqlite_sequence": "SQLite's own",
 }
