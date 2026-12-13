@@ -9,7 +9,7 @@ The examples below use `relay.example.com` as the relay's hostname and `my-relay
 
 ## What it runs on
 
-Everything the relay uses is declared in `relay-native/wrangler.jsonc`, except the D1 database, which you create once:
+Everything the relay uses is declared in `relay-native/wrangler.jsonc`, except the D1 database and the KV namespace, which you create once:
 
 | Resource | Binding | What it holds |
 |---|---|---|
@@ -18,9 +18,10 @@ Everything the relay uses is declared in `relay-native/wrangler.jsonc`, except t
 | Durable Object `Tenant` | `TENANT` | One object per account: its connected daemons, home machine and in-flight requests. |
 | Durable Object `Limiter` | `LIMITER` | Abuse limits, one object per client network. |
 | Durable Object `Bell` | `BELL` | Wakes a pairing's waiting requests, one object per pairing. |
-| D1 database | `RELAY_DB` | Relay keys, pairings, share links and push bindings. Its tables are the files in `relay-native/migrations/`. |
+| D1 database | `RELAY_DB` | Relay keys, pairings, share links and push bindings, and the OAuth revocations that must hold at once. Its tables are the files in `relay-native/migrations/`. |
+| KV namespace | `OAUTH_KV` | Remote MCP sign-in: registered apps, grants and tokens (Cloudflare's `workers-oauth-provider`). |
 
-All three Durable Object classes use SQLite storage, which the free plan supports. A `wrangler deploy` creates them from the `migrations` list in `wrangler.jsonc`; you do not create them by hand. The relay needs no R2 bucket, KV namespace or queue.
+All three Durable Object classes use SQLite storage, which the free plan supports. A `wrangler deploy` creates them from the `migrations` list in `wrangler.jsonc`; you do not create them by hand. The relay needs no R2 bucket or queue.
 
 ## What you need
 
@@ -44,13 +45,14 @@ All three Durable Object classes use SQLite storage, which the free plan support
     npx wrangler login
     ```
 
-3. Create the database:
+3. Create the database and the KV namespace:
 
     ```bash
     npx wrangler d1 create my-relay
+    npx wrangler kv namespace create my-relay-oauth
     ```
 
-    In `wrangler.jsonc`, set `name` to `my-relay`, set `d1_databases[0].database_name` to `my-relay`, and copy the `database_id` the command printed into `d1_databases[0].database_id`.
+    In `wrangler.jsonc`, set `name` to `my-relay`, set `d1_databases[0].database_name` to `my-relay`, and copy the `database_id` the first command printed into `d1_databases[0].database_id` and the `id` the second printed into `kv_namespaces[0].id`.
 
 4. Create the tables:
 
@@ -62,6 +64,12 @@ All three Durable Object classes use SQLite storage, which the free plan support
 
     ```jsonc
     "vars": { "OAUTH_ISSUER": "https://relay.example.com" }
+    ```
+
+    Then give remote MCP sign-in its secret:
+
+    ```bash
+    openssl rand -hex 32 | npx wrangler secret put OAUTH_KEY
     ```
 
 6. Deploy:
@@ -87,6 +95,7 @@ The relay reads these from the Worker's environment. Set plain values under `var
 | Name | Kind | Meaning |
 |---|---|---|
 | `OAUTH_ISSUER` | var | The relay's public origin, `https://relay.example.com`, with no trailing slash. Remote MCP clients sign in against it, and `/mcp` and the OAuth consent page refuse a browser request from any other origin. Leave it unset and remote MCP refuses every browser origin. It matches the Go relay's `REPOWIRE_RELAY_OAUTH_ISSUER`. |
+| `OAUTH_KEY` | secret | Signs the consent page's pending request and keys the ids the OAuth store files grants under. Without it, remote MCP sign-in answers `503`. To change it, see below. |
 | `APNS_KEY` | secret | Push notifications: the `.p8` key from Apple, as PEM or as its base64 body on one line. |
 | `APNS_TEAM_ID`, `APNS_KEY_ID`, `APNS_TOPIC` | var | Push notifications: the Apple team, the key's id, and the app's bundle id. |
 | `RELAY_HOLD` | var | `"1"` holds the relay: every new HTTP request and daemon dial gets `503` with `Retry-After: 30`. Use it while you copy data in or out. <!-- TODO(hold): state what happens to daemons already connected once the hold's socket behaviour is settled; a deploy only resets busy objects. --> |
@@ -94,8 +103,12 @@ The relay reads these from the Worker's environment. Set plain values under `var
 
 Push is off unless all four `APNS_*` values are set. If only some are set, push requests are refused with `push is misconfigured on this relay`, naming the four it needs. An APNs key only signs pushes for apps in its own Apple team, so a self-hosted relay cannot push to the published Repowire iOS app. Leave push off unless you build the app under your own team.
 
-Remote MCP sign-in needs one Worker secret, the key that signs the consent page.
-<!-- TODO(decision 1): name the consent signing secret and give its `wrangler secret put` step once the OAuth code exists. -->
+To change `OAUTH_KEY`, end every OAuth grant first: a new key files grants under new ids, so the old grants could no longer be listed or revoked by account. One row in D1 refuses every grant approved before it, then the new secret takes over, and every remote MCP client signs in again:
+
+```bash
+npx wrangler d1 execute RELAY_DB --remote --command "INSERT INTO oauth_tenant_revoked(tenant,at) VALUES('*', $(date +%s)000) ON CONFLICT(tenant) DO UPDATE SET at=excluded.at"
+openssl rand -hex 32 | npx wrangler secret put OAUTH_KEY
+```
 
 ## Point the daemons at it
 
