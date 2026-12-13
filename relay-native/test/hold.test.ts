@@ -33,7 +33,24 @@ const storage = (o: Owner) =>
 		});
 	});
 
-const d1Rows = async () => JSON.stringify((await env.RELAY_DB.prepare("SELECT * FROM relay_keys ORDER BY key_hash").all()).results);
+// d1Rows is every D1 table's rows (the keys, pairings, shares, push and
+// home-seed tables).
+const d1Rows = async () => {
+	const tables = (await env.RELAY_DB.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '\\_cf\\_%' ESCAPE '\\' AND name NOT LIKE 'd1_%' AND name != 'sqlite_sequence' ORDER BY name").all<{ name: string }>()).results.map((t) => t.name);
+	expect(tables).toEqual(expect.arrayContaining(["push_bindings", "relay_homes_seed", "relay_keys", "relay_shares"]));
+	const rows: Record<string, unknown[]> = {};
+	for (const name of tables) rows[name] = (await env.RELAY_DB.prepare(`SELECT * FROM "${name}" ORDER BY 1`).all()).results;
+	return JSON.stringify(rows);
+};
+
+// woken constructs a second instance on the object's own state, as a wake
+// does, with the given env, and waits out its constructor.
+const woken = (o: Owner, with_: Partial<Env>) =>
+	runInDurableObject(o.stub, async (instance: Tenant, state) => {
+		const Woken = instance.constructor as new (ctx: DurableObjectState, env: unknown) => Tenant;
+		new Woken(state, { ...env, ...with_ });
+		await state.blockConcurrencyWhile(async () => {});
+	});
 
 describe("the rollback hold, inside the Tenant", () => {
 	it("closes every daemon 1012 on a held socket's frame, answers nothing and writes nothing", async () => {
@@ -87,6 +104,54 @@ describe("the rollback hold, inside the Tenant", () => {
 		await hold(o);
 		const r = await o.stub.fetch("https://tenant/op/dial?daemon_id=desk&install=i1", { headers: { Upgrade: "websocket" } });
 		expect([r.status, await r.text()]).toEqual([503, "relay held\n"]);
+	});
+
+	it("refuses every RPC loudly, writing nothing (a request on the previous Worker version during the hold deploy)", async () => {
+		const o = await owner();
+		const desk = await dial(o, "desk", "i1");
+		await hello(desk, true);
+		const before = [await storage(o), await d1Rows()];
+		await hold(o);
+		// Called on the instance: the object shares this isolate, so a stub's
+		// rejection would also surface as unhandled.
+		const answers = await runInDurableObject(o.stub, async (t: Tenant) => {
+			const calls: [string, () => Promise<unknown>][] = [
+				["setHome", () => t.setHome("desk")],
+				["endKey", () => t.endKey("k", Date.now())],
+				["tunnelRequest", () => t.tunnelRequest(new Request("https://relay/peers"))],
+				["streamRequest", () => t.streamRequest(new Request("https://relay/events/stream"), { hash: "k", ends: 0 })],
+				["request", () => t.request("", "GET", "/peers", "", "null")],
+				["shareStream", () => t.shareStream("s", "")],
+				["shareAsk", () => t.shareAsk("s", "", "{}")],
+				["machines", () => t.machines()],
+				["daemons", () => t.daemons()],
+				["keysInUse", () => t.keysInUse(["k"])],
+				["hasTarget", () => t.hasTarget("")],
+			];
+			const out: string[] = [];
+			for (const [name, call] of calls) out.push(`${name}: ${await call().then(() => "answered", (e: Error) => e.message)}`);
+			return out;
+		});
+		expect(answers).toEqual(["setHome", "endKey", "tunnelRequest", "streamRequest", "request", "shareStream", "shareAsk", "machines", "daemons", "keysInUse", "hasTarget"].map((n) => `${n}: relay held`));
+		expect(desk.frames.filter((f) => f.type === proto.RelayHTTPRequest || f.type === proto.RelayStreamRequest)).toEqual([]);
+		expect([await storage(o), await d1Rows()]).toEqual(before);
+	});
+
+	it("wakes held without seeding, creating or arming anything", async () => {
+		const o = await owner();
+		await o.stub.machines(); // the object exists, seeded (nothing to seed yet)
+		// A seed waiting in D1, and no marker: an unheld wake would take it.
+		await runInDurableObject(o.stub, (_: Tenant, state) => {
+			state.storage.kv.delete("home_seeded");
+			for (const { name } of state.storage.sql.exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '\\_cf\\_%' ESCAPE '\\'").toArray()) state.storage.sql.exec(`DROP TABLE "${name}"`);
+		});
+		await env.RELAY_DB.prepare("INSERT INTO relay_homes_seed (user_id, machine, install, seen_at) VALUES (?, 'desk', 'i1', 1)").bind(o.tenant).run();
+		const before = [await storage(o), await d1Rows()];
+		await woken(o, { RELAY_HOLD: "1" } as Partial<Env>);
+		expect([await storage(o), await d1Rows()]).toEqual(before);
+		await woken(o, {}); // the same wake unheld seeds, so the check above saw a real guard
+		expect(await storage(o)).toContain('"machine":"desk"');
+		await env.RELAY_DB.prepare("DELETE FROM relay_homes_seed WHERE user_id = ?").bind(o.tenant).run();
 	});
 
 	it("still answers frames normally once the hold lifts", async () => {
