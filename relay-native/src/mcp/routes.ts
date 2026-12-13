@@ -1,14 +1,15 @@
 // /mcp, as the Go relay serves it (relayserver registerRelayMCP): its OAuth
 // headers on every answer, the origin check, the bearer, a 1 MiB body, then a
-// stateless streamable-HTTP MCP server answering in JSON.
-import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/server";
+// stateless streamable-HTTP MCP server answering in JSON. The server itself
+// (the SDK, zod, the tools) is a separate module loaded on the first call
+// (build-mcp.mjs), so it costs the Worker's startup nothing.
 import { readCapped } from "../body";
 import type { Env } from "../env";
 import { type Handler, type Route, route } from "../route";
 import { goError } from "../wire";
+import { loadMcpServer } from "../mcp-server";
 import { withOAuthHeaders } from "../oauth/http";
 import { testAuth } from "./auth";
-import { mcpServer } from "./tools";
 
 const BODY_LIMIT = 1 << 20;
 
@@ -49,6 +50,7 @@ async function serve(request: Request, env: Env): Promise<Response> {
 		const why = version >= "2025-06-18" ? "in 2025-06-18 and later" : "by this relay";
 		return plainError(400, `JSON-RPC batching is not supported ${why} (request version: ${version})`);
 	}
+	const { WebStandardStreamableHTTPServerTransport, mcpServer } = await loadMcpServer();
 	const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
 	await mcpServer(env, auth).connect(transport);
 	return transport.handleRequest(new Request(request, { body: text }), { parsedBody });
