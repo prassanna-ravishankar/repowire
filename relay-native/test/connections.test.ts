@@ -143,3 +143,21 @@ describe("a key rotation", () => {
 		expect(await authorized(g.access)).toBe(false);
 	});
 });
+
+describe("an OAUTH_KEY rotation", () => {
+	it("is preceded by the relay-wide watermark, which refuses every earlier grant of every account", async () => {
+		const a = await grant(newKey());
+		const b = await grant(newKey());
+		await new Promise((r) => setTimeout(r, 2));
+		await (env as Env).RELAY_DB.prepare("INSERT INTO oauth_tenant_revoked(tenant,at) VALUES('*',?) ON CONFLICT(tenant) DO UPDATE SET at=excluded.at").bind(Date.now()).run();
+		try {
+			expect(await authorized(a.access)).toBe(false);
+			expect(await authorized(b.access)).toBe(false);
+			await new Promise((r) => setTimeout(r, 2));
+			const after = await grant(newKey());
+			expect(await authorized(after.access)).toBe(true);
+		} finally {
+			await (env as Env).RELAY_DB.prepare("DELETE FROM oauth_tenant_revoked WHERE tenant='*'").run();
+		}
+	});
+});

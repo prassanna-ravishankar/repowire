@@ -5,7 +5,6 @@
 //	POST   /api/v1/keys/revoke-previous  owner key → ends its tenant's overlaps now
 //	GET    /api/v1/devices               owner key → {devices}
 //	DELETE /api/v1/devices/{key_id}      owner key, or the device itself
-import { revokeTenantGrants } from "../oauth/revoke";
 import {
 	DEVICE_KEY_ERROR,
 	END_ERROR,
@@ -27,6 +26,7 @@ import {
 } from "../keys";
 import { NEW_KEYS, allow } from "../limiter";
 import type { Env } from "../env";
+import { revokeTenantGrants } from "../oauth/revoke";
 import { dropKeyBindings } from "../push/store";
 import { toTenant } from "../tunnel/ops";
 import { goError, goJSON, rfc3339 } from "../wire";

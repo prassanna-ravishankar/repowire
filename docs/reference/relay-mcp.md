@@ -142,6 +142,8 @@ Authorization codes expire after one minute; consent forms expire after ten.
 OAuth errors and token responses are not cacheable, and tokens are never placed
 in the MCP URL or plugin package.
 
+The Cloudflare-native relay keeps this contract on Cloudflare's OAuth library (`workers-oauth-provider`), with the grant and replay checks above held in its D1 database so they apply at once everywhere. Its few differences, and the one-time sign-in again when the hosted relay moves to it, are listed in [Cloudflare-native relay: intentional differences](../operate/relay.md#cloudflare-native-relay-intentional-differences).
+
 ## Relay identity and migration
 
 Relay secrets are bearer capabilities. The full secret's SHA-256 digest defines
