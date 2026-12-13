@@ -155,6 +155,8 @@ Two tunnel details differ as well:
 | Path of a tunneled request | sent to the daemon decoded (`r.URL.Path`), so an escaped character takes effect at the daemon: `%2F` becomes a path separator, `%3F` starts a query, `%23` starts a fragment | sent as the client wrote it, escapes kept, so an escaped character stays inside its path segment |
 | `X-Repowire-Timeout` | read with Go's `ParseFloat` | read the same for decimal seconds and `inf`. Other spellings may differ: native reads `0x10`, `0b1` and `0o7` as numbers and caps `1e400` at 90 seconds, where Go uses the 30-second default for all four |
 
+Native's path handling is deliberate: an escaped `/`, `?` or `#` in a client's path cannot change which daemon route it reaches, or split the path into a query or a fragment.
+
 Frames to the daemon are the same bytes from either relay: keys sorted at every level, as Go writes its maps, and the 16 MiB frame limit counted in UTF-8 bytes. A test pins this against a golden captured from the Go relay (`relay-native/test/fixtures/frames.golden.json`).
 
 ## Self-hosted relay
