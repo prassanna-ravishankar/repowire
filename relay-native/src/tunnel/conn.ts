@@ -1,4 +1,20 @@
+import { goMarshal } from "../wire";
 import type { Hello } from "./machines";
+
+// goFrame is a frame as the Go relay writes it: every frame there is a
+// map[string]any (its headers a map[string]string), and json.Marshal sorts a
+// map's keys, nested maps' too. So the Tenant's frames go out sorted, however
+// they were built. (Bodies are not frames: a struct keeps its field order.)
+export function goFrame(frame: Record<string, unknown>): string {
+	return goMarshal(sortKeys(frame));
+}
+
+function sortKeys(value: unknown): unknown {
+	if (value === null || typeof value !== "object" || Array.isArray(value)) return value;
+	const out: Record<string, unknown> = {};
+	for (const key of Object.keys(value).sort()) out[key] = sortKeys((value as Record<string, unknown>)[key]);
+	return out;
+}
 
 // A daemon's connection as the Tenant keeps it: the attachment on its socket,
 // so it survives hibernation (relayserver daemonConn).

@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 import type { Env } from "../src/env";
 import worker from "../src/index";
 import * as proto from "../src/proto.gen";
+import frames from "./fixtures/frames.golden.json";
 import { RELAY_KEY_ENDS, RELAY_KEY_HASH } from "../src/tunnel/conn";
 import { secretHash, validate } from "../src/keys";
 import type { Tenant } from "../src/tenant";
@@ -337,5 +338,29 @@ describe("request (an MCP tool's call)", () => {
 		});
 		const over = served(await o.stub.request("", "POST", "/notify", "", JSON.stringify({ text: "x".repeat(200) })));
 		expect([over.response.status, await budgetOf(o)]).toEqual([429, 0]);
+	});
+});
+
+describe("frames on the wire", () => {
+	// The Go relay's frames, captured from it (daemon-go/relayserver
+	// frames_golden_test.go): every frame there is a map, so json.Marshal
+	// sorts its keys, nested maps' too, and the daemon sees the same bytes
+	// from either relay.
+	const golden = Object.fromEntries((frames as { name: string; raw: string }[]).map((c) => [c.name, c.raw]));
+
+	it("match the Go relay's bytes: keys sorted, headers included", async () => {
+		const o = await owner();
+		const desk = await dial(o, "desk", "i1");
+		const raw: string[] = [];
+		desk.ws.addEventListener("message", (e) => raw.push(e.data as string));
+		await hello(desk, true);
+		expect(raw.find((t) => t.includes("machine_hello_ack"))).toBe(golden["machine_hello_ack, home elected"]);
+		const headers = { "X-Zeta": "z", Accept: "a", "Content-Type": "text/plain;charset=UTF-8", "User-Agent": "golden", "Accept-Encoding": "identity", "Content-Length": "2" };
+		const pending = o.stub.tunnelRequest(new Request("https://relay/peers?b=2", { method: "POST", headers, body: "hi" }));
+		const f = await waitFor(desk, proto.RelayHTTPRequest);
+		const text = raw.find((t) => t.includes('"http_request"'))!;
+		expect(text.replace(String(f.request_id), "REQ")).toBe(golden["http_request with a body and unordered headers"]);
+		answer(desk, f, 200);
+		await pending;
 	});
 });

@@ -10,7 +10,7 @@ import { Alarms } from "./alarms";
 import { decodeBody, encodeBody } from "./codec";
 import type { Env } from "./env";
 import * as proto from "./proto.gen";
-import { type Conn, RELAY_KEY_ENDS, RELAY_KEY_HASH, keyTag, sameMachine } from "./tunnel/conn";
+import { type Conn, RELAY_KEY_ENDS, RELAY_KEY_HASH, goFrame, keyTag, sameMachine } from "./tunnel/conn";
 import { DIAL_OP, type KeyUse } from "./tunnel/ops";
 import { handlePush, observeRegistration } from "./push";
 import { seedHome } from "./homes-seed";
@@ -505,7 +505,7 @@ export class Tenant extends DurableObject<Env> {
 		// give up together.
 		const frame: Frame = { type: proto.RelayHTTPRequest, request_id: id, method: out.method, path: out.path, headers: out.headers, query_string: out.query, timeout_ms: deadline };
 		if (out.body.length) frame.body = encodeBody(out.body);
-		const text = goMarshal(frame);
+		const text = goFrame(frame);
 		delete frame.body; // the frame's text is the one copy kept while it waits
 		const size = byteLength(text);
 		if (size > proto.RelayFrameLimit) {
@@ -763,7 +763,7 @@ export class Tenant extends DurableObject<Env> {
 // send writes a frame to a daemon's socket, reporting whether it went: a
 // socket closing under a replace or a key's end throws, and that is the
 // caller's 502, never a 500.
-function send(ws: WebSocket, frame: Frame, text = goMarshal(frame)): boolean {
+function send(ws: WebSocket, frame: Frame, text = goFrame(frame)): boolean {
 	try {
 		ws.send(text);
 		return true;
