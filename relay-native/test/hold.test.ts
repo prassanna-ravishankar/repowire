@@ -140,9 +140,8 @@ describe("the rollback hold, inside the Tenant", () => {
 	it("wakes held without seeding, creating or arming anything", async () => {
 		const o = await owner();
 		await o.stub.machines(); // the object exists, seeded (nothing to seed yet)
-		// A seed waiting in D1, and no marker: an unheld wake would take it.
+		// A seed waiting in D1, and no home table: an unheld wake would take it.
 		await runInDurableObject(o.stub, (_: Tenant, state) => {
-			state.storage.kv.delete("home_seeded");
 			for (const { name } of state.storage.sql.exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '\\_cf\\_%' ESCAPE '\\'").toArray()) state.storage.sql.exec(`DROP TABLE "${name}"`);
 		});
 		await env.RELAY_DB.prepare("INSERT INTO relay_homes_seed (user_id, machine, install, seen_at) VALUES (?, 'desk', 'i1', 1)").bind(o.tenant).run();

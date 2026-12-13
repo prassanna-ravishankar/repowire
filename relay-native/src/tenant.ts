@@ -110,8 +110,9 @@ export class Tenant extends DurableObject<Env> {
 
 	constructor(ctx: DurableObjectState, env: Env) {
 		super(ctx, env);
-		// Held: no store is opened (HomeStore creates its table), so a path
-		// that missed its check fails loudly instead of writing.
+		// Held: no store is opened and the seed (D1 and storage writes) does
+		// not run, so a path that missed its check fails loudly on an unset
+		// store instead of writing.
 		if (this.held()) return;
 		this.homes = new HomeStore(ctx.storage.sql);
 		// A home carried over from the Go relay at cutover is in before any
