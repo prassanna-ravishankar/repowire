@@ -293,12 +293,17 @@ def main() -> None:
 
         step("5. reverse into a new Go DB, the Go relay on it, canaries again")
         run(MIGRATE + ["reverse", str(work / "snapshot-relay.db"), "--out", str(work / "rollback.db"), "--bindings-out", str(work / "rollback-bindings.db"), *d1])
+        from migrate import ROLLBACK_EMPTY
+
+        # Left empty on purpose: homes re-elect (reverse), and Go's OAuth
+        # grants may have been revoked under native since the freeze.
+        emptied = {"relay_homes", *ROLLBACK_EMPTY}
         lossless = []
         for db, back in [("relay.db", "rollback.db")] + ([("bindings.db", "rollback-bindings.db")] if has_bindings else []):
             snap = sqlite3.connect(work / f"snapshot-{db}")
             for (table,) in snap.execute("SELECT name FROM sqlite_master WHERE type='table' AND name <> 'sqlite_sequence' AND name NOT LIKE '\\_litestream%' ESCAPE '\\'"):
-                if table == "relay_homes":  # reverse leaves it empty on purpose: homes re-elect
-                    lossless.append(("relay_homes (left empty)", rows_of(work / back, table) == []))
+                if table in emptied:
+                    lossless.append((f"{table} (left empty)", rows_of(work / back, table) == []))
                     continue
                 lossless.append((table, rows_of(work / f"snapshot-{db}", table) == rows_of(work / back, table)))
             snap.close()
