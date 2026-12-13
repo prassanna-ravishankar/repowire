@@ -55,6 +55,22 @@ describe("home election", () => {
 	});
 });
 
+describe("a home that cannot be settled", () => {
+	it("is Go's hello_ack error, byte for byte, and the machine stays connected", async () => {
+		const o = await owner();
+		const desk = await dial(o, "desk", "i1");
+		await runInDurableObject(o.stub, (t) => {
+			(t as unknown as { homes: { settle: () => never } }).homes.settle = () => {
+				throw new Error("SQLITE_FULL");
+			};
+		});
+		const ack = await hello(desk, true);
+		// Go's onMachineHello when settleHome fails: a map, so keys sorted.
+		expect(JSON.stringify(ack)).toBe('{"error":"home unavailable","home":false,"home_id":"","id":"desk","type":"machine_hello_ack"}');
+		expect(desk.ws.readyState).toBe(WebSocket.OPEN);
+	});
+});
+
 describe("GET /api/v1/machines", () => {
 	it("lists each machine in Go's field order, owner and home marked", async () => {
 		const o = await owner();

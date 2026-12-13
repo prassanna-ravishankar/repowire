@@ -357,7 +357,16 @@ export class Tenant extends DurableObject<Env> {
 			console.error(`relay: machine_hello from ${conn.daemon} not kept: ${err}`);
 			conn.hello = undefined;
 		}
-		const { home, moved } = this.homes.settle(conn, hello.capabilities.includes("inbox"));
+		let settled: { home: string; moved: boolean };
+		try {
+			settled = this.homes.settle(conn, hello.capabilities.includes("inbox"));
+		} catch (err) {
+			// The object's storage failed: Go's answer when its home store does.
+			console.error(`relay: home for ${conn.daemon} not settled: ${err}`);
+			send(ws, { error: "home unavailable", home: false, home_id: "", id: conn.daemon, type: proto.RelayMachineHelloAck });
+			return;
+		}
+		const { home, moved } = settled;
 		if (moved) {
 			this.announceHome(home);
 		} else {
