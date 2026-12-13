@@ -2,6 +2,7 @@
 // byte: consent-golden.json is Go's own rendering, kept current by
 // relayserver's TestConsentPageGolden). Every field is the client's or the
 // request's, so every field is escaped as html/template escapes it.
+import { KEY_ROTATED } from "../api/keys";
 import { parseGoForm, readCapped } from "../body";
 import type { Env } from "../env";
 import { cookieKey, validate } from "../keys";
@@ -111,9 +112,13 @@ export async function consentPost(request: Request, env: Env, url: URL): Promise
 		if (!client) return oauthError(400, "invalid_request", "Unknown client");
 		if (decision === "deny" && (await module.consentWasUsed(env, pending))) return oauthError(400, "invalid_request", "Consent was already used");
 		if (decision === "deny") return redirect(module.authorizationErrorRedirect(pending.request, "access_denied"));
-		const refusal = key?.device ? CONSENT_DEVICE_KEY : !key || !(await daemonOnline(env, key.tenant)) ? CONSENT_NO_DAEMON : "";
+		// A key in its rotation overlap still connects daemons, but approves no
+		// app: a rotation often answers a leak (Go approves with it; relay.md).
+		// A deny needs no key, as in Go, so this is past the deny.
+		const rotated = key !== null && !key.device && key.ends !== null;
+		const refusal = key?.device ? CONSENT_DEVICE_KEY : rotated ? KEY_ROTATED : !key || !(await daemonOnline(env, key.tenant)) ? CONSENT_NO_DAEMON : "";
 		if (refusal) {
-			return page(403, { name: client.clientName || "MCP client", redirect: pending.request.redirectUri, request: sealed, loggedIn: false, write: pending.request.scope.includes(SCOPE_NAMES.write), error: refusal });
+			return page(rotated ? 409 : 403, { name: client.clientName || "MCP client", redirect: pending.request.redirectUri, request: sealed, loggedIn: false, write: pending.request.scope.includes(SCOPE_NAMES.write), error: refusal });
 		}
 		if (!(await module.consentUsed(env, pending, now))) return oauthError(400, "invalid_request", "Consent was already used");
 		const at = Date.now();

@@ -43,3 +43,5 @@ oauth consent refuses a revoked device key's relay secret
 # Decision 1: Connected apps.
 access: GET /oauth/connections (cookie)
 access: POST /oauth/connections (cookie)
+# Decision B2: a key in its rotation overlap approves no app (native only).
+native: consent refuses a key in its rotation overlap

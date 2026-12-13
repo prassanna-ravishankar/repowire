@@ -486,6 +486,18 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
                 r = await http.post("/oauth/revoke", data={"token": g["refresh_token"], "client_id": g["client"]})
                 status, _ = await tools(g["access_token"])
                 check("oauth flow: revoke ends the grant", r.status_code == 200 and status == 401, f"revoke {r.status_code}, then MCP {status}")
+                # Native only, on purpose (relay.md, intentional differences): a
+                # key in its rotation overlap still connects daemons but no
+                # longer approves apps, since a rotation often answers a leak.
+                # Go approves with it until the overlap ends.
+                if (await http.get("/health")).headers.get("x-repowire-relay") == "native":
+                    r = await http.post("/api/v1/keys/rotate", headers={"Authorization": f"Bearer {owner}"}, json={"keep_shares": True})
+                    try:
+                        await grant()
+                        refused = "approved"
+                    except RuntimeError as e:
+                        refused = str(e)
+                    check("native: consent refuses a key in its rotation overlap", r.status_code == 200 and refused.startswith("consent 409"), f"rotate {r.status_code}, {refused}")
             finally:
                 await daemon.close()
 

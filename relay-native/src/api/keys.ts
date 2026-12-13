@@ -172,7 +172,7 @@ export async function rotate(request: Request, env: Env): Promise<Response> {
 	return goJSON(200, sorted(out));
 }
 
-const KEY_ROTATED = "this key was rotated; use its successor";
+export const KEY_ROTATED = "this key was rotated; use its successor";
 
 function optional(value: unknown, type: string): boolean {
 	return value == null || typeof value === type;

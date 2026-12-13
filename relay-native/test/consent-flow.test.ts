@@ -5,6 +5,7 @@
 import { env, exports } from "cloudflare:workers";
 import { describe, expect, it, vi } from "vitest";
 import type { Env } from "../src/env";
+import worker from "../src/index";
 import { secretHash, validate } from "../src/keys";
 import { mcpRoutes } from "../src/mcp/routes";
 import { CONSENT_DEVICE_KEY } from "../src/oauth/consent";
@@ -216,5 +217,32 @@ describe("one code per approval", () => {
 		const deny = await decide(sealed, page.nonce, { decision: "deny" });
 		expect(deny.status).toBe(400);
 		expect(((await deny.json()) as { error_description: string }).error_description).toBe("Consent was already used");
+	});
+});
+
+describe("a key in its rotation overlap", () => {
+	it("approves no app, though it still connects daemons (an intentional difference from Go)", async () => {
+		const key = newKey();
+		const page = await open();
+		const r = await online(key, async () => {
+			const rotated = await worker.fetch(new Request(ISSUER + "/api/v1/keys/rotate", { method: "POST", body: JSON.stringify({ keep_shares: true }), headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json", "CF-Connecting-IP": "192.0.2.251" } }), vars());
+			expect(rotated.status).toBe(200);
+			return decide(unescape(page.sealed), page.nonce, { decision: "allow", relay_secret: key });
+		});
+		expect(r.status).toBe(409);
+		expect(r.headers.get("Content-Type")).toContain("text/html");
+		expect(await r.text()).toContain("this key was rotated; use its successor");
+	});
+
+	it("still denies with it, as Go needs no key to deny", async () => {
+		const key = newKey();
+		const page = await open();
+		const r = await online(key, async () => {
+			const rotated = await worker.fetch(new Request(ISSUER + "/api/v1/keys/rotate", { method: "POST", body: JSON.stringify({ keep_shares: true }), headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json", "CF-Connecting-IP": "192.0.2.252" } }), vars());
+			expect(rotated.status).toBe(200);
+			return decide(unescape(page.sealed), page.nonce, { decision: "deny" }, { cookie: `rw_token=${key}` });
+		});
+		expect(r.status).toBe(303);
+		expect(new URL(r.headers.get("Location")!).searchParams.get("error")).toBe("access_denied");
 	});
 });
