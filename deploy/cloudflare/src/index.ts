@@ -21,9 +21,11 @@ interface Env {
 }
 
 const PORT = 8000;
-// 1/16 vCPU and 256 MiB; basic (1 GiB) if the soak shows memory pressure.
-// Custom sizes need at least 1 vCPU.
-const INSTANCE = "lite";
+// basic: 1/4 vCPU and 1 GiB. lite (1/16 vCPU, 256 MiB) wedged under the
+// conformance suite's 8 concurrent 10 MiB transfers (2026-12-13), a load one
+// tenant's body budget allows. The size is part of the launch fingerprint, so
+// changing it is a deploy that rolls the relay. Custom sizes need at least 1 vCPU.
+const INSTANCE = "basic";
 const EDGE_SECRET_HEADER = "X-Repowire-Edge-Secret";
 // How long the container outlives the last request or open socket; the
 // longest Cloudflare allows. A stopped relay restarts on the next request,
