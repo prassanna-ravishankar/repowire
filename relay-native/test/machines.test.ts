@@ -123,6 +123,40 @@ describe("PUT /api/v1/machines/home", () => {
 	});
 });
 
+describe("Go's reading of a request", () => {
+	it("matches PUT's id field case-insensitively, the last match winning, and refuses a non-string match", async () => {
+		const o = await owner();
+		const desk = await dial(o, "desk", "i1");
+		await hello(desk, true);
+		const put = (body: string) => call(o, "/api/v1/machines/home", { method: "PUT", body });
+		const answers = [];
+		for (const body of ['{"ID":"desk"}', '{"id":"nope","Id":"desk"}', '{"Id":"desk","iD":7}']) answers.push((await put(body)).status);
+		expect(answers).toEqual([200, 200, 400]);
+	});
+
+	it("takes the first X-Repowire-Machine when it is sent twice", async () => {
+		const o = await owner();
+		const desk = await dial(o, "desk", "i1");
+		await hello(desk, true);
+		const laptop = await dial(o, "laptop", "i2");
+		await hello(laptop, true);
+		const headers = new Headers();
+		headers.append("X-Repowire-Machine", "laptop");
+		headers.append("X-Repowire-Machine", "desk");
+		const pending = call(o, "/peers", { headers });
+		const request = await waitFor(laptop, "http_request");
+		laptop.ws.send(JSON.stringify({ type: "http_response", request_id: request.request_id, status: 200, body: "" }));
+		expect((await pending).status).toBe(200);
+	});
+
+	it("refuses 400, accepting no socket, a dial whose id cannot be kept on its socket (16 KiB)", async () => {
+		const o = await owner();
+		const r = await o.stub.fetch(`https://tenant/op/dial?daemon_id=${"d".repeat(17_000)}&install=i1`, { headers: { Upgrade: "websocket" } });
+		expect([r.status, await r.text()]).toEqual([400, '{"detail":"daemon_id or install is too long"}\n']);
+		expect(await runInDurableObject(o.stub, (_, state) => state.getWebSockets().length)).toBe(0);
+	});
+});
+
 describe("targeting", () => {
 	it("prefers the header over ?machine=, and neither reaches the daemon", async () => {
 		const o = await owner();
