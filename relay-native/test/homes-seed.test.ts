@@ -5,6 +5,7 @@ import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it, vi } from "vitest";
 import { type HomeRow, seedHome } from "../src/homes-seed";
+import { HomeStore } from "../src/tunnel/machines";
 
 const db = env.RELAY_DB;
 
@@ -71,6 +72,18 @@ describe("a Go home seed", () => {
 		expect(homes.get()).toEqual({ machine: "desk", install: "i", seenAt: 7 });
 		await seed(tenant, homes);
 		expect(homes.put).toHaveBeenCalledTimes(1);
+	});
+
+	it("never applies a seed row left behind over a home the tenant already has", async () => {
+		const tenant = await name();
+		await runInDurableObject(env.TENANT.getByName(tenant), async (_, state) => {
+			const homes = new HomeStore(state.storage.sql);
+			homes.put({ machine: "moved-here", install: "i", seenAt: 9 });
+			// A seed whose delete failed earlier, or a home elected before the import.
+			await db.prepare(`INSERT INTO relay_homes_seed VALUES (?, 'stale', '', 1)`).bind(tenant).run();
+			await seedHome(state, db, new HomeStore(state.storage.sql)); // the next wake's store
+			expect(new HomeStore(state.storage.sql).get()).toEqual({ machine: "moved-here", install: "i", seenAt: 9 });
+		});
 	});
 
 	it("never throws when D1 fails, and tries again on the next wake", async () => {
