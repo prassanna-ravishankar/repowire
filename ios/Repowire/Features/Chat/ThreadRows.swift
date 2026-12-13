@@ -385,8 +385,45 @@ struct Bubble: View {
 /// An open ask, inline where it was asked: the question, and its answers as
 /// chips. A written answer goes through the composer, which replies to it.
 extension EnvironmentValues {
-    /// The height Chat's thread has, bars included; 0 where none was measured.
+    /// The screen's height for a thread, bars included (`measuresRoom`); 0
+    /// where none was measured.
     @Entry var askRoom: CGFloat = 0
+}
+
+extension View {
+    /// Measures the room a tab's threads and their bars share and hands it
+    /// down as `askRoom`. Measured here, on the tab's root, which the tab view
+    /// sizes inside the system's bars and the keyboard: never on
+    /// a view the thread's bars are in. There a strip and composer taller than
+    /// the screen stretched the room, the strip (a third of it) grew with it,
+    /// and the app never went idle (#1233). A screen reads the room; none
+    /// measures its own.
+    func measuresRoom() -> some View { modifier(MeasuresRoom()) }
+}
+
+private struct MeasuresRoom: ViewModifier {
+    @State private var room: CGFloat = 0
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.askRoom, room)
+            // Its size is already inside the safe area: less the status bar,
+            // the tab bar and the keyboard.
+            .onGeometryChange(for: CGFloat.self, of: \.size.height) {
+                room = $0
+                #if DEBUG
+                    MeasureAudit.changed()
+                #endif
+            }
+    }
+}
+
+/// The least height a thread's ask card takes, its body at one line (at
+/// the accessibility sizes) or whole: Chat pins its open asks when the
+/// thread has less room than this (#1180).
+struct AskLeast: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
 }
 
 struct AskCard: View {
@@ -395,21 +432,28 @@ struct AskCard: View {
     let item: ConversationItem
     let text: String
     /// Pinned above the composer: its chips always show, so the body gives
-    /// way at three lines (scrolling in about three at the accessibility
-    /// sizes), and a tap on it reads it all.
+    /// way at the lines `fits` holds, three at most and one at least, and a
+    /// tap on it reads it all.
     var compact = false
+    /// A pinned card's height to fit in, the strip's share of the room.
+    var fits: CGFloat = 0
     @Environment(\.dynamicTypeSize) private var typeSize
-    /// At the accessibility sizes a pinned body scrolls in about three lines.
-    @ScaledMetric(relativeTo: .body) private var bodyMost: CGFloat = 66
     /// The thread's room: at the accessibility sizes a card in it takes at
     /// most a third, its body giving way at the lines that fit (a tap reads
     /// it all). Not a scroll view: inside the thread's, a drag on the card
     /// would scroll the card and leave the thread where it is.
     @Environment(\.askRoom) private var room
-    /// The card less its body (header, chips, padding), and one body line, measured.
-    @State private var chrome: CGFloat = 0
-    @State private var bodyHeight: CGFloat = 0
+    /// The card less its body, from its own parts: its header and its chips,
+    /// measured, and its spacing and padding. Not the card's height less its
+    /// body's: the two arrive apart, so a change of lines changed the measure,
+    /// which changed the lines, and the app never went idle (#1233).
+    @State private var headerHeight: CGFloat = 0
+    @State private var answersHeight: CGFloat = 0
+    /// One body line, measured.
     @State private var lineHeight: CGFloat = 0
+    /// The whole card, for the least it takes when its body never gives way.
+    @State private var cardHeight: CGFloat = 0
+    private var chrome: CGFloat { headerHeight + answersHeight + 2 * Theme.Space.s + 2 * Theme.Space.m }
 
     /// The body lines a third of the room holds beside the rest of the card.
     private var lines: Int {
@@ -417,8 +461,23 @@ struct AskCard: View {
         return max(2, Int((room / 3 - chrome) / lineHeight))
     }
 
+    /// A pinned card's body lines: those `fits` holds beside its header and chips.
+    private var pinnedLines: Int {
+        guard fits > 0, lineHeight > 0 else { return 3 }
+        return min(3, max(1, Int((fits - chrome) / lineHeight)))
+    }
+
     /// At the accessibility sizes, where a card would fill the screen.
     private var large: Bool { typeSize.isAccessibilitySize }
+
+    /// The body, with one line's height measured, for the lines that fit.
+    private func measured(_ body: some View) -> some View {
+        body
+            .background {
+                Text(verbatim: "A").font(.body).hidden()
+                    .onGeometryChange(for: CGFloat.self, of: \.size.height) { lineHeight = $0 }
+            }
+    }
 
     private var busy: Bool { item.correlationId.map(model.answering.contains) ?? false }
 
@@ -430,31 +489,23 @@ struct AskCard: View {
             )
             .font(.subheadline.weight(.semibold))
             .foregroundStyle(item.isApproval ? Theme.Palette.warning : Theme.Palette.accent)
-            if compact, typeSize.isAccessibilitySize {
-                // Its chips stay in view; the body scrolls between.
-                ScrollView {
-                    pinnedBody.lineLimit(nil)
-                }
-                .scrollBounceBehavior(.basedOnSize)
-                .frame(maxHeight: bodyMost)
-                .fixedSize(horizontal: false, vertical: true)
-            } else if compact {
-                pinnedBody.lineLimit(3)
+            .onGeometryChange(for: CGFloat.self, of: \.size.height) { headerHeight = $0 }
+            if compact {
+                measured(pinnedBody.lineLimit(pinnedLines))
             } else if large, room > 0 {
-                pinnedBody
-                    .lineLimit(lines)
-                    .onGeometryChange(for: CGFloat.self, of: \.size.height) { bodyHeight = $0 }
-                    .background {
-                        Text(verbatim: "A").font(.body).hidden()
-                            .onGeometryChange(for: CGFloat.self, of: \.size.height) { lineHeight = $0 }
-                    }
+                measured(pinnedBody.lineLimit(lines))
             } else {
                 threadBody
             }
             answers
+                .onGeometryChange(for: CGFloat.self, of: \.size.height) { answersHeight = $0 }
         }
         .padding(Theme.Space.m)
-        .onGeometryChange(for: CGFloat.self, of: \.size.height) { chrome = $0 - bodyHeight }
+        .onGeometryChange(for: CGFloat.self, of: \.size.height) { cardHeight = $0 }
+        // The least it takes: in the thread at the smaller sizes its body
+        // never gives way, so all of it; where the body gives way, its chrome
+        // and a line. Neither sets its own lines, so neither feeds back.
+        .preference(key: AskLeast.self, value: compact ? 0 : large && room > 0 ? chrome + lineHeight : cardHeight)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Theme.Palette.surface, in: .rect(cornerRadius: Theme.Radius.card, style: .continuous))
         .overlay {
