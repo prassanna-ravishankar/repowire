@@ -1202,14 +1202,26 @@ final class FlowTests: XCTestCase {
         app.reveal(app.buttons["peer.gpu-runner"]).tap()
         app.viewSwitch("Simplified").waitToAppear().tap()
         let field = app.textViews["composer.text"].waitToAppear()
-        // Only text crosses machines: no Attach to offer.
-        XCTAssertFalse(app.buttons["composer.attach"].exists, "No Attach for an agent on another machine")
+        // The build box runs a version without remote_attachments: text only.
+        XCTAssertFalse(app.buttons["composer.attach"].exists, "No Attach for a machine that can't take files")
         field.tap()
         field.typeText("How fast is the relay?")
         app.buttons["composer.send"].tap()
         app.bubble("How fast is the relay?").waitToAppear()
         app.bubble("Looking now").waitToAppear(10)
         XCTAssertFalse(app.element("conversation.retry").exists, "Sent to its address")
+    }
+
+    /// An agent on a machine whose descriptor carries `remote_attachments`
+    /// (and home's too) is offered Attach, as one at home is (#1134).
+    func testAnAgentOnAMachineThatTakesFilesOffersAttach() {
+        let app = XCUIApplication.fixtures(extra: ["-remoteAttachments"])
+        app.launch()
+        app.tab("Agents")
+        app.reveal(app.buttons["peer.gpu-runner"]).tap()
+        app.viewSwitch("Simplified").waitToAppear().tap()
+        app.textViews["composer.text"].waitToAppear()
+        XCTAssertTrue(app.buttons["composer.attach"].waitForExistence(timeout: 5), "Attach for a machine that takes files")
     }
 
     /// Expanded reads an agent's work again on its chat turns: the answer
