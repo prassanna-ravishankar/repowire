@@ -39,7 +39,7 @@ export function consentPage(v: ConsentView): string {
 // (htmlReplacementTable): these six characters as entities, NUL as U+FFFD.
 const ENTITIES: Record<string, string> = { "\0": "\uFFFD", '"': "&#34;", "&": "&amp;", "'": "&#39;", "+": "&#43;", "<": "&lt;", ">": "&gt;" };
 
-function esc(s: string): string {
+export function esc(s: string): string {
 	return s.replace(/[\0"&'+<>]/g, (c) => ENTITIES[c]);
 }
 
@@ -116,8 +116,9 @@ export async function consentPost(request: Request, env: Env, url: URL): Promise
 			return page(403, { name: client.clientName || "MCP client", redirect: pending.request.redirectUri, request: sealed, loggedIn: false, write: pending.request.scope.includes(SCOPE_NAMES.write), error: refusal });
 		}
 		if (!(await module.consentUsed(env, pending, now))) return oauthError(400, "invalid_request", "Consent was already used");
-		const props = { tenant: key!.tenant, keyId: key!.keyId, at: Date.now() };
-		const { redirectTo } = await oauth.completeAuthorization({ request: pending.request, userId: await module.grantUser(env, key!.tenant), scope: pending.request.scope, props, metadata: {}, revokeExistingGrants: false });
+		const at = Date.now();
+		const props = { tenant: key!.tenant, keyId: key!.keyId, at };
+		const { redirectTo } = await oauth.completeAuthorization({ request: pending.request, userId: await module.grantUser(env, key!.tenant), scope: pending.request.scope, props, metadata: { at }, revokeExistingGrants: false });
 		const secure = issuer.startsWith("https:") ? "; Secure" : "";
 		return withCookie(redirect(redirectTo), `rw_token=${key!.key}; Path=/; Max-Age=${GRANT_SECONDS}; HttpOnly${secure}; SameSite=Lax`);
 	} catch (err) {
@@ -131,7 +132,7 @@ const CONSENT_NO_DAEMON = "No connected daemon matches this secret. Check the se
 
 const PENDING_MS = 10 * 60 * 1000; // oauthPending's 10 minutes
 const GRANT_SECONDS = 30 * 24 * 3600; // grantLifetime: the dashboard cookie consent sets
-const NONCE_COOKIE = "rw_oauth_csrf";
+export const NONCE_COOKIE = "rw_oauth_csrf";
 
 // daemonOnline is relayserver anyDaemon: the account has a connected daemon,
 // so the key is a mesh's, not merely well-formed.
@@ -154,18 +155,18 @@ function withCookie(response: Response, setCookie: string): Response {
 
 // browserNonce is relayserver browserNonce: this browser's rw_oauth_csrf, or a
 // new one; renewed either way so other open consent tabs stay valid.
-function browserNonce(request: Request): string {
+export function browserNonce(request: Request): string {
 	const have = cookie(request, NONCE_COOKIE);
 	if (have && have.length === 43) return have;
 	const bytes = crypto.getRandomValues(new Uint8Array(32));
 	return btoa(String.fromCharCode(...bytes)).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
 }
 
-function nonceCookie(nonce: string, issuer: string): string {
+export function nonceCookie(nonce: string, issuer: string): string {
 	return `${NONCE_COOKIE}=${nonce}; Path=/oauth; Max-Age=600; HttpOnly${issuer.startsWith("https:") ? "; Secure" : ""}; SameSite=Lax`;
 }
 
-function cookie(request: Request, name: string): string | null {
+export function cookie(request: Request, name: string): string | null {
 	for (const part of (request.headers.get("Cookie") ?? "").split(";")) {
 		const [k, ...v] = part.trim().split("=");
 		if (k === name) return v.join("=");
@@ -191,7 +192,7 @@ function notConfigured(): Response {
 
 // storeFailure: no OAUTH_KEY is a relay not set up for OAuth; anything else
 // is the store failing. Either way 503, never a half-made grant.
-function storeFailure(err: unknown): Response {
+export function storeFailure(err: unknown): Response {
 	if (err instanceof Error && err.name === "OAuthKeyMissing") return oauthError(503, "temporarily_unavailable", "OAuth is not configured on this relay (OAUTH_KEY)");
 	console.error("oauth: consent: storage unavailable:", err);
 	return oauthError(503, "temporarily_unavailable", "OAuth storage unavailable");
@@ -199,7 +200,7 @@ function storeFailure(err: unknown): Response {
 
 // oauthForm is relayserver parseOAuthForm: Go's ParseForm reads a
 // urlencoded body and ignores any other (an empty form).
-async function oauthForm(request: Request, url: URL): Promise<URLSearchParams | null> {
+export async function oauthForm(request: Request, url: URL): Promise<URLSearchParams | null> {
 	if (url.search !== "") return null;
 	const text = await readCapped(request, FORM_LIMIT);
 	if (text === null) return null;

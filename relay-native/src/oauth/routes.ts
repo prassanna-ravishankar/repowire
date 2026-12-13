@@ -10,6 +10,7 @@ import { loadMcpModule } from "../mcp-server";
 import { SCOPE_NAMES } from "../mcp/auth";
 import { type Handler, type Route, notBuilt, route } from "../route";
 import { goJSON } from "../wire";
+import { connectionsGet, connectionsPost } from "./connections";
 import { consentGet, consentPost } from "./consent";
 import { oauthError, withOAuthHeaders } from "./http";
 
@@ -136,6 +137,8 @@ export const oauthRoutes: Route[] = [
 	route("POST", "/oauth/revoke", protocol),
 	route("GET", "/oauth/authorize", consentGet),
 	route("POST", "/oauth/authorize", consentPost),
+	route("GET", "/oauth/connections", connectionsGet),
+	route("POST", "/oauth/connections", connectionsPost),
 	route("*", "/.well-known/*", notBuilt("C (oauth)")),
 	route("*", "/oauth/*", notBuilt("C (oauth)")),
 ];

@@ -137,6 +137,54 @@ export async function revokedByToken(env: Env, issuer: string, token: string, cl
 	return true;
 }
 
+// liveGrants lists a tenant's grants the relay still honours: in the
+// library's store, not revoked in D1, and approved after the tenant's
+// watermark (oauth_tenant_revoked), so the list matches what /mcp accepts.
+export async function liveGrants(env: Env, issuer: string, tenant: string) {
+	const oauth = authorizationServer(issuer).getOAuthApi(env);
+	const userId = await grantUser(env, tenant);
+	const since = (await env.RELAY_DB.prepare("SELECT at FROM oauth_tenant_revoked WHERE tenant=?").bind(tenant).first<{ at: number }>())?.at ?? 0;
+	const out = [];
+	let cursor: string | undefined;
+	do {
+		const page = await oauth.listUserGrants(userId, { cursor });
+		for (const g of page.items) {
+			const at = (g.metadata as { at?: number } | undefined)?.at ?? 0;
+			if (since && at <= since) continue;
+			if (await env.RELAY_DB.prepare("SELECT 1 FROM oauth_grant_revoked WHERE grant_id=?").bind(g.id).first()) continue;
+			out.push(g);
+		}
+		cursor = page.cursor;
+	} while (cursor);
+	return { userId, grants: out };
+}
+
+// revokeAllGrants clears a tenant's grants out of the library's store after
+// a rotation's watermark (src/oauth/revoke.ts) has already refused them in
+// /mcp; the count is the rotation's grants_revoked.
+export async function revokeAllGrants(env: Env, issuer: string, tenant: string): Promise<number> {
+	const oauth = authorizationServer(issuer).getOAuthApi(env);
+	const userId = await grantUser(env, tenant);
+	let n = 0;
+	let cursor: string | undefined;
+	do {
+		const page = await oauth.listUserGrants(userId, { cursor });
+		for (const g of page.items) {
+			await oauth.revokeGrant(g.id, userId);
+			n++;
+		}
+		cursor = page.cursor;
+	} while (cursor);
+	return n;
+}
+
+// disconnect is relayserver oauthDisconnect's revocation: the grant, if it is
+// this tenant's.
+export async function disconnect(env: Env, issuer: string, tenant: string, grantId: string): Promise<void> {
+	const userId = await grantUser(env, tenant);
+	if (await grantRecord(env, userId, grantId)) await endGrant(env, issuer, userId, grantId);
+}
+
 // Pending is a consent request between the page and its POST (relayserver
 // oauthPending): the library's parsed request, the browser it was shown to
 // (the hash of its rw_oauth_csrf nonce), and when it lapses. Sealed: signed

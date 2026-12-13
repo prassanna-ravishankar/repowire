@@ -5,6 +5,7 @@
 //	POST   /api/v1/keys/revoke-previous  owner key → ends its tenant's overlaps now
 //	GET    /api/v1/devices               owner key → {devices}
 //	DELETE /api/v1/devices/{key_id}      owner key, or the device itself
+import { revokeTenantGrants } from "../oauth/revoke";
 import {
 	DEVICE_KEY_ERROR,
 	END_ERROR,
@@ -160,7 +161,8 @@ export async function rotate(request: Request, env: Env): Promise<Response> {
 		try {
 			const shares = await env.RELAY_DB.prepare("DELETE FROM relay_shares WHERE user_id=?").bind(caller.tenant).run();
 			out.shares_revoked = shares.meta.changes;
-			// OAuth grants: lane C revokes the tenant's here once OAuth lands.
+			// OAuth grants (lane C): refused in /mcp at once, then cleared.
+			out.grants_revoked = await revokeTenantGrants(env, caller.tenant);
 		} catch (e) {
 			console.error(`relay: key rotation: revoking shares and grants for ${caller.tenant}: ${e}`);
 			out.revoke_error = "the key was rotated, but its shares and OAuth grants were not all revoked: rotate the new key to revoke them";
