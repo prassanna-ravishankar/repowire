@@ -978,7 +978,10 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
             # under its edge with tunnel and cross-machine traffic at once, all
             # held at the daemons: every request is answered and no daemon's
             # socket drops, so the object did not reset. Frames are base64:
-            # 10 MiB of body is about 13.3 MiB waiting.
+            # 10 MiB of body is about 13.3 MiB waiting. The cross-machine
+            # requests go only once the uploads are held, and beta answers with
+            # a byte count, not an echo: their 30 s deadline then never spans
+            # the client's uplink, only the held frames the budget counts.
             owner = new_key()  # its own tenant: earlier sections may have rotated theirs away
             jar = {"rw_token": owner}
             alpha = await Daemon(base, owner, "edge-alpha", "install-edge-alpha").connect()
@@ -999,31 +1002,36 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
                 return r.status_code, r.content
 
             uploads = [asyncio.create_task(upload(n)) for n in sizes]
+            for _ in range(1200):
+                ups = sum(1 for m in alpha.seen if m.get("path", "").startswith("/attachments/up-"))
+                if ups == 3:
+                    break
+                await asyncio.sleep(0.1)
             payload = base64.b64encode(b"m" * (crossing // 2)).decode()
             for i in range(2):
                 await alpha.ws.send(json.dumps({"type": "machine_request", "id": f"edge-{i}", "machine": "edge-beta", "method": "POST", "path": "/remote/blob", "body": payload}))
             for _ in range(600):
-                ups = sum(1 for m in alpha.seen if m.get("path", "").startswith("/attachments/up-"))
                 blobs = [m for m in beta.seen if m.get("type") == "remote_request"]
-                if ups == 3 and len(blobs) == 2:
+                if len(blobs) == 2:
                     break
                 await asyncio.sleep(0.1)
             in_flight = (ups, len(blobs))
             held.set()
             for m in blobs:
-                await beta.ws.send(json.dumps({"type": "http_response", "request_id": m["request_id"], "status": 200, "body": payload}))
+                got = len(base64.b64decode(m.get("body", "")))
+                await beta.ws.send(json.dumps({"type": "http_response", "request_id": m["request_id"], "status": 200, "body": base64.b64encode(str(got).encode()).decode()}))
             done = await asyncio.gather(*uploads)
             answers = []
             for i in range(2):
                 for _ in range(300):
                     got = [m for m in alpha.seen if m.get("type") == "machine_response" and m.get("id") == f"edge-{i}"]
                     if got:
-                        answers.append((got[0].get("status"), len(base64.b64decode(got[0].get("body", "")))))
+                        answers.append((got[0].get("status"), base64.b64decode(got[0].get("body", ""))))
                         break
                     await asyncio.sleep(0.1)
             alive = not alpha.task.done() and not beta.task.done()
             check("the body budget's edge (62.7 MiB of tunnel and cross-machine frames) never resets the Tenant",
-                  in_flight == (3, 2) and alive and done == [(200, str(n).encode()) for n in sizes.values()] and answers == [(200, crossing // 2)] * 2,
+                  in_flight == (3, 2) and alive and done == [(200, str(n).encode()) for n in sizes.values()] and answers == [(200, str(crossing // 2).encode())] * 2,
                   f"in flight {in_flight}, sockets {'open' if alive else 'dropped'}, uploads {[c for c, _ in done]}, crossed {answers}")
             await alpha.close()
             await beta.close()
