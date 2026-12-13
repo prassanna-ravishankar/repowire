@@ -41,18 +41,31 @@ export function homeView(home: Home): HomeView {
 	return home.seenAt ? { home_id: home.machine, home_seen_at: rfc3339(home.seenAt * 1000) } : { home_id: home.machine };
 }
 
-// homeStore keeps the tenant's one home row in the object's SQLite.
+// homeStore keeps the tenant's one home row in the object's SQLite. Its
+// table is made by the first put, never on a read: a Tenant woken for a key
+// that never says hello (any well-formed key is a tenant) then writes
+// nothing, so it is not kept (relay-native-cost-abuse, item a).
 export class HomeStore {
-	constructor(private sql: SqlStorage) {
-		sql.exec("CREATE TABLE IF NOT EXISTS home (k INTEGER PRIMARY KEY CHECK (k = 1), machine TEXT NOT NULL, install TEXT NOT NULL, seen_at INTEGER NOT NULL)");
+	private made = false;
+
+	constructor(private sql: SqlStorage) {}
+
+	// has is whether this tenant has ever had a home: seeded or elected.
+	has(): boolean {
+		this.made ||= this.sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'home'").toArray().length > 0;
+		return this.made;
 	}
 
 	get(): Home {
-		const row = this.sql.exec<{ machine: string; install: string; seen_at: number }>("SELECT machine, install, seen_at FROM home").toArray()[0];
+		const row = this.has() ? this.sql.exec<{ machine: string; install: string; seen_at: number }>("SELECT machine, install, seen_at FROM home").toArray()[0] : undefined;
 		return row ? { machine: row.machine, install: row.install, seenAt: row.seen_at } : { machine: "", install: "", seenAt: 0 };
 	}
 
 	put(home: Home): void {
+		if (!this.has()) {
+			this.sql.exec("CREATE TABLE IF NOT EXISTS home (k INTEGER PRIMARY KEY CHECK (k = 1), machine TEXT NOT NULL, install TEXT NOT NULL, seen_at INTEGER NOT NULL)");
+			this.made = true;
+		}
 		this.sql.exec(
 			"INSERT INTO home (k, machine, install, seen_at) VALUES (1, ?, ?, ?) ON CONFLICT(k) DO UPDATE SET machine = excluded.machine, install = excluded.install, seen_at = excluded.seen_at",
 			home.machine,
