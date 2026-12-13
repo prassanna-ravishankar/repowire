@@ -21,3 +21,13 @@ consent POST with a query string is an invalid form
 # not listed here, and a run without the flag (the shadow) must pass it.
 # Device keys: test auth refuses them (unit-tested in test/mcp.test.ts). A
 # conformance check comes when native serves pairing (lane B), which mints one.
+# Decision 1 (workers-oauth-provider): discovery, registration, the token endpoint.
+oauth metadata
+oauth DCR is 201
+access: GET /.well-known/oauth-protected-resource
+access: GET /.well-known/oauth-protected-resource/mcp
+access: GET /.well-known/oauth-authorization-server
+access: POST /oauth/register
+access: POST /oauth/token
+# Go's /oauth/revoke: 200 whatever the token.
+access: POST /oauth/revoke

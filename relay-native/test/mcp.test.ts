@@ -84,10 +84,11 @@ describe("test auth gate", () => {
 		expect((await mcp(testAuth, list, bearer(owner))).status).toBe(200);
 	});
 
-	it("is off without MCP_TEST_AUTH=1: a relay key reaches no tool", async () => {
+	it("is off without MCP_TEST_AUTH=1: a relay key is no OAuth token, so it reaches no tool", async () => {
 		for (const MCP_TEST_AUTH of [undefined, "0", "true"]) {
 			const r = await mcp({ MCP_TEST_AUTH, OAUTH_ISSUER: ISSUER }, list, bearer(newKey()));
-			expect(r.status, String(MCP_TEST_AUTH)).toBe(501);
+			expect(r.status, String(MCP_TEST_AUTH)).toBe(401);
+			expect(r.headers.get("WWW-Authenticate"), String(MCP_TEST_AUTH)).toContain("oauth-protected-resource/mcp");
 		}
 	});
 });
