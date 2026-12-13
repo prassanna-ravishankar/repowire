@@ -29,7 +29,8 @@ export interface GrantProps {
 // of the account's first key, so a client holds an HMAC of it under
 // OAUTH_KEY instead: unlinkable without the secret, and recomputable from the
 // tenant to list or revoke its grants. Rotating OAUTH_KEY changes every
-// userId, so a rotation revokes every grant first (docs/operate).
+// userId, and bearerAuth refuses a token whose userId is not the tenant's
+// under the live key, so rotating it ends every grant automatically.
 export async function grantUser(env: Env, tenant: string): Promise<string> {
 	return "u" + hex(await hmac(env, "grant-user", tenant)).slice(0, 32);
 }
