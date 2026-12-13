@@ -162,7 +162,9 @@ Remote MCP sign-in uses Cloudflare's OAuth library (`workers-oauth-provider`) in
 
 | | Go relay | Native relay |
 |---|---|---|
-| Consent with a key in its rotation overlap | approved, until the overlap ends | `409 access_denied "this key was rotated; use its successor"`. A rotation often answers a leak, and the overlap exists so daemons keep connecting, not so the old key can approve apps. |
+| Revocation endpoint in the metadata | `/oauth/revoke` | `/oauth/token` (RFC 7009 on the token endpoint). `/oauth/revoke` still works. |
+| `POST /oauth/revoke` without a `token` | `200` | `400 invalid_request`, as RFC 7009 has it |
+| Consent with a key in its rotation overlap | approved, until the overlap ends | refused: `409` and the consent page with "this key was rotated; use its successor". Denying still works. A rotation often answers a leak, and the overlap exists so daemons keep connecting, not so the old key can approve apps. |
 
 Frames to the daemon are the same bytes from either relay: keys sorted at every level, as Go writes its maps, and the 16 MiB frame limit counted in UTF-8 bytes. A test pins this against a golden captured from the Go relay (`relay-native/test/fixtures/frames.golden.json`).
 

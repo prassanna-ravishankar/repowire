@@ -230,7 +230,8 @@ describe("a key in its rotation overlap", () => {
 			return decide(unescape(page.sealed), page.nonce, { decision: "allow", relay_secret: key });
 		});
 		expect(r.status).toBe(409);
-		expect(await r.json()).toEqual({ error: "access_denied", error_description: "this key was rotated; use its successor" });
+		expect(r.headers.get("Content-Type")).toContain("text/html");
+		expect(await r.text()).toContain("this key was rotated; use its successor");
 	});
 
 	it("still denies with it, as Go needs no key to deny", async () => {
