@@ -966,8 +966,19 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
                 held.set()
                 return r.status_code == 200 and r.content == b"0", took
 
-            results = await asyncio.gather(*[up() for _ in range(4)], *[down() for _ in range(4)], small())
-            ok, (quick, took) = results[:-1], results[-1]
+            async def downs_after_ups():
+                # The daemon parks every transfer until all eight are in, and
+                # each waits at most the relay's 30 s for its answer. Over a
+                # real uplink the uploads take longer than that, so the
+                # downloads start only once the uploads have reached the daemon.
+                for _ in range(1200):
+                    if sum(1 for m in d.seen if m.get("path") == "/attachments/up") == 4:
+                        break
+                    await asyncio.sleep(0.1)
+                return await asyncio.gather(*[down() for _ in range(4)])
+
+            *ups, downs, (quick, took) = await asyncio.gather(*[up() for _ in range(4)], downs_after_ups(), small())
+            ok = [*ups, *downs]
             check("8 concurrent 10 MiB transfers in one tenant", all(ok), f"{sum(ok)}/8")
             check("a small request is answered at once while they are in flight", quick and took < 2.0, f"{took:.2f}s")
             await d.close()
