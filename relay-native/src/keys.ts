@@ -244,8 +244,8 @@ export function ipv6Groups(ip: string): string[] | null {
 //
 // inline makes all three tries before answering, for a caller that must
 // know the end arrived (a key's first rotation, which the sweep does not
-// back). Each try is bounded by END_TRY_MS, so the three take at most about
-// 3 x 3 s plus the gaps between them, well inside a client's patience. A try
+// back). Each try is bounded by END_TRY_MS and they run back to back, so the
+// three take at most about 9 s, well inside a client's patience. A try
 // reported failed may still have armed the end (a timeout, a lost answer):
 // the Tenant reads the registry before it cuts (Tenant.keyDue), so an end
 // left by an undone rotation cuts nothing.
