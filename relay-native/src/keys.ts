@@ -75,13 +75,14 @@ export const DEVICE_KEY_ERROR = "a device key cannot do this; use the key of the
 // A key that validate accepted: the one decision on a key, used by every
 // route that reads one (relayserver keyFor), so a caller takes the tenant
 // from here, never computes it from the key. ends is when it stops working (epoch ms), a
-// rotated key's expiry or revocation; null while it has neither. keyId is
-// "" for a key relay_keys does not record.
+// rotated key's expiry or revocation; null while it has neither. recorded
+// is whether relay_keys has the key's row; keyId is "" when it has none.
 export interface APIKey {
 	key: string;
 	tenant: string;
 	hash: string;
 	keyId: string;
+	recorded: boolean;
 	device: boolean;
 	ends: number | null;
 }
@@ -124,13 +125,13 @@ export async function validate(env: Env, key: string | null, request?: Request):
 	if (!key || !validKeyShape(key)) return null;
 	const hash = await secretHash(key);
 	const row = await keyRow(env, hash);
-	if (!row) return { key, tenant: "token-" + hash, hash, keyId: "", device: false, ends: null };
+	if (!row) return { key, tenant: "token-" + hash, hash, keyId: "", recorded: false, device: false, ends: null };
 	const ends = rowEnds(row);
 	if (ends !== null && Date.now() >= ends) {
 		if (request) noteRetired(request, row);
 		return null;
 	}
-	return { key, tenant: row.tenant_id, hash, keyId: row.key_id, device: row.origin === KEY_DEVICE, ends };
+	return { key, tenant: row.tenant_id, hash, keyId: row.key_id, recorded: true, device: row.origin === KEY_DEVICE, ends };
 }
 
 // RegistryUnavailable is the one error a key check throws: the registry

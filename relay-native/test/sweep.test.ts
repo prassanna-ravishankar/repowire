@@ -330,4 +330,29 @@ describe("the key sweep", () => {
 		await leave(desk);
 		await env.RELAY_DB.prepare("DELETE FROM relay_keys WHERE key_hash=?").bind(hash).run();
 	});
+
+	it("leaves an unrecorded key's end to rotation: the real rotate ends its socket 4001 through endKey, no sweep ever armed", async () => {
+		const o = await owner(); // a plain key: no row
+		const E = env as unknown as import("../src/env").Env;
+		const dialled = await worker.fetch(new Request("https://relay.test/ws/relay?daemon_id=desk&install=i1", { headers: { Upgrade: "websocket", Authorization: `Bearer ${o.key}` } }), E);
+		expect(dialled.status).toBe(101);
+		const ws = dialled.webSocket!;
+		const closed = new Promise<number>((resolve) => ws.addEventListener("close", (e) => resolve(e.code)));
+		ws.accept();
+		expect(await armed(o)).toEqual([]);
+		const rotated = await worker.fetch(
+			new Request("https://relay.test/api/v1/keys/rotate", {
+				method: "POST",
+				headers: { Authorization: `Bearer ${o.key}`, "CF-Connecting-IP": "198.51.100.231" },
+				body: JSON.stringify({ keep_shares: true, overlap_seconds: 1 }),
+			}),
+			E,
+		);
+		expect(rotated.status, await rotated.clone().text()).toBe(200);
+		expect((await armed(o)).map((a) => a.kind)).toEqual(["endKey"]); // the rotation's own endKey, no sweep
+		await scheduler.wait(1100);
+		await runDurableObjectAlarm(o.stub);
+		expect(await closed).toBe(4001);
+		expect(await armed(o)).toEqual([]);
+	});
 });

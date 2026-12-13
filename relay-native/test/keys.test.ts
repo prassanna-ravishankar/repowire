@@ -48,7 +48,7 @@ describe("validate", () => {
 	it("accepts a well-formed key under its own hash, with no record", async () => {
 		const key = newKey();
 		const v = await validate(E, key);
-		expect(v).toMatchObject({ key, tenant: "token-" + (await secretHash(key)), device: false, ends: null, keyId: "" });
+		expect(v).toMatchObject({ key, tenant: "token-" + (await secretHash(key)), device: false, ends: null, keyId: "", recorded: false });
 		expect((await keyStates(E, [v!.hash])).has(v!.hash)).toBe(false);
 	});
 

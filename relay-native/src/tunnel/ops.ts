@@ -29,14 +29,14 @@ export function dialTenant(env: Env, request: Request, valid: APIKey): Promise<R
 	headers.set(RELAY_KEY_HASH, valid.hash);
 	if (valid.ends) headers.set(RELAY_KEY_ENDS, String(valid.ends));
 	else headers.delete(RELAY_KEY_ENDS);
-	if (valid.keyId) headers.set(RELAY_KEY_RECORDED, "1");
+	if (valid.recorded) headers.set(RELAY_KEY_RECORDED, "1");
 	else headers.delete(RELAY_KEY_RECORDED);
 	return env.TENANT.getByName(valid.tenant).fetch(new Request(op, { method: request.method, headers }));
 }
 
 // streamTenant is a client's event or pane stream.
 export function streamTenant(env: Env, request: Request, valid: APIKey): Promise<Response> {
-	return env.TENANT.getByName(valid.tenant).streamRequest(clientRequest(request), { hash: valid.hash, ends: valid.ends ?? 0, recorded: valid.keyId !== "" });
+	return env.TENANT.getByName(valid.tenant).streamRequest(clientRequest(request), { hash: valid.hash, ends: valid.ends ?? 0, recorded: valid.recorded });
 }
 
 // toTenant is any other client request, buffered through the tunnel to the
