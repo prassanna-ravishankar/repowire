@@ -103,9 +103,9 @@ struct Composer: View {
     private var text: String { textBinding.wrappedValue }
     private var canSend: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty }
     private var peer: Peer? { model.peer(id: key) }
-    /// An agent on another machine takes text only: the daemon refuses an
-    /// attachment there, so Attach isn't offered.
-    private var textOnly: Bool { key.hasPrefix("remote:") || peer.map(model.isRemote) == true }
+    /// An agent on a machine that can't take files gets text only: the
+    /// daemon would refuse them, so Attach isn't offered.
+    private var textOnly: Bool { !model.takesAttachments(key: key) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Space.xs) {

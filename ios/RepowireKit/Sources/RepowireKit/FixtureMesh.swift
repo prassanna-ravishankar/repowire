@@ -50,6 +50,9 @@ public actor FixtureMesh: MeshService {
     private let filesMetadataFixture: FilesMetadataFixture?
     private let recallFixture: RecallFixture?
     private let registry: Bool
+    /// True: both machines carry `remote_attachments` (#1134); false: a
+    /// version before it, which home refuses files for.
+    private let remoteAttachments: Bool
     /// True: /conversation as a daemon before v0.22.0, excerpts only.
     private let excerptOnly: Bool
     private let jobDetailFixture: JobDetailFixture?
@@ -66,8 +69,9 @@ public actor FixtureMesh: MeshService {
         compactRecipients: Bool = false, jobDetailFixture: JobDetailFixture? = nil, agentsHomeFixture: AgentsHomeFixture? = nil,
         filesMetadataFixture: FilesMetadataFixture? = nil, recallFixture: RecallFixture? = nil, trickle: Bool = false,
         oldAsk: Bool = false, buriedAsk: Bool = false, longNewest: Bool = false, longWork: Bool = false, seamWork: Bool = false,
-        mail: Bool = true, manyAgents: Bool = false
+        mail: Bool = true, manyAgents: Bool = false, remoteAttachments: Bool = false
     ) {
+        self.remoteAttachments = remoteAttachments
         self.keyRejected = keyRejected
         self.seamWork = seamWork
         self.trickle = trickle
@@ -704,6 +708,10 @@ public actor FixtureMesh: MeshService {
         if to.hasPrefix("remote:") { throw MeshError.server(status: 404, message: "no peer \(to)") }
         var result: ConversationSent
         if post.forward == nil, let remote = remotePeer(to) {
+            // As home refuses files for a version before them, before uploading.
+            guard post.attachments.isEmpty || remoteAttachments else {
+                throw MeshError.server(status: 422, message: "build-box runs a version that cannot receive attachments")
+            }
             result = sendAcross(post.text, to: remote)
         } else if let forward = post.forward {
             let remote = remotePeer(to)
@@ -1199,7 +1207,12 @@ public actor FixtureMesh: MeshService {
     }
 
     public func machines() async throws -> [Machine] {
-        registry ? Self.machineList : [Machine(id: "desk.local", kind: nil), Machine(id: "build-box", kind: nil)]
+        guard registry else { return [Machine(id: "desk.local", kind: nil), Machine(id: "build-box", kind: nil)] }
+        return Self.machineList.map { machine in
+            var machine = machine
+            if remoteAttachments { machine.capabilities?["remote_attachments"] = true }
+            return machine
+        }
     }
 
     public func peers(machine: String?) async throws -> [Peer] {

@@ -34,6 +34,10 @@ public struct Machine: Codable, Hashable, Sendable, Identifiable {
 
     public var isHome: Bool { home == true }
     public var canSpawn: Bool { capabilities?["spawn"] == true }
+    /// Takes files sent to its agents from another machine
+    /// (`remote_attachments`, #1134). On home, the same flag means its front
+    /// door ships them: both came in v0.23.11.
+    public var takesAttachments: Bool { capabilities?["remote_attachments"] == true }
 }
 
 /// Every machine's agents, as home lists them (#820): `self` names home's
