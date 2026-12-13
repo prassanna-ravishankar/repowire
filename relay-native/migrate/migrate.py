@@ -89,6 +89,7 @@ NATIVE_ONLY = {
     "oauth_refresh_used": "decision 1: refresh-token tombstones; Go's grants are not carried either way",
     "oauth_grant_revoked": "decision 1: revoked native grants; a rollback drops every grant",
     "oauth_tenant_revoked": "decision 1: per-account grant revocation watermark",
+    "oauth_consent_used": "decision 1: approved consent requests, kept for 10 minutes; a rollback drops every grant",
     "d1_migrations": "D1's migration ledger",
     "sqlite_sequence": "SQLite's own",
 }
