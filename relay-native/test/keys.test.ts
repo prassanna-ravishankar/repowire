@@ -194,6 +194,30 @@ describe("retired keys", () => {
 	});
 });
 
+describe("a held Limiter", () => {
+	it("refuses, refunds and cleans up nothing, writing nothing, until the hold lifts", async () => {
+		const stub = E.LIMITER.getByName(`client:held-${crypto.randomUUID()}`) as DurableObjectStub<Limiter>;
+		const bucket = { everyMs: 60_000, burst: 3 };
+		expect(await stub.take("keys", bucket)).toBe(true); // one bucket and its cleanup, before the hold
+		const stored = () =>
+			runInDurableObject(stub, (_l, state) => ({ kv: [...state.storage.kv.list()], alarms: state.storage.sql.exec("SELECT kind, key, at FROM alarms").toArray() }));
+		const before = await stored();
+		const hold = (on: boolean) =>
+			runInDurableObject(stub, (l: Limiter) => {
+				const i = l as unknown as { env: Env };
+				i.env = { ...i.env, RELAY_HOLD: on ? "1" : "0" };
+			});
+		await hold(true);
+		expect(await stub.take("keys", bucket)).toBe(false);
+		await stub.refund("keys", bucket);
+		await runInDurableObject(stub, (_l, state) => state.storage.setAlarm(Date.now())); // its cleanup comes due
+		expect(await runDurableObjectAlarm(stub)).toBe(true);
+		expect(await stored()).toEqual(before);
+		await hold(false);
+		expect(await stub.take("keys", bucket)).toBe(true);
+	});
+});
+
 describe("new-key limit", () => {
 	it("is 3 per client, then 429; another client is unaffected", async () => {
 		const ip = freshIP();

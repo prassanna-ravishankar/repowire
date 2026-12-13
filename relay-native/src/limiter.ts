@@ -46,8 +46,18 @@ const IDLE = "idle";
 export class Limiter extends DurableObject<Env> {
 	private readonly alarms = new Alarms(this.ctx);
 
-	// take spends one token of the named bucket, if it has one.
+	// held is the rollback hold (RELAY_HOLD "1", src/index.ts): nothing writes
+	// anywhere while held, this object's own buckets included. The Worker
+	// answers 503 before any limit, but a request on the previous version
+	// can still reach this one during the hold deploy.
+	private held(): boolean {
+		return this.env.RELAY_HOLD === "1";
+	}
+
+	// take spends one token of the named bucket, if it has one. Held, it
+	// refuses, writing nothing.
 	async take(name: string, bucket: Bucket): Promise<boolean> {
+		if (this.held()) return false;
 		const now = Date.now();
 		const kv = this.ctx.storage.kv;
 		const last = kv.get<State>(name);
@@ -59,6 +69,7 @@ export class Limiter extends DurableObject<Env> {
 
 	// refund gives back a token take spent, when the ceiling refused.
 	async refund(name: string, bucket: Bucket): Promise<void> {
+		if (this.held()) return;
 		const last = this.ctx.storage.kv.get<State>(name);
 		if (last) await this.save(name, bucket, Math.min(bucket.burst, last.tokens + 1), last.at);
 	}
@@ -71,22 +82,22 @@ export class Limiter extends DurableObject<Env> {
 	}
 
 	// idle forgets a bucket that is full again (a full bucket is the same as
-	// none), or moves its cleanup to when it will be: arm only moves a
-	// deadline earlier, so a later one is a cancel and a fresh arm.
+	// none), or moves its cleanup to when it will be (rearm: the new deadline
+	// may be later).
 	private async idle(name: string): Promise<void> {
 		const state = this.ctx.storage.kv.get<State>(name);
 		if (!state || state.fullAt <= Date.now()) {
 			this.ctx.storage.kv.delete(name);
 			return;
 		}
-		await this.alarms.cancel(IDLE, name);
-		await this.alarms.arm(IDLE, name, state.fullAt);
+		await this.alarms.rearm(IDLE, name, state.fullAt);
 	}
 
 	// alarm runs the due cleanups; an object left with nothing is deleted,
 	// so a client that never returns leaves nothing behind. This is cleanup
 	// only; no limit waits on it.
 	async alarm(): Promise<void> {
+		if (this.held()) return; // what was due runs on the next arm after the hold
 		await this.alarms.run({ [IDLE]: (name) => this.idle(name) });
 		if (this.alarms.pending().length === 0 && [...this.ctx.storage.kv.list()].length === 0) {
 			await this.alarms.deleteAll();
