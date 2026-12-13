@@ -57,6 +57,23 @@ final class LandscapeTests: XCTestCase {
         }
     }
 
+    /// On its side at the largest text, with an approval pinned, the
+    /// composer sits whole above the tab bar (#1203): the bars and the card
+    /// fit the 402 pt, so the bottom bar doesn't run under the tab bar.
+    func testTheComposerClearsTheTabBarWithAnApprovalPinnedOnItsSide() {
+        let app = sideways(Self.largest)
+        app.tab("Agents")
+        app.reveal(app.buttons["peer.backend"]).tap()
+        app.element("agent.needsYou").waitToAppear()
+        app.element("agent.needsYou").descendants(matching: .any)["question.allow"].waitToAppear()
+        Thread.sleep(forTimeInterval: 1)
+        let composer = app.visibleComposer()
+        // The tab bar's frame is its whole band, margin included; its
+        // buttons are the floating pill you see.
+        let pill = app.tabBars.buttons["Agents"].frame
+        XCTAssertLessThanOrEqual(composer.frame.maxY, pill.minY, "Composer \(composer.frame) above the tab bar's pill \(pill)")
+    }
+
     /// On its side the composer grows to two lines, not six, so a long
     /// draft leaves the thread its room.
     func testTheComposerGrowsToTwoLinesOnItsSide() {

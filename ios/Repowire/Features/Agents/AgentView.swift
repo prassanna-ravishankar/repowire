@@ -141,7 +141,8 @@ struct AgentView: View {
         .safeAreaBar(edge: .bottom) {
             VStack(spacing: Theme.Space.xs) {
                 if !feed.needsYou.isEmpty && !typing {
-                    PinnedAsks(title: "Needs you", items: feed.needsYou, feed: feed, identifier: "agent.needsYou", room: room)
+                    PinnedAsks(
+                        title: "Needs you", items: feed.needsYou, feed: feed, identifier: "agent.needsYou", room: room, restatesCards: true)
                 }
                 Composer(
                     key: model.conversationKey(peer), focused: $chat.composing, attachments: $attachments,
