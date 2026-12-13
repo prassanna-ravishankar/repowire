@@ -97,6 +97,9 @@ export class Tenant extends DurableObject<Env> {
 	// The bodies held by requests waiting on a daemon, tunnel and
 	// cross-machine alike (tunnel/budget.ts).
 	private budget = new Budget();
+	// Whether this instance has armed the sweep since it woke (keepSweeping,
+	// sweep), so a daemon's frames arm it once, not on every frame.
+	private sweeping = false;
 	// How long a cross-machine request may take once it runs (a field, so a
 	// test can shorten it).
 	private machineDeadlineMs = MACHINE_DEADLINE_MS;
@@ -257,10 +260,15 @@ export class Tenant extends DurableObject<Env> {
 		const used = new Set<string>();
 		for (const l of this.live()) if (l.conn.keyHash) used.add(l.conn.keyHash);
 		for (const entry of this.pending.values()) if (entry.keyHash) used.add(entry.keyHash);
-		if (!used.size) return;
+		if (!used.size) {
+			this.sweeping = false;
+			return;
+		}
 		// The next sweep a minute on, replacing this one's row (arm would keep
-		// the earlier time, and run would then delete it).
+		// the earlier time, and run would then delete it). Should this throw,
+		// run keeps the row and retries it shortly: still armed.
 		await this.alarms.rearm("sweep", "", Date.now() + KEY_SWEEP_MS);
+		this.sweeping = true;
 		try {
 			const now = Date.now();
 			for (const [hash, state] of await keyStates(this.env, [...used])) {
@@ -277,8 +285,9 @@ export class Tenant extends DurableObject<Env> {
 	}
 
 	// keepSweeping arms the next sweep a minute on, unless one is due sooner.
-	private keepSweeping(): Promise<void> {
-		return this.alarms.arm("sweep", "", Date.now() + KEY_SWEEP_MS);
+	private async keepSweeping(): Promise<void> {
+		await this.alarms.arm("sweep", "", Date.now() + KEY_SWEEP_MS);
+		this.sweeping = true;
 	}
 
 	// closeKey ends a key now: its sockets close 4001 and its streams end,
@@ -653,6 +662,10 @@ export class Tenant extends DurableObject<Env> {
 	async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
 		const conn = ws.deserializeAttachment() as Conn | null;
 		if (!conn) return; // replaced or ended: what it still sends is dropped
+		// A socket that outlived a wake (a deploy, an eviction) with no sweep
+		// armed for it gets one on its first frame. arm, not rearm: a frame
+		// never pushes a due sweep later.
+		if (!this.sweeping) await this.keepSweeping();
 		const frame = JSON.parse(typeof message === "string" ? message : new TextDecoder().decode(message)) as Frame;
 		if (frame.type === proto.RelayMachineHello) return this.onHello(ws, conn, frame);
 		if (frame.type === proto.RelayMachineList) return this.onMachineList(ws, conn, frame);

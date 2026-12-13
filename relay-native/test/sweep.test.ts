@@ -10,7 +10,7 @@ import * as proto from "../src/proto.gen";
 import type { Tenant } from "../src/tenant";
 import { type Owner, dial, leave, owner, waitFor } from "./daemon";
 
-type Internals = { env: Env; alarms: Alarms };
+type Internals = { env: Env; alarms: Alarms; sweeping: boolean };
 const inside = <T>(o: Owner, fn: (t: Internals) => T | Promise<T>) => runInDurableObject(o.stub, (instance: Tenant) => fn(instance as unknown as Internals));
 
 // keyRow records a key (the test daemons dial with hash "k").
@@ -53,6 +53,55 @@ describe("the key sweep", () => {
 		});
 		await expect(dial(o, "desk", "i1")).rejects.toThrow();
 		expect(await o.stub.daemons()).toEqual([]);
+	});
+
+	it("is armed by a socket's first frame after a wake that left none armed, and only pulled earlier by it", async () => {
+		const o = await owner();
+		const desk = await dial(o, "desk", "i1");
+		// As after a deploy: the socket outlived the instance and no sweep is armed.
+		await inside(o, async (t) => {
+			await t.alarms.cancel("sweep", "");
+			t.sweeping = false;
+		});
+		desk.ws.send(JSON.stringify({ type: proto.RelayMachineList, id: "nudge" }));
+		await waitFor(desk, proto.RelayMachineResponse);
+		const [first] = (await armed(o)).filter((a) => a.kind === "sweep");
+		expect(first).toBeDefined();
+		desk.ws.send(JSON.stringify({ type: proto.RelayMachineList, id: "again" }));
+		await scheduler.wait(50);
+		expect((await armed(o)).filter((a) => a.kind === "sweep")).toEqual([first]); // never pushed later
+	});
+
+	it("is armed by a keyed stream", async () => {
+		const o = await owner();
+		const desk = await dial(o, "desk", "i1");
+		await inside(o, async (t) => {
+			await t.alarms.cancel("sweep", "");
+			t.sweeping = false;
+		});
+		const answer = o.stub.streamRequest(new Request("https://relay/events/stream"), { hash: "phone", ends: 0 });
+		const request = await waitFor(desk, proto.RelayStreamRequest);
+		// Armed by the stream itself, before the daemon has sent a frame.
+		expect((await armed(o)).some((a) => a.kind === "sweep")).toBe(true);
+		desk.ws.send(JSON.stringify({ type: proto.RelayStreamStart, request_id: request.request_id, status: 200, headers: {} }));
+		await answer;
+	});
+
+	it("re-arms itself a minute on after each sweep, and stays armed when its re-arm fails (run retries it)", async () => {
+		const o = await owner();
+		await dial(o, "desk", "i1");
+		const before = Date.now();
+		await sweepNow(o);
+		const [next] = (await armed(o)).filter((a) => a.kind === "sweep");
+		expect(next.at).toBeGreaterThanOrEqual(before + 60_000);
+		expect(next.at).toBeLessThanOrEqual(Date.now() + 60_000);
+		await inside(o, (t) => {
+			t.alarms.rearm = async () => {
+				throw new Error("storage unavailable");
+			};
+		});
+		await sweepNow(o);
+		expect((await armed(o)).some((a) => a.kind === "sweep")).toBe(true);
 	});
 
 	it("closes an idle socket 4001 once its key is revoked, with no frame from the daemon", async () => {
