@@ -138,6 +138,16 @@ class MigrateTest(unittest.TestCase):
         self.assertFalse((self.dir / "import.sql").exists())
         self.assertEqual((self.dir / "import.sql.manifest.json").read_text(), "{}")
 
+    # --- the D1 schema ----------------------------------------------------------
+
+    def test_every_d1_table_is_migrated_or_native_only(self):
+        # A table a D1 migration adds that neither list names would stop a
+        # rollback's reverse export (unknown D1 table): catch it here instead.
+        sql = "".join(p.read_text() for p in sorted((Path(__file__).resolve().parent.parent / "migrations").glob("*.sql")))
+        made = set(re.findall(r"CREATE TABLE (?:IF NOT EXISTS )?(\w+)", sql, re.IGNORECASE))
+        self.assertTrue(made)
+        self.assertEqual(sorted(made - {t.target for t in migrate.TABLES} - set(migrate.NATIVE_ONLY)), [])
+
     # --- the remote target, and clear -------------------------------------------
 
     def config(self, ident: str) -> Path:
