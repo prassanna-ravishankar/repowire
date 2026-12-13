@@ -2,6 +2,7 @@
 // byte: consent-golden.json is Go's own rendering, kept current by
 // relayserver's TestConsentPageGolden). Every field is the client's or the
 // request's, so every field is escaped as html/template escapes it.
+import { KEY_ROTATED } from "../api/keys";
 import { parseGoForm, readCapped } from "../body";
 import type { Env } from "../env";
 import { cookieKey, validate } from "../keys";
@@ -94,6 +95,9 @@ export async function consentPost(request: Request, env: Env, url: URL): Promise
 	if (!issuer) return oauthError(403, "access_denied", "Invalid origin");
 	const secret = form.get("relay_secret") ?? "";
 	const key = await validate(env, secret !== "" ? secret : cookieKey(request));
+	// A key in its rotation overlap still connects daemons, but approves no
+	// app: a rotation often answers a leak (Go approves with it; relay.md).
+	if (key && key.ends !== null) return oauthError(409, "access_denied", KEY_ROTATED);
 	const decision = form.get("decision");
 	if (decision !== "allow" && decision !== "deny") return oauthError(400, "invalid_request", "Choose allow or deny");
 	const module = await loadMcpModule();
