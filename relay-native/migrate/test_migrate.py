@@ -29,7 +29,7 @@ def go_snapshot(path: Path, keys: bool = True, homes: bool = True) -> None:
     for t in migrate.TABLES:
         if t.db == "state":
             db.execute(f"CREATE TABLE {t.source} ({', '.join(t.columns)}, PRIMARY KEY ({t.key}))")
-    db.execute("CREATE TABLE oauth_settings (k TEXT PRIMARY KEY, v TEXT)")
+    db.execute("CREATE TABLE oauth_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")  # Go's (oauth_store.go)
     db.execute("INSERT INTO oauth_settings VALUES ('consent_key', 'secret')")
     # Go's own schema (relayserver/oauth_store.go), with one grant.
     db.execute("CREATE TABLE oauth_records (kind TEXT NOT NULL,key TEXT NOT NULL,data TEXT NOT NULL,expires INTEGER NOT NULL,owner TEXT NOT NULL,PRIMARY KEY(kind,key))")
@@ -129,7 +129,7 @@ class MigrateTest(unittest.TestCase):
         # The snapshot's home ('desk') and native's moved one are both absent: Go re-elects.
         self.assertEqual(db.execute("SELECT COUNT(*) FROM relay_homes").fetchone(), (0,))
         self.assertEqual(db.execute("SELECT key_hash FROM relay_keys").fetchall(), [("aa",)])
-        self.assertEqual(db.execute("SELECT v FROM oauth_settings").fetchall(), [("secret",)])
+        self.assertEqual(db.execute("SELECT value FROM oauth_settings WHERE key = 'consent_key'").fetchall(), [("secret",)])
         # Go's grants stay behind: native may have revoked them since the freeze.
         self.assertEqual(db.execute("SELECT COUNT(*) FROM oauth_records").fetchone(), (0,))
         self.assertEqual(self.mode(self.dir / "rollback.db"), 0o600)
