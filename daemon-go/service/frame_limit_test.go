@@ -147,7 +147,7 @@ func TestAReSendThatWaitsStillGetsItsAckWindow(t *testing.T) {
 		receipt, err := tr.SendAndWaitDeliveryAck(context.Background(), id, frame, 500*time.Millisecond)
 		got <- ackResult{receipt, err}
 	}()
-	if _, _, err := first.Read(context.Background()); err != nil { // taken, never acked
+	if _, _, err := readWithin(first, 3*time.Second); err != nil { // taken, never acked
 		t.Fatal(err)
 	}
 	go func() { // keep reading, so first answers the close that supersedes it
@@ -159,8 +159,8 @@ func TestAReSendThatWaitsStillGetsItsAckWindow(t *testing.T) {
 	}()
 	second := connectUnreadPeer(t, tr, id) // supersedes first: the frame goes again here
 	time.Sleep(800 * time.Millisecond)     // the re-send's write waits past the ack timeout
-	if _, _, err := second.Read(context.Background()); err != nil {
-		t.Fatal(err)
+	if _, _, err := readWithin(second, 3*time.Second); err != nil {
+		t.Fatalf("no re-send reached the replacement: %v", err)
 	}
 	if err := wsjson.Write(context.Background(), second, map[string]any{"type": "delivery_ack", "delivery_id": "d-resend", "status": "rejected"}); err != nil {
 		t.Fatal(err)
@@ -173,6 +173,51 @@ func TestAReSendThatWaitsStillGetsItsAckWindow(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the send never returned")
 	}
+}
+
+// TestACancelledReSendIsTheCallersNotTheSockets: a caller that gives up while
+// its re-send waits behind a busy socket gets its own cancellation back, not
+// a transport failure that would mark a live peer unreachable.
+func TestACancelledReSendIsTheCallersNotTheSockets(t *testing.T) {
+	tr := NewWebSocketTransport()
+	id := proto.PeerID("peer-a")
+	first := connectUnreadPeer(t, tr, id)
+	frame := map[string]any{"type": "notify", "delivery_id": "d-cancel", "text": strings.Repeat("a", 12<<20)}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	got := make(chan ackResult, 1)
+	go func() {
+		receipt, err := tr.SendAndWaitDeliveryAck(ctx, id, frame, 2*time.Second)
+		got <- ackResult{receipt, err}
+	}()
+	if _, _, err := readWithin(first, 3*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		for {
+			if _, _, err := first.Read(context.Background()); err != nil {
+				return
+			}
+		}
+	}()
+	connectUnreadPeer(t, tr, id) // never reads: the re-send wedges
+	time.Sleep(300 * time.Millisecond)
+	cancel()
+	select {
+	case r := <-got:
+		if !errors.Is(r.err, context.Canceled) || errors.Is(r.err, ErrTransportUnavailable) {
+			t.Fatalf("receipt %v, err = %v", r.receipt, r.err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the send never returned")
+	}
+}
+
+// readWithin reads one message from c, giving up after d.
+func readWithin(c *websocket.Conn, d time.Duration) (websocket.MessageType, []byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), d)
+	defer cancel()
+	return c.Read(ctx)
 }
 
 // TestNotifyOfAnUnreadableFrameFailsWithoutQueueing: a retry can never

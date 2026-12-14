@@ -213,6 +213,18 @@ func write(ctx context.Context, info *ConnectionInfo, raw []byte) error {
 	return nil
 }
 
+// writeFor writes raw for a caller that may give up: a write cut short by
+// the caller's own ctx says so, rather than blaming a socket that may be fine.
+func writeFor(ctx context.Context, info *ConnectionInfo, raw []byte) error {
+	if err := write(ctx, info, raw); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return err
+	}
+	return nil
+}
+
 // CurrentConn is id's live socket, or nil.
 func (t *WebSocketTransport) CurrentConn(id proto.PeerID) *websocket.Conn {
 	if info := t.current(id); info != nil {
@@ -278,7 +290,7 @@ func (t *WebSocketTransport) SendAndWaitDeliveryAck(ctx context.Context, id prot
 		}
 		return nil, err
 	}
-	if err := write(ctx, info, raw); err != nil {
+	if err := writeFor(ctx, info, raw); err != nil {
 		return nil, err
 	}
 	window := time.NewTimer(timeout)
@@ -290,6 +302,9 @@ func (t *WebSocketTransport) SendAndWaitDeliveryAck(ctx context.Context, id prot
 		case data := <-ch:
 			return data, nil
 		case <-window.C:
+			if ctx.Err() != nil { // the caller gave up as the window closed
+				return nil, ctx.Err()
+			}
 			return nil, nil
 		case <-ctx.Done():
 			return nil, ctx.Err()
@@ -313,7 +328,7 @@ func (t *WebSocketTransport) SendAndWaitDeliveryAck(ctx context.Context, id prot
 					}
 					return nil, fmt.Errorf("%w: %s: socket closed before delivery_ack", ErrNotConnected, id)
 				}
-				if err := write(ctx, info, raw); err != nil {
+				if err := writeFor(ctx, info, raw); err != nil {
 					return nil, err
 				}
 				window.Reset(timeout) // the ack window restarts after the re-write
