@@ -174,3 +174,42 @@ jobs:
           else
             gh issue create --title "$title" --label bug --body-file "$RUNNER_TEMP/issue.md"
           fi
+
+  # A full run no runner took has tested nothing, and its steps never ran, so
+  # the issue step above cannot speak for it. Said apart from a red run, so a
+  # capacity miss is never read as a test result (#1359): the next merge's
+  # full run covers the merge, or one started by hand does.
+  not-acquired:
+    needs: pr
+    if: always() && github.event_name != 'pull_request' && inputs.toolchain != 'xcode-27' && needs.pr.result == 'cancelled'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      issues: write
+    steps:
+      - name: Say a full run was not acquired
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          # A run cancelled after it started (its time limit) has its steps,
+          # and the issue step above reported it.
+          steps=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs" \
+            -q '[.jobs[] | select(.name == "full") | .steps | length] | first')
+          [ "$steps" = 0 ] || exit 0
+          title="iOS full check not run on main"
+          {
+            echo "Run: $RUN_URL"
+            echo
+            echo "No runner took this full run, so ${GITHUB_SHA:0:8} is untested: a capacity miss, not a test result."
+            echo "The next merge's full run covers it. To test it now: \`gh workflow run ios.yml --ref main\`."
+          } > "$RUNNER_TEMP/issue.md"
+          open=$(gh issue list -R "$GITHUB_REPOSITORY" --state open --search "in:title \"$title\"" --json number,title \
+            -q ".[] | select(.title == \"$title\") | .number" | head -1)
+          if [ -n "$open" ]; then
+            gh issue comment -R "$GITHUB_REPOSITORY" "$open" --body-file "$RUNNER_TEMP/issue.md"
+          else
+            gh issue create -R "$GITHUB_REPOSITORY" --title "$title" --label task --body-file "$RUNNER_TEMP/issue.md"
+          fi
