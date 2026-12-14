@@ -30,7 +30,7 @@ final class TypesettingTests: XCTestCase {
         app.buttons["peer.orchestrator"].waitToAppear()
         XCTAssertEqual(audit(app), "zxx: 0", "Agents")
 
-        app.reveal(app.buttons["peer.backend"]).tap()
+        app.openAgent("backend")
         // The thread stays under About's sheet: About must add nothing to it
         // (its own code lines are the markdown test's).
         let info = app.buttons["agent.info"].waitToAppear()
@@ -45,6 +45,7 @@ final class TypesettingTests: XCTestCase {
         XCTAssertEqual(audit(app), thread, "About")
         app.closeSheet()
         app.navigationBars.buttons.element(boundBy: 0).tap()
+        app.closeAgentSearch()
 
         app.buttons["agents.settings"].waitToAppear().tap()
         app.navigationBars["Settings"].waitToAppear()
@@ -59,7 +60,7 @@ final class TypesettingTests: XCTestCase {
         let app = XCUIApplication.fixtures(extra: ["-speechAudit"])
         app.launch()
         app.tab("Agents")
-        app.reveal(app.buttons["peer.backend"]).tap()
+        app.openAgent("backend")
         app.viewSwitch("Simplified").waitToAppear()
         app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'session_bindings'")).firstMatch.waitToAppear()
         XCTAssertEqual(audit(app), "zxx: 0", "Agent thread")
@@ -72,7 +73,7 @@ final class TypesettingTests: XCTestCase {
         let app = XCUIApplication.fixtures()
         app.launch()
         app.tab("Agents")
-        app.reveal(app.buttons["peer.backend"]).tap()
+        app.openAgent("backend")
         app.viewSwitch("Simplified").waitToAppear()
         let link = app.links["the schema notes"]
         XCTAssertTrue(link.appears(within: 5), "The link is an element of its own")
@@ -88,7 +89,7 @@ final class TypesettingTests: XCTestCase {
         let app = XCUIApplication.fixtures(extra: ["-speechAudit"])
         app.launch()
         app.tab("Agents")
-        app.reveal(app.buttons["peer.backend"]).tap()
+        app.openAgent("backend")
         app.buttons["call.tc-race"].waitToAppear(10)
         app.scrollDown(to: app.buttons["call.tc-edit"]).tap()
         app.element("tool.diff").waitToAppear()
@@ -124,7 +125,7 @@ final class TypesettingTests: XCTestCase {
         let app = XCUIApplication.fixtures()
         app.launch()
         app.tab("Agents")
-        app.reveal(app.buttons["peer.backend"]).tap()
+        app.openAgent("backend")
         app.buttons["agent.info"].waitToAppear().tap()
         let folder = app.reveal(app.staticTexts.matching(NSPredicate(format: "label CONTAINS '~/src/repowire'")).firstMatch)
         folder.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5)).press(forDuration: 1)

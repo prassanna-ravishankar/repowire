@@ -41,6 +41,38 @@ extension XCUIApplication {
         XCTAssertTrue(shown.held, "\(name) did not show its screen after its tab's tap (\(shown))")
     }
 
+    /// Opens an agent from the Agents tab by its name in the search, which
+    /// opens every circle and lists the agent first. Scrolling to its row
+    /// once folded a circle on iOS 27.2: a drag landed on the circle's
+    /// header as a tap, and the row was gone from every later scroll (#1244).
+    /// Tests about the list itself (its rows, circles, layout) scroll with
+    /// `reveal` instead, so the list is still checked as it is.
+    func openAgent(_ name: String) {
+        let search = searchFields.firstMatch
+        if !search.exists {
+            // Upright, the field waits under the bar until the list is pulled
+            // a little. The pull starts just under the bar, above every row,
+            // and holds before it moves, so it reads as a drag, not a tap.
+            let start = coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: frame.midX, dy: navigationBars.firstMatch.frame.maxY + 8))
+            start.press(forDuration: 0.3, thenDragTo: start.withOffset(CGVector(dx: 0, dy: 80)))
+        }
+        search.waitToAppear().tap()
+        let clear = search.buttons["Clear text"]
+        if clear.exists { clear.tap() }
+        // Return puts the keyboard away, so it covers no row.
+        search.typeText(name + "\n")
+        buttons["peer.\(name)"].waitToAppear().tap()
+    }
+
+    /// Back on Agents after `openAgent`, its search is still open and the
+    /// bar shows only its close button: this taps it, so the bar's buttons
+    /// return. iOS 26 labels it Close; earlier systems said Cancel.
+    func closeAgentSearch() {
+        navigationBars["Agents"].buttons.matching(NSPredicate(format: "label IN {'Close', 'Cancel'}")).firstMatch
+            .waitToAppear().tap()
+    }
+
     /// Some text of the thread is on screen, between the navigation bar and
     /// the composer: the thread has not scrolled away from its rows.
     func assertRowsShown(above field: XCUIElement, _ moment: String, file: StaticString = #filePath, line: UInt = #line) {

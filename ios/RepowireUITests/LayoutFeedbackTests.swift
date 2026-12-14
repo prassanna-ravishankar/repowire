@@ -27,7 +27,7 @@ final class LayoutFeedbackTests: XCTestCase {
 
     private static func expanded(_ app: XCUIApplication) {
         app.tab("Agents")
-        app.reveal(app.buttons["peer.backend"]).tap()
+        app.openAgent("backend")
         app.element("agent.needsYou").waitToAppear(10)
     }
 
