@@ -712,9 +712,11 @@ final class FlowTests: XCTestCase {
         app.bubble("Slice 2 is the conversation view").waitToAppear()
         XCTAssertFalse(app.buttons["conversation.jump"].exists, "Opens at its end")
         field.tap()
-        app.keyboards.firstMatch.waitToAppear()
-        // Still at its end with the keyboard up, once the keyboard has risen.
-        app.buttons["conversation.jump"].waitToDisappear()
+        app.keyboards.firstMatch.waitToAppear().waitToRest()
+        // Once the keyboard and the composer riding it have come to rest, the
+        // thread is still at its end: no jump button, looked for once.
+        field.waitToRest()
+        XCTAssertFalse(app.buttons["conversation.jump"].exists, "Still at its end with the keyboard up")
         app.assertRowsShown(above: field, "with the keyboard up")
     }
 
@@ -806,8 +808,10 @@ final class FlowTests: XCTestCase {
             UIWait.wait(for: [XCTNSPredicateExpectation(predicate: visible, object: nil)], 5, "the last note above the composer"),
             .completed,
             "Followed to the last note")
-        // Followed, so nothing unseen, once the last arrival has settled.
-        app.buttons["conversation.jump"].waitToDisappear()
+        // Followed, so nothing unseen: once the last arrival has come to rest,
+        // no jump button, looked for once.
+        last.waitToRest()
+        XCTAssertFalse(app.buttons["conversation.jump"].exists, "At the bottom there is nothing to jump to")
     }
 
     /// Scrolled up, the thread keeps your place, and the jump button counts

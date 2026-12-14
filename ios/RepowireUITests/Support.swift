@@ -271,17 +271,7 @@ extension XCUIApplication {
         // A row that never rests fails here, with its last two frames, rather
         // than hanging the test or hiding a coast.
         func settle() {
-            guard element.exists else { return }
-            var last = element.frame
-            var previous = last
-            let rested = UIWait.until(3, "\(element) to come to rest", poll: 0.3) {
-                let now = element.frame
-                defer { (previous, last) = (last, now) }
-                return now == last
-            }
-            if !rested.held {
-                XCTFail("\(element) did not come to rest: \(previous) then \(last)", file: file, line: line)
-            }
+            if element.exists { element.waitToRest(file: file, line: line) }
         }
         var left = swipes
         // After each drag a short look, not a wait: if the row isn't there
@@ -311,6 +301,23 @@ extension XCUIElement {
     @discardableResult
     func waitToAppear(_ timeout: TimeInterval = 5, file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
         XCTAssertTrue(appears(within: timeout), "\(self) did not appear within \(UIWait.budget(timeout)) s", file: file, line: line)
+        return self
+    }
+
+    /// Waits until this element's frame holds still between two looks, and
+    /// fails loudly with the last two frames if it keeps moving.
+    @discardableResult
+    func waitToRest(_ timeout: TimeInterval = 3, file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
+        var last = frame
+        var previous = last
+        let rested = UIWait.until(timeout, "\(self) to come to rest", poll: 0.3) {
+            let now = frame
+            defer { (previous, last) = (last, now) }
+            return now == last
+        }
+        if !rested.held {
+            XCTFail("\(self) did not come to rest: \(previous) then \(last)", file: file, line: line)
+        }
         return self
     }
 
