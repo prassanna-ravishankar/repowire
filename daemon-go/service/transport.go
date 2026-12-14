@@ -118,9 +118,11 @@ func NewWebSocketTransport() *WebSocketTransport {
 }
 
 // Connect stores a fresh connection. A connection it replaces ends at once,
-// abandoning any write on it, and is closed in the background: the new socket
-// never waits on the old peer's close handshake (#1364), and the old peer, if
-// still there, gets its close frame.
+// abandoning any write on it, and is closed in the background, so the new
+// socket never waits on the old peer's close handshake (#1364) and the old
+// peer, if still there, gets its close frame. Until that close completes the
+// old socket can still send: what it reports about the peer is ignored
+// (hub dispatch), and its pongs answer only its own pings.
 func (t *WebSocketTransport) Connect(ctx context.Context, info *ConnectionInfo) {
 	if info.life == nil {
 		info.life, info.endLife = context.WithCancel(context.Background())

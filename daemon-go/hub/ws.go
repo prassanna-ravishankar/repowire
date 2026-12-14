@@ -427,11 +427,17 @@ func (h *Hub) reportStatus(ctx context.Context, id proto.PeerID, status *proto.P
 		}
 		wait.Stop()
 	}
-	_ = report(ctx, id, status, turn)
+	if err := report(ctx, id, status, turn); errors.Is(err, errSupersededSocket) {
+		return // nothing changed: no turn ended, so nothing to replay for it
+	}
 	if endsTurn {
 		h.requestReplay(id)
 	}
 }
+
+// errSupersededSocket is a status report dropped because the socket that sent
+// it was replaced while it waited.
+var errSupersededSocket = errors.New("status from a superseded socket")
 
 // defaultReplayWait bounds how long a turn-ending report waits for its
 // replay before the peer reads idle (Hub.replayWait overrides it).
@@ -879,7 +885,7 @@ func (h *Hub) dispatchConnected(ctx context.Context, id proto.PeerID, conn *webs
 			// on its replay while a reconnect replaced its socket.
 			if conn != nil && !h.transport.IsCurrentConnection(id, conn) {
 				log.Printf("ws: status from %s's superseded socket ignored after its replay wait", id)
-				return nil
+				return errSupersededSocket
 			}
 			return h.reg.ReportStatus(ctx, id, st, ts)
 		})

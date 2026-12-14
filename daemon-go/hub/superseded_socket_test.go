@@ -59,6 +59,12 @@ func TestAStatusHeldInItsReplayWaitIsDroppedIfItsSocketIsReplaced(t *testing.T) 
 	if p, _ := s.h.reg.GetPeer(oc.id); p.Status != proto.StatusBusy || p.TurnState != proto.TurnWorking {
 		t.Fatalf("the superseded socket's report landed after its wait: %s %s", p.Status, p.TurnState)
 	}
+	// Dropped, it ended no turn, so it asks for no second replay, which would
+	// push the busy replacement mail queued for its turn's end.
+	<-s.h.requestReplay(oc.id) // one replay after everything before it
+	if n := runs.Load(); n != 2 {
+		t.Fatalf("%d replays: the dropped report asked for one of its own", n)
+	}
 }
 
 // newReplacementSocket is the server side of a fresh live socket.

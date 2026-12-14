@@ -370,7 +370,9 @@ func (d *PeerDelivery) Notify(ctx context.Context, params NotifyParams) (_ Notif
 		Surface: d.humanSurface(from, params.FromPeer, params.Surface),
 	})
 	defer func() {
-		if err != nil {
+		// A receipt lost with its socket may have landed: a pull nudge in
+		// the agent's context still needs its message to read.
+		if err != nil && !errors.Is(err, ErrReceiptLost) {
 			d.messages.Discard(ctx, msg)
 		}
 	}()
