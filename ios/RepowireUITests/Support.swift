@@ -19,7 +19,7 @@ extension XCUIApplication {
     /// Chat with an agent, picked in the title's switcher by name.
     func chat(with name: String) {
         buttons["chat.switcher"].waitToAppear().tap()
-        reveal(buttons["switcher.\(name)"]).tap()
+        reveal(buttons["switcher.\(name)"], in: list("switcher")).tap()
         let picked = NSPredicate(format: "label CONTAINS[c] %@", name)
         let switched = UIWait.until(5, "Chat to switch to \(name)") { picked.evaluate(with: self.buttons["chat.switcher"]) }
         XCTAssertTrue(switched.held, "Chat did not switch to \(name) (\(switched))")
@@ -182,24 +182,6 @@ extension XCUIApplication {
         staticTexts.matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch
     }
 
-    /// Drags the thread in short steps, up or down, until element sits clear
-    /// of the header and of the bars at the bottom (Needs you, the composer),
-    /// so a tap lands on it. A swipe overshoots a row that is close.
-    @discardableResult
-    func scrollDown(to element: XCUIElement, steps: Int = 30) -> XCUIElement {
-        let top = navigationBars.firstMatch.frame.maxY + 40
-        let bottom = frame.maxY * 0.55
-        func clear() -> Bool { element.exists && element.isHittable && element.frame.minY > top && element.frame.maxY < bottom }
-        let middle = coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4))
-        for _ in 0..<steps where !clear() {
-            // Not found yet, or above: pull the thread down; below: push it up.
-            let down = !element.exists || element.frame.minY <= top
-            middle.press(forDuration: 0.05, thenDragTo: middle.withOffset(CGVector(dx: 0, dy: down ? 240 : -120)))
-        }
-        XCTAssertTrue(clear(), "\(element) is not in view: \(element.frame), top \(top), bottom \(bottom)")
-        return element
-    }
-
     /// Closes the sheet in front with its close button.
     func closeSheet() {
         let close = buttons["Close"].exists ? buttons["Close"] : buttons["close"]
@@ -207,37 +189,119 @@ extension XCUIApplication {
         element("tool.sheet").waitToDisappear()
     }
 
-    /// Scrolls the list until the element is on screen and clear of the bottom
-    /// chrome (tab bar, composer), where a row reports hittable but the chrome
-    /// takes the tap. Rows sit below the fold at large text sizes.
+    /// A screen's scrolling list, by its identifier: "agents", "thread",
+    /// "work" (an agent's Expanded view), "about", "settings", "switcher",
+    /// "onboarding", "toolCall".
+    func list(_ name: String) -> XCUIElement {
+        descendants(matching: .any)["list.\(name)"].firstMatch
+    }
+
+    /// The stretch of `list` you can see and drag in, top to bottom: the
+    /// list's frame less what lies over its middle from outside it (the bars,
+    /// a pinned approval, the composer), all from one snapshot, as the longest
+    /// stretch left. Containers that span the whole list, and empty layout
+    /// nodes, are not chrome.
+    /// Nil when that stretch is too short to drag in.
+    func band(of list: XCUIElement) -> ClosedRange<CGFloat>? {
+        guard let root = try? snapshot(), let listNode = try? list.snapshot() else { return nil }
+        let area = listNode.frame.intersection(frame)
+        var covers: [ClosedRange<CGFloat>] = []
+        func walk(_ node: XCUIElementSnapshot) {
+            if node.identifier == listNode.identifier, node.frame == listNode.frame, node.elementType == listNode.elementType {
+                return
+            }
+            let box = node.frame
+            // Nothing to read and nothing inside: layout, not something drawn.
+            if node.identifier.isEmpty, node.label.isEmpty, node.children.isEmpty { return }
+            if box.contains(area) {
+                node.children.forEach(walk)
+            } else if box.intersects(area), box.minX <= area.midX, box.maxX >= area.midX {
+                covers.append(box.minY...box.maxY)
+            } else {
+                node.children.forEach(walk)
+            }
+        }
+        walk(root)
+        var open = [area.minY...area.maxY]
+        for cover in covers {
+            open = open.flatMap { piece -> [ClosedRange<CGFloat>] in
+                guard cover.overlaps(piece) else { return [piece] }
+                return [
+                    piece.lowerBound...max(piece.lowerBound, cover.lowerBound), min(piece.upperBound, cover.upperBound)...piece.upperBound,
+                ]
+                .filter { $0.upperBound > $0.lowerBound }
+            }
+        }
+        guard let longest = open.max(by: { $0.upperBound - $0.lowerBound < $1.upperBound - $1.lowerBound }),
+            longest.upperBound - longest.lowerBound >= 80
+        else { return nil }
+        return longest
+    }
+
+    /// Scrolls `list` until the element's middle sits in the stretch of it
+    /// you can see (`band(of:)`), so a tap lands on it: a row under a bar or a pinned
+    /// card can read hittable while the chrome takes the tap. Each drag starts
+    /// and ends inside that stretch: a drag that began on chrome once moved
+    /// nothing or landed as a tap (#1244). A drag moves the element toward
+    /// the stretch's middle, at most most of the stretch, and holds at its
+    /// end so the list doesn't coast. Rows not in the tree yet are below.
     @discardableResult
-    /// `container` is what to swipe, by default the whole app (other tabs stay
-    /// alive off screen, so "the first list" may not be this screen's).
-    /// It drags in steps of about a third of the screen, without a fling:
-    /// a swipe at the largest text can carry a tall row past and out of the list.
-    func reveal(_ element: XCUIElement, in container: XCUIElement? = nil, swipes: Int = 12) -> XCUIElement {
+    func reveal(
+        _ element: XCUIElement, in list: XCUIElement, swipes: Int = 16, file: StaticString = #filePath, line: UInt = #line
+    ) -> XCUIElement {
+        guard let band = band(of: list.waitToAppear(file: file, line: line)) else {
+            XCTFail("\(list) has no stretch clear of chrome to drag in", file: file, line: line)
+            return element
+        }
+        let height = band.upperBound - band.lowerBound
+        let middle = (band.lowerBound + band.upperBound) / 2
+        let margin = min(16, height / 8)
+        let x = list.frame.midX
+        func clear() -> Bool {
+            let box = element.frame
+            // A tap lands on the element's middle, so that is what must be
+            // clear, a little inside the stretch. A row taller than the
+            // stretch is in view when it fills the stretch's middle.
+            return box.height > height
+                ? box.minY <= middle && box.maxY >= middle
+                : box.midY >= band.lowerBound + 8 && box.midY <= band.upperBound - 8
+        }
+        // A drag that ends while the list coasts measures a frame still on
+        // the move, and the next drag overshoots back: wait until it is still.
+        // A row that never rests fails here, with its last two frames, rather
+        // than hanging the test or hiding a coast.
+        func settle() {
+            guard element.exists else { return }
+            var last = element.frame
+            var previous = last
+            let rested = UIWait.until(3, "\(element) to come to rest", poll: 0.3) {
+                let now = element.frame
+                defer { (previous, last) = (last, now) }
+                return now == last
+            }
+            if !rested.held {
+                XCTFail("\(element) did not come to rest: \(previous) then \(last)", file: file, line: line)
+            }
+        }
         var left = swipes
-        let list = container ?? self
-        // Clear of the bars at both ends: on a phone on its side a third of
-        // the screen is one row, and a drag that overshoots leaves the row
-        // under a sheet's header, where a tap lands on the header.
-        func low() -> Bool { element.frame.maxY > frame.maxY - 120 }
-        func high() -> Bool { element.frame.minY < frame.minY + 100 }
-        let from = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7))
         // After each drag a short look, not a wait: if the row isn't there
         // yet, the next drag is the remedy, so the look isn't scaled.
-        while !element.waitForExistence(timeout: 1) || !element.isHittable || low() || high(), left > 0 {
-            // Up a third to bring a row from below; down a sixth to undo an overshoot.
-            let step = element.exists && high() ? frame.height / 6 : -frame.height / 3
-            from.press(forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: 0, dy: step)))
+        while left > 0, !(element.waitForExistence(timeout: 1) && element.isHittable && clear()) {
+            let reach = height - 2 * margin
+            let move = element.exists ? max(-reach, min(reach, middle - element.frame.midY)) : -reach * 0.6
+            let from = move > 0 ? band.lowerBound + margin : band.upperBound - margin
+            let start = coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x, dy: from))
+            // Slow, so the list moves as far as the finger and doesn't fling.
+            start.press(
+                forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: move)), withVelocity: .slow,
+                thenHoldForDuration: 0.1)
+            settle()
             left -= 1
         }
-        // A tap while the list still coasts only stops it: wait until it is still.
-        var last = element.frame
-        UIWait.until(3, "\(element) to come to rest", poll: 0.3) {
-            let now = element.frame
-            defer { last = now }
-            return now == last
+        // A tap while the list still coasts only stops it.
+        settle()
+        if swipes > 0 {
+            XCTAssertTrue(clear(), "\(element) \(element.frame) is not in \(list)'s clear stretch \(band)", file: file, line: line)
         }
         return element
     }

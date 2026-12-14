@@ -110,6 +110,7 @@ struct AgentView: View {
             .placeContent()
         }
         .contentMargins(.horizontal, Theme.Space.l, for: .scrollContent)
+        .accessibilityIdentifier("list.work")
         .environment(\.toolCallReader, reader(peer))
         .environment(\.reading, $reading)
         .environment(\.openedCall, $openedCall)
@@ -791,6 +792,7 @@ private struct AgentInfo: View {
                 }
             }
             .task { grants = (try? await model.approvalGrants(of: peer)) ?? [] }
+            .accessibilityIdentifier("list.about")
             .pageBackground()
             .navigationTitle(model.name(peer))
             .navigationBarTitleDisplayMode(.inline)

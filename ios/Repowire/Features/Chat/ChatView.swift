@@ -166,6 +166,7 @@ struct ChatView: View {
             .placeContent()
         }
         .contentMargins(.horizontal, Theme.Space.l, for: .scrollContent)
+        .accessibilityIdentifier("list.thread")
         .scrollPosition($position)
         // Opens at the newest message.
         .defaultScrollAnchor(.bottom, for: .initialOffset)
