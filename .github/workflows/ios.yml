@@ -11,7 +11,13 @@ name: iOS
 # through once, #1233) opens an issue naming the merge and the failing tests.
 # A full run is named for what it is, so the issue step can find the last
 # green one among older push runs of this workflow, which ran the smoke check.
-run-name: ${{ github.event_name == 'pull_request' && github.event.pull_request.title || 'iOS full check' }}
+#
+# The shipping toolchain (Xcode 27.2, iOS 27.2) runs only by hand, before each
+# iOS release: `gh workflow run ios.yml -f toolchain=xcode-27`. Nothing that
+# blocks a merge waits on the xcode-27 runner: twice in a row no runner took
+# a job (runs 49334109467 and 49340721992, #1244). Locally, check.sh defaults
+# to it.
+run-name: ${{ github.event_name == 'pull_request' && github.event.pull_request.title || inputs.toolchain == 'xcode-27' && 'iOS full check, Xcode 27' || 'iOS full check' }}
 
 on:
   pull_request:
@@ -20,12 +26,18 @@ on:
     branches: [main]
     paths: ["ios/**", ".github/workflows/ios.yml"]
   workflow_dispatch:
+    inputs:
+      toolchain:
+        description: "floor: Xcode 26.6 on iOS 26.5, as on main. xcode-27: the shipping toolchain, before a release."
+        type: choice
+        options: [floor, xcode-27]
+        default: floor
 
 # A PR's new push makes its running check stale. On main a run is never
 # cancelled: merges in a burst wait, and the waiting run checks the newest of
 # them, which carries the others.
 concurrency:
-  group: ios-${{ github.ref }}
+  group: ios-${{ github.ref }}-${{ inputs.toolchain || 'floor' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -36,8 +48,9 @@ jobs:
     # "pr" is the check safe-merge reads on a PR; on main it is the full run.
     name: ${{ github.event_name == 'pull_request' && 'pr' || 'full' }}
     # A standard runner: free on this public repo. A larger macOS runner is
-    # billed even on a public repo, so never swap this label for one.
-    runs-on: macos-26
+    # billed even on a public repo (xcode-27-xlarge among them), so never
+    # swap a label for one.
+    runs-on: ${{ inputs.toolchain == 'xcode-27' && 'xcode-27' || 'macos-26' }}
     # The smoke check takes ~6 min on a fast hosted runner and ~12 on a slow
     # one; the full run ~50 min locally, up to twice that here. Each test has
     # its own 300 s allowance (scripts/check.sh), so a stall still fails early.
@@ -49,14 +62,15 @@ jobs:
       actions: read
       issues: write
     env:
-      # The oldest Xcode the app must compile with: the newest on the macos-26
-      # image, which has no Xcode 27. The app ships (TestFlight) with Xcode
-      # 27.2, so code must compile on both: Xcode 27 accepted a main-actor
-      # reference that 26.6 refused (#1242). Only xcode-27 images carry 27,
-      # without this simulator (docs/contributing/ios-app.md).
-      XCODE_FLOOR: "26.6"
-      IOS_SIM_DEVICE: iPhone 17 Pro
-      IOS_SIM_OS: "26.5"
+      # By default the oldest Xcode the app must compile with: the newest on
+      # the macos-26 image, which has no Xcode 27. The app ships (TestFlight)
+      # with Xcode 27.2, so code must compile on both: Xcode 27 accepted a
+      # main-actor reference that 26.6 refused (#1242). Only xcode-27 images
+      # carry 27, with neither iOS 26.5 nor an iPhone 17 Pro
+      # (docs/contributing/ios-app.md).
+      XCODE: ${{ inputs.toolchain == 'xcode-27' && '27.2' || '26.6' }}
+      IOS_SIM_DEVICE: ${{ inputs.toolchain == 'xcode-27' && 'iPhone 17' || 'iPhone 17 Pro' }}
+      IOS_SIM_OS: ${{ inputs.toolchain == 'xcode-27' && '27.2' || '26.5' }}
       # The hosted runner is about twice as slow as a laptop, and less steady:
       # every UI wait gets three times its laptop budget (#1249). Not retries:
       # a test that fails still fails.
@@ -66,12 +80,12 @@ jobs:
 
       # No build cache: a fresh checkout's new file times and inodes make the
       # build system recompile everything anyway, and the restore cost ~2 min.
-      # The floor by name: an image without it fails here, loudly, rather
+      # The Xcode by name: an image without it fails here, loudly, rather
       # than testing another Xcode.
-      - name: Select the floor Xcode and start booting the simulator
+      - name: Select Xcode and boot the simulator
         run: |
           set -euo pipefail
-          sudo xcode-select -s "/Applications/Xcode_${XCODE_FLOOR}.app"
+          sudo xcode-select -s "/Applications/Xcode_${XCODE}.app"
           xcodebuild -version
           udid=$(xcrun simctl list devices available -j | python3 -c '
           import json, os, sys
@@ -82,8 +96,11 @@ jobs:
           if not found:
               raise SystemExit(name + " on iOS " + version + " is missing on this runner")
           print(found[0])')
-          # Boots alongside the package tests and build; xcodebuild waits for it.
+          # Booted and waited for here, not left to xcodebuild: a runner
+          # launched on a simulator still coming up was refused ("Busy:
+          # Application failed preflight checks", #1244).
           xcrun simctl boot "$udid"
+          xcrun simctl bootstatus "$udid" -b
 
 
       - name: Package tests, lint, build and UI smoke test
@@ -117,9 +134,10 @@ jobs:
           if-no-files-found: ignore
 
       # One open issue holds every red full run: a new one comments on it, so a
-      # red run on main never sits unread and never multiplies.
+      # red run on main never sits unread and never multiplies. A red xcode-27
+      # run is read by whoever started it, for the release notes.
       - name: Open or update the issue for a red full run
-        if: (failure() || cancelled()) && github.event_name != 'pull_request'
+        if: (failure() || cancelled()) && github.event_name != 'pull_request' && inputs.toolchain != 'xcode-27'
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
