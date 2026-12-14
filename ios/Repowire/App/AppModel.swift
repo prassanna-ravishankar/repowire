@@ -345,6 +345,15 @@ final class AppModel {
             remoteAttachments: arguments.contains("-remoteAttachments"))
     }
 
+    #if DEBUG
+        /// A UI test's cue to the fixtures, through the debug probe
+        /// (`-trickle`'s notes start on it).
+        func cueFixtures() {
+            guard let fixture = service as? FixtureMesh else { return }
+            Task { await fixture.cue() }
+        }
+    #endif
+
     /// Validates credentials against the relay before keeping them. A key
     /// from pairing comes with its id, kept beside it for signing out.
     func connect(relay: URL, key: String, keyId: String? = nil) async throws {

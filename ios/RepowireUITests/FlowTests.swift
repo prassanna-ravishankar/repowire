@@ -652,17 +652,24 @@ final class FlowTests: XCTestCase {
 
     /// Scrolled up, a reply that arrives does not move the rows being read.
     func testAReplyWhileScrolledUpLeavesTheReaderInPlace() {
-        let app = XCUIApplication.fixtures(extra: ["-trickle"])
+        let app = XCUIApplication.fixtures(extra: ["-trickle", "-speechAudit"])
         app.launch()
         app.textViews["composer.text"].waitToAppear()
         app.bubble("Slice 2 is the conversation view").waitToAppear()
+        // A deliberate window, as long as a slow runner takes to get here:
+        // the notes must still arrive after the scroll (#1352).
+        Thread.sleep(forTimeInterval: 10)
         app.swipeDown()
         app.swipeDown()
         let jump = app.buttons["conversation.jump"].waitToAppear()
         Thread.sleep(forTimeInterval: 1)
-        let reading = app.staticTexts.allElementsBoundByIndex.first { $0.isHittable && $0.frame.minY > 200 && $0.frame.height > 30 }
-        guard let reading else { return XCTFail("A row in view") }
+        let row = app.staticTexts.allElementsBoundByIndex.first { $0.isHittable && $0.frame.minY > 200 && $0.frame.height > 30 }
+        guard let row else { return XCTFail("A row in view") }
+        // Held by its words, not its place in the list: the jump button's
+        // count adds a text ahead of it, and an index then names another row.
+        let reading = app.staticTexts[row.label]
         let before = reading.frame
+        app.cueFixtures()
         let counted = NSPredicate(format: "value CONTAINS 'new'")
         XCTAssertEqual(UIWait.wait(for: [XCTNSPredicateExpectation(predicate: counted, object: jump)], 15), .completed)
         Thread.sleep(forTimeInterval: 1)
@@ -775,9 +782,10 @@ final class FlowTests: XCTestCase {
     /// At the bottom, the thread follows what arrives: the newest stays in
     /// view and no jump button counts it.
     func testAtTheBottomTheThreadFollowsNewMessages() {
-        let app = XCUIApplication.fixtures(extra: ["-trickle"])
+        let app = XCUIApplication.fixtures(extra: ["-trickle", "-speechAudit"])
         app.launch()
         let field = app.textViews["composer.text"].waitToAppear()
+        app.cueFixtures()
         let last = app.bubble("Progress note 6 of 6.").waitToAppear(20)
         let visible = NSPredicate { _, _ in last.isHittable && last.frame.maxY <= field.frame.minY }
         wait(for: [XCTNSPredicateExpectation(predicate: visible, object: nil)], timeout: 5)
@@ -787,13 +795,17 @@ final class FlowTests: XCTestCase {
     /// Scrolled up, the thread keeps your place, and the jump button counts
     /// what arrived; a tap returns to the newest.
     func testScrolledUpTheJumpButtonCountsWhatArrived() {
-        let app = XCUIApplication.fixtures(extra: ["-trickle"])
+        let app = XCUIApplication.fixtures(extra: ["-trickle", "-speechAudit"])
         app.launch()
         let field = app.textViews["composer.text"].waitToAppear()
         app.bubble("Slice 2 is the conversation view").waitToAppear()
+        // A deliberate window, as long as a slow runner takes to get here:
+        // the notes must still arrive after the scroll (#1352).
+        Thread.sleep(forTimeInterval: 10)
         app.swipeDown()
         app.swipeDown()
         let jump = app.buttons["conversation.jump"].waitToAppear()
+        app.cueFixtures()
         let counted = NSPredicate(format: "value CONTAINS 'new'")
         XCTAssertEqual(
             UIWait.wait(for: [XCTNSPredicateExpectation(predicate: counted, object: jump)], 15), .completed,
