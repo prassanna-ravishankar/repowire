@@ -49,7 +49,7 @@ final class LandscapeTests: XCTestCase {
             if open.appears(within: 2) { open.tap() }
             assertAnswersInView(app, in: app, "Chat, \(label)")
             app.tab("Agents")
-            app.reveal(app.buttons["peer.backend"]).tap()
+            app.openAgent("backend")
             app.buttons["agent.info"].waitToAppear()
             // Chat's copy of the card stays in the tree: look in Needs you.
             assertAnswersInView(app, in: app.element("agent.needsYou").waitToAppear(), "Expanded, \(label)")
@@ -63,7 +63,7 @@ final class LandscapeTests: XCTestCase {
     func testTheComposerClearsTheTabBarWithAnApprovalPinnedOnItsSide() {
         let app = sideways(Self.largest)
         app.tab("Agents")
-        app.reveal(app.buttons["peer.backend"]).tap()
+        app.openAgent("backend")
         app.element("agent.needsYou").waitToAppear()
         app.element("agent.needsYou").descendants(matching: .any)["question.allow"].waitToAppear()
         Thread.sleep(forTimeInterval: 1)
@@ -84,7 +84,7 @@ final class LandscapeTests: XCTestCase {
             app.chat(with: "backend")
             assertSwitchInTheBar(app, "Chat, \(label)")
             app.tab("Agents")
-            app.reveal(app.buttons["peer.backend"]).tap()
+            app.openAgent("backend")
             app.buttons["agent.info"].waitToAppear()
             assertSwitchInTheBar(app, "Expanded, \(label)")
             app.terminate()
@@ -99,7 +99,7 @@ final class LandscapeTests: XCTestCase {
         app.chat(with: "backend")
         assertReadableTitle(app, name, "Chat")
         app.tab("Agents")
-        app.reveal(app.buttons["peer.backend"]).tap()
+        app.openAgent("backend")
         app.buttons["agent.info"].waitToAppear()
         assertReadableTitle(app, name, "Expanded")
     }

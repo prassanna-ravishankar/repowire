@@ -345,7 +345,7 @@ final class FlowTests: XCTestCase {
         let app = XCUIApplication.fixtures()
         app.launch()
         app.tab("Agents")
-        app.reveal(app.buttons["peer.backend"]).tap()
+        app.openAgent("backend")
         let needs = app.element("agent.needsYou").waitToAppear()
         XCTAssertTrue(needs.staticTexts["Needs you"].exists)
         let card = needs.descendants(matching: .any)["question.ask-backend-1"]
@@ -361,7 +361,7 @@ final class FlowTests: XCTestCase {
         let app = XCUIApplication.fixtures(textSize: "UICTContentSizeCategoryAccessibilityXXXL")
         app.launch()
         app.tab("Agents")
-        app.reveal(app.buttons["peer.backend"]).tap()
+        app.openAgent("backend")
         let needs = app.element("agent.needsYou").waitToAppear()
         let card = needs.descendants(matching: .any)["question.ask-backend-1"]
         XCTAssertTrue(card.appears(within: 5))
@@ -431,7 +431,7 @@ final class FlowTests: XCTestCase {
         let app = XCUIApplication.fixtures()
         app.launch()
         app.tab("Agents")
-        app.reveal(app.buttons["peer.infra"]).tap()
+        app.openAgent("infra")
         let field = app.visibleComposer()
         func shown(_ id: String) -> XCUIElement {
             let query = app.descendants(matching: .any).matching(identifier: id)
@@ -491,7 +491,7 @@ final class FlowTests: XCTestCase {
         let app = XCUIApplication.fixtures(extra: ["-longWork"])
         app.launch()
         app.tab("Agents")
-        app.reveal(app.buttons["peer.backend"]).tap()
+        app.openAgent("backend")
         app.viewSwitch("Simplified").waitToAppear()
         let older = app.buttons["agent.older"]
         // Clear of the view switch, not only hittable: XCUI calls a control
@@ -530,7 +530,7 @@ final class FlowTests: XCTestCase {
         let app = XCUIApplication.fixtures()
         app.launch()
         app.tab("Agents")
-        app.reveal(app.buttons["peer.reviewer"]).tap()
+        app.openAgent("reviewer")
         app.viewSwitch("Simplified").waitToAppear().tap()
         XCTAssertTrue(app.buttons["chat.switcher"].waitToAppear().label.localizedCaseInsensitiveContains("reviewer"))
         let field = app.textViews["composer.text"].waitToAppear()
@@ -858,7 +858,7 @@ final class FlowTests: XCTestCase {
         let app = XCUIApplication.fixtures()
         app.launch()
         app.tab("Agents")
-        app.reveal(app.buttons["peer.backend"]).tap()
+        app.openAgent("backend")
         let running = app.buttons["call.tc-race"].waitToAppear(10)
         XCTAssertTrue(running.label.contains("running"), "A running subagent says so: \(running.label)")
         // Running, it starts open, its own calls in view.
@@ -916,7 +916,7 @@ final class FlowTests: XCTestCase {
         let app = XCUIApplication.fixtures(extra: ["-seamWork"])
         app.launch()
         app.tab("Agents")
-        app.reveal(app.buttons["peer.backend"]).tap()
+        app.openAgent("backend")
         app.staticTexts["Later step 27"].waitToAppear(10)
         app.scrollDown(to: app.buttons["calls.earlier"].firstMatch).tap()
         app.scrollDown(to: app.buttons["call.tc-review"]).tap()
@@ -943,7 +943,7 @@ final class FlowTests: XCTestCase {
         let app = XCUIApplication.fixtures()
         app.launch()
         app.tab("Agents")
-        app.reveal(app.buttons["peer.backend"]).tap()
+        app.openAgent("backend")
         app.buttons["call.tc-race"].waitToAppear(10)
 
         app.scrollDown(to: app.buttons["call.tc-edit"]).tap()
@@ -992,7 +992,7 @@ final class FlowTests: XCTestCase {
         let app = XCUIApplication.fixtures()
         app.launch()
         app.tab("Agents")
-        app.reveal(app.buttons["peer.web"]).tap()
+        app.openAgent("web")
         XCTAssertTrue(app.viewSwitch("Expanded").waitToAppear().isSelected, "An agent opens Expanded")
         app.viewSwitch("Simplified").tap()
         XCTAssertTrue(app.buttons["chat.switcher"].waitToAppear().label.localizedCaseInsensitiveContains("web"))
@@ -1021,7 +1021,7 @@ final class FlowTests: XCTestCase {
         let app = XCUIApplication.fixtures()
         app.launch()
         app.tab("Agents")
-        app.reveal(app.buttons["peer.backend"]).tap()
+        app.openAgent("backend")
         let field = app.visibleComposer()
         field.tap()
         field.typeText("Run the race tests again")
@@ -1041,7 +1041,7 @@ final class FlowTests: XCTestCase {
             let app = XCUIApplication.fixtures(textSize: size)
             app.launch()
             app.tab("Agents")
-            app.reveal(app.buttons["peer.backend"]).tap()
+            app.openAgent("backend")
             let field = app.visibleComposer()
             let newest = app.bubble("Building the state package").waitToAppear()
             // The bar starts at the approval waiting above the composer, and
@@ -1143,7 +1143,7 @@ final class FlowTests: XCTestCase {
         let app = XCUIApplication.fixtures()
         app.launch()
         app.tab("Agents")
-        app.reveal(app.buttons["peer.backend"]).tap()
+        app.openAgent("backend")
         let notify = app.buttons["call.tc-notify"].waitToAppear()
         XCTAssertTrue(notify.label.hasPrefix("Notify peer, repowire,"), notify.label)
         XCTAssertTrue(app.buttons["call.tc-docs"].label.hasPrefix("Query docs, context7,"), app.buttons["call.tc-docs"].label)
@@ -1177,6 +1177,20 @@ final class FlowTests: XCTestCase {
         backend.waitToAppear()
     }
 
+    /// An agent opens by name even when its circle is folded: finding it
+    /// never depends on how the list was left (a folded circle hid a row
+    /// from every scroll, #1244).
+    func testAnAgentInAFoldedCircleOpensByName() {
+        let app = XCUIApplication.fixtures()
+        app.launch()
+        app.tab("Agents")
+        let backend = app.buttons["peer.backend"].waitToAppear()
+        app.buttons["circle.repowire"].firstMatch.tap()
+        backend.waitToDisappear()
+        app.openAgent("backend")
+        app.buttons["agent.info"].waitToAppear()
+    }
+
     /// Spawn picks the machine, then a runtime it has, then a folder.
     func testSpawningOnAnotherMachine() {
         let app = XCUIApplication.fixtures()
@@ -1199,7 +1213,7 @@ final class FlowTests: XCTestCase {
         let app = XCUIApplication.fixtures()
         app.launch()
         app.tab("Agents")
-        app.reveal(app.buttons["peer.gpu-runner"]).tap()
+        app.openAgent("gpu-runner")
         app.viewSwitch("Simplified").waitToAppear().tap()
         let field = app.textViews["composer.text"].waitToAppear()
         // The build box runs a version without remote_attachments: text only.
@@ -1218,7 +1232,7 @@ final class FlowTests: XCTestCase {
         let app = XCUIApplication.fixtures(extra: ["-remoteAttachments"])
         app.launch()
         app.tab("Agents")
-        app.reveal(app.buttons["peer.gpu-runner"]).tap()
+        app.openAgent("gpu-runner")
         app.viewSwitch("Simplified").waitToAppear().tap()
         app.textViews["composer.text"].waitToAppear()
         XCTAssertTrue(app.buttons["composer.attach"].appears(within: 5), "Attach for a machine that takes files")
@@ -1230,7 +1244,7 @@ final class FlowTests: XCTestCase {
         let app = XCUIApplication.fixtures()
         app.launch()
         app.tab("Agents")
-        app.reveal(app.buttons["peer.gpu-runner"]).tap()
+        app.openAgent("gpu-runner")
         let field = app.visibleComposer()
         field.tap()
         field.typeText("How fast is the relay?")
