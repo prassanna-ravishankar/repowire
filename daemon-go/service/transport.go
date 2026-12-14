@@ -59,23 +59,26 @@ type ConnectionInfo struct {
 	// its connected frame. Without it the socket is ready on Connect.
 	AwaitReady bool
 
-	// ended closes when this socket stops being the peer's connection
-	// (replaced, disconnected, or closed), so a frame waiting on it for a
-	// delivery_ack learns that it never will. ready closes once the socket
-	// may take frames. Both are set by Connect.
-	ended     chan struct{}
-	endOnce   sync.Once
+	// life is the socket's lifetime as the peer's connection: it ends when
+	// the socket is replaced, disconnected or closed, and every wait and
+	// every write on the socket ends with it (#1365). ready closes once the
+	// socket may take frames. Both are set by Connect.
+	life      context.Context
+	endLife   context.CancelFunc
 	ready     chan struct{}
 	readyOnce sync.Once
 }
+
+// ended closes when the socket stops being the peer's connection.
+func (c *ConnectionInfo) ended() <-chan struct{} { return c.life.Done() }
 
 func (c *ConnectionInfo) markReady() {
 	c.readyOnce.Do(func() { close(c.ready) })
 }
 
 func (c *ConnectionInfo) end() {
-	if c.ended != nil {
-		c.endOnce.Do(func() { close(c.ended) })
+	if c.endLife != nil {
+		c.endLife()
 	}
 }
 
@@ -107,11 +110,13 @@ func NewWebSocketTransport() *WebSocketTransport {
 	}
 }
 
-// Connect stores a fresh connection. If a connection already exists for the id
-// it is closed first — a reconnect must not silently leak the old socket.
+// Connect stores a fresh connection. A connection it replaces ends at once,
+// abandoning any write on it, and is closed in the background: the new socket
+// never waits on the old peer's close handshake (#1364), and the old peer, if
+// still there, gets its close frame.
 func (t *WebSocketTransport) Connect(ctx context.Context, info *ConnectionInfo) {
-	if info.ended == nil {
-		info.ended = make(chan struct{})
+	if info.life == nil {
+		info.life, info.endLife = context.WithCancel(context.Background())
 	}
 	if info.ready == nil {
 		info.ready = make(chan struct{})
@@ -125,10 +130,9 @@ func (t *WebSocketTransport) Connect(ctx context.Context, info *ConnectionInfo) 
 	t.mu.Unlock()
 	if old != nil && old != info {
 		old.end()
-	}
-
-	if old != nil && old.WS != nil {
-		_ = old.WS.Close(websocket.StatusNormalClosure, "superseded by reconnect")
+		if old.WS != nil && old.WS != info.WS {
+			go func() { _ = old.WS.Close(websocket.StatusNormalClosure, "superseded by reconnect") }()
+		}
 	}
 }
 
@@ -193,7 +197,7 @@ func awaitReady(ctx context.Context, info *ConnectionInfo) error {
 	select {
 	case <-info.ready:
 		return nil
-	case <-info.ended:
+	case <-info.ended():
 		return fmt.Errorf("%w: %s: socket closed before its handshake", ErrNotConnected, info.SessionID)
 	case <-ctx.Done():
 		return ctx.Err()
@@ -204,10 +208,18 @@ func awaitReady(ctx context.Context, info *ConnectionInfo) error {
 // too large for any client to read (a *proto.FrameTooLargeError), happens
 // before any wait: the peer is fine, so callers must neither mark it
 // unreachable nor queue the frame.
+//
+// A write ends with its socket: one under way when the socket is replaced or
+// disconnected is abandoned at once and fails as ErrNotConnected, never as
+// ErrTransportUnavailable, since the peer did not refuse it.
 func write(ctx context.Context, info *ConnectionInfo, raw []byte) error {
 	writeCtx, cancel := context.WithTimeout(ctx, writeTimeout)
 	defer cancel()
+	defer context.AfterFunc(info.life, cancel)()
 	if err := info.WS.Write(writeCtx, websocket.MessageText, raw); err != nil {
+		if info.life.Err() != nil {
+			return fmt.Errorf("%w: %s: socket ended mid-write", ErrNotConnected, info.SessionID)
+		}
 		return fmt.Errorf("%w: %v", ErrTransportUnavailable, err)
 	}
 	return nil
@@ -269,10 +281,13 @@ func (t *WebSocketTransport) SendAndWaitDeliveryAck(ctx context.Context, id prot
 	}()
 
 	// Encoding comes first, so a size refusal is never decided by timing
-	// (#1362). The write is bounded by writeTimeout alone; the handshake before
-	// it, and the ack after it, each wait up to timeout, the ack window starting
-	// once the write returns. A failed write is reported: (nil, nil) means only
-	// that a handshake or an ack did not come in time.
+	// (#1362). Each send waits for its socket's handshake, writes (bounded by
+	// writeTimeout alone), then waits timeout for the ack, the window starting
+	// once the write returns. A socket that ends before its ack, during any of
+	// these, gets the frame sent once more on the socket that replaced it
+	// (#472, #1365); the re-send's handshake waits only as long as the window
+	// it cut short had left. (nil, nil) means only that the first handshake or
+	// an ack did not come in time; a failed write is reported.
 	raw, err := proto.EncodeFrame(v)
 	if err != nil {
 		return nil, err
@@ -281,25 +296,48 @@ func (t *WebSocketTransport) SendAndWaitDeliveryAck(ctx context.Context, id prot
 	if info == nil {
 		return nil, fmt.Errorf("%w: %s", ErrNotConnected, id)
 	}
-	readyCtx, cancelReady := context.WithTimeout(ctx, timeout)
-	err = awaitReady(readyCtx, info)
-	cancelReady()
-	if err != nil {
-		if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
-			return nil, nil // the handshake did not come in time: no ack in time
-		}
-		return nil, err
-	}
-	if err := writeFor(ctx, info, raw); err != nil {
-		return nil, err
-	}
-	window := time.NewTimer(timeout)
-	defer func() { window.Stop() }()
-	windowEnd := time.Now().Add(timeout)
+	handshakeBy := time.Now().Add(timeout)
 	resent := false
+	// resend moves the frame to id's replacement socket, once; false when
+	// there is none (or the frame has already moved).
+	resend := func(by time.Time) bool {
+		next := t.current(id)
+		if resent || next == nil || next == info {
+			return false
+		}
+		resent, info, handshakeBy = true, next, by
+		return true
+	}
 	for {
+		readyCtx, cancelReady := context.WithDeadline(ctx, handshakeBy)
+		err := awaitReady(readyCtx, info)
+		cancelReady()
+		if err == nil {
+			err = writeFor(ctx, info, raw)
+		}
+		switch {
+		case err == nil:
+		case ctx.Err() != nil:
+			return nil, ctx.Err()
+		case errors.Is(err, ErrNotConnected): // the socket ended before the frame was on it
+			if resend(time.Now().Add(timeout)) {
+				continue
+			}
+			return nil, fmt.Errorf("%w: %s: socket closed before delivery_ack", ErrNotConnected, id)
+		case errors.Is(err, context.DeadlineExceeded): // the handshake did not come in time
+			if !resent {
+				return nil, nil // no ack in time, as below
+			}
+			return nil, fmt.Errorf("%w: %s: socket closed before delivery_ack and its replacement was not ready", ErrNotConnected, id)
+		default:
+			return nil, err
+		}
+
+		window := time.NewTimer(timeout) // a fresh timer each send: no stale tick, in any timer mode
+		windowEnd := time.Now().Add(timeout)
 		select {
 		case data := <-ch:
+			window.Stop()
 			return data, nil
 		case <-window.C:
 			if ctx.Err() != nil { // the caller gave up as the window closed
@@ -307,33 +345,16 @@ func (t *WebSocketTransport) SendAndWaitDeliveryAck(ctx context.Context, id prot
 			}
 			return nil, nil
 		case <-ctx.Done():
+			window.Stop()
 			return nil, ctx.Err()
-		case <-info.ended:
+		case <-info.ended():
+			window.Stop()
 			select {
 			case data := <-ch: // the ack beat the close
 				return data, nil
 			default:
 			}
-			if next := t.current(id); next != nil && next != info && !resent {
-				resent, info = true, next
-				readyCtx, cancelReady := context.WithDeadline(ctx, windowEnd)
-				err := awaitReady(readyCtx, info)
-				cancelReady()
-				if err != nil {
-					if ctx.Err() != nil {
-						return nil, ctx.Err()
-					}
-					if errors.Is(err, context.DeadlineExceeded) {
-						return nil, fmt.Errorf("%w: %s: socket closed before delivery_ack and its replacement was not ready", ErrNotConnected, id)
-					}
-					return nil, fmt.Errorf("%w: %s: socket closed before delivery_ack", ErrNotConnected, id)
-				}
-				if err := writeFor(ctx, info, raw); err != nil {
-					return nil, err
-				}
-				window.Stop() // a fresh window after the re-write: no stale tick, in any timer mode
-				window = time.NewTimer(timeout)
-				windowEnd = time.Now().Add(timeout)
+			if resend(windowEnd) {
 				continue
 			}
 			return nil, fmt.Errorf("%w: %s: socket closed before delivery_ack", ErrNotConnected, id)

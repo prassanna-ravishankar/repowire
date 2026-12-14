@@ -1,0 +1,155 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
+	"github.com/repowire/repowire/daemon-go/proto"
+)
+
+// A socket's life is one context: it ends when the socket is replaced or
+// disconnected, and every wait and every write on it ends with it (#1365,
+// #1364).
+
+// TestAFrameCaughtWritingWhenItsPeerReconnectsGoesToTheReplacement: a write
+// blocked on a socket that a reconnect replaces is abandoned at once and the
+// frame goes to the replacement, which receipts it (#1365).
+func TestAFrameCaughtWritingWhenItsPeerReconnectsGoesToTheReplacement(t *testing.T) {
+	tr := NewWebSocketTransport()
+	id := proto.PeerID("peer-a")
+	connectUnreadPeer(t, tr, id) // never reads: the first write wedges
+	frame := map[string]any{"type": "notify", "delivery_id": "d-moved", "text": strings.Repeat("a", 12<<20)}
+	got := make(chan ackResult, 1)
+	go func() {
+		receipt, err := tr.SendAndWaitDeliveryAck(context.Background(), id, frame, 2*time.Second)
+		got <- ackResult{receipt, err}
+	}()
+	time.Sleep(300 * time.Millisecond) // the write is under way
+	second := connectUnreadPeer(t, tr, id)
+	reconnected := time.Now()
+	if _, _, err := readWithin(second, 3*time.Second); err != nil {
+		t.Fatalf("the frame never reached the replacement: %v", err)
+	}
+	if err := wsjson.Write(context.Background(), second, map[string]any{"type": "delivery_ack", "delivery_id": "d-moved", "status": "accepted"}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case r := <-got:
+		if r.err != nil || r.receipt["status"] != "accepted" {
+			t.Fatalf("receipt %v, err = %v", r.receipt, r.err)
+		}
+		if took := time.Since(reconnected); took > 2*time.Second {
+			t.Fatalf("the replacement's receipt came back %v after the reconnect", took)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the send never returned")
+	}
+}
+
+// TestAReconnectDoesNotWaitForTheSocketItReplaces: Connect ends the old
+// socket and closes it without holding up the new one, even when the old
+// peer never answers the close (#1364).
+func TestAReconnectDoesNotWaitForTheSocketItReplaces(t *testing.T) {
+	tr := NewWebSocketTransport()
+	id := proto.PeerID("peer-a")
+	connectUnreadPeer(t, tr, id) // never reads, so never answers a close
+	took := make(chan time.Duration, 1)
+	stop := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer c.CloseNow()
+		start := time.Now()
+		tr.Connect(context.Background(), &ConnectionInfo{SessionID: id, WS: c})
+		took <- time.Since(start)
+		<-stop
+	}))
+	client, _, err := websocket.Dial(context.Background(), "ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		close(stop)
+		client.CloseNow()
+		srv.Close()
+	})
+	select {
+	case d := <-took:
+		if d > time.Second {
+			t.Fatalf("Connect took %v: it waited on the socket it replaced", d)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("Connect never returned")
+	}
+}
+
+// TestAFrameCaughtWritingWhenItsSocketEndsIsNotConnectedNotUnavailable: a
+// socket that ends mid-write, with no replacement, fails the frame at once as
+// not connected (queued, the peer not blamed), never as a socket that would
+// not take a write.
+func TestAFrameCaughtWritingWhenItsSocketEndsIsNotConnectedNotUnavailable(t *testing.T) {
+	tr := NewWebSocketTransport()
+	id := proto.PeerID("peer-a")
+	connectUnreadPeer(t, tr, id)
+	ws := tr.current(id).WS
+	frame := map[string]any{"type": "notify", "delivery_id": "d-ended", "text": strings.Repeat("a", 12<<20)}
+	got := make(chan ackResult, 1)
+	go func() {
+		receipt, err := tr.SendAndWaitDeliveryAck(context.Background(), id, frame, 2*time.Second)
+		got <- ackResult{receipt, err}
+	}()
+	time.Sleep(300 * time.Millisecond) // the write is under way
+	if !tr.Disconnect(context.Background(), id, ws) {
+		t.Fatal("Disconnect removed nothing")
+	}
+	ended := time.Now()
+	select {
+	case r := <-got:
+		if !errors.Is(r.err, ErrNotConnected) || errors.Is(r.err, ErrTransportUnavailable) {
+			t.Fatalf("receipt %v, err = %v", r.receipt, r.err)
+		}
+		if took := time.Since(ended); took > time.Second {
+			t.Fatalf("the send failed %v after its socket ended", took)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("the send never returned")
+	}
+}
+
+// The re-send carries the very bytes of the first send, so the receiver sees
+// one delivery_id and one message_id on both sockets (#1366 dedupes on it).
+func TestAReSendCarriesTheSameDeliveryAndMessageID(t *testing.T) {
+	tr := NewWebSocketTransport()
+	id := proto.PeerID("peer-a")
+	first := connectUnreadPeer(t, tr, id)
+	frame := map[string]any{"type": "notify", "delivery_id": "d-same", "message_id": "msg-same", "text": "hi"}
+	go func() { _, _ = tr.SendAndWaitDeliveryAck(context.Background(), id, frame, 3*time.Second) }()
+	_, a, err := readWithin(first, 3*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { // answer the close that supersedes first
+		for {
+			if _, _, err := first.Read(context.Background()); err != nil {
+				return
+			}
+		}
+	}()
+	second := connectUnreadPeer(t, tr, id)
+	_, b, err := readWithin(second, 3*time.Second)
+	if err != nil {
+		t.Fatalf("no re-send: %v", err)
+	}
+	if string(a) != string(b) || !strings.Contains(string(b), `"delivery_id":"d-same"`) || !strings.Contains(string(b), `"message_id":"msg-same"`) {
+		t.Fatalf("first %s, re-send %s", a, b)
+	}
+}
