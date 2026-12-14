@@ -3,10 +3,13 @@ package service
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/coder/websocket"
 	"github.com/repowire/repowire/daemon-go/proto"
 	"github.com/repowire/repowire/daemon-go/state"
 )
@@ -29,6 +32,55 @@ func TestTransportRefusesAFrameNoPeerCouldRead(t *testing.T) {
 	}
 	if frame := p.next(t); frame["delivery_id"] != "d-ok" {
 		t.Fatalf("first frame on the wire = %v", frame["delivery_id"])
+	}
+}
+
+// TestARefusalOutlivesTheAckDeadline: the size refusal does not depend on
+// how fast the frame encodes. An ack timeout shorter than the encode still
+// gets the refusal, never the "no ack in time" (nil, nil) (#1362).
+func TestARefusalOutlivesTheAckDeadline(t *testing.T) {
+	tr := NewWebSocketTransport()
+	id := proto.PeerID("peer-a")
+	connectAckPeer(t, tr, id, true)
+	huge := map[string]any{"type": "notify", "delivery_id": "d-huge", "text": strings.Repeat("<", 3<<20)}
+	_, err := tr.SendAndWaitDeliveryAck(context.Background(), id, huge, time.Millisecond)
+	var tooBig *proto.FrameTooLargeError
+	if !errors.As(err, &tooBig) {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+// TestAWriteThatFailsAfterTheAckDeadlineIsNotReportedDelivered: a write that
+// wedges past the ack wait and then fails is an unavailable socket, not "no
+// ack in time": only a handshake that never came reads as that (#1362).
+func TestAWriteThatFailsAfterTheAckDeadlineIsNotReportedDelivered(t *testing.T) {
+	prev := writeTimeout
+	writeTimeout = 400 * time.Millisecond
+	t.Cleanup(func() { writeTimeout = prev })
+	tr := NewWebSocketTransport()
+	id := proto.PeerID("peer-a")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		tr.Connect(context.Background(), &ConnectionInfo{SessionID: id, WS: c})
+		<-r.Context().Done()
+	}))
+	t.Cleanup(srv.Close)
+	// A peer that never reads: once the socket buffers fill, the write wedges.
+	client, _, err := websocket.Dial(context.Background(), "ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { client.CloseNow() })
+	for tr.current(id) == nil {
+		time.Sleep(time.Millisecond)
+	}
+	wedge := map[string]any{"type": "notify", "delivery_id": "d-wedge", "text": strings.Repeat("a", 12<<20)}
+	receipt, err := tr.SendAndWaitDeliveryAck(context.Background(), id, wedge, 50*time.Millisecond)
+	if !errors.Is(err, ErrTransportUnavailable) {
+		t.Fatalf("receipt %v, err = %v", receipt, err)
 	}
 }
 
