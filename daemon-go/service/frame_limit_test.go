@@ -89,7 +89,11 @@ func connectUnreadPeer(t *testing.T, tr *WebSocketTransport, id proto.PeerID) *w
 		client.CloseNow()
 		srv.Close()
 	})
+	deadline := time.Now().Add(3 * time.Second)
 	for cur := tr.current(id); cur == nil || cur == prev; cur = tr.current(id) {
+		if time.Now().After(deadline) {
+			t.Fatal("the socket was never registered with the transport")
+		}
 		time.Sleep(time.Millisecond)
 	}
 	return client
