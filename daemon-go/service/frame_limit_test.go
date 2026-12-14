@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -288,5 +289,27 @@ func TestJobAskOfAnUnreadableFrameToABusyPeerFails(t *testing.T) {
 	}
 	if open := asks.OpenAsks(); len(open) != 0 {
 		t.Fatalf("the ask stayed open: %v", open)
+	}
+}
+
+// TestANotifyWhoseReceiptWasLostIsNotQueuedForAtMostOnce: a caller promising
+// at most one dispatch (a cross-machine notify) gets the unknown outcome
+// back instead of a queued second copy; any other notify is queued, as a
+// frame that met a closed socket always was.
+func TestANotifyWhoseReceiptWasLostIsNotQueuedForAtMostOnce(t *testing.T) {
+	lost := fmt.Errorf("%w: %w: repow-default-bbbb: socket closed before delivery_ack", ErrNotConnected, ErrReceiptLost)
+	for _, once := range []bool{true, false} {
+		target := peerWith("repow-default-bbbb", "beta", "default", proto.StatusOnline)
+		reg := &fakeRegistry{peers: []*proto.Peer{target}}
+		f := &fakeTransport{ackErr: lost}
+		q := &fakeQueue{}
+		d := NewPeerDelivery(reg, newRouterWithFake(f), f, nil, q)
+		_, err := d.Notify(context.Background(), NotifyParams{FromPeer: "alpha", ToPeer: "beta", Text: "x", NoFallbackQueue: once})
+		if once && (!errors.Is(err, ErrReceiptLost) || len(q.enqueued) != 0) {
+			t.Fatalf("at most once: err %v, queued %d", err, len(q.enqueued))
+		}
+		if !once && (err != nil || len(q.enqueued) != 1) {
+			t.Fatalf("at least once: err %v, queued %d", err, len(q.enqueued))
+		}
 	}
 }

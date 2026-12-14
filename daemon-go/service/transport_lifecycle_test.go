@@ -249,3 +249,75 @@ func TestAReplayWriteEndsWithItsSocket(t *testing.T) {
 		t.Fatalf("a write to the replaced socket: err = %v", err)
 	}
 }
+
+// TestAFrameWrittenWhoseSocketEndsUnansweredIsAReceiptLost: once a frame
+// went through a write, a socket that ends without its ack (and with no
+// replacement) leaves the outcome unknown: ErrReceiptLost, still wrapped as
+// ErrNotConnected for callers that queue on that. A frame that never left is
+// ErrNotConnected alone.
+func TestAFrameWrittenWhoseSocketEndsUnansweredIsAReceiptLost(t *testing.T) {
+	tr := NewWebSocketTransport()
+	id := proto.PeerID("peer-a")
+	p := connectAckPeer(t, tr, id, false) // takes frames, never acks
+	ws := tr.current(id).WS
+	got := make(chan ackResult, 1)
+	go func() {
+		receipt, err := tr.SendAndWaitDeliveryAck(context.Background(), id, map[string]any{"type": "notify", "delivery_id": "d-lost", "text": "hi"}, 3*time.Second)
+		got <- ackResult{receipt, err}
+	}()
+	p.next(t) // it was taken
+	tr.Disconnect(context.Background(), id, ws)
+	r := <-got
+	if !errors.Is(r.err, ErrReceiptLost) || !errors.Is(r.err, ErrNotConnected) {
+		t.Fatalf("receipt %v, err = %v", r.receipt, r.err)
+	}
+
+	never := NewWebSocketTransport()
+	connectAckPeerReady(t, never, id, false, true) // never ready: nothing is written
+	info := never.current(id)
+	go func() {
+		time.Sleep(100 * time.Millisecond)
+		never.Disconnect(context.Background(), id, info.WS)
+	}()
+	_, err := never.SendAndWaitDeliveryAck(context.Background(), id, map[string]any{"type": "notify", "delivery_id": "d-never", "text": "hi"}, 3*time.Second)
+	if !errors.Is(err, ErrNotConnected) || errors.Is(err, ErrReceiptLost) {
+		t.Fatalf("a frame that never left: err = %v", err)
+	}
+}
+
+// TestAPongAnswersOnlyThePingsOnItsOwnSocket: a pong from a socket a
+// reconnect replaced (still closing) does not answer a ping sent on the
+// replacement, and a ping on a socket that ends stops waiting.
+func TestAPongAnswersOnlyThePingsOnItsOwnSocket(t *testing.T) {
+	tr := NewWebSocketTransport()
+	id := proto.PeerID("peer-a")
+	connectAckPeer(t, tr, id, false)
+	old := tr.current(id).WS
+	connectAckPeer(t, tr, id, false) // the replacement; its client never pongs
+	got := make(chan error, 1)
+	go func() {
+		_, err := tr.Ping(context.Background(), id, 500*time.Millisecond)
+		got <- err
+	}()
+	time.Sleep(100 * time.Millisecond)
+	tr.ResolvePong(id, old, map[string]any{"type": "pong", "pane_alive": false})
+	if err := <-got; err == nil {
+		t.Fatal("the old socket's pong answered a ping sent on its replacement")
+	}
+
+	cur := tr.current(id)
+	go func() {
+		_, err := tr.Ping(context.Background(), id, 5*time.Second)
+		got <- err
+	}()
+	time.Sleep(100 * time.Millisecond)
+	tr.Disconnect(context.Background(), id, cur.WS)
+	select {
+	case err := <-got:
+		if !errors.Is(err, ErrNotConnected) {
+			t.Fatalf("err = %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("a ping on an ended socket kept waiting")
+	}
+}

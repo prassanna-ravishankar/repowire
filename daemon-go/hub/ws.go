@@ -885,7 +885,7 @@ func (h *Hub) dispatchConnected(ctx context.Context, id proto.PeerID, conn *webs
 		})
 
 	case proto.FramePong:
-		h.transport.ResolvePong(id, decodeMap(raw))
+		h.transport.ResolvePong(id, conn, decodeMap(raw))
 
 	case proto.FrameDeliveryAck:
 		data := decodeMap(raw)

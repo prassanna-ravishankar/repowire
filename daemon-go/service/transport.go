@@ -23,6 +23,13 @@ import (
 // ErrNotConnected is returned by Send when the target peer has no live socket.
 var ErrNotConnected = errors.New("hub: peer not connected")
 
+// ErrReceiptLost marks a frame written to a socket that ended before its
+// delivery_ack, with no replacement taking it: the peer may have taken it. It
+// is always wrapped together with ErrNotConnected, so a caller that queues on
+// that still does; one that promises at most one dispatch reads it as an
+// unknown outcome, not a refusal.
+var ErrReceiptLost = errors.New("hub: delivery receipt lost with its socket")
+
 // ErrTransportUnavailable means a socket existed but could not accept a write.
 // Delivery treats it as unreachable, never as an authorization failure.
 var ErrTransportUnavailable = errors.New("hub: transport unavailable")
@@ -95,7 +102,7 @@ type ackKey struct {
 type WebSocketTransport struct {
 	mu    sync.RWMutex
 	conns map[proto.PeerID]*ConnectionInfo
-	pongs map[proto.PeerID][]chan map[string]any // every Ping waiting on the peer
+	pongs map[proto.PeerID][]pongWaiter // every Ping waiting on the peer
 	acks  map[ackKey]chan map[string]any
 }
 
@@ -105,7 +112,7 @@ var _ peer.Transport = (*WebSocketTransport)(nil)
 func NewWebSocketTransport() *WebSocketTransport {
 	return &WebSocketTransport{
 		conns: make(map[proto.PeerID]*ConnectionInfo),
-		pongs: make(map[proto.PeerID][]chan map[string]any),
+		pongs: make(map[proto.PeerID][]pongWaiter),
 		acks:  make(map[ackKey]chan map[string]any),
 	}
 }
@@ -311,7 +318,15 @@ func (t *WebSocketTransport) SendAndWaitDeliveryAck(ctx context.Context, id prot
 		return nil, fmt.Errorf("%w: %s", ErrNotConnected, id)
 	}
 	handshakeBy := time.Now().Add(timeout)
-	resent := false
+	resent, written := false, false
+	// ended is the error for a frame whose socket ended before its ack and
+	// went no further: a lost receipt once any write of it went through.
+	ended := func(detail string) error {
+		if written {
+			return fmt.Errorf("%w: %w: %s: %s", ErrNotConnected, ErrReceiptLost, id, detail)
+		}
+		return fmt.Errorf("%w: %s: %s", ErrNotConnected, id, detail)
+	}
 	// resend moves the frame to id's replacement socket, once; false when
 	// there is none (or the frame has already moved).
 	resend := func(by time.Time) bool {
@@ -333,18 +348,19 @@ func (t *WebSocketTransport) SendAndWaitDeliveryAck(ctx context.Context, id prot
 		}
 		switch {
 		case err == nil:
+			written = true
 		case ctx.Err() != nil:
 			return nil, ctx.Err()
 		case errors.Is(err, ErrNotConnected): // the socket ended before the frame was on it
 			if resend(by) {
 				continue
 			}
-			return nil, fmt.Errorf("%w: %s: socket closed before delivery_ack", ErrNotConnected, id)
+			return nil, ended("socket closed before delivery_ack")
 		case errors.Is(err, context.DeadlineExceeded): // the handshake did not come in time
 			if !resent {
 				return nil, nil // no ack in time, as below
 			}
-			return nil, fmt.Errorf("%w: %s: socket closed before delivery_ack and its replacement was not ready", ErrNotConnected, id)
+			return nil, ended("socket closed before delivery_ack and its replacement was not ready")
 		default:
 			return nil, err
 		}
@@ -373,7 +389,7 @@ func (t *WebSocketTransport) SendAndWaitDeliveryAck(ctx context.Context, id prot
 			if resend(windowEnd) {
 				continue
 			}
-			return nil, fmt.Errorf("%w: %s: socket closed before delivery_ack", ErrNotConnected, id)
+			return nil, ended("socket closed before delivery_ack")
 		}
 	}
 }
@@ -466,37 +482,57 @@ func (t *WebSocketTransport) ResolveDeliveryAck(id proto.PeerID, deliveryID stri
 	}
 }
 
-// Ping sends a ping frame and waits up to timeout for the matching pong.
+// pongWaiter is one Ping waiting for a pong from the socket it pinged.
+type pongWaiter struct {
+	ch chan map[string]any
+	ws *websocket.Conn
+}
+
+// Ping sends a ping frame on id's current socket and waits up to timeout for
+// that socket's pong. A pong from any other socket of the peer (one a
+// reconnect replaced, still closing) does not answer it, and the wait ends
+// with its socket.
 func (t *WebSocketTransport) Ping(ctx context.Context, id proto.PeerID, timeout time.Duration) (map[string]any, error) {
 	if timeout <= 0 {
 		timeout = pingTimeout
 	}
-	ch := make(chan map[string]any, 1)
+	w := pongWaiter{ch: make(chan map[string]any, 1)}
 	t.mu.Lock()
-	if _, exists := t.conns[id]; !exists {
+	info, exists := t.conns[id]
+	if !exists {
 		t.mu.Unlock()
 		return nil, fmt.Errorf("%w: %s", ErrNotConnected, id)
 	}
 	// Each Ping waits on its own channel: concurrent pings to one peer (the
 	// reconcile sweep, a spawn's readiness check) must not take each other's
 	// pong.
-	t.pongs[id] = append(t.pongs[id], ch)
+	w.ws = info.WS
+	t.pongs[id] = append(t.pongs[id], w)
 	t.mu.Unlock()
 	defer func() {
 		t.mu.Lock()
-		t.pongs[id] = slices.DeleteFunc(t.pongs[id], func(c chan map[string]any) bool { return c == ch })
+		t.pongs[id] = slices.DeleteFunc(t.pongs[id], func(o pongWaiter) bool { return o.ch == w.ch })
 		if len(t.pongs[id]) == 0 {
 			delete(t.pongs, id)
 		}
 		t.mu.Unlock()
 	}()
 
-	if err := t.Send(ctx, id, map[string]any{"type": string(proto.FramePing)}); err != nil {
+	raw, err := proto.EncodeFrame(map[string]any{"type": string(proto.FramePing)})
+	if err != nil {
+		return nil, err
+	}
+	if err := awaitReady(ctx, info); err != nil {
+		return nil, err
+	}
+	if err := write(ctx, info, raw); err != nil {
 		return nil, err
 	}
 	select {
-	case data := <-ch:
+	case data := <-w.ch:
 		return data, nil
+	case <-info.ended():
+		return nil, fmt.Errorf("%w: %s: socket ended before its pong", ErrNotConnected, id)
 	case <-time.After(timeout):
 		return nil, fmt.Errorf("hub: ping timeout for %s", id)
 	case <-ctx.Done():
@@ -504,19 +540,29 @@ func (t *WebSocketTransport) Ping(ctx context.Context, id proto.PeerID, timeout 
 	}
 }
 
-// ResolvePong hands a pong frame to every Ping waiting on the peer: a pong
-// answers whichever ping it follows, and proves the same liveness to all.
-// A pong may have been produced before a later ping was sent, so its payload
-// can be state from just before that ping. Of today's callers, the spawn
-// readiness check reads none of it; the reconcile sweep reads pane_alive, and
-// acts on a dead pane only after strikes across separate sweeps.
-func (t *WebSocketTransport) ResolvePong(id proto.PeerID, data map[string]any) {
+// ResolvePong hands a pong frame from ws to every Ping waiting on that
+// socket: a pong answers whichever ping it follows, and proves the same
+// liveness to all. A pong may have been produced before a later ping was
+// sent, so its payload can be state from just before that ping. Of today's
+// callers, the spawn readiness check reads none of it; the reconcile sweep
+// reads pane_alive, and acts on a dead pane only after strikes across
+// separate sweeps. Pings waiting on another socket of the peer keep waiting.
+func (t *WebSocketTransport) ResolvePong(id proto.PeerID, ws *websocket.Conn, data map[string]any) {
 	t.mu.Lock()
-	waiting := t.pongs[id]
-	delete(t.pongs, id)
+	var answered []pongWaiter
+	t.pongs[id] = slices.DeleteFunc(t.pongs[id], func(w pongWaiter) bool {
+		if w.ws == ws {
+			answered = append(answered, w)
+			return true
+		}
+		return false
+	})
+	if len(t.pongs[id]) == 0 {
+		delete(t.pongs, id)
+	}
 	t.mu.Unlock()
-	for _, ch := range waiting {
-		ch <- data // buffered 1, and removed from the map before the send
+	for _, w := range answered {
+		w.ch <- data // buffered 1, and removed from the map before the send
 	}
 }
 

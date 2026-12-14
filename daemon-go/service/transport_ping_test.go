@@ -34,7 +34,7 @@ func TestConcurrentPingsToOnePeerBothGetAPong(t *testing.T) {
 				return
 			}
 			if data["type"] == "pong" {
-				tr.ResolvePong(id, data)
+				tr.ResolvePong(id, c, data)
 			}
 		}
 	}))

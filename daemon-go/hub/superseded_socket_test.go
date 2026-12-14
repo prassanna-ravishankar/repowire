@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/coder/websocket"
@@ -39,6 +40,8 @@ func TestAStatusHeldInItsReplayWaitIsDroppedIfItsSocketIsReplaced(t *testing.T) 
 	settle(t, s, oc)
 	old := s.h.transport.CurrentConn(oc.id)
 	arm()
+	unblock := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(unblock) // a failure below must not leave the replay worker blocked
 	done := make(chan struct{})
 	go func() {
 		s.h.dispatchConnected(ctx, oc.id, old, []byte(`{"type":"status","status":"online","turn_state":"idle"}`), nil)
@@ -51,7 +54,7 @@ func TestAStatusHeldInItsReplayWaitIsDroppedIfItsSocketIsReplaced(t *testing.T) 
 	if err := s.h.reg.ReportStatus(ctx, oc.id, &busy, &working); err != nil {
 		t.Fatal(err)
 	}
-	close(release)
+	unblock()
 	<-done
 	if p, _ := s.h.reg.GetPeer(oc.id); p.Status != proto.StatusBusy || p.TurnState != proto.TurnWorking {
 		t.Fatalf("the superseded socket's report landed after its wait: %s %s", p.Status, p.TurnState)

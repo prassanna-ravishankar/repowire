@@ -421,6 +421,8 @@ func TestAmbiguousSendIsOnlyATimeoutOrCancel(t *testing.T) {
 		fmt.Errorf("%w: repow-x", service.ErrNotConnected):                    false,
 		errors.New("Unknown peer: x"):                                         false,
 		&service.DeliveryInjectionError{Status: "rejected"}:                   false,
+		// Written, then its socket ended with no receipt: it may have landed.
+		fmt.Errorf("%w: %w: repow-x", service.ErrNotConnected, service.ErrReceiptLost): true,
 	} {
 		if ambiguousSend(err) != want {
 			t.Errorf("ambiguousSend(%v) = %v", err, !want)

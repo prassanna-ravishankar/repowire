@@ -462,10 +462,13 @@ func (h *Hub) messageRead(ctx context.Context, id string) bool {
 }
 
 // ambiguousSend is a transport error after the frame may have left: a
-// failed or timed-out socket write, or a timeout or cancellation waiting for
-// the delivery ack. Everything else (unknown or unreachable target, no
+// failed or timed-out socket write, a timeout or cancellation waiting for
+// the delivery ack, or a receipt lost with its socket. Everything else (unknown or unreachable target, no
 // socket at all, an injection the pane refused) is a definite refusal.
 func ambiguousSend(err error) bool {
+	if errors.Is(err, service.ErrReceiptLost) { // written, then its socket ended unanswered
+		return true
+	}
 	if errors.Is(err, service.ErrNotConnected) {
 		return false
 	}
