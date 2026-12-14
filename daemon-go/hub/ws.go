@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -258,7 +259,7 @@ func (h *Hub) HandleWS(w http.ResponseWriter, r *http.Request) {
 
 	params.ClaimedPeerID = paneConfirmedClaim(cf.PaneID, cf.AgentPID, cf.PeerID)
 	if cf.PaneID != nil && *cf.PaneID != "" {
-		if code := h.paneConnectRefusal(ctx, *cf.PaneID, cf.AgentPID, params.ClaimedPeerID, derefString(cf.HookBuild)); code != "" {
+		if code := h.paneConnectRefusal(ctx, *cf.PaneID, cf.AgentPID, params.ClaimedPeerID, derefString(cf.HookBuild), slices.Contains(cf.Capabilities, proto.CapThreadSteering)); code != "" {
 			h.refusePaneConnect(ctx, conn, code, params.ClaimedPeerID)
 			return
 		}

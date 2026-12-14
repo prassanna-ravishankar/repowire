@@ -71,7 +71,11 @@ func runStatus() int {
 		fmt.Printf("relay: %v\n", first(stringValue(relay, "state"), stringValue(relay, "status")))
 	}
 	if proof, ok := health["hook_proof"].(map[string]any); ok {
-		fmt.Printf("hook proof: %v, %v would-be refusals since the daemon started\n", proof["mode"], proof["would_refuse"])
+		if n, ok := proof["refused"]; ok {
+			fmt.Printf("hook proof: %v, %v refusals since the daemon started\n", proof["mode"], n)
+		} else { // a daemon from before #1200 was enforced
+			fmt.Printf("hook proof: %v, %v would-be refusals since the daemon started\n", proof["mode"], proof["would_refuse"])
+		}
 	}
 	printNoInboxPeers(c)
 	if updatesEnabled() {

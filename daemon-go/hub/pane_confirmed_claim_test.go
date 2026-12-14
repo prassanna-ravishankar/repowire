@@ -125,8 +125,9 @@ func TestRestartedDaemonReconnectsAPaneUnderItsLatestIdentity(t *testing.T) {
 				t.Fatal(err)
 			}
 			h := NewHubWithTransport(reg, transport, "")
-			tmux := &fakeTmux{evidence: map[string]*service.TmuxPaneEvidence{pane: {PaneID: pane, SessionName: "1", TmuxSession: "1:work", CurrentPath: path}}}
+			tmux := &fakeTmux{evidence: map[string]*service.TmuxPaneEvidence{pane: {PaneID: pane, SessionName: "1", TmuxSession: "1:work", CurrentPath: path, PanePID: "900"}}}
 			h.WithSpawn(service.NewSpawnService(tmux, service.NewFileOwnership("test-host", tmux.Probe), nil, nil), reg, nil, "test-host", proto.CircleBoundarySession)
+			h.spawn.proc = paneProcs{alive: map[int]bool{pid: true}, root: map[int]int{pid: 900}} // the agent runs in its pane (#1200)
 			srv := httptest.NewServer(http.HandlerFunc(h.HandleWS))
 			defer srv.Close()
 
