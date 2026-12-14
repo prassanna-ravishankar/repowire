@@ -84,8 +84,10 @@ struct RootView: View {
         .background(KeyboardDismissal())
         #if DEBUG
             .overlay(alignment: .topLeading) {
-                if SpeechAudit.enabled { SpeechAudit().frame(width: 1, height: 1) }
                 if MeasureAudit.enabled { MeasureAudit().frame(width: 1, height: 1) }
+            }
+            .overlay(alignment: .leading) {
+                if SpeechAudit.enabled { SpeechAudit(onCue: model.cueFixtures).frame(width: 44, height: 44) }
             }
         #endif
     }

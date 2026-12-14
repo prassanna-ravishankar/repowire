@@ -26,8 +26,10 @@ public actor FixtureMesh: MeshService {
     private var inboxItems: [InboxItem]
     /// The human's own sends, as the Direct view projects them.
     private var humanItems: [ConversationItem] = []
-    /// `trickle`: the orchestrator posts a few notes once its thread is read,
-    /// for checking how the thread follows new messages.
+    /// `trickle`: the orchestrator posts a few notes on the test's cue
+    /// (`cue()`), for checking how the thread follows new messages. On a cue,
+    /// not a clock: started on the first read, the notes were all in before a
+    /// slow runner had scrolled up to watch them arrive (#1352).
     private let trickle: Bool
     /// The daemon has `mail`: your sends read sent, then read; `-noMail` is one before it.
     private let mail: Bool
@@ -926,10 +928,6 @@ public actor FixtureMesh: MeshService {
             return projected
         }
         let mine = humanItems.filter { peer == ConversationSummary.everyAgent || $0.peer == peer }
-        if trickle, peer == "p-orch", !trickling {
-            trickling = true
-            Task { await self.trickleNotes() }
-        }
         let all = (items + mine).sorted { $0.createdAt < $1.createdAt }
         // Pages the way the daemon does: newest `limit`, `older` to go back.
         let end: Int
@@ -1385,6 +1383,13 @@ public actor FixtureMesh: MeshService {
             surface: "ios")
         item.text = text
         return item
+    }
+
+    /// The test's cue: starts the orchestrator's notes, once.
+    public func cue() {
+        guard trickle, !trickling else { return }
+        trickling = true
+        Task { await self.trickleNotes() }
     }
 
     /// Notes from the orchestrator, a second and a half apart.

@@ -12,7 +12,14 @@
     /// Its label carries a trace of what a tap set off, for a tap that opens
     /// nothing (#1344): whether the app ran the action, and whether what it
     /// presents appeared. A test prints it when a sheet doesn't come.
+    ///
+    /// It is also how a test cues the fixtures: a tap on it calls `onCue`
+    /// (#1352). XCUITest on iOS has no accessibility actions, only touches,
+    /// and a 1-point view never got the tap: it is a 44-point target at the
+    /// leading edge, mid-screen, clear of the bars and of the rows' margin.
     struct SpeechAudit: UIViewRepresentable {
+        var onCue: () -> Void = {}
+
         static let enabled = ProcessInfo.processInfo.arguments.contains("-speechAudit")
         /// The last steps noted, each with the seconds since the first.
         @MainActor private static var trace: [String] = []
@@ -27,16 +34,24 @@
             trace = Array((trace + [String(format: "%@ at %.2f s", step, seconds)]).suffix(20))
         }
 
-        func makeUIView(context: Context) -> Probe { Probe() }
-        func updateUIView(_ view: Probe, context: Context) {}
+        func makeUIView(context: Context) -> Probe {
+            let probe = Probe()
+            probe.onCue = onCue
+            return probe
+        }
+        func updateUIView(_ view: Probe, context: Context) { view.onCue = onCue }
 
         final class Probe: UIView {
+            var onCue: () -> Void = {}
+
             override init(frame: CGRect) {
                 super.init(frame: frame)
-                isUserInteractionEnabled = false
                 isAccessibilityElement = true
                 accessibilityIdentifier = "debug.speechAudit"
+                addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(cue)))
             }
+
+            @objc private func cue() { onCue() }
 
             @available(*, unavailable)
             required init?(coder: NSCoder) { nil }

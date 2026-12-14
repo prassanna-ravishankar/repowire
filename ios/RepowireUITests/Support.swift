@@ -25,6 +25,12 @@ extension XCUIApplication {
         XCTAssertTrue(switched.held, "Chat did not switch to \(name) (\(switched))")
     }
 
+    /// Cues the fixtures with a tap on the debug probe (launch with
+    /// `-speechAudit`): `-trickle`'s notes start now, not on a clock (#1352).
+    func cueFixtures() {
+        element("debug.speechAudit").tap()
+    }
+
     /// Taps a tab and waits for its screen. Every tab is always there: the bar
     /// never minimizes (#1180). The wait is on what the screen shows, not the
     /// tab button's isSelected: on a slow runner that lagged the switch (#1074).
