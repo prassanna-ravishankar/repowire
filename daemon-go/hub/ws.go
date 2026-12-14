@@ -852,6 +852,14 @@ func (h *Hub) dispatchConnected(ctx context.Context, id proto.PeerID, conn *webs
 		log.Printf("ws: malformed frame from %s: %v", id, err)
 		return
 	}
+	// A socket a reconnect replaced can still be open, and send, while its
+	// close runs in the background (#1364): what it reports about the peer
+	// is stale. Its delivery_acks and pongs still count; an ack can beat the
+	// close. Activity has its own check (ingestCommand).
+	if conn != nil && (ftype == proto.FrameStatus || ftype == proto.FrameSurfaceRelease) && !h.transport.IsCurrentConnection(id, conn) {
+		log.Printf("ws: %s from %s's superseded socket ignored", ftype, id)
+		return
+	}
 	switch ftype {
 	case proto.FrameActivity:
 		h.ingestCommand(ctx, id, conn, raw, admission)

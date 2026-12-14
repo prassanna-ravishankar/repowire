@@ -24,14 +24,14 @@ import (
 func TestAFrameCaughtWritingWhenItsPeerReconnectsGoesToTheReplacement(t *testing.T) {
 	tr := NewWebSocketTransport()
 	id := proto.PeerID("peer-a")
-	connectUnreadPeer(t, tr, id) // never reads: the first write wedges
+	first := connectUnreadPeer(t, tr, id) // never reads the payload: the first write wedges
 	frame := map[string]any{"type": "notify", "delivery_id": "d-moved", "text": strings.Repeat("a", 12<<20)}
 	got := make(chan ackResult, 1)
 	go func() {
 		receipt, err := tr.SendAndWaitDeliveryAck(context.Background(), id, frame, 2*time.Second)
 		got <- ackResult{receipt, err}
 	}()
-	time.Sleep(300 * time.Millisecond) // the write is under way
+	writeUnderWay(t, first)
 	second := connectUnreadPeer(t, tr, id)
 	reconnected := time.Now()
 	if _, _, err := readWithin(second, 3*time.Second); err != nil {
@@ -99,7 +99,7 @@ func TestAReconnectDoesNotWaitForTheSocketItReplaces(t *testing.T) {
 func TestAFrameCaughtWritingWhenItsSocketEndsIsNotConnectedNotUnavailable(t *testing.T) {
 	tr := NewWebSocketTransport()
 	id := proto.PeerID("peer-a")
-	connectUnreadPeer(t, tr, id)
+	first := connectUnreadPeer(t, tr, id)
 	ws := tr.current(id).WS
 	frame := map[string]any{"type": "notify", "delivery_id": "d-ended", "text": strings.Repeat("a", 12<<20)}
 	got := make(chan ackResult, 1)
@@ -107,7 +107,7 @@ func TestAFrameCaughtWritingWhenItsSocketEndsIsNotConnectedNotUnavailable(t *tes
 		receipt, err := tr.SendAndWaitDeliveryAck(context.Background(), id, frame, 2*time.Second)
 		got <- ackResult{receipt, err}
 	}()
-	time.Sleep(300 * time.Millisecond) // the write is under way
+	writeUnderWay(t, first)
 	if !tr.Disconnect(context.Background(), id, ws) {
 		t.Fatal("Disconnect removed nothing")
 	}
@@ -121,6 +121,53 @@ func TestAFrameCaughtWritingWhenItsSocketEndsIsNotConnectedNotUnavailable(t *tes
 			t.Fatalf("the send failed %v after its socket ended", took)
 		}
 	case <-time.After(15 * time.Second):
+		t.Fatal("the send never returned")
+	}
+}
+
+// writeUnderWay returns once a frame has started to reach c: its header has
+// arrived, and its payload is left unread, so the write stays blocked.
+func writeUnderWay(t *testing.T, c *websocket.Conn) {
+	t.Helper()
+	started := make(chan error, 1)
+	go func() {
+		_, _, err := c.Reader(context.Background())
+		started <- err
+	}()
+	select {
+	case err := <-started:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("no frame started to arrive")
+	}
+}
+
+// TestAReplacementThatNeverReadiesHasOnlyTheHandshakeTimeLeft: a socket
+// replaced before its handshake passes on what is left of its handshake
+// wait, not a fresh one, so the send stays bounded.
+func TestAReplacementThatNeverReadiesHasOnlyTheHandshakeTimeLeft(t *testing.T) {
+	tr := NewWebSocketTransport()
+	id := proto.PeerID("peer-a")
+	connectAckPeerReady(t, tr, id, true, true) // never ready
+	got := make(chan ackResult, 1)
+	start := time.Now()
+	go func() {
+		receipt, err := tr.SendAndWaitDeliveryAck(context.Background(), id, map[string]any{"type": "notify", "delivery_id": "d-hs", "text": "hi"}, time.Second)
+		got <- ackResult{receipt, err}
+	}()
+	time.Sleep(700 * time.Millisecond)
+	connectAckPeerReady(t, tr, id, true, true) // replaces it, and is never ready either
+	select {
+	case r := <-got:
+		if !errors.Is(r.err, ErrNotConnected) {
+			t.Fatalf("receipt %v, err = %v", r.receipt, r.err)
+		}
+		if took := time.Since(start); took > 1400*time.Millisecond {
+			t.Fatalf("the send took %v against a 1s handshake wait", took)
+		}
+	case <-time.After(5 * time.Second):
 		t.Fatal("the send never returned")
 	}
 }

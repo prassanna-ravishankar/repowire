@@ -312,15 +312,17 @@ func (t *WebSocketTransport) SendAndWaitDeliveryAck(ctx context.Context, id prot
 		readyCtx, cancelReady := context.WithDeadline(ctx, handshakeBy)
 		err := awaitReady(readyCtx, info)
 		cancelReady()
+		by := handshakeBy // ended before its handshake: the replacement gets what is left
 		if err == nil {
 			err = writeFor(ctx, info, raw)
+			by = time.Now().Add(timeout) // ended mid-write: no window had started
 		}
 		switch {
 		case err == nil:
 		case ctx.Err() != nil:
 			return nil, ctx.Err()
 		case errors.Is(err, ErrNotConnected): // the socket ended before the frame was on it
-			if resend(time.Now().Add(timeout)) {
+			if resend(by) {
 				continue
 			}
 			return nil, fmt.Errorf("%w: %s: socket closed before delivery_ack", ErrNotConnected, id)
