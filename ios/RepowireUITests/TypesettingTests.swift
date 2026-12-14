@@ -16,6 +16,11 @@ final class TypesettingTests: XCTestCase {
         app.element("debug.speechAudit").waitToAppear().value as? String ?? ""
     }
 
+    /// What the app noted of the taps it handled (SpeechAudit's label).
+    private func trace(_ app: XCUIApplication) -> String {
+        app.element("debug.speechAudit").label
+    }
+
     /// Names, hosts and paths speak in the user's language on the screens
     /// that show the most of them, at the largest size.
     func testNamesSpeakInTheUsersLanguage() {
@@ -28,9 +33,14 @@ final class TypesettingTests: XCTestCase {
         app.reveal(app.buttons["peer.backend"]).tap()
         // The thread stays under About's sheet: About must add nothing to it
         // (its own code lines are the markdown test's).
-        app.buttons["agent.info"].waitToAppear()
+        let info = app.buttons["agent.info"].waitToAppear()
         let thread = audit(app)
-        app.buttons["agent.info"].tap()
+        let hittable = info.isHittable
+        info.tap()
+        // A tap that opened nothing, once on CI (#1344): the trace says
+        // whether the app ran About's action and whether its sheet appeared.
+        let shown = UIWait.until(5, "About's sheet") { self.trace(app).contains("About shown") }
+        XCTAssertTrue(shown.held, "About's sheet did not appear (hittable before the tap: \(hittable)); \(trace(app))")
         app.reveal(app.element("info.machine"))
         XCTAssertEqual(audit(app), thread, "About")
         app.closeSheet()

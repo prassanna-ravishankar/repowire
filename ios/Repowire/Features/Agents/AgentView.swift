@@ -184,11 +184,21 @@ struct AgentView: View {
                 }
             }
             ToolbarItem(placement: .topBarTrailing) {
-                Button("About", systemImage: "info.circle") { info = true }
-                    .accessibilityIdentifier("agent.info")
+                Button("About", systemImage: "info.circle") {
+                    #if DEBUG
+                        SpeechAudit.note("About tapped")
+                    #endif
+                    info = true
+                }
+                .accessibilityIdentifier("agent.info")
             }
         }
-        .sheet(isPresented: $info) { AgentInfo(peer: peer) }
+        .sheet(isPresented: $info) {
+            AgentInfo(peer: peer)
+                #if DEBUG
+                    .onAppear { SpeechAudit.note("About shown") }
+                #endif
+        }
         .task {
             refetch.read(at: .now)
             await reload(peer, around: turn)
