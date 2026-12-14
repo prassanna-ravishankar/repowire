@@ -617,7 +617,7 @@ func (h *Hub) flushQueuedDeliveries(ctx context.Context, conn *websocket.Conn, i
 			h.holding.Store(key, conn)
 		}
 		writeCtx, cancel := context.WithTimeout(ctx, flushWriteTimeout)
-		err = conn.Write(writeCtx, websocket.MessageText, raw)
+		err = h.transport.WriteOn(writeCtx, id, conn, raw)
 		cancel()
 		if err != nil {
 			cancelAck()
@@ -874,7 +874,15 @@ func (h *Hub) dispatchConnected(ctx context.Context, id proto.PeerID, conn *webs
 		if f.TurnState != nil && validTurnState(*f.TurnState) {
 			turn = f.TurnState
 		}
-		h.reportStatus(ctx, id, &status, turn, h.reg.ReportStatus)
+		h.reportStatus(ctx, id, &status, turn, func(ctx context.Context, id proto.PeerID, st *proto.PeerStatus, ts *proto.TurnState) error {
+			// Checked again where it applies: the report may have waited
+			// on its replay while a reconnect replaced its socket.
+			if conn != nil && !h.transport.IsCurrentConnection(id, conn) {
+				log.Printf("ws: status from %s's superseded socket ignored after its replay wait", id)
+				return nil
+			}
+			return h.reg.ReportStatus(ctx, id, st, ts)
+		})
 
 	case proto.FramePong:
 		h.transport.ResolvePong(id, decodeMap(raw))

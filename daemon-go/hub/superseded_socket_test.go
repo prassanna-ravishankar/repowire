@@ -2,11 +2,15 @@ package hub
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/coder/websocket"
 
 	"github.com/repowire/repowire/daemon-go/proto"
+	"github.com/repowire/repowire/daemon-go/service"
 )
 
 // A socket a reconnect replaced can still be open while its close handshake
@@ -22,4 +26,60 @@ func TestAStatusFromASupersededSocketIsIgnored(t *testing.T) {
 	if p, _ := s.h.reg.GetPeer(oc.id); p.Status != proto.StatusBusy || p.TurnState != proto.TurnWorking {
 		t.Fatalf("a superseded socket's report applied: %s %s", p.Status, p.TurnState)
 	}
+}
+
+// A turn-ending report waits for its replay before it applies. If a
+// reconnect replaces its socket meanwhile, and the replacement reports busy,
+// the old report must not land on top of that when its wait ends.
+func TestAStatusHeldInItsReplayWaitIsDroppedIfItsSocketIsReplaced(t *testing.T) {
+	s := newMailStack(t)
+	ctx := context.Background()
+	arm, release, runs := blockReplays(s.h)
+	oc := s.runtime(t, "oc-opencode", "opencode", "")
+	settle(t, s, oc)
+	old := s.h.transport.CurrentConn(oc.id)
+	arm()
+	done := make(chan struct{})
+	go func() {
+		s.h.dispatchConnected(ctx, oc.id, old, []byte(`{"type":"status","status":"online","turn_state":"idle"}`), nil)
+		close(done)
+	}()
+	until(t, "the idle report waits on its replay", func() bool { return runs.Load() >= 1 })
+	replacement := newReplacementSocket(t)
+	s.h.transport.Connect(ctx, &service.ConnectionInfo{SessionID: oc.id, WS: replacement})
+	busy, working := proto.StatusBusy, proto.TurnWorking
+	if err := s.h.reg.ReportStatus(ctx, oc.id, &busy, &working); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	<-done
+	if p, _ := s.h.reg.GetPeer(oc.id); p.Status != proto.StatusBusy || p.TurnState != proto.TurnWorking {
+		t.Fatalf("the superseded socket's report landed after its wait: %s %s", p.Status, p.TurnState)
+	}
+}
+
+// newReplacementSocket is the server side of a fresh live socket.
+func newReplacementSocket(t *testing.T) *websocket.Conn {
+	t.Helper()
+	conns := make(chan *websocket.Conn, 1)
+	stop := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer c.CloseNow()
+		conns <- c
+		<-stop
+	}))
+	client, _, err := websocket.Dial(context.Background(), "ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		close(stop)
+		client.CloseNow()
+		srv.Close()
+	})
+	return <-conns
 }

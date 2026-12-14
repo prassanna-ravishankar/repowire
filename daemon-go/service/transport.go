@@ -213,6 +213,9 @@ func awaitReady(ctx context.Context, info *ConnectionInfo) error {
 // disconnected is abandoned at once and fails as ErrNotConnected, never as
 // ErrTransportUnavailable, since the peer did not refuse it.
 func write(ctx context.Context, info *ConnectionInfo, raw []byte) error {
+	if info.life.Err() != nil { // ended before the write began: nothing goes on it
+		return fmt.Errorf("%w: %s: socket ended before the write", ErrNotConnected, info.SessionID)
+	}
 	writeCtx, cancel := context.WithTimeout(ctx, writeTimeout)
 	defer cancel()
 	defer context.AfterFunc(info.life, cancel)()
@@ -235,6 +238,17 @@ func writeFor(ctx context.Context, info *ConnectionInfo, raw []byte) error {
 		return err
 	}
 	return nil
+}
+
+// WriteOn writes raw to ws, which must still be id's socket, bound to that
+// socket's life as every transport write is: a replay addressed to one socket
+// never lands on, or waits behind, another.
+func (t *WebSocketTransport) WriteOn(ctx context.Context, id proto.PeerID, ws *websocket.Conn, raw []byte) error {
+	info := t.current(id)
+	if info == nil || info.WS != ws {
+		return fmt.Errorf("%w: %s: not its current socket", ErrNotConnected, id)
+	}
+	return write(ctx, info, raw)
 }
 
 // CurrentConn is id's live socket, or nil.

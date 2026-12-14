@@ -200,3 +200,52 @@ func TestAReSendCarriesTheSameDeliveryAndMessageID(t *testing.T) {
 		t.Fatalf("first %s, re-send %s", a, b)
 	}
 }
+
+// TestNothingIsWrittenToASocketWhoseLifeHasEnded: the end is checked before
+// the write begins, not only by a cancellation that may come after it.
+func TestNothingIsWrittenToASocketWhoseLifeHasEnded(t *testing.T) {
+	tr := NewWebSocketTransport()
+	id := proto.PeerID("peer-a")
+	p := connectAckPeer(t, tr, id, false)
+	info := tr.current(id)
+	tr.Disconnect(context.Background(), id, info.WS)
+	if err := write(context.Background(), info, []byte(`{"type":"notify","text":"late"}`)); !errors.Is(err, ErrNotConnected) {
+		t.Fatalf("err = %v", err)
+	}
+	select {
+	case f := <-p.frames:
+		t.Fatalf("a frame reached the ended socket: %v", f)
+	case <-time.After(200 * time.Millisecond):
+	}
+}
+
+// TestAReplayWriteEndsWithItsSocket: WriteOn writes only to the socket it
+// names while that socket is current, and a write to it under way when a
+// reconnect replaces it is abandoned at once, so the replacement's replay
+// never waits behind it.
+func TestAReplayWriteEndsWithItsSocket(t *testing.T) {
+	tr := NewWebSocketTransport()
+	id := proto.PeerID("peer-a")
+	first := connectUnreadPeer(t, tr, id)
+	ws := tr.current(id).WS
+	raw := []byte(`{"type":"notify","text":"` + strings.Repeat("a", 12<<20) + `"}`)
+	done := make(chan error, 1)
+	go func() { done <- tr.WriteOn(context.Background(), id, ws, raw) }()
+	writeUnderWay(t, first)
+	connectUnreadPeer(t, tr, id) // replaces it
+	replaced := time.Now()
+	select {
+	case err := <-done:
+		if !errors.Is(err, ErrNotConnected) {
+			t.Fatalf("err = %v", err)
+		}
+		if took := time.Since(replaced); took > time.Second {
+			t.Fatalf("the replay write ended %v after its socket was replaced", took)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("the replay write never ended")
+	}
+	if err := tr.WriteOn(context.Background(), id, ws, []byte(`{}`)); !errors.Is(err, ErrNotConnected) {
+		t.Fatalf("a write to the replaced socket: err = %v", err)
+	}
+}
