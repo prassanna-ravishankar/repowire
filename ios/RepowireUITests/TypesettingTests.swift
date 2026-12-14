@@ -41,7 +41,7 @@ final class TypesettingTests: XCTestCase {
         // whether the app ran About's action and whether its sheet appeared.
         let shown = UIWait.until(5, "About's sheet") { self.trace(app).contains("About shown") }
         XCTAssertTrue(shown.held, "About's sheet did not appear (hittable before the tap: \(hittable)); \(trace(app))")
-        app.reveal(app.element("info.machine"))
+        app.reveal(app.element("info.machine"), in: app.list("about"))
         XCTAssertEqual(audit(app), thread, "About")
         app.closeSheet()
         app.navigationBars.buttons.element(boundBy: 0).tap()
@@ -91,11 +91,11 @@ final class TypesettingTests: XCTestCase {
         app.tab("Agents")
         app.openAgent("backend")
         app.buttons["call.tc-race"].waitToAppear(10)
-        app.scrollDown(to: app.buttons["call.tc-edit"]).tap()
+        app.reveal(app.buttons["call.tc-edit"], in: app.list("work")).tap()
         app.element("tool.diff").waitToAppear()
         XCTAssertEqual(audit(app), "zxx: 0", "Diff")
         app.closeSheet()
-        app.scrollDown(to: app.buttons["call.tc-test"]).tap()
+        app.reveal(app.buttons["call.tc-test"], in: app.list("work")).tap()
         let output = app.staticTexts["tool.output"].waitToAppear()
         XCTAssertEqual(audit(app), "zxx: 0", "Command and output")
         XCTAssertGreaterThan(output.frame.width, app.frame.width, "One line per line at this size: \(output.frame)")
@@ -110,7 +110,7 @@ final class TypesettingTests: XCTestCase {
         app.launch()
         app.tab("Agents")
         let row = app.buttons["peer.backend"]
-        app.reveal(row)
+        app.reveal(row, in: app.list("agents"))
         XCTAssertTrue(
             row.label.hasPrefix("Backend, Migrating the session store to SQLite, Needs you · studio · Claude Code"), row.label)
         XCTAssertEqual(app.buttons.matching(identifier: "peer.backend").count, 1, "One button per row")
@@ -127,7 +127,8 @@ final class TypesettingTests: XCTestCase {
         app.tab("Agents")
         app.openAgent("backend")
         app.buttons["agent.info"].waitToAppear().tap()
-        let folder = app.reveal(app.staticTexts.matching(NSPredicate(format: "label CONTAINS '~/src/repowire'")).firstMatch)
+        let folder = app.reveal(
+            app.staticTexts.matching(NSPredicate(format: "label CONTAINS '~/src/repowire'")).firstMatch, in: app.list("about"))
         folder.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5)).press(forDuration: 1)
         let offered = app.descendants(matching: .any)["Copy"].appears(within: 3)
         XCTAssertTrue(offered, "The folder offers Copy: \(app.debugDescription)")

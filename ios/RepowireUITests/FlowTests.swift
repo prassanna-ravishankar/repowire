@@ -37,7 +37,7 @@ final class FlowTests: XCTestCase {
         let onboarding = XCUIApplication.fixtures(onboarding: true, textSize: size)
         onboarding.launch()
         // Below Pair with your computer, past the fold at this size.
-        let relay = onboarding.reveal(onboarding.element("onboarding.relay").waitToAppear())
+        let relay = onboarding.reveal(onboarding.element("onboarding.relay").waitToAppear(), in: onboarding.list("onboarding"))
         relay.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.95)).tap()
         relay.typeText(XCUIKeyboardKey.delete.rawValue.repeated(30))
         let oneLine = relay.frame.height
@@ -102,7 +102,7 @@ final class FlowTests: XCTestCase {
         app.launch()
         app.buttons["chat.settings"].waitToAppear().tap()
         app.element("settings.machine.studio").waitToAppear()
-        app.reveal(app.buttons["settings.disconnect"]).tap()
+        app.reveal(app.buttons["settings.disconnect"], in: app.list("settings")).tap()
         app.sheets.buttons["Disconnect"].firstMatch.waitToAppear().tap()
         app.buttons["onboarding.connect"].waitToAppear()
     }
@@ -139,7 +139,7 @@ final class FlowTests: XCTestCase {
         app.launch()
         app.buttons["chat.settings"].waitToAppear().tap()
         app.element("settings.machine.studio").waitToAppear()
-        app.reveal(app.buttons["settings.replaceKey"]).tap()
+        app.reveal(app.buttons["settings.replaceKey"], in: app.list("settings")).tap()
         let key = app.secureTextFields["replaceKey.key"].waitToAppear()
         key.tap()
         key.typeText("rw_rotated_demo")
@@ -239,7 +239,7 @@ final class FlowTests: XCTestCase {
         app.viewSwitch("Expanded").tap()
         app.buttons["agent.info"].waitToAppear().tap()
         let grant = app.descendants(matching: .any)["grant.Bash"]
-        XCTAssertTrue(app.reveal(grant).appears(within: 5), "About lists the session's grant")
+        XCTAssertTrue(app.reveal(grant, in: app.list("about")).appears(within: 5), "About lists the session's grant")
         app.buttons["grant.revoke.Bash"].tap()
         grant.waitToDisappear()
     }
@@ -250,9 +250,9 @@ final class FlowTests: XCTestCase {
         let app = XCUIApplication.fixtures()
         app.launch()
         app.tab("Agents")
-        let backend = app.reveal(app.buttons["peer.backend"])
+        let backend = app.reveal(app.buttons["peer.backend"], in: app.list("agents"))
         XCTAssertTrue((backend.value as? String)?.contains("120 lines added, 34 removed") == true, "\(backend.value ?? "")")
-        let web = app.reveal(app.buttons["peer.web"])
+        let web = app.reveal(app.buttons["peer.web"], in: app.list("agents"))
         XCTAssertFalse((web.value as? String)?.contains("lines added") == true, "\(web.value ?? "")")
     }
 
@@ -311,7 +311,7 @@ final class FlowTests: XCTestCase {
         app.buttons["composer.send"].tap()
         app.bubble("Unrelated: is the backup done?").waitToAppear(10)
         XCTAssertTrue(card.exists, "A plain send leaves the question open")
-        app.reveal(card.buttons["question.reply"]).tap()
+        app.reveal(card.buttons["question.reply"], in: app.list("thread")).tap()
         app.element("composer.replyTo").waitToAppear()
         app.element("composer.reply.dismiss").waitToAppear()
         field.typeText("Yes, after nine")
@@ -372,7 +372,7 @@ final class FlowTests: XCTestCase {
         // A third of the screen at most, so the work keeps room: a call is
         // still in view and opens.
         XCTAssertLessThanOrEqual(needs.frame.height, app.frame.height / 3 + 40, "Needs you takes about a third: \(needs.frame)")
-        app.scrollDown(to: app.buttons["call.tc-test"]).tap()
+        app.reveal(app.buttons["call.tc-test"], in: app.list("work")).tap()
         let output = app.staticTexts["tool.output"].waitToAppear()
         XCTAssertLessThan(app.element("tool.sheet").frame.minY, app.frame.height / 4, "At this size the sheet opens large")
         // At this size output wraps inside the screen rather than scrolling
@@ -381,7 +381,7 @@ final class FlowTests: XCTestCase {
         XCTAssertFalse(output.label.contains("-\n"), "No hyphen added")
         app.closeSheet()
         // A path with a part wider than the line wraps too: never cut.
-        app.scrollDown(to: app.buttons["call.tc-edit"]).tap()
+        app.reveal(app.buttons["call.tc-edit"], in: app.list("work")).tap()
         let path = app.descendants(matching: .any)["state/session_bindings.go, 3 added, 2 removed"].waitToAppear()
         XCTAssertLessThanOrEqual(path.frame.maxX, app.frame.width, "The path wraps within the screen: \(path.frame)")
         app.closeSheet()
@@ -876,31 +876,55 @@ final class FlowTests: XCTestCase {
         // Running, it starts open, its own calls in view.
         XCTAssertTrue(app.buttons["call.tc-race-2"].waitToAppear().label.contains("running"))
         let failed = app.buttons["call.tc-test"]
-        XCTAssertTrue(app.reveal(failed, in: app, swipes: 0).label.contains("failed"), "\(failed.label)")
+        XCTAssertTrue(app.reveal(failed, in: app.list("work"), swipes: 0).label.contains("failed"), "\(failed.label)")
         app.staticTexts["FAIL state 0.412s: TestImportTwice"].waitToAppear()
         // Finished, it is folded; a tap opens its calls and its answer.
         let review = app.buttons["call.tc-review"]
         XCTAssertFalse(app.buttons["call.tc-r1"].exists)
-        // Clear of the header: the approval under Needs you lifts the work.
-        let header = app.navigationBars.firstMatch.frame.maxY + 60
-        for _ in 0..<4 where review.frame.minY < header { app.swipeDown(velocity: .slow) }
-        // And clear of Needs you, pinned over the work's end: a row whose
-        // middle sits in the card's bottom padding reads hittable, so the tap
-        // isn't scrolled to it and the card takes it (#1164).
-        let pinned = app.element("agent.needsYou").frame.minY - 24
-        if review.frame.maxY > pinned {
-            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-            start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: 0, dy: pinned - review.frame.maxY)))
-        }
-        XCTAssertLessThanOrEqual(review.frame.maxY, app.element("agent.needsYou").frame.minY, "The row is clear of Needs you")
-        review.tap()
+        // Clear of the header and of Needs you, pinned over the work's end: a
+        // row whose middle sits in the card's bottom padding reads hittable,
+        // so the tap isn't scrolled to it and the card takes it (#1164).
+        app.reveal(review, in: app.list("work")).tap()
         app.buttons["call.tc-r1"].waitToAppear()
         // Unfolding the earlier calls above it keeps it open: rows go by id.
-        app.reveal(app.buttons["calls.earlier"].firstMatch, in: app, swipes: 4).tap()
+        app.reveal(app.buttons["calls.earlier"].firstMatch, in: app.list("work")).tap()
         app.buttons["call.tc-plan"].waitToAppear()
         XCTAssertTrue(app.buttons["call.tc-r1"].exists, "The opened subagent is still open after the earlier calls unfold")
         app.buttons["agent.info"].tap()
         app.element("info.machine").waitToAppear()
+    }
+
+    /// Reveal drags only in the part of the list you can see. Here the
+    /// approval pinned under Needs you sits over the work's lower part, where
+    /// a drag moves nothing; a row above the bar still comes into view (#1244).
+    func testRevealScrollsTheWorkPastAPinnedApproval() {
+        let app = XCUIApplication.fixtures()
+        app.launch()
+        app.tab("Agents")
+        app.openAgent("backend")
+        app.buttons["call.tc-race"].waitToAppear(10)
+        app.buttons["call.tc-review"].tap()
+        app.buttons["call.tc-r1"].waitToAppear()
+        // The failure's state: the card under the old drag point, 70% down
+        // the screen, and the row above the bar.
+        let card = app.element("agent.needsYou").frame
+        XCTAssertTrue(card.minY...card.maxY ~= app.frame.height * 0.7, "The card \(card) is under the old drag point")
+        // The row wholly over the bar, so a tap on it lands on the bar. The
+        // setup drags between the bar and the card, where the work scrolls.
+        let earlier = app.buttons["calls.earlier"].firstMatch
+        let bar = app.navigationBars.firstMatch.frame
+        let start = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: app.frame.midX, dy: (bar.maxY + card.minY) / 2))
+        for _ in 0..<4 where earlier.frame.maxY > bar.maxY {
+            start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -60)))
+        }
+        XCTAssertLessThanOrEqual(earlier.frame.maxY, bar.maxY, "The row is over the bar \(bar): \(earlier.frame)")
+        // Revealed means between the bar and the card: a tap's own scroll
+        // can't be relied on, since a row over the bar reads hittable and
+        // the bar takes the tap.
+        let row = app.reveal(earlier, in: app.list("work")).frame
+        XCTAssertTrue(row.minY >= bar.maxY && row.maxY <= card.minY, "The row \(row) is between the bar \(bar) and the card \(card)")
+        earlier.tap()
+        app.buttons["call.tc-plan"].waitToAppear()
     }
 
     /// Both tabs stay on screen and in the accessibility tree however the
@@ -930,10 +954,10 @@ final class FlowTests: XCTestCase {
         app.tab("Agents")
         app.openAgent("backend")
         app.staticTexts["Later step 27"].waitToAppear(10)
-        app.scrollDown(to: app.buttons["calls.earlier"].firstMatch).tap()
-        app.scrollDown(to: app.buttons["call.tc-review"]).tap()
+        app.reveal(app.buttons["calls.earlier"].firstMatch, in: app.list("work")).tap()
+        app.reveal(app.buttons["call.tc-review"], in: app.list("work")).tap()
         app.buttons["call.tc-r1"].waitToAppear()
-        app.scrollDown(to: app.buttons["call.tc-plan"]).tap()
+        app.reveal(app.buttons["call.tc-plan"], in: app.list("work")).tap()
         app.element("tool.sheet").waitToAppear()
         // The turn it lands, out of sight under the sheet, pushes the row
         // out of the newest rows.
@@ -958,7 +982,7 @@ final class FlowTests: XCTestCase {
         app.openAgent("backend")
         app.buttons["call.tc-race"].waitToAppear(10)
 
-        app.scrollDown(to: app.buttons["call.tc-edit"]).tap()
+        app.reveal(app.buttons["call.tc-edit"], in: app.list("work")).tap()
         app.element("tool.diff").waitToAppear()
         let counts = app.descendants(matching: .any)["state/session_bindings.go, 3 added, 2 removed"]
         XCTAssertTrue(counts.exists, "The file and its counts")
@@ -966,21 +990,21 @@ final class FlowTests: XCTestCase {
         XCTAssertTrue(removed.firstMatch.exists, "A removed line reads as removed")
         app.closeSheet()
 
-        app.scrollDown(to: app.buttons["call.tc-test"]).tap()
+        app.reveal(app.buttons["call.tc-test"], in: app.list("work")).tap()
         XCTAssertEqual(app.element("tool.exit").waitToAppear().label, "Exit 1")
         XCTAssertTrue(app.staticTexts["tool.output"].label.contains("second import added 3 rows"))
         XCTAssertTrue(app.staticTexts["tool.command"].label.hasPrefix("$ go test ./state/"))
         app.closeSheet()
 
-        app.scrollDown(to: app.buttons["call.tc-fix"]).tap()
+        app.reveal(app.buttons["call.tc-fix"], in: app.list("work")).tap()
         app.element("tool.unavailable").waitToAppear()
         let input = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'state/import.go'"))
         XCTAssertTrue(input.firstMatch.exists, "Its input")
         app.closeSheet()
 
         // A subagent's call, once its run is unfolded.
-        app.scrollDown(to: app.buttons["call.tc-review"]).tap()
-        app.scrollDown(to: app.buttons["call.tc-r2"].waitToAppear()).tap()
+        app.reveal(app.buttons["call.tc-review"], in: app.list("work")).tap()
+        app.reveal(app.buttons["call.tc-r2"].waitToAppear(), in: app.list("work")).tap()
         XCTAssertTrue(app.element("tool.hits").waitToAppear().exists)
         let hit = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'state/migrate.go:212'"))
         XCTAssertTrue(hit.firstMatch.exists, "A hit names its file and line")
@@ -993,8 +1017,10 @@ final class FlowTests: XCTestCase {
         let app = XCUIApplication.fixtures()
         app.launch()
         app.tab("Agents")
-        XCTAssertTrue(app.reveal(app.buttons["peer.backend"]).label.contains("Claude Code"), app.buttons["peer.backend"].label)
-        XCTAssertTrue(app.reveal(app.buttons["peer.web"]).label.contains("Codex"), app.buttons["peer.web"].label)
+        XCTAssertTrue(
+            app.reveal(app.buttons["peer.backend"], in: app.list("agents")).label.contains("Claude Code"), app.buttons["peer.backend"].label
+        )
+        XCTAssertTrue(app.reveal(app.buttons["peer.web"], in: app.list("agents")).label.contains("Codex"), app.buttons["peer.web"].label)
         XCTAssertFalse(app.buttons["peer.backend"].label.contains("claude-code"), "Never the raw id")
     }
 
@@ -1169,10 +1195,10 @@ final class FlowTests: XCTestCase {
         let app = XCUIApplication.fixtures()
         app.launch()
         app.tab("Agents")
-        let circle = app.reveal(app.element("circle.1@build-box").firstMatch)
+        let circle = app.reveal(app.element("circle.1@build-box").firstMatch, in: app.list("agents"))
         XCTAssertTrue(circle.label.contains("Session 1 on build-box"), "The local circle names its machine: \(circle.label)")
         XCTAssertTrue(circle.label.contains("local only"), "A tmux session's circle stays on its machine: \(circle.label)")
-        let row = app.reveal(app.buttons["peer.gpu-runner"])
+        let row = app.reveal(app.buttons["peer.gpu-runner"], in: app.list("agents"))
         XCTAssertTrue(row.label.contains("build-box"), "The row names its machine: \(row.label)")
     }
 
@@ -1216,7 +1242,7 @@ final class FlowTests: XCTestCase {
         app.buttons["spawn.start"].firstMatch.tap()
         app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Started'")).firstMatch.waitToAppear(10)
         app.buttons["Done"].firstMatch.tap()
-        app.reveal(app.buttons["peer.bench-claude-code"]).waitToAppear(10)
+        app.reveal(app.buttons["peer.bench-claude-code"], in: app.list("agents")).waitToAppear(10)
     }
 
     /// An agent on another machine: the send goes to `peer_id@machine` and
@@ -1271,7 +1297,7 @@ final class FlowTests: XCTestCase {
         let app = XCUIApplication.fixtures(extra: ["-noMachines"])
         app.launch()
         app.tab("Agents")
-        let row = app.reveal(app.buttons["peer.web"])
+        let row = app.reveal(app.buttons["peer.web"], in: app.list("agents"))
         XCTAssertFalse(row.label.contains("desk.local"), "No machine from the row's host: \(row.label)")
         XCTAssertFalse(app.buttons["peer.gpu-runner"].exists, "Another machine's agents load only once home is named")
         row.tap()
@@ -1299,7 +1325,7 @@ final class FlowTests: XCTestCase {
         app.buttons["spawn.start"].firstMatch.tap()
         app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Started'")).firstMatch.waitToAppear(10)
         app.buttons["Done"].firstMatch.tap()
-        app.reveal(app.buttons["peer.bench-claude-code"]).waitToAppear(10)
+        app.reveal(app.buttons["peer.bench-claude-code"], in: app.list("agents")).waitToAppear(10)
     }
 
     /// An agent on another machine home recorded no name for (daemon #829):
@@ -1309,7 +1335,7 @@ final class FlowTests: XCTestCase {
         app.launch()
         app.buttons["chat.switcher"].waitToAppear().tap()
         let named = app.buttons.matching(NSPredicate(format: "label CONTAINS 'an agent on spare-box'")).firstMatch
-        app.reveal(named).waitToAppear()
+        app.reveal(named, in: app.list("switcher")).waitToAppear()
         XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label CONTAINS 'p-old'")).firstMatch.exists, "Never its id")
     }
 }
