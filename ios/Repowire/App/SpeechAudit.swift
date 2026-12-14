@@ -8,8 +8,24 @@
     /// typesetting language onto its label, so `typesettingLanguage(zxx)`, set
     /// to stop hyphens, also makes VoiceOver treat the words as no language.
     /// A test asserts the value is "zxx: 0".
+    ///
+    /// Its label carries a trace of what a tap set off, for a tap that opens
+    /// nothing (#1344): whether the app ran the action, and whether what it
+    /// presents appeared. A test prints it when a sheet doesn't come.
     struct SpeechAudit: UIViewRepresentable {
         static let enabled = ProcessInfo.processInfo.arguments.contains("-speechAudit")
+        /// The last steps noted, each with the seconds since the first.
+        @MainActor private static var trace: [String] = []
+        @MainActor private static var first: TimeInterval?
+
+        /// Notes a step of a tap ("About tapped", "About shown").
+        @MainActor static func note(_ step: String) {
+            guard enabled else { return }
+            let now = ProcessInfo.processInfo.systemUptime
+            let seconds = now - (first ?? now)
+            if first == nil { first = now }
+            trace = Array((trace + [String(format: "%@ at %.2f s", step, seconds)]).suffix(20))
+        }
 
         func makeUIView(context: Context) -> Probe { Probe() }
         func updateUIView(_ view: Probe, context: Context) {}
@@ -19,7 +35,6 @@
                 super.init(frame: frame)
                 isUserInteractionEnabled = false
                 isAccessibilityElement = true
-                accessibilityLabel = "Speech audit"
                 accessibilityIdentifier = "debug.speechAudit"
             }
 
@@ -29,6 +44,12 @@
             /// Computed on every read, so a test gets the screen as it is now.
             override var accessibilityValue: String? {
                 get { SpeechAudit.run() }
+                set {}
+            }
+
+            /// The trace of taps, oldest first.
+            override var accessibilityLabel: String? {
+                get { MainActor.assumeIsolated { (["Speech audit"] + SpeechAudit.trace).joined(separator: "; ") } }
                 set {}
             }
         }
