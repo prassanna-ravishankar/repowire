@@ -717,7 +717,8 @@ func (d *PeerDelivery) DeliverAsk(ctx context.Context, params DeliverAskParams) 
 		InReplyTo: params.InReplyTo, Surface: d.humanSurface(from, params.FromPeer, params.Surface),
 	})
 	defer func() {
-		if err != nil {
+		// A receipt lost with its socket may have landed, as in Notify.
+		if err != nil && !errors.Is(err, ErrReceiptLost) {
 			d.messages.Discard(ctx, msg)
 		}
 	}()

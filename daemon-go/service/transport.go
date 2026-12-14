@@ -230,7 +230,8 @@ func write(ctx context.Context, info *ConnectionInfo, raw []byte) error {
 	defer context.AfterFunc(info.life, cancel)()
 	if err := info.WS.Write(writeCtx, websocket.MessageText, raw); err != nil {
 		if info.life.Err() != nil {
-			return fmt.Errorf("%w: %s: socket ended mid-write", ErrNotConnected, info.SessionID)
+			// Some or all of the frame may have gone out: it may have landed.
+			return fmt.Errorf("%w: %w: %s: socket ended mid-write", ErrNotConnected, ErrReceiptLost, info.SessionID)
 		}
 		return fmt.Errorf("%w: %v", ErrTransportUnavailable, err)
 	}
@@ -353,7 +354,10 @@ func (t *WebSocketTransport) SendAndWaitDeliveryAck(ctx context.Context, id prot
 			written = true
 		case ctx.Err() != nil:
 			return nil, ctx.Err()
-		case errors.Is(err, ErrNotConnected): // the socket ended before the frame was on it
+		case errors.Is(err, ErrNotConnected): // the socket ended before the frame was (wholly) on it
+			if errors.Is(err, ErrReceiptLost) { // mid-write: some of it may have gone out
+				written = true
+			}
 			if resend(by) {
 				continue
 			}

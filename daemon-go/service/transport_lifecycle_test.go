@@ -114,7 +114,8 @@ func TestAFrameCaughtWritingWhenItsSocketEndsIsNotConnectedNotUnavailable(t *tes
 	ended := time.Now()
 	select {
 	case r := <-got:
-		if !errors.Is(r.err, ErrNotConnected) || errors.Is(r.err, ErrTransportUnavailable) {
+		// Some of the frame went out before the end: the outcome is unknown.
+		if !errors.Is(r.err, ErrNotConnected) || !errors.Is(r.err, ErrReceiptLost) || errors.Is(r.err, ErrTransportUnavailable) {
 			t.Fatalf("receipt %v, err = %v", r.receipt, r.err)
 		}
 		if took := time.Since(ended); took > time.Second {
@@ -293,16 +294,18 @@ func TestAPongAnswersOnlyThePingsOnItsOwnSocket(t *testing.T) {
 	id := proto.PeerID("peer-a")
 	connectAckPeer(t, tr, id, false)
 	old := tr.current(id).WS
-	connectAckPeer(t, tr, id, false) // the replacement; its client never pongs
+	replacement := connectAckPeer(t, tr, id, false) // its client never pongs
 	got := make(chan error, 1)
 	go func() {
 		_, err := tr.Ping(context.Background(), id, 500*time.Millisecond)
 		got <- err
 	}()
-	time.Sleep(100 * time.Millisecond)
+	if f := replacement.next(t); f["type"] != "ping" { // the ping is on the replacement, waiting
+		t.Fatalf("frame = %v", f)
+	}
 	tr.ResolvePong(id, old, map[string]any{"type": "pong", "pane_alive": false})
-	if err := <-got; err == nil {
-		t.Fatal("the old socket's pong answered a ping sent on its replacement")
+	if err := <-got; err == nil || errors.Is(err, ErrNotConnected) {
+		t.Fatalf("want the ping to time out unanswered; err = %v", err)
 	}
 
 	cur := tr.current(id)
@@ -310,7 +313,9 @@ func TestAPongAnswersOnlyThePingsOnItsOwnSocket(t *testing.T) {
 		_, err := tr.Ping(context.Background(), id, 5*time.Second)
 		got <- err
 	}()
-	time.Sleep(100 * time.Millisecond)
+	if f := replacement.next(t); f["type"] != "ping" { // sent, and waiting for its pong
+		t.Fatalf("frame = %v", f)
+	}
 	tr.Disconnect(context.Background(), id, cur.WS)
 	select {
 	case err := <-got:

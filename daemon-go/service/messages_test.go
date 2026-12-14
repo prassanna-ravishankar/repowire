@@ -508,3 +508,22 @@ func TestALostReceiptKeepsAPullMessageReadable(t *testing.T) {
 		t.Fatalf("the nudged message %q is gone: %+v", id, msg)
 	}
 }
+
+// The same for an ask: its nudge may have landed, and its body stays readable.
+func TestALostReceiptKeepsAPullAskReadable(t *testing.T) {
+	ctx := context.Background()
+	alpha := peerWith("repow-default-aaaa", "alpha", "default", proto.StatusOnline)
+	beta := peerWith("repow-default-bbbb", "beta", "default", proto.StatusOnline)
+	f := &fakeTransport{ackErr: fmt.Errorf("%w: %w: repow-default-bbbb", ErrNotConnected, ErrReceiptLost)}
+	d, messages, _ := deliveryWithMessages(t, f, nil, alpha, beta)
+	if err := messages.SetMode(ctx, beta.PeerID, MessageDeliveryPull); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.DeliverAsk(ctx, DeliverAskParams{FromPeer: "alpha", ToPeer: "beta", Text: "the question body", CorrelationID: "ask-lost"}); !errors.Is(err, ErrReceiptLost) {
+		t.Fatalf("err = %v", err)
+	}
+	id, _ := f.lastFrame.(map[string]any)["message_id"].(string)
+	if msg, _ := messages.Get(ctx, id); msg == nil || msg.Text != "the question body" {
+		t.Fatalf("the nudged ask %q is gone: %+v", id, msg)
+	}
+}
