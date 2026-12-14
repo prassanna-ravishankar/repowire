@@ -135,6 +135,61 @@ final class LandscapeTests: XCTestCase {
         }
     }
 
+    /// Resting at the thread's end, an approval whose answers show shows
+    /// its subject too, below the top bar, at every size either way up: no
+    /// one approves without seeing what (#1347).
+    func testAnApprovalsSubjectShowsWheneverItsAnswersDo() {
+        let sizes: [String?] = [
+            nil, "UICTContentSizeCategoryXXXL", "UICTContentSizeCategoryAccessibilityM",
+            "UICTContentSizeCategoryAccessibilityXL", Self.largest,
+        ]
+        for side in [false, true] {
+            for size in sizes {
+                let app = side ? sideways(size) : XCUIApplication.fixtures(textSize: size)
+                if !side { app.launch() }
+                app.chat(with: "backend")
+                assertSubjectWithAnswers(app, "\(side ? "On its side" : "Upright"), \(size ?? "default")")
+                app.terminate()
+            }
+        }
+    }
+
+    /// Pinned on its side, the approval goes back into the thread once the
+    /// phone is upright again, where it has room: the last measure kept while
+    /// pinned does not hold it there.
+    func testAnApprovalPinnedOnItsSideReturnsToTheThreadUpright() {
+        let app = sideways(Self.largest)
+        app.chat(with: "backend")
+        let pinned = app.element("chat.pinned")
+        XCTAssertTrue(pinned.appears(within: 5), "On its side at the largest size the approval is pinned")
+        XCTAssertTrue(pinned.descendants(matching: .any)["question.ask-backend-1"].exists, "The pinned card is the approval")
+        XCUIDevice.shared.orientation = .portrait
+        let back = UIWait.until(5, "the approval to leave the pinned strip") { !pinned.exists }
+        XCTAssertTrue(back.held, "Upright the approval is back in the thread (\(back))")
+        assertSubjectWithAnswers(app, "Upright again")
+    }
+
+    /// Wherever the approval's Allow is hittable, its title is below the top
+    /// bar: the navigation bar and what hangs under it (the view switch and
+    /// the open pill).
+    private func assertSubjectWithAnswers(
+        _ app: XCUIApplication, _ place: String, file: StaticString = #filePath, line: UInt = #line
+    ) {
+        let card = app.descendants(matching: .any).matching(identifier: "question.ask-backend-1").firstMatch.waitToAppear()
+        Thread.sleep(forTimeInterval: 2)
+        let allow = card.buttons["question.allow"]
+        guard allow.exists, allow.isHittable else { return }
+        let subject = card.staticTexts["Approval needed"].firstMatch
+        var top = app.navigationBars.firstMatch.frame.maxY
+        for hung in [app.segmentedControls["view.switch"], app.buttons["conversation.open"]] where hung.exists {
+            top = max(top, hung.frame.maxY)
+        }
+        XCTAssertTrue(subject.exists, "\(place): the card has its title", file: file, line: line)
+        XCTAssertGreaterThanOrEqual(
+            subject.frame.minY, top, "\(place): Allow shows, so its title \(subject.frame) is below the top bar (\(top))",
+            file: file, line: line)
+    }
+
     /// On its side the composer grows to two lines, not six, so a long
     /// draft leaves the thread its room.
     func testTheComposerGrowsToTwoLinesOnItsSide() {

@@ -40,23 +40,39 @@ struct ChatView: View {
 
     private var key: String? { model.chatKey }
     private var peer: Peer? { key.flatMap(model.peer(id:)) }
-    /// The least height of the thread's ask cards, last measured, and the
-    /// heights of the top bar and the composer: the thread's free room is the
-    /// room less those, the strip counted as free (it is where the asks would
-    /// go). The composer is measured itself, not as the bottom bar less the
-    /// strip: two heights that arrive apart, and the strip is what `held`
-    /// decides (#1233).
-    @State private var askLeast: CGFloat = 0
-    @State private var topHeight: CGFloat = 0
-    @State private var composerHeight: CGFloat = 0
+    /// The thread's content height and its open ask cards' spans, as drawn.
+    @State private var contentHeight: CGFloat = 0
+    @State private var askSpans: [ClosedRange<CGFloat>] = []
+    /// Those and the viewport, taken together while nothing is pinned, the
+    /// thread is not paging in and you are not typing: pinning takes the
+    /// cards out of the thread and the strip takes from the viewport, so the
+    /// last measure holds while they are pinned, until the room grows (#1347).
+    @State private var askMeasure: AskMeasure?
 
-    /// The thread can't show an ask card whole (a phone on its side): its
-    /// open asks pin above the composer, where the strip keeps their answers
-    /// in view, as Expanded's Needs you does.
+    /// Resting at the thread's end, an open ask would sit across the top
+    /// bar, its answers in view and its subject under the bar (a phone on its
+    /// side): its open asks pin above the composer, where the strip shows
+    /// each card whole, as Expanded's Needs you does.
     private var held: [ConversationItem] {
-        guard askLeast > 0, room > 0, askLeast > room - topHeight - composerHeight else { return [] }
+        // Resting at the end, the content's top edge in view: the top bar's
+        // edge, as the viewport is the scroll view less its bars.
+        guard let askMeasure else { return [] }
+        let edge = askMeasure.height - askMeasure.viewport
+        guard askMeasure.spans.contains(where: { $0.lowerBound < edge && edge < $0.upperBound }) else { return [] }
         return feed.items.openAsks
     }
+
+    /// Measures the open asks while they are in the thread. Not while you
+    /// type: the keyboard takes the room, and pinning then would move the
+    /// thread under your typing, so the hold stays as it was, as Expanded's
+    /// strip steps aside; the keyboard going gives the room back, and that
+    /// measures again.
+    private func measureAsks() {
+        guard held.isEmpty, !prepending, !chat.composing else { return }
+        askMeasure =
+            askSpans.isEmpty || viewport <= 0 ? nil : AskMeasure(height: contentHeight, viewport: viewport, spans: askSpans)
+    }
+
     /// The thread's items, less the asks held above the composer.
     private var threadItems: [ConversationItem] {
         let held = Set(held.map(\.id))
@@ -70,8 +86,16 @@ struct ChatView: View {
                 .safeAreaBar(edge: .bottom) {
                     bottomBar
                 }
-                .onPreferenceChange(AskLeast.self) { least in
-                    MainActor.assumeIsolated { if least > 0 { askLeast = least } }
+                .onPreferenceChange(AskSpans.self) { spans in
+                    MainActor.assumeIsolated {
+                        askSpans = spans
+                        measureAsks()
+                    }
+                }
+                // More room (upright again, the keyboard away): measure again
+                // from the thread, so a pin made for less room lets go.
+                .onChange(of: room) { old, new in
+                    if new > old { askMeasure = nil }
                 }
                 // The agent's Simplified view; Expanded opens its work.
                 .safeAreaBar(edge: .top) {
@@ -86,7 +110,6 @@ struct ChatView: View {
                         }
                     }
                     .animation(Theme.Motion.quick, value: openCount)
-                    .onGeometryChange(for: CGFloat.self, of: \.size.height) { topHeight = $0 }
                 }
                 .toolbar { toolbar }
                 .navigationBarTitleDisplayMode(.inline)
@@ -107,7 +130,7 @@ struct ChatView: View {
             marked = []
             chat.reset()
             lastOpen = nil
-            askLeast = 0
+            askMeasure = nil
             await feed.reload(model)
         }
         .onChange(of: model.conversationSignal) { Task { await feed.reload(model) } }
@@ -149,7 +172,14 @@ struct ChatView: View {
         .defaultScrollAnchor(.top, for: .alignment)
         .keepsPlace(place, position: $position)
         .restsAtEnd(end, follow: $follow, position: $position) { prepending || place.holding || rows.isEmpty }
-        .onScrollGeometryChange(for: CGFloat.self, of: \.containerSize.height) { _, height in viewport = height }
+        .onScrollGeometryChange(for: CGFloat.self, of: \.containerSize.height) { _, height in
+            viewport = height
+            measureAsks()
+        }
+        .onScrollGeometryChange(for: CGFloat.self, of: \.contentSize.height) { _, height in
+            contentHeight = height
+            measureAsks()
+        }
         .onScrollTargetVisibilityChange(idType: String.self) { visible = $0 }
         .onChange(of: rows.map(\.id)) { old, new in arrived(old: old, new: new) }
         // Over the thread, at the bottom of its safe area, so just above the
@@ -299,7 +329,6 @@ struct ChatView: View {
                 ) {
                     chat.replyTo = nil
                 }
-                .onGeometryChange(for: CGFloat.self, of: \.size.height) { composerHeight = $0 }
             }
         }
     }
@@ -507,4 +536,12 @@ struct ErrorNote: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Theme.Palette.danger.opacity(0.08), in: .rect(cornerRadius: Theme.Radius.card, style: .continuous))
     }
+}
+
+/// The thread's height, its viewport and where its open ask cards sit in
+/// it, taken together, for Chat's pin.
+nonisolated struct AskMeasure: Equatable {
+    let height: CGFloat
+    let viewport: CGFloat
+    let spans: [ClosedRange<CGFloat>]
 }
