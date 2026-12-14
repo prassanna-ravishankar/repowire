@@ -256,39 +256,43 @@ func (t *WebSocketTransport) SendAndWaitDeliveryAck(ctx context.Context, id prot
 		t.mu.Unlock()
 	}()
 
-	// Encoding comes first, so the size refusal never races the deadline
-	// (#1362). The ack wait and the handshake waits share one deadline; the
-	// writes themselves are bounded by the caller's ctx and writeTimeout, so
-	// a write that fails is reported, never read as "no ack in time".
+	// Encoding comes first, so a size refusal is never decided by timing
+	// (#1362). The write is bounded by writeTimeout alone; the handshake before
+	// it, and the ack after it, each wait up to timeout, the ack window starting
+	// once the write returns. A failed write is reported: (nil, nil) means only
+	// that a handshake or an ack did not come in time.
 	raw, err := proto.EncodeFrame(v)
 	if err != nil {
 		return nil, err
 	}
-	ackCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
 	info := t.current(id)
 	if info == nil {
 		return nil, fmt.Errorf("%w: %s", ErrNotConnected, id)
 	}
-	if err := awaitReady(ackCtx, info); err != nil {
-		if ackCtx.Err() != nil && ctx.Err() == nil {
-			return nil, nil // the handshake did not come in time: no ack in time, as below
+	readyCtx, cancelReady := context.WithTimeout(ctx, timeout)
+	err = awaitReady(readyCtx, info)
+	cancelReady()
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+			return nil, nil // the handshake did not come in time: no ack in time
 		}
 		return nil, err
 	}
 	if err := write(ctx, info, raw); err != nil {
 		return nil, err
 	}
+	window := time.NewTimer(timeout)
+	defer window.Stop()
+	windowEnd := time.Now().Add(timeout)
 	resent := false
 	for {
 		select {
 		case data := <-ch:
 			return data, nil
-		case <-ackCtx.Done():
-			if ctx.Err() != nil {
-				return nil, ctx.Err()
-			}
+		case <-window.C:
 			return nil, nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
 		case <-info.ended:
 			select {
 			case data := <-ch: // the ack beat the close
@@ -297,11 +301,14 @@ func (t *WebSocketTransport) SendAndWaitDeliveryAck(ctx context.Context, id prot
 			}
 			if next := t.current(id); next != nil && next != info && !resent {
 				resent, info = true, next
-				if err := awaitReady(ackCtx, info); err != nil {
+				readyCtx, cancelReady := context.WithDeadline(ctx, windowEnd)
+				err := awaitReady(readyCtx, info)
+				cancelReady()
+				if err != nil {
 					if ctx.Err() != nil {
 						return nil, ctx.Err()
 					}
-					if ackCtx.Err() != nil {
+					if errors.Is(err, context.DeadlineExceeded) {
 						return nil, fmt.Errorf("%w: %s: socket closed before delivery_ack and its replacement was not ready", ErrNotConnected, id)
 					}
 					return nil, fmt.Errorf("%w: %s: socket closed before delivery_ack", ErrNotConnected, id)
@@ -309,6 +316,8 @@ func (t *WebSocketTransport) SendAndWaitDeliveryAck(ctx context.Context, id prot
 				if err := write(ctx, info, raw); err != nil {
 					return nil, err
 				}
+				window.Reset(timeout) // the ack window restarts after the re-write
+				windowEnd = time.Now().Add(timeout)
 				continue
 			}
 			return nil, fmt.Errorf("%w: %s: socket closed before delivery_ack", ErrNotConnected, id)

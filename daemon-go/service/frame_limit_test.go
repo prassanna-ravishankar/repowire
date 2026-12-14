@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
 	"github.com/repowire/repowire/daemon-go/proto"
 	"github.com/repowire/repowire/daemon-go/state"
 )
@@ -50,37 +51,127 @@ func TestARefusalOutlivesTheAckDeadline(t *testing.T) {
 	}
 }
 
+// connectUnreadPeer connects id on tr through a socket whose client reads
+// nothing until the test does, so a large enough write wedges. The server
+// side relays the client's delivery_acks to tr, as the hub does.
+func connectUnreadPeer(t *testing.T, tr *WebSocketTransport, id proto.PeerID) *websocket.Conn {
+	t.Helper()
+	prev := tr.current(id)
+	stop := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer c.CloseNow()
+		tr.Connect(context.Background(), &ConnectionInfo{SessionID: id, WS: c})
+		go func() {
+			<-stop
+			c.CloseNow()
+		}()
+		for {
+			var data map[string]any
+			if wsjson.Read(context.Background(), c, &data) != nil {
+				return
+			}
+			if data["type"] == "delivery_ack" {
+				tr.ResolveDeliveryAck(id, data["delivery_id"].(string), data)
+			}
+		}
+	}))
+	client, _, err := websocket.Dial(context.Background(), "ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.SetReadLimit(proto.FrameReadLimit)
+	t.Cleanup(func() {
+		close(stop)
+		client.CloseNow()
+		srv.Close()
+	})
+	for cur := tr.current(id); cur == nil || cur == prev; cur = tr.current(id) {
+		time.Sleep(time.Millisecond)
+	}
+	return client
+}
+
 // TestAWriteThatFailsAfterTheAckDeadlineIsNotReportedDelivered: a write that
 // wedges past the ack wait and then fails is an unavailable socket, not "no
-// ack in time": only a handshake that never came reads as that (#1362).
+// ack in time": only a handshake or an ack that never came reads as that
+// (#1362).
 func TestAWriteThatFailsAfterTheAckDeadlineIsNotReportedDelivered(t *testing.T) {
 	prev := writeTimeout
 	writeTimeout = 400 * time.Millisecond
 	t.Cleanup(func() { writeTimeout = prev })
 	tr := NewWebSocketTransport()
 	id := proto.PeerID("peer-a")
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		c, err := websocket.Accept(w, r, nil)
-		if err != nil {
-			return
-		}
-		tr.Connect(context.Background(), &ConnectionInfo{SessionID: id, WS: c})
-		<-r.Context().Done()
-	}))
-	t.Cleanup(srv.Close)
-	// A peer that never reads: once the socket buffers fill, the write wedges.
-	client, _, err := websocket.Dial(context.Background(), "ws"+strings.TrimPrefix(srv.URL, "http"), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { client.CloseNow() })
-	for tr.current(id) == nil {
-		time.Sleep(time.Millisecond)
-	}
+	connectUnreadPeer(t, tr, id)
 	wedge := map[string]any{"type": "notify", "delivery_id": "d-wedge", "text": strings.Repeat("a", 12<<20)}
 	receipt, err := tr.SendAndWaitDeliveryAck(context.Background(), id, wedge, 50*time.Millisecond)
 	if !errors.Is(err, ErrTransportUnavailable) {
 		t.Fatalf("receipt %v, err = %v", receipt, err)
+	}
+}
+
+// TestASlowWriteStillGetsItsAckWindow: a write held up past the ack timeout
+// that then goes through still waits the full window for the peer's receipt,
+// so a refusal that follows is reported, not read as delivered (#1362).
+func TestASlowWriteStillGetsItsAckWindow(t *testing.T) {
+	tr := NewWebSocketTransport()
+	id := proto.PeerID("peer-a")
+	client := connectUnreadPeer(t, tr, id)
+	go func() {
+		time.Sleep(800 * time.Millisecond) // the peer is busy; the write waits
+		if _, _, err := client.Read(context.Background()); err != nil {
+			return
+		}
+		_ = wsjson.Write(context.Background(), client, map[string]any{"type": "delivery_ack", "delivery_id": "d-slow", "status": "rejected"})
+	}()
+	slow := map[string]any{"type": "notify", "delivery_id": "d-slow", "text": strings.Repeat("a", 12<<20)}
+	receipt, err := tr.SendAndWaitDeliveryAck(context.Background(), id, slow, 500*time.Millisecond)
+	if err != nil || receipt["status"] != "rejected" {
+		t.Fatalf("receipt %v, err = %v", receipt, err)
+	}
+}
+
+// TestAReSendThatWaitsStillGetsItsAckWindow: the frame sent again on a
+// replacement socket gets a full ack window once that write returns, however
+// long the write waited (#1362).
+func TestAReSendThatWaitsStillGetsItsAckWindow(t *testing.T) {
+	tr := NewWebSocketTransport()
+	id := proto.PeerID("peer-a")
+	first := connectUnreadPeer(t, tr, id)
+	frame := map[string]any{"type": "notify", "delivery_id": "d-resend", "text": strings.Repeat("a", 12<<20)}
+	got := make(chan ackResult, 1)
+	go func() {
+		receipt, err := tr.SendAndWaitDeliveryAck(context.Background(), id, frame, 500*time.Millisecond)
+		got <- ackResult{receipt, err}
+	}()
+	if _, _, err := first.Read(context.Background()); err != nil { // taken, never acked
+		t.Fatal(err)
+	}
+	go func() { // keep reading, so first answers the close that supersedes it
+		for {
+			if _, _, err := first.Read(context.Background()); err != nil {
+				return
+			}
+		}
+	}()
+	second := connectUnreadPeer(t, tr, id) // supersedes first: the frame goes again here
+	time.Sleep(800 * time.Millisecond)     // the re-send's write waits past the ack timeout
+	if _, _, err := second.Read(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := wsjson.Write(context.Background(), second, map[string]any{"type": "delivery_ack", "delivery_id": "d-resend", "status": "rejected"}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case r := <-got:
+		if r.err != nil || r.receipt["status"] != "rejected" {
+			t.Fatalf("receipt %v, err = %v", r.receipt, r.err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the send never returned")
 	}
 }
 
