@@ -33,9 +33,10 @@ const deliveryAckTimeout = 750 * time.Millisecond
 // pingTimeout mirrors the Python transport's default pong wait.
 const pingTimeout = 5 * time.Second
 
-// writeTimeout bounds each WebSocket write. The delivery ack timeout only starts
-// after a write returns, so a wedged half-open socket needs its own deadline.
-const writeTimeout = 10 * time.Second
+// writeTimeout bounds each WebSocket write. The delivery ack timeout does not
+// bound the write (#1362), so a wedged half-open socket needs its own deadline.
+// A var so a test can wedge a write without waiting the full bound.
+var writeTimeout = 10 * time.Second
 
 // ConnectionInfo is the live socket record for one connected peer. SessionID IS
 // the peer_id (the daemon-assigned identity), so it is typed proto.PeerID.
@@ -170,42 +171,56 @@ func (t *WebSocketTransport) Send(ctx context.Context, id proto.PeerID, v any) e
 
 // send writes v to id's current socket and returns that connection.
 func (t *WebSocketTransport) send(ctx context.Context, id proto.PeerID, v any) (*ConnectionInfo, error) {
-	t.mu.RLock()
-	info, ok := t.conns[id]
-	t.mu.RUnlock()
-	if !ok {
+	raw, err := proto.EncodeFrame(v)
+	if err != nil {
+		return nil, err
+	}
+	info := t.current(id)
+	if info == nil {
 		return nil, fmt.Errorf("%w: %s", ErrNotConnected, id)
 	}
-	return info, writeReady(ctx, info, v)
+	if err := awaitReady(ctx, info); err != nil {
+		return info, err
+	}
+	return info, write(ctx, info, raw)
 }
 
-// writeReady writes v once info may take frames: no frame reaches a socket
+// awaitReady returns once info may take frames: no frame reaches a socket
 // ahead of its connected frame. It waits holding no lock, so Connect, Ready
 // and the socket's end go on meanwhile; a socket that ends first was never
 // this frame's, and the hub bounds the handshake, so the wait ends.
-func writeReady(ctx context.Context, info *ConnectionInfo, v any) error {
+func awaitReady(ctx context.Context, info *ConnectionInfo) error {
 	select {
 	case <-info.ready:
+		return nil
 	case <-info.ended:
 		return fmt.Errorf("%w: %s: socket closed before its handshake", ErrNotConnected, info.SessionID)
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-	return write(ctx, info, v)
 }
 
-// write sends one frame. A frame too large for any client to read is
-// refused before the socket, as a *proto.FrameTooLargeError: the peer is
-// fine, so callers must neither mark it unreachable nor queue the frame.
-func write(ctx context.Context, info *ConnectionInfo, v any) error {
-	raw, err := proto.EncodeFrame(v)
-	if err != nil {
-		return err
-	}
+// write sends one encoded frame. Encoding, and with it the refusal of a frame
+// too large for any client to read (a *proto.FrameTooLargeError), happens
+// before any wait: the peer is fine, so callers must neither mark it
+// unreachable nor queue the frame.
+func write(ctx context.Context, info *ConnectionInfo, raw []byte) error {
 	writeCtx, cancel := context.WithTimeout(ctx, writeTimeout)
 	defer cancel()
 	if err := info.WS.Write(writeCtx, websocket.MessageText, raw); err != nil {
 		return fmt.Errorf("%w: %v", ErrTransportUnavailable, err)
+	}
+	return nil
+}
+
+// writeFor writes raw for a caller that may give up: a write cut short by
+// the caller's own ctx says so, rather than blaming a socket that may be fine.
+func writeFor(ctx context.Context, info *ConnectionInfo, raw []byte) error {
+	if err := write(ctx, info, raw); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return err
 	}
 	return nil
 }
@@ -253,27 +268,46 @@ func (t *WebSocketTransport) SendAndWaitDeliveryAck(ctx context.Context, id prot
 		t.mu.Unlock()
 	}()
 
-	// The ack wait, and a re-send's wait for its socket's handshake, share
-	// one deadline.
-	ackCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	info, err := t.send(ackCtx, id, v)
+	// Encoding comes first, so a size refusal is never decided by timing
+	// (#1362). The write is bounded by writeTimeout alone; the handshake before
+	// it, and the ack after it, each wait up to timeout, the ack window starting
+	// once the write returns. A failed write is reported: (nil, nil) means only
+	// that a handshake or an ack did not come in time.
+	raw, err := proto.EncodeFrame(v)
 	if err != nil {
-		if ackCtx.Err() != nil && ctx.Err() == nil {
-			return nil, nil // no ack in time, as below
+		return nil, err
+	}
+	info := t.current(id)
+	if info == nil {
+		return nil, fmt.Errorf("%w: %s", ErrNotConnected, id)
+	}
+	readyCtx, cancelReady := context.WithTimeout(ctx, timeout)
+	err = awaitReady(readyCtx, info)
+	cancelReady()
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+			return nil, nil // the handshake did not come in time: no ack in time
 		}
 		return nil, err
 	}
+	if err := writeFor(ctx, info, raw); err != nil {
+		return nil, err
+	}
+	window := time.NewTimer(timeout)
+	defer func() { window.Stop() }()
+	windowEnd := time.Now().Add(timeout)
 	resent := false
 	for {
 		select {
 		case data := <-ch:
 			return data, nil
-		case <-ackCtx.Done():
-			if ctx.Err() != nil {
+		case <-window.C:
+			if ctx.Err() != nil { // the caller gave up as the window closed
 				return nil, ctx.Err()
 			}
 			return nil, nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
 		case <-info.ended:
 			select {
 			case data := <-ch: // the ack beat the close
@@ -282,18 +316,24 @@ func (t *WebSocketTransport) SendAndWaitDeliveryAck(ctx context.Context, id prot
 			}
 			if next := t.current(id); next != nil && next != info && !resent {
 				resent, info = true, next
-				if err := writeReady(ackCtx, info, v); err != nil {
+				readyCtx, cancelReady := context.WithDeadline(ctx, windowEnd)
+				err := awaitReady(readyCtx, info)
+				cancelReady()
+				if err != nil {
 					if ctx.Err() != nil {
 						return nil, ctx.Err()
 					}
-					if ackCtx.Err() != nil {
+					if errors.Is(err, context.DeadlineExceeded) {
 						return nil, fmt.Errorf("%w: %s: socket closed before delivery_ack and its replacement was not ready", ErrNotConnected, id)
 					}
-					if errors.Is(err, ErrNotConnected) {
-						return nil, fmt.Errorf("%w: %s: socket closed before delivery_ack", ErrNotConnected, id)
-					}
+					return nil, fmt.Errorf("%w: %s: socket closed before delivery_ack", ErrNotConnected, id)
+				}
+				if err := writeFor(ctx, info, raw); err != nil {
 					return nil, err
 				}
+				window.Stop() // a fresh window after the re-write: no stale tick, in any timer mode
+				window = time.NewTimer(timeout)
+				windowEnd = time.Now().Add(timeout)
 				continue
 			}
 			return nil, fmt.Errorf("%w: %s: socket closed before delivery_ack", ErrNotConnected, id)
