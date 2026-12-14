@@ -3,7 +3,8 @@
 
 Feature code must take color, space, radius, type, and motion from
 `Repowire/Design/Theme.swift`, and its copy must follow the Repowire voice
-(sentence case, no emoji, no exclamation marks). Exits non-zero on findings.
+(sentence case, no emoji, no exclamation marks). UI tests wait through
+UIWait. Exits non-zero on findings.
 Usage: scripts/design-lint.py [paths...]   (default: Repowire/Features)
 """
 import pathlib
@@ -93,6 +94,19 @@ def lint_zxx(path: pathlib.Path):
         if ZXX.search(line):
             yield f"{path}:{number}: [zxx] use ExactText, which keeps VoiceOver's language\n    {line.strip()}"
 
+# A UI test waits through UIWait (RepowireUITests/UIWait.swift), which scales
+# each budget for the slower runner and reports a wait that ran long. A raw
+# wait passed on a laptop and failed on CI's runner, two to three times slower
+# (#1359). A line that means to look without waiting says why: `// unscaled:`.
+RAW_WAIT = re.compile(r"(?<![.\w])wait\(for:|XCTWaiter|waitForExistence\(timeout|Date(\.now|\(\))\.addingTimeInterval")
+
+def lint_waits(path: pathlib.Path):
+    if path.name == "UIWait.swift":
+        return
+    for number, line in enumerate(path.read_text().splitlines(), 1):
+        if RAW_WAIT.search(line) and not line.lstrip().startswith("//") and "// unscaled:" not in line:
+            yield f"{path}:{number}: [raw-wait] wait through UIWait, which scales for CI\n    {line.strip()}"
+
 def lint(path: pathlib.Path):
     for number, line in enumerate(path.read_text().splitlines(), 1):
         if line.lstrip().startswith("//"):
@@ -110,6 +124,8 @@ def main(argv):
     findings += [finding for f in app for finding in lint_transaction(f)]
     findings += [finding for f in files for finding in lint_exact(f)]
     findings += [finding for f in app for finding in lint_zxx(f)]
+    tests = sorted(pathlib.Path("RepowireUITests").rglob("*.swift")) if not argv else []
+    findings += [finding for f in tests for finding in lint_waits(f)]
     print("\n".join(findings) if findings else f"design-lint: {len(files)} files clean")
     return 1 if findings else 0
 

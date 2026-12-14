@@ -286,7 +286,7 @@ extension XCUIApplication {
         var left = swipes
         // After each drag a short look, not a wait: if the row isn't there
         // yet, the next drag is the remedy, so the look isn't scaled.
-        while left > 0, !(element.waitForExistence(timeout: 1) && element.isHittable && clear()) {
+        while left > 0, !(element.waitForExistence(timeout: 1) && element.isHittable && clear()) {  // unscaled: a look, not a wait
             let reach = height - 2 * margin
             let move = element.exists ? max(-reach, min(reach, middle - element.frame.midY)) : -reach * 0.6
             let from = move > 0 ? band.lowerBound + margin : band.upperBound - margin

@@ -129,7 +129,9 @@ final class FlowTests: XCTestCase {
         key.typeText(XCUIKeyboardKey.delete.rawValue.repeated(12) + "rw_new_demo")
         replace.tap()
         app.bubble("Slice 2 is the conversation view").waitToAppear(10)
-        XCTAssertFalse(app.element("connection.banner").exists, "The new key is taken")
+        // The banner leaves as Chat comes back: on a slow runner it was still
+        // leaving when the bubble showed (#1359).
+        app.element("connection.banner").waitToDisappear()
         XCTAssertFalse(app.buttons["onboarding.connect"].exists, "No onboarding")
     }
 
@@ -711,8 +713,8 @@ final class FlowTests: XCTestCase {
         XCTAssertFalse(app.buttons["conversation.jump"].exists, "Opens at its end")
         field.tap()
         app.keyboards.firstMatch.waitToAppear()
-        Thread.sleep(forTimeInterval: 1)
-        XCTAssertFalse(app.buttons["conversation.jump"].exists, "Still at its end with the keyboard up")
+        // Still at its end with the keyboard up, once the keyboard has risen.
+        app.buttons["conversation.jump"].waitToDisappear()
         app.assertRowsShown(above: field, "with the keyboard up")
     }
 
@@ -729,7 +731,10 @@ final class FlowTests: XCTestCase {
         let inView = NSPredicate { _, _ in
             allow.isHittable && allow.frame.maxY <= field.frame.minY && more.exists && more.frame.maxY <= field.frame.minY
         }
-        wait(for: [XCTNSPredicateExpectation(predicate: inView, object: nil)], timeout: 10)
+        XCTAssertEqual(
+            UIWait.wait(for: [XCTNSPredicateExpectation(predicate: inView, object: nil)], 10, "Allow and More above the composer"),
+            .completed,
+            "Allow and More in view")
         XCTAssertFalse(app.buttons["conversation.jump"].exists, "Opened at its end")
 
         // That thread fits now the card takes a third; a longer one scrolls.
@@ -746,7 +751,9 @@ final class FlowTests: XCTestCase {
         let field = app.textViews["composer.text"].waitToAppear()
         let newest = app.bubble(agent == nil ? "Slice 2 is the conversation view" : "Yes, ship it.").waitToAppear()
         let landed = NSPredicate { _, _ in newest.isHittable && newest.frame.maxY <= field.frame.minY }
-        wait(for: [XCTNSPredicateExpectation(predicate: landed, object: nil)], timeout: 10)
+        XCTAssertEqual(
+            UIWait.wait(for: [XCTNSPredicateExpectation(predicate: landed, object: nil)], 10, "the newest above the composer"), .completed,
+            "Opened at the newest")
         app.assertRowsShown(above: field, "on opening")
 
         field.tap()
@@ -763,9 +770,12 @@ final class FlowTests: XCTestCase {
 
         app.buttons["composer.send"].tap()
         let reply = app.bubble("Got it. Looking now")
-        let deadline = Date.now.addingTimeInterval(10)
-        while !reply.exists, Date.now < deadline { app.assertRowsShown(above: field, "while the send and its reply land") }
-        XCTAssertTrue(reply.exists, "The reply landed")
+        // Each look checks the rows too, as the send and its reply land.
+        let landing = UIWait.until(10, "the reply", poll: 0) {
+            app.assertRowsShown(above: field, "while the send and its reply land")
+            return reply.exists
+        }
+        XCTAssertTrue(landing.held, "The reply landed")
         app.assertRowsShown(above: field, "with the reply in")
     }
 
@@ -775,7 +785,9 @@ final class FlowTests: XCTestCase {
         let field = app.textViews["composer.text"].waitToAppear()
         let newest = app.bubble("Slice 2 is the conversation view").waitToAppear()
         let visible = NSPredicate { _, _ in newest.isHittable && newest.frame.maxY <= field.frame.minY }
-        wait(for: [XCTNSPredicateExpectation(predicate: visible, object: nil)], timeout: 10)
+        XCTAssertEqual(
+            UIWait.wait(for: [XCTNSPredicateExpectation(predicate: visible, object: nil)], 10, "the newest above the composer"), .completed,
+            "Opened at the newest")
         XCTAssertFalse(app.buttons["conversation.jump"].exists, "At the newest message there is nothing to jump to")
     }
 
@@ -788,8 +800,14 @@ final class FlowTests: XCTestCase {
         app.cueFixtures()
         let last = app.bubble("Progress note 6 of 6.").waitToAppear(20)
         let visible = NSPredicate { _, _ in last.isHittable && last.frame.maxY <= field.frame.minY }
-        wait(for: [XCTNSPredicateExpectation(predicate: visible, object: nil)], timeout: 5)
-        XCTAssertFalse(app.buttons["conversation.jump"].exists, "Followed, so nothing unseen")
+        // Scaled: on CI one look took 4 s while the notes landed, and an
+        // unscaled 5 s ran out with the thread already right (#1359).
+        XCTAssertEqual(
+            UIWait.wait(for: [XCTNSPredicateExpectation(predicate: visible, object: nil)], 5, "the last note above the composer"),
+            .completed,
+            "Followed to the last note")
+        // Followed, so nothing unseen, once the last arrival has settled.
+        app.buttons["conversation.jump"].waitToDisappear()
     }
 
     /// Scrolled up, the thread keeps your place, and the jump button counts
