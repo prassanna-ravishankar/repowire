@@ -10,7 +10,7 @@ The native client lives in `ios/`. It is a SwiftUI app that reaches a daemon thr
 | `ios/Config/` | `Base.xcconfig` (signing defaults) and your gitignored `Local.xcconfig` |
 | `ios/scripts/` | `check.sh`, `live-relay-e2e.sh`, `design-lint.py`, `contact-sheet.py`, `montage.swift`, `mark-dots.py`, `render-icon.swift` |
 
-Requirements: Xcode 26.6 or later with the iOS 26.5 simulator runtime. Two toolchains build the app, and code must compile on both. The app ships (TestFlight) with Xcode 27.2, the shipping toolchain. CI compiles and tests with Xcode 26.6 (`XCODE_FLOOR` in `.github/workflows/ios.yml`), the newest on the `macos-26` runner image, so 26.6 is the floor. They disagree at the edges: Xcode 27 accepted a main-actor static referenced from a geometry closure that 26.6 refused, and that showed only in CI (#1242). Xcode 27 runs only on the `xcode-27` runner images, which have no iOS 26.5 runtime or iPhone 17 Pro, so moving CI to it would change the simulator too. The project uses folder-synchronized groups, so new Swift files under `ios/Repowire/` join the target without editing the project file.
+Requirements: Xcode 27.2 with the iOS 27.2 and iOS 26.5 simulator runtimes. Two toolchains build the app, and code must compile on both. The app ships (TestFlight) with Xcode 27.2, the shipping toolchain. CI's PR and merge checks compile and test with Xcode 26.6 (`XCODE` in `.github/workflows/ios.yml`), the newest on the `macos-26` runner image, so 26.6 is the floor. They disagree at the edges: Xcode 27 accepted a main-actor static referenced from a geometry closure that 26.6 refused, and that showed only in CI (#1242). Xcode 27 runs only on the `xcode-27` runner images, which have no iOS 26.5 runtime or iPhone 17 Pro. CI runs it by hand before each iOS release, not on merges: twice in a row no `xcode-27` runner took a job (#1244), and nothing that blocks a merge may wait on one. The project uses folder-synchronized groups, so new Swift files under `ios/Repowire/` join the target without editing the project file.
 
 ## Install on your iPhone
 
@@ -45,7 +45,7 @@ From a terminal:
 ios/scripts/check.sh --full
 ```
 
-`--fast` runs only the package tests (on the Mac) and the lint; `--smoke` runs the lint and one xcodebuild on the simulator that builds the app and runs the package tests and the one UI smoke test, as CI's PR check does; `--full` adds every UI flow, the accessibility audit and the screenshot tour. `IOS_SIM_DEVICE` and `IOS_SIM_OS` pick the simulator (default `iPhone 17 Pro` on iOS 26.5, as CI pins).
+`--fast` runs only the package tests (on the Mac) and the lint; `--smoke` runs the lint and one xcodebuild on the simulator that builds the app and runs the package tests and the one UI smoke test, as CI's PR check does; `--full` adds every UI flow, the accessibility audit and the screenshot tour. `IOS_SIM_DEVICE` and `IOS_SIM_OS` pick the simulator (default `iPhone 17` on iOS 27.2, the shipping toolchain's simulator; CI's PR and merge checks set `iPhone 17 Pro` on iOS 26.5).
 
 ## How it talks to the mesh
 
@@ -158,9 +158,9 @@ CI checks a PR in about five minutes: `.github/workflows/ios.yml` runs `check.sh
 The UI flows, the accessibility audit and the screenshot tour are not part of a PR's check. After each merge to main that touches `ios/`, the same workflow runs `check.sh --full` (the `full` job, up to 180 minutes; merges in a burst wait, and the waiting run checks the newest). It keeps the contact sheet as the `ios-design-review` artifact. A red run opens the issue "iOS full check fails on main", or comments on it if it is open, with the run, every merge since the last green full run (a burst runs once, for its newest), and its `FAILED` lines. The job stays on `macos-26`, a standard runner that is free on a public repo; a larger runner is billed even there. It catches a break after the merge, so run `check.sh --full` locally as well:
 
 - before merging a PR that changes screens, with its result line (`N passed, N failed, N skipped`) and the contact sheet's path in the PR body. Under the result line, `FAILED` names each failing test, a timeout included. Account for every one of them: a hung test's log line reads "exceeded", not "failed". If the failing tests named don't add up to the count, or the run failed with none named, the check stops with `UNACCOUNTED` and the result bundle's path;
-- before any TestFlight build.
+- before any TestFlight build, once with the defaults (iOS 27.2) and once with `IOS_SIM_OS=26.5 IOS_SIM_DEVICE="iPhone 17 Pro"`, the iOS CI's checks see.
 
-Both run on an iPhone 17 Pro simulator on iOS 26.5, the newest release of the deployment target's line, so a local run and CI see the same iOS. Each test has a 300-second allowance (the tour asks for 1200) and the log prints every test as it starts and ends, so a stall fails within minutes. Judge the look from `ios/build/design-review/index.html`, since a "Designed for iPad" render on a Mac is not what an iPhone draws.
+Before each iOS release, start one full run on the shipping toolchain as well: `gh workflow run ios.yml -f toolchain=xcode-27` (Xcode 27.2, iPhone 17 on iOS 27.2, the `xcode-27` runner). It is not a gate: it opens no issue, and if no runner takes the job (it is cancelled with no steps after about 15 minutes), say so in the release notes rather than wait. CI's PR and merge checks run on an iPhone 17 Pro simulator on iOS 26.5, the newest release of the deployment target's line. Each test has a 300-second allowance (the tour asks for 1200) and the log prints every test as it starts and ends, so a stall fails within minutes. Judge the look from `ios/build/design-review/index.html`, since a "Designed for iPad" render on a Mac is not what an iPhone draws.
 
 ### Taste
 

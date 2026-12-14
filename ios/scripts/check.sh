@@ -15,10 +15,11 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-# The runtime CI pins (.github/workflows/ios.yml): the deployment target's
-# line, so a local run and CI see the same iOS.
-DEVICE="${IOS_SIM_DEVICE:-iPhone 17 Pro}"
-OS_SPEC=",OS=${IOS_SIM_OS:-26.5}"
+# The shipping toolchain's simulator. CI's PR and merge checks set
+# IOS_SIM_OS=26.5 IOS_SIM_DEVICE="iPhone 17 Pro" (.github/workflows/ios.yml);
+# a TestFlight build gets a --full run on both (docs/contributing/ios-app.md).
+DEVICE="${IOS_SIM_DEVICE:-iPhone 17}"
+OS_SPEC=",OS=${IOS_SIM_OS:-27.2}"
 OUT=build/design-review
 RESULT=build/TestResults.xcresult
 
