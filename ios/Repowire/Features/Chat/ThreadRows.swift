@@ -418,12 +418,15 @@ private struct MeasuresRoom: ViewModifier {
     }
 }
 
-/// The least height a thread's ask card takes, its body at one line (at
-/// the accessibility sizes) or whole: Chat pins its open asks when the
-/// thread has less room than this (#1180).
-struct AskLeast: PreferenceKey {
-    static let defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+/// Where the thread's ask cards sit in its content, top to bottom, as
+/// drawn: Chat pins its open asks when, resting at the thread's end, one
+/// would sit across the top bar, its answers in view and its subject under
+/// the bar (#1347).
+struct AskSpans: PreferenceKey {
+    static let defaultValue: [ClosedRange<CGFloat>] = []
+    static func reduce(value: inout [ClosedRange<CGFloat>], nextValue: () -> [ClosedRange<CGFloat>]) {
+        value += nextValue()
+    }
 }
 
 struct AskCard: View {
@@ -451,8 +454,8 @@ struct AskCard: View {
     @State private var answersHeight: CGFloat = 0
     /// One body line, measured.
     @State private var lineHeight: CGFloat = 0
-    /// The whole card, for the least it takes when its body never gives way.
-    @State private var cardHeight: CGFloat = 0
+    /// The card's top and bottom in the thread's content, for AskSpans.
+    @State private var span: ClosedRange<CGFloat>?
     private var chrome: CGFloat { headerHeight + answersHeight + 2 * Theme.Space.s + 2 * Theme.Space.m }
 
     /// The body lines a third of the room holds beside the rest of the card.
@@ -501,11 +504,15 @@ struct AskCard: View {
                 .onGeometryChange(for: CGFloat.self, of: \.size.height) { answersHeight = $0 }
         }
         .padding(Theme.Space.m)
-        .onGeometryChange(for: CGFloat.self, of: \.size.height) { cardHeight = $0 }
-        // The least it takes: in the thread at the smaller sizes its body
-        // never gives way, so all of it; where the body gives way, its chrome
-        // and a line. Neither sets its own lines, so neither feeds back.
-        .preference(key: AskLeast.self, value: compact ? 0 : large && room > 0 ? chrome + lineHeight : cardHeight)
+        // Where it sits in the thread, as drawn. Chat reads it only to pin,
+        // and a pinned card is not in the thread, so it never feeds back.
+        .onGeometryChange(for: ClosedRange<CGFloat>.self) {
+            let frame = $0.frame(in: .named(ThreadPlace.space))
+            return frame.minY...frame.maxY
+        } action: {
+            span = $0
+        }
+        .preference(key: AskSpans.self, value: compact || !item.isOpenAsk ? [] : span.map { [$0] } ?? [])
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Theme.Palette.surface, in: .rect(cornerRadius: Theme.Radius.card, style: .continuous))
         .overlay {
