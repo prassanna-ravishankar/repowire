@@ -294,7 +294,7 @@ func (t *WebSocketTransport) SendAndWaitDeliveryAck(ctx context.Context, id prot
 		return nil, err
 	}
 	window := time.NewTimer(timeout)
-	defer window.Stop()
+	defer func() { window.Stop() }()
 	windowEnd := time.Now().Add(timeout)
 	resent := false
 	for {
@@ -331,7 +331,8 @@ func (t *WebSocketTransport) SendAndWaitDeliveryAck(ctx context.Context, id prot
 				if err := writeFor(ctx, info, raw); err != nil {
 					return nil, err
 				}
-				window.Reset(timeout) // the ack window restarts after the re-write
+				window.Stop() // a fresh window after the re-write: no stale tick, in any timer mode
+				window = time.NewTimer(timeout)
 				windowEnd = time.Now().Add(timeout)
 				continue
 			}
