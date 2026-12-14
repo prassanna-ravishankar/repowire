@@ -166,7 +166,7 @@ func TestARefusalIsJournaledAndCounted(t *testing.T) {
 	}
 	rec := httptest.NewRecorder()
 	s.h.health(rec, httptest.NewRequest(http.MethodGet, "/health", nil))
-	if body := rec.Body.String(); !strings.Contains(body, `"hook_proof":{"mode":"enforced","refused":1}`) {
+	if body := rec.Body.String(); !strings.Contains(body, `"hook_proof":{"mode":"enforced","refused":1,"would_refuse":1}`) {
 		t.Fatalf("health = %s", body)
 	}
 	events := paneClaimEvents(s.h)

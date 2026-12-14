@@ -143,7 +143,9 @@ func (h *Hub) paneProofLog(paneID string, agentPID int, line string) {
 }
 
 // paneProofHealth is /health's view of the check: its mode and the
-// pane-backed connects it refused since the daemon started.
+// pane-backed connects it refused since the daemon started. would_refuse, the
+// shadow-mode name, reads the same count for one release (documented API).
 func (h *Hub) paneProofHealth() map[string]any {
-	return map[string]any{"mode": "enforced", "refused": h.paneProof.refusals.Load()}
+	n := h.paneProof.refusals.Load()
+	return map[string]any{"mode": "enforced", "refused": n, "would_refuse": n}
 }
