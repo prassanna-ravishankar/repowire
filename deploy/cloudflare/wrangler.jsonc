@@ -61,7 +61,11 @@
       "vars": {
         "OAUTH_ISSUER": "https://relay.repowire.io",
         "REPLICA_URL": "s3://repowire-relay/relay?endpoint=ACCOUNT_ID.r2.cloudflarestorage.com",
-        "RESTART_GENERATION": "1"
+        "RESTART_GENERATION": "1",
+        // Never start on empty state: a replica that cannot be restored stops
+        // the relay, and the Relay object retries with backoff. A first boot
+        // on an empty replica passes --var REQUIRE_REPLICA:0 once.
+        "REQUIRE_REPLICA": "1"
       },
       "containers": [
         {

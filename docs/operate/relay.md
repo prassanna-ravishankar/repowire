@@ -62,6 +62,20 @@ namespace, relay container, replica bucket (`repowire-relay`) and OAuth issuer
 to each `wrangler secret put`. The config has no route: the production Worker
 answers on workers.dev until `relay.repowire.io` is routed to it at cutover.
 
+Two guards keep the production relay from starting without its data.
+`REPLICA_URL` is committed with an `ACCOUNT_ID` placeholder and set with
+`--var REPLICA_URL:<the replica>` at deploy; a Worker deployed without it
+holds, answering 503 and starting no relay, and logs `relay held: REPLICA_URL
+still holds the ACCOUNT_ID placeholder`. `REQUIRE_REPLICA=1` (committed for
+production only) makes the relay stop at startup when its replica cannot be
+restored, rather than start on an empty database; the first boot on an empty
+replica passes `--var REQUIRE_REPLICA:0` once. A relay that stops before it is
+ready, for that or any reason, is started again on a later request after a
+backoff of 5 seconds, doubling to at most 5 minutes, with 503 and
+`Retry-After` meanwhile. Each failure logs `relay start failed: … start
+attempt N, next in S s`, and the recovery logs `relay started after N failed
+start attempts`.
+
 **A restart is short.** On shutdown the relay stops taking daemons (`/health`
 answers 503), fails the requests waiting on them, and closes each daemon's
 tunnel with status 1012 (service restart). It then exits within about 8

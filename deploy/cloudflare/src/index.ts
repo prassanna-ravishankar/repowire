@@ -16,6 +16,7 @@ interface Env {
 	REPLICA_URL: string; // s3://<bucket>/<path>?endpoint=<account>.r2.cloudflarestorage.com
 	RESTART_GENERATION: string; // change it to roll the relay with no image or config change
 	RELAY_HOLD?: string; // "1": drain and stop the relay, answer 503, start nothing (rollback)
+	REQUIRE_REPLICA?: string; // "1": the relay never starts without restoring its replica (production)
 	// Secrets.
 	EDGE_SECRET: string; // shared with the relay; 32 bytes or more
 	LITESTREAM_ACCESS_KEY_ID?: string;
@@ -44,6 +45,19 @@ const DRAIN_MS = 30_000;
 const WEDGED_AFTER = 25;
 const SIGTERM = 15;
 const LAUNCH_KEY = "launch"; // DO storage: fingerprint of the running launch
+// The placeholder wrangler.jsonc commits in REPLICA_URL; the real value comes
+// from --var at deploy. A deploy that forgot it holds rather than start a
+// relay whose Litestream cannot reach its replica.
+const REPLICA_PLACEHOLDER = "ACCOUNT_ID";
+// A relay that exits before it answers /health (a failed restore: with
+// REQUIRE_REPLICA a missing or unreachable replica stops it) is started again
+// on a request after a backoff: 5 s, doubling, at most 5 min. Until then
+// requests get 503. Requests drive it, so a relay is never left dead.
+const START_BACKOFF_MS = 5_000;
+const START_BACKOFF_MAX_MS = 5 * 60_000;
+
+// StartFailed is a start whose relay exited before it was ready.
+class StartFailed extends Error {}
 
 // The same headers repowire-web sends (web-image/security-headers.conf).
 const SECURITY_HEADERS: Record<string, string> = {
@@ -152,6 +166,9 @@ export class Relay extends DurableObject<Env> {
 	private transition: { want: Want; done: Promise<void> } | undefined;
 	private monitoring: Promise<void> | undefined;
 	private running: string | undefined; // fingerprint of the launch now running
+	private startFailures = 0; // starts in a row whose relay exited before it was ready
+	private retryAt = 0; // no start before this time (ms), after a failed one
+	private placeholderLogged = false;
 
 	constructor(ctx: DurableObjectState, env: Env) {
 		super(ctx, env);
@@ -172,7 +189,27 @@ export class Relay extends DurableObject<Env> {
 			await this.settle("held");
 			return new Response("relay held\n", { status: 503, headers: { "Retry-After": "30" } });
 		}
-		await this.settle("running");
+		if (this.env.REPLICA_URL.includes(REPLICA_PLACEHOLDER)) {
+			// Never the value: only the var's name and what is wrong with it.
+			if (!this.placeholderLogged) {
+				this.placeholderLogged = true;
+				console.error(`relay held: REPLICA_URL still holds the ${REPLICA_PLACEHOLDER} placeholder; deploy with --var REPLICA_URL:<the replica>`);
+			}
+			await this.settle("held");
+			return new Response("relay held: no replica configured\n", { status: 503, headers: { "Retry-After": "30" } });
+		}
+		const wait = this.retryAt - Date.now();
+		if (wait > 0) {
+			return startFailedResponse(wait);
+		}
+		try {
+			await this.settle("running");
+		} catch (error) {
+			if (error instanceof StartFailed) {
+				return startFailedResponse(this.retryAt - Date.now());
+			}
+			throw error;
+		}
 		const url = new URL(request.url);
 		url.protocol = "http:";
 		url.host = "relay";
@@ -225,6 +262,15 @@ export class Relay extends DurableObject<Env> {
 				console.error(`relay wedged: /health failed ${failures} times in a row; draining and restarting it`, lastError);
 				await this.drain();
 			}
+			if (started && !container.running) {
+				// The relay this call started exited before it was ready.
+				this.startFailures++;
+				const backoff = Math.min(START_BACKOFF_MS * 2 ** (this.startFailures - 1), START_BACKOFF_MAX_MS);
+				this.retryAt = Date.now() + backoff;
+				const replica = this.env.REQUIRE_REPLICA && this.env.REQUIRE_REPLICA !== "0" ? " (REQUIRE_REPLICA is set: a replica that cannot be restored stops it)" : "";
+				console.error(`relay start failed: the relay exited before it was ready${replica}; start attempt ${this.startFailures}, next in ${Math.round(backoff / 1000)} s`);
+				throw new StartFailed("relay exited before it was ready");
+			}
 			if (!container.running) {
 				started = true;
 				container.start({ image: launch.image, instance: INSTANCE, enableInternet: true, env: launch.env });
@@ -237,6 +283,11 @@ export class Relay extends DurableObject<Env> {
 				const response = await container.getTcpPort(PORT).fetch("http://relay/health", { signal: AbortSignal.timeout(1000) });
 				await response.body?.cancel();
 				if (response.ok) {
+					if (started && this.startFailures > 0) {
+						console.log(`relay started after ${this.startFailures} failed start attempts`);
+					}
+					this.startFailures = 0;
+					this.retryAt = 0;
 					return;
 				}
 				lastError = new Error(`relay /health answered ${response.status}`);
@@ -261,6 +312,11 @@ export class Relay extends DurableObject<Env> {
 			REPOWIRE_RELAY_EDGE_SECRET: this.env.EDGE_SECRET,
 			RESTART_GENERATION: this.env.RESTART_GENERATION,
 		};
+		// Only when set, so a Worker without it (the shadow) keeps its launch
+		// fingerprint and a deploy of this change does not roll its relay.
+		if (this.env.REQUIRE_REPLICA !== undefined) {
+			env.REQUIRE_REPLICA = this.env.REQUIRE_REPLICA;
+		}
 		if (this.env.LITESTREAM_ACCESS_KEY_ID && this.env.LITESTREAM_SECRET_ACCESS_KEY) {
 			env.LITESTREAM_ACCESS_KEY_ID = this.env.LITESTREAM_ACCESS_KEY_ID;
 			env.LITESTREAM_SECRET_ACCESS_KEY = this.env.LITESTREAM_SECRET_ACCESS_KEY;
@@ -297,4 +353,9 @@ export class Relay extends DurableObject<Env> {
 			});
 		this.ctx.waitUntil(this.monitoring);
 	}
+}
+
+function startFailedResponse(waitMs: number): Response {
+	const seconds = Math.max(1, Math.ceil(waitMs / 1000));
+	return new Response("relay starting: its last start failed\n", { status: 503, headers: { "Retry-After": String(seconds) } });
 }
