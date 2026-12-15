@@ -5,14 +5,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1032,76 +1031,31 @@ func TestInReplyToIsStoredAndReturned(t *testing.T) {
 	}
 }
 
-// answer_only acts only on an ask the human can answer: an open ask is acked,
-// a notify or a closed ask is a 404 and nothing is sent.
-func TestHumanInboxAnswerOnlyActsOnlyOnAnOpenAsk(t *testing.T) {
+// answer_only was removed (#1124): a request still carrying it, true, false
+// or null, is refused before any lookup, and nothing is sent or answered.
+func TestHumanInboxReplyRefusesTheRemovedAnswerOnly(t *testing.T) {
 	s := newInboxStack(t)
-	var refs atomic.Int64
-	refs.Store(700)
 	s.connect(t, map[string]any{"display_name": "telegram", "circle": "default", "backend": "claude-code",
 		"role": "service", "path": "/telegram", "capabilities": []string{proto.CapInboxSurface}},
 		func(map[string]any, int) map[string]any {
-			ref := strconv.FormatInt(refs.Add(1), 10)
-			return map[string]any{"status": "pushed", "surface_ref": ref, "surface_refs": []string{ref}}
+			return map[string]any{"status": "pushed", "surface_ref": "701", "surface_refs": []string{"701"}}
 		})
 	agent := s.connect(t, map[string]any{"display_name": "alpha", "circle": "1", "backend": "claude-code", "role": "agent", "path": "/work/alpha"}, nil)
-	waitRef := func(ref string) {
-		deadline := time.Now().Add(2 * time.Second)
-		for {
-			if found, _ := s.store.InboxItemBySurfaceRef(context.Background(), "telegram", ref); found != nil {
-				return
-			}
-			if time.Now().After(deadline) {
-				t.Fatalf("nothing receipted as %s", ref)
-			}
-			time.Sleep(5 * time.Millisecond)
-		}
-	}
-	answer := func(ref, text string) *http.Response {
-		return postJSON(t, s.srv.URL+"/inbox/reply", map[string]any{
-			"surface": "telegram", "surface_ref": ref, "ref": "900", "text": text, "answer_only": true})
-	}
-
-	_ = decodeBody(t, postJSON(t, s.srv.URL+"/notify", map[string]any{"from_peer": string(agent.id), "to_peer": "prass", "text": "fyi"}))
-	waitRef("701")
-	if resp := answer("701", "thanks"); resp.StatusCode != http.StatusNotFound {
-		t.Fatalf("answer_only on a notify = %d, want 404", resp.StatusCode)
-	}
-
 	asked := decodeBody(t, postJSON(t, s.srv.URL+"/ask", map[string]any{"from_peer": string(agent.id), "to_peer": "prass", "text": "build it?"}))
 	cid := asked["correlation_id"].(string)
-	waitRef("702")
-	replied := decodeBody(t, answer("702", "go"))
-	if replied["action"] != "acked" || replied["correlation_id"] != cid {
-		t.Fatalf("answer_only on an open ask = %+v", replied)
+	s.waitStage(t, cid, "surface_pushed")
+	for _, answerOnly := range []any{true, false, nil} {
+		resp := postJSON(t, s.srv.URL+"/inbox/reply", map[string]any{
+			"surface": "telegram", "surface_ref": "701", "ref": "900", "text": "go", "answer_only": answerOnly})
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusBadRequest || !strings.Contains(string(body), "answer_only was removed") {
+			t.Fatalf("answer_only=%v: %d %s, want 400", answerOnly, resp.StatusCode, body)
+		}
 	}
-	if resp := answer("702", "again"); resp.StatusCode != http.StatusNotFound {
-		t.Fatalf("answer_only on a closed ask = %d, want 404", resp.StatusCode)
+	if ask, _ := s.asks.Get(cid); ask.Closed {
+		t.Fatal("a refused answer_only answered the ask")
 	}
-
-	// A choice needs one of its options: text alone is refused.
-	choice := decodeBody(t, postJSON(t, s.srv.URL+"/ask", map[string]any{"from_peer": string(agent.id), "to_peer": "prass", "text": "allow?",
-		"question": map[string]any{"kind": "choice", "options": []any{map[string]any{"id": "yes", "title": "Yes"}}}}))
-	waitRef("703")
-	if resp := answer("703", "what's the status?"); resp.StatusCode != http.StatusNotFound {
-		t.Fatalf("answer_only text on a choice = %d, want 404", resp.StatusCode)
-	}
-	if ask, _ := s.asks.Get(choice["correlation_id"].(string)); ask.Closed {
-		t.Fatal("text closed a choice question")
-	}
-
-	// The asker's own progress note on its open ask points at that ask, so
-	// text right under the note answers it (#734, Prass: one rule for every
-	// surface).
-	open := decodeBody(t, postJSON(t, s.srv.URL+"/ask", map[string]any{"from_peer": string(agent.id), "to_peer": "prass", "text": "ship it?"}))
-	openCID := open["correlation_id"].(string)
-	waitRef("704")
-	_ = decodeBody(t, postJSON(t, s.srv.URL+"/notify", map[string]any{"from_peer": string(agent.id), "to_peer": "prass", "text": "CI is running", "correlation_id": openCID}))
-	waitRef("705")
-	if got := decodeBody(t, answer("705", "go")); got["action"] != "acked" || got["correlation_id"] != openCID {
-		t.Fatalf("answer_only under the asker's progress note = %+v, want it to answer the ask", got)
-	}
-
 	items, err := s.store.ListInbox(context.Background(), state.InboxFilter{})
 	if err != nil {
 		t.Fatal(err)
@@ -1216,8 +1170,8 @@ func mustMessage(t *testing.T, store *state.Store, id string) *state.PeerMessage
 
 // TestHumanInboxReplyRetryIsHandledOnce: a surface that retries the same
 // human message (its first call timed out after the daemon acked) gets the
-// first outcome back. Without it, the retry finds the ask closed and either
-// 404s into a new message (answer_only) or opens a new ask (#725). Another
+// first outcome back. Without it, the retry finds the ask closed and becomes
+// a new message on its thread (#725). Another
 // message with the same text is still a new reply.
 func TestHumanInboxReplyRetryIsHandledOnce(t *testing.T) {
 	s := newInboxStack(t)
@@ -1231,34 +1185,28 @@ func TestHumanInboxReplyRetryIsHandledOnce(t *testing.T) {
 	cid := asked["correlation_id"].(string)
 	s.waitStage(t, cid, "surface_pushed")
 
-	reply := func(messageRef string, answerOnly bool) *http.Response {
-		body := map[string]any{"surface": "telegram", "surface_ref": "500", "ref": messageRef, "message_ref": messageRef, "text": "yes"}
-		if answerOnly {
-			body["answer_only"] = true
-		}
-		return postJSON(t, s.srv.URL+"/inbox/reply", body)
+	reply := func(messageRef string) *http.Response {
+		return postJSON(t, s.srv.URL+"/inbox/reply", map[string]any{"surface": "telegram", "surface_ref": "500", "ref": messageRef, "message_ref": messageRef, "text": "yes"})
 	}
-	first := decodeBody(t, reply("601", false))
+	first := decodeBody(t, reply("601"))
 	if first["action"] != "acked" || first["duplicate"] != nil {
 		t.Fatalf("first reply = %+v", first)
 	}
-	for _, answerOnly := range []bool{false, true} {
-		resp := reply("601", answerOnly)
-		if resp.StatusCode != http.StatusOK {
-			t.Fatalf("retry (answer_only=%v) status %d", answerOnly, resp.StatusCode)
-		}
-		again := decodeBody(t, resp)
-		if again["action"] != "acked" || again["correlation_id"] != cid || again["duplicate"] != true {
-			t.Fatalf("retry (answer_only=%v) = %+v, want the first outcome marked duplicate", answerOnly, again)
-		}
+	resp := reply("601")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("retry status %d", resp.StatusCode)
+	}
+	again := decodeBody(t, resp)
+	if again["action"] != "acked" || again["correlation_id"] != cid || again["duplicate"] != true {
+		t.Fatalf("retry = %+v, want the first outcome marked duplicate", again)
 	}
 	// A new human message under the closed ask is a new reply: mail on its
 	// thread (#994), and its retry is handled once as well.
-	next := decodeBody(t, reply("602", false))
+	next := decodeBody(t, reply("602"))
 	if next["action"] != "replied" || next["duplicate"] != nil {
 		t.Fatalf("a new message = %+v, want a reply", next)
 	}
-	if again := decodeBody(t, reply("602", false)); again["action"] != "replied" || again["message_id"] != next["message_id"] || again["duplicate"] != true {
+	if again := decodeBody(t, reply("602")); again["action"] != "replied" || again["message_id"] != next["message_id"] || again["duplicate"] != true {
 		t.Fatalf("retry of a reply = %+v, want the first outcome marked duplicate", again)
 	}
 }
