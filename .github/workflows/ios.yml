@@ -71,11 +71,12 @@ jobs:
     env:
       # By default the oldest Xcode the app must compile with: the newest on
       # the macos-26 image, which has no Xcode 27. The app ships (TestFlight)
-      # with Xcode 27.2, so code must compile on both: Xcode 27 accepted a
-      # main-actor reference that 26.6 refused (#1242). Only xcode-27 images
-      # carry 27, with neither iOS 26.5 nor an iPhone 17 Pro
-      # (docs/contributing/ios-app.md).
-      XCODE: ${{ inputs.toolchain == 'xcode-27' && '27.2' || '26.6' }}
+      # with the Xcode in ios/Config/shipping-xcode, so code must compile on
+      # both: Xcode 27 accepted a main-actor reference that 26.6 refused
+      # (#1242). xcode-27 builds with that file's Xcode, the one
+      # testflight.sh insists on (#1397). Only xcode-27 images carry 27, with
+      # neither iOS 26.5 nor an iPhone 17 Pro (docs/contributing/ios-app.md).
+      XCODE: ${{ inputs.toolchain == 'xcode-27' && 'shipping' || '26.6' }}
       IOS_SIM_DEVICE: ${{ inputs.toolchain == 'xcode-27' && 'iPhone 17' || 'iPhone 17 Pro' }}
       IOS_SIM_OS: ${{ inputs.toolchain == 'xcode-27' && '27.2' || '26.5' }}
       # The hosted runner is about twice as slow as a laptop, and less steady:
@@ -92,6 +93,7 @@ jobs:
       - name: Select Xcode and boot the simulator
         run: |
           set -euo pipefail
+          [ "$XCODE" != shipping ] || XCODE=$(tr -d '[:space:]' < ios/Config/shipping-xcode)
           sudo xcode-select -s "/Applications/Xcode_${XCODE}.app"
           xcodebuild -version
           udid=$(xcrun simctl list devices available -j | python3 -c '
