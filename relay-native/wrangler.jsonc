@@ -57,7 +57,7 @@
     // Worker, so its own Durable Object namespaces, on the D1 database and
     // OAuth KV namespace clusterkit #33 created (c18745d8). vars, bindings,
     // Durable Object migrations and D1/KV are not inherited from the top
-    // level, so each is repeated. Secrets are per Worker: wrangler secret put
+    // level, so each is repeated (version_metadata too). Secrets are per Worker: wrangler secret put
     // NAME --env production (OAUTH_KEY, and the APNS_* set). MCP_TEST_AUTH is
     // never set here.
     "production": {
@@ -72,6 +72,8 @@
       "vars": {
         "OAUTH_ISSUER": "https://relay.repowire.io"
       },
+      // Not inherited either: request log lines carry the deployed version.
+      "version_metadata": { "binding": "CF_VERSION_METADATA" },
       "durable_objects": {
         "bindings": [
           { "name": "TENANT", "class_name": "Tenant" },
