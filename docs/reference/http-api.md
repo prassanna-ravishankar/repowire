@@ -454,10 +454,11 @@ clients use it to drop a registration before reconnecting the same session.
 
 `GET /peers/{name-or-id}/pane` (a snapshot of the peer's tmux pane) and
 `GET /peers/{name-or-id}/pane/stream` (its live stream) were removed (#665).
-A daemon from this release answers both, like any other unknown path under
-`/peers/{name-or-id}/`, with the peer routes' own fallback: `404` and
-`{"detail": "Peer route not found"}` (after authentication, so a request
-without a valid token still gets `401`).
+A daemon from this release answers both with `404` (after authentication,
+so a request without a valid token still gets `401`). The body is usually
+the peer routes' fallback, `{"detail": "Peer route not found"}`, but not
+always: `/peers/by-pane/pane` is a pane lookup and answers
+`{"detail": "No peer for pane: pane"}`. Match the status, not the body.
 
 The status alone does not tell a client the feature is gone: an older daemon
 also answered `404` for an unknown peer or a peer without a pane. Decide by
