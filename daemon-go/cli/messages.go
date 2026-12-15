@@ -110,6 +110,9 @@ func runPeerDelegate(c *client, a args) int {
 		return fatal(err)
 	}
 	fmt.Printf("delegated #%s to @%s (%d hop(s))\n", a.pos[0], stringValue(result, "delegated_to"), len(anySlice(result["delegations"])))
+	if w := stringValue(result, "warning"); w != "" {
+		fmt.Printf("warning: %s\n", w) // uncertain delivery: do not delegate again
+	}
 	return 0
 }
 

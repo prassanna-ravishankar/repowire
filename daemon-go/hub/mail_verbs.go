@@ -768,10 +768,7 @@ func registerMCPMailTools(srv *mcp.Server, h *Hub, delivery *service.PeerDeliver
 		if err != nil {
 			return "", err
 		}
-		if result.Delegated != nil {
-			return fmt.Sprintf("forwarded thread %s to @%s; the reply goes to the original sender", result.ThreadID, result.Delegated.DelegatedTo), nil
-		}
-		return "forwarded " + mailLine(*result.Sent), nil
+		return forwardToolResult(result), nil
 	})
 	addMCPTool(srv, "wait", "Block until the reply to a send with expect_reply arrives (for a send to several peers, until each has replied), or until the timeout. Returns the reply, or status pending.", func(ctx context.Context, caller string, a mcpWaitMailArgs) (string, error) {
 		timeout := float64(defaultInt(a.TimeoutSeconds, 600))
@@ -817,6 +814,26 @@ func mailLine(d MailDelivery) string {
 		out += " (" + state + ")"
 	}
 	return out
+}
+
+// forwardToolResult is the forward tool's text: a delegation names the
+// thread and carries any warning (an uncertain delivery to another machine:
+// do not forward again).
+func forwardToolResult(r ForwardResult) string {
+	if r.Delegated == nil {
+		text := "forwarded " + mailLine(*r.Sent)
+		if r.Sent.State == "uncertain" {
+			// A quoted copy is new mail each time: forwarding it again could
+			// land a second copy.
+			text += "; do not forward it again"
+		}
+		return text
+	}
+	text := fmt.Sprintf("forwarded thread %s to @%s; the reply goes to the original sender", r.ThreadID, r.Delegated.DelegatedTo)
+	if w := r.Delegated.Warning; w != "" {
+		text += "; " + w
+	}
+	return text
 }
 
 func sendToolResult(r SendResult) string {

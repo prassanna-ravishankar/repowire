@@ -2,8 +2,10 @@ package cli
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 )
@@ -74,6 +76,24 @@ func TestInboxVerbsCallTheDaemon(t *testing.T) {
 	}
 }
 
+// A forward accepted with a warning (an uncertain delivery to another
+// machine) prints it (#1369 review).
+func TestInboxForwardPrintsItsWarning(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "correlation_id": "ask-9", "forwarded": "delegated", "warning": "delivery to bob@beta is uncertain; do not delegate again"})
+	}))
+	defer server.Close()
+	c := &client{base: server.URL, http: server.Client()}
+	out := captureStdout(t, func() {
+		if code := inboxCommand(c, []string{"forward", "inb-1", "@bob@beta"}); code != 0 {
+			t.Fatalf("exit %d", code)
+		}
+	})
+	if !strings.Contains(out, "warning: delivery to bob@beta is uncertain; do not delegate again") {
+		t.Fatalf("printed %q", out)
+	}
+}
+
 func TestInboxLineSaysHowAnItemClosed(t *testing.T) {
 	sender := map[string]any{"from": "alpha", "from_peer_id": "repow-1-alpha"}
 	with := func(fields map[string]any) map[string]any {
@@ -101,5 +121,104 @@ func TestInboxLineSaysHowAnItemClosed(t *testing.T) {
 		if tc.want == "" && strings.Contains(line, "[") || tc.want != "" && !strings.HasSuffix(line, tc.want) {
 			t.Fatalf("inboxLine(%v) = %q, want suffix %q", tc.item, line, tc.want)
 		}
+	}
+}
+
+// The peer CLI's forward and delegate print a handoff's uncertain-delivery
+// warning, as inbox forward does (#1369 review).
+func TestPeerForwardAndDelegatePrintTheirWarning(t *testing.T) {
+	const warning = "delivery to bob@beta is uncertain; do not delegate again"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/delegate") {
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "delegated_to": "bob@beta", "warning": warning})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"outcome": "delegated", "delegated": map[string]any{"ok": true, "warning": warning}})
+	}))
+	defer server.Close()
+	c := &client{base: server.URL, http: server.Client()}
+	for name, run := range map[string]func() int{
+		"forward":  func() int { return runPeerForward(c, parse([]string{"msg-1", "bob@beta", "--from-peer", "alpha"})) },
+		"delegate": func() int { return runPeerDelegate(c, parse([]string{"ask-1", "bob@beta", "--from-peer", "alpha"})) },
+	} {
+		out := captureStdout(t, func() {
+			if code := run(); code != 0 {
+				t.Fatalf("%s: exit %d", name, code)
+			}
+		})
+		if !strings.Contains(out, "warning: "+warning) {
+			t.Fatalf("%s printed %q", name, out)
+		}
+	}
+}
+
+// A quoted forward (a copy, not a moved ask) whose delivery reads uncertain
+// warns too: running it again would send a second copy (#1369 review).
+func TestPeerForwardOfAQuotedCopyPrintsItsUncertainty(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"outcome": "sent", "sent": map[string]any{"to": "bob@beta", "state": "uncertain", "note": "delivery to bob@beta is uncertain (its connection ended before it confirmed)"}})
+	}))
+	defer server.Close()
+	c := &client{base: server.URL, http: server.Client()}
+	out := captureStdout(t, func() {
+		if code := runPeerForward(c, parse([]string{"msg-1", "bob@beta", "--from-peer", "alpha"})); code != 0 {
+			t.Fatalf("exit %d", code)
+		}
+	})
+	if !strings.Contains(out, "warning: delivery to bob@beta is uncertain (its connection ended before it confirmed); do not forward it again") {
+		t.Fatalf("printed %q", out)
+	}
+}
+
+// send says an uncertain delivery's note: on its line with --expect-reply,
+// and before the wait with --wait, so a wait that times out still leaves the
+// sender knowing not to resend (#1369 review).
+func TestSendSaysAnUncertainDeliveryBeforeItWaits(t *testing.T) {
+	const note = "delivery to bob@beta is uncertain (its connection ended before it confirmed); do not resend; wait on the thread"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/wait" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"message": "still pending"})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"thread_id": "ask-1", "recipients": []any{map[string]any{"to": "bob@beta", "delivery_id": "ask-1", "state": "uncertain", "note": note}}})
+	}))
+	defer server.Close()
+	c := &client{base: server.URL, http: server.Client()}
+	out := captureStdout(t, func() {
+		runPeerSend(c, parse([]string{"bob@beta", "hi", "--expect-reply", "--from-peer", "alpha"}, "expect-reply", "wait", "json"))
+	})
+	if !strings.Contains(out, "(uncertain): "+note) {
+		t.Fatalf("--expect-reply printed %q", out)
+	}
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := os.Stderr
+	os.Stderr = w
+	_ = captureStdout(t, func() {
+		runPeerSend(c, parse([]string{"bob@beta", "hi", "--wait", "--from-peer", "alpha"}, "expect-reply", "wait", "json"))
+	})
+	_ = w.Close()
+	os.Stderr = old
+	errOut, _ := io.ReadAll(r)
+	if !strings.Contains(string(errOut), "warning: "+note+" (thread ask-1)") {
+		t.Fatalf("--wait warned %q", errOut)
+	}
+}
+
+// reply says an uncertain delivery of its new mail, which a repeat would
+// send twice (#1369 review).
+func TestReplyPrintsAnUncertainSend(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"outcome": "sent", "thread_id": "msg-1", "sent": map[string]any{"to": "bob@beta", "state": "uncertain"}})
+	}))
+	defer server.Close()
+	c := &client{base: server.URL, http: server.Client()}
+	out := captureStdout(t, func() {
+		runPeerReply(c, parse([]string{"msg-1", "thanks", "--from-peer", "alpha"}))
+	})
+	if !strings.Contains(out, "warning: delivery to bob@beta is uncertain; do not send it again") {
+		t.Fatalf("printed %q", out)
 	}
 }

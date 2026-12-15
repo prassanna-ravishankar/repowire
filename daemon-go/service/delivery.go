@@ -263,7 +263,8 @@ type NotifyParams struct {
 	SenderID proto.PeerID
 	// NoFallbackQueue makes a send that may have left an error instead of
 	// a queued retry, for callers that promise at most one dispatch
-	// (cross-machine notifies). A recipient with no connection, which
+	// (cross-machine notifies). Its caller marks ctx AtMostOnce, so the
+	// transport never re-sends it once it may have landed. A recipient with no connection, which
 	// nothing reached, is still queued as any notify is, and a busy one;
 	// both are reported Queued.
 	NoFallbackQueue bool
@@ -752,6 +753,12 @@ func (d *PeerDelivery) DeliverAsk(ctx context.Context, params DeliverAskParams) 
 		// Injection failure at a live pane: do NOT mark unreachable (fail loud,
 		// propagate so the route records injection_failed + 503).
 		if _, ok := AsDeliveryInjection(err); ok {
+			return AskResult{}, err
+		}
+		// A frame that may have reached the peer (its receipt lost with its
+		// socket) is neither queued nor taken as unreachable when the send is
+		// at most once: the caller reports it uncertain (#1369).
+		if atMostOnce(ctx) && errors.Is(err, ErrReceiptLost) {
 			return AskResult{}, err
 		}
 		if errors.Is(err, ErrNotConnected) || errors.Is(err, ErrTransportUnavailable) {

@@ -139,6 +139,18 @@ type remoteReceipt struct {
 	// Read: a note from the human that its agent read while it was being
 	// delivered (#1137).
 	Read bool `json:"read,omitempty"`
+	// DeliveryUncertain: the ask is open here, but whether its agent saw
+	// it is unknown (the send may have landed; its receipt was lost), and
+	// it is not sent again (#1369). Only the create that dispatched it says
+	// so; a retried create comes after a lost receipt, which the source
+	// already reports uncertain.
+	DeliveryUncertain bool `json:"delivery_uncertain,omitempty"`
+}
+
+// dispatchOutcome is what a dispatch learned besides the committed record.
+type dispatchOutcome struct {
+	read      bool // the human's note was read as it was delivered
+	uncertain bool // an open ask whose delivery to its agent is unknown
 }
 
 type remotePeer struct {
@@ -170,6 +182,11 @@ type remoteCreateRequest struct {
 	// Attachments name files the source uploaded to this machine's store
 	// first (#1134); they ride along at dispatch, as Thread does.
 	Attachments []remoteAttachmentRef `json:"attachments,omitempty"`
+	// ReadsUncertain: the source reads a receipt's delivery_uncertain
+	// (#1369). A source that does not say so (an older daemon) would take
+	// such a receipt for a plain delivery, so it hears 502 instead: its
+	// unknown-outcome path, which warns, never resends, and reads back.
+	ReadsUncertain bool `json:"reads_delivery_uncertain,omitempty"`
 }
 
 type remoteReadRequest struct {
@@ -339,17 +356,21 @@ func (h *Hub) remoteCreate(kind string) http.HandlerFunc {
 			writeJSONError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		read := false
+		var out dispatchOutcome
 		if fresh {
 			// Dispatch is not cut short by the caller going away: a send
 			// abandoned halfway is exactly the ambiguity to avoid.
-			if record, read, err = h.dispatchRemote(context.WithoutCancel(ctx), record, target, req.Thread, req.InReplyTo, attachments); err != nil {
+			if record, out, err = h.dispatchRemote(context.WithoutCancel(ctx), record, target, req.Thread, req.InReplyTo, attachments); err != nil {
 				writeJSONError(w, http.StatusInternalServerError, "outcome not recorded: "+err.Error())
 				return
 			}
 		}
+		if out.uncertain && !req.ReadsUncertain {
+			writeJSONError(w, http.StatusBadGateway, "delivery uncertain: the agent's connection ended before it confirmed; the ask is open here and is not sent again")
+			return
+		}
 		receipt := h.remote.receipt(record, string(target.DisplayName))
-		receipt.Read = read
+		receipt.Read, receipt.DeliveryUncertain = out.read, out.uncertain
 		writeJSON(w, http.StatusOK, receipt)
 	}
 }
@@ -376,9 +397,12 @@ func deliverySender(from state.RemotePrincipal, machine string) string {
 // stays open for its recipient (the TTL ends it if nothing came through) and
 // a notify settles uncertain. A failed write is an error, so the source
 // treats the outcome as unknown rather than trusting a receipt nobody kept.
-func (h *Hub) dispatchRemote(ctx context.Context, record state.RemoteInbound, target *proto.Peer, thread, inReplyTo string, attachments []map[string]any) (state.RemoteInbound, bool, error) {
-	// Inside the relay's own deadline, so the source hears the outcome.
-	ctx, cancel := context.WithTimeout(ctx, remoteWaitCap)
+func (h *Hub) dispatchRemote(ctx context.Context, record state.RemoteInbound, target *proto.Peer, thread, inReplyTo string, attachments []map[string]any) (state.RemoteInbound, dispatchOutcome, error) {
+	// Inside the relay's own deadline, so the source hears the outcome. A
+	// cross-machine message is dispatched at most once (rfcs/
+	// cross-machine-circles.md): one that may have landed is never sent
+	// again, and reads as uncertain (#1369).
+	ctx, cancel := context.WithTimeout(service.AtMostOnce(ctx), remoteWaitCap)
 	defer cancel()
 	sender := deliverySender(record.From, record.FromMachine)
 	// An agent on another machine is named in the human's inbox by its
@@ -402,54 +426,57 @@ func (h *Hub) dispatchRemote(ctx context.Context, record state.RemoteInbound, ta
 		case err == nil && res.Queued():
 			// Held for a busy recipient's next turn: accepted here, not yet seen.
 			if _, err := h.store.SettleInbound(ctx, record.ID, "queued", nil, nil, time.Now().Unix()); err != nil {
-				return record, false, err
+				return record, dispatchOutcome{}, err
 			}
 		case err == nil && res.Delivered():
 			if _, err := h.store.AdvanceInbound(ctx, record.ID, state.RemoteDispatching, state.RemoteDelivered); err != nil {
-				return record, false, err
+				return record, dispatchOutcome{}, err
 			}
 		case err != nil && ambiguousSend(err):
 			if _, err := h.store.SettleInbound(ctx, record.ID, "uncertain", nil, nil, time.Now().Unix()); err != nil {
-				return record, false, err
+				return record, dispatchOutcome{}, err
 			}
 		default:
 			if _, err := h.store.SettleInbound(ctx, record.ID, "not_delivered", nil, nil, time.Now().Unix()); err != nil {
-				return record, false, err
+				return record, dispatchOutcome{}, err
 			}
 		}
 		// Pushed into the agent's context, the human's note is read now: its
 		// receipt rides back on the create receipt (#1137).
 		read := err == nil && record.From.IsHuman() && h.messageRead(ctx, res.MessageID)
 		got, err := h.store.GetInbound(ctx, record.ID)
-		return got, read, err
+		return got, dispatchOutcome{read: read}, err
 	}
 	if _, err := h.registerRemoteAsk(ctx, record, target.DisplayName, attachments); err != nil {
 		if _, serr := h.store.SettleInbound(ctx, record.ID, "not_delivered", nil, nil, time.Now().Unix()); serr != nil {
-			return record, false, serr
+			return record, dispatchOutcome{}, serr
 		}
 		got, err := h.store.GetInbound(ctx, record.ID)
-		return got, false, err
+		return got, dispatchOutcome{}, err
 	}
-	_, err := h.ask.delivery.DeliverAsk(ctx, service.DeliverAskParams{
+	_, sendErr := h.ask.delivery.DeliverAsk(ctx, service.DeliverAskParams{
 		FromPeer: sender, ToPeer: string(target.PeerID), Text: record.Text, Attachments: attachments,
 		CorrelationID: record.ID, BypassCircle: true, InReplyTo: inReplyTo, SenderID: senderID,
 		// The human's send waits for an agent with no live connection, as
 		// a local one does (#762 item 2).
 		DeferUnreachable: record.From.IsHuman(),
 	})
-	if err != nil && !ambiguousSend(err) {
+	if sendErr != nil && !ambiguousSend(sendErr) {
 		// The guard commits not_delivered as the ask closes.
 		if _, closed := h.ask.asks.Close(ctx, record.ID, "not_delivered"); !closed {
-			return record, false, errors.New("could not record not_delivered")
+			return record, dispatchOutcome{}, errors.New("could not record not_delivered")
 		}
 		got, err := h.store.GetInbound(ctx, record.ID)
-		return got, false, err
+		return got, dispatchOutcome{}, err
 	}
 	if _, err := h.store.AdvanceInbound(ctx, record.ID, state.RemoteDispatching, state.RemoteOpen); err != nil {
-		return record, false, err
+		return record, dispatchOutcome{}, err
 	}
+	// Open either way; a send that may have landed is not sent again, and
+	// the source is told its delivery is unknown, unless the agent has
+	// already answered (the reply settled it during the send).
 	got, err := h.store.GetInbound(ctx, record.ID)
-	return got, false, err
+	return got, dispatchOutcome{uncertain: sendErr != nil && got.State == state.RemoteOpen}, err
 }
 
 // messageRead reports whether the agent message id was read.

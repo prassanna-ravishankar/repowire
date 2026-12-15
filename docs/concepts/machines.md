@@ -111,6 +111,13 @@ A cross-machine send whose outcome is not known yet is accepted with a
 `warning`. It was recorded and may have landed, so a retry under the same
 idempotency key returns it instead of sending again, and the human's next
 read of the inbox or conversation settles it.
+A held ask the human forwards to another machine is the same: if the
+agent's connection ended before it confirmed, the ask stays forwarded, is
+not sent again, and the response carries a `warning` not to forward it again.
+During an upgrade, a sending daemon from before this release cannot read
+that caveat. The receiving daemon answers it `502` instead, which an older
+sender already treats as an unknown outcome: it warns, does not resend, and
+settles the ask when it next reads it back.
 
 Trust: another machine's daemon vouches for the human it sends as, under the
 owner trust model of cross-machine circles. The relay carries these requests
