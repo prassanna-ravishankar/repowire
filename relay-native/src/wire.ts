@@ -13,8 +13,25 @@ export const RELAY = "native";
 // object in the order Go would emit it. Go also escapes <, >, & and
 // U+2028/U+2029 inside strings (they appear nowhere else in JSON), and so
 // does this.
+//
+// A lone surrogate, which a JS string can hold (JSON.parse of "\ud800" makes
+// one), Go never holds: its decoder and encoder both make it U+FFFD, written
+// as is. JSON.stringify writes it as a \uDxxx escape instead, so output with
+// any such escape is made again from well-formed strings, keys included.
+// Most output has none, and pays one regex test.
 export function goMarshal(value: unknown): string {
-	return JSON.stringify(value).replace(/[<>&\u2028\u2029]/g, (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"));
+	let out = JSON.stringify(value);
+	if (out !== undefined && /\\u[dD][89a-fA-F]/.test(out)) out = JSON.stringify(wellFormed(JSON.parse(out)));
+	return out.replace(/[<>&\u2028\u2029]/g, (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"));
+}
+
+// wellFormed is parsed JSON with every lone surrogate, in keys and values,
+// made U+FFFD, as Go's json decodes it.
+function wellFormed(v: unknown): unknown {
+	if (typeof v === "string") return v.toWellFormed();
+	if (Array.isArray(v)) return v.map(wellFormed);
+	if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k.toWellFormed(), wellFormed(x)]));
+	return v;
 }
 
 // byteLength is a string's UTF-8 length: a frame's size on the wire, which

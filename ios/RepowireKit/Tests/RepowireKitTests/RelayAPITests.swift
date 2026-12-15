@@ -322,6 +322,19 @@ private func json(_ text: String) -> Data { Data(text.utf8) }
         #expect(try await older.machines().map(\.id) == ["studio"])
     }
 
+    @Test func `a machine takes attachments only when its descriptor says so`() async throws {
+        let api = StubProtocol.api("machines-files.test") { _ in
+            (
+                200,
+                json(
+                    #"{"machines":[{"id":"studio","capabilities":{"remote_attachments":true}},{"id":"old-box","capabilities":{"spawn":true}},{"id":"bare"}],"home_id":"studio"}"#
+                )
+            )
+        }
+        let list = try await api.machines()
+        #expect(list.map(\.takesAttachments) == [true, false, false])
+    }
+
     @Test func `a machine is named on every request to it, home on none`() async throws {
         let rows =
             #"{"peers":[{"peer_id":"p1","name":"a","status":"online","machine":"build-box"},"#

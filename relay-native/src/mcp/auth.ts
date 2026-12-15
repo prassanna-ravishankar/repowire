@@ -2,7 +2,8 @@
 // request; MCP never reads a key or a token itself.
 import type { Env } from "../env";
 import { validate } from "../keys";
-import { goError, goJSON } from "../wire";
+import { oauthError } from "../oauth/http";
+import { goError } from "../wire";
 
 export type McpScope = "read" | "write";
 
@@ -44,7 +45,7 @@ export async function testAuth(env: Env, request: Request): Promise<McpAuth | Re
 // unauthorized is the Go relay's /mcp 401 (oauthError invalid_token), naming
 // where a client finds how to authorize.
 export function unauthorized(issuer: string | undefined): Response {
-	const response = goJSON(401, { error: "invalid_token", error_description: "Connect or refresh your Repowire authorization" });
+	const response = oauthError(401, "invalid_token", "Connect or refresh your Repowire authorization");
 	response.headers.set("WWW-Authenticate", `Bearer resource_metadata="${issuer ?? ""}/.well-known/oauth-protected-resource/mcp", scope="agents:read agents:write"`);
 	return response;
 }

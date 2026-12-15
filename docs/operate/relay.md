@@ -139,6 +139,33 @@ The relay landing page accepts the relay key from setup and redirects to the das
 
 The logged-out landing page plays a decorative dotted orb → Repowire R reveal once on arrival, then holds the mark. It does not reflect peer or connection status. Reduced-motion preferences show the static R, which also remains visible without JavaScript. The relay-key form is available throughout.
 
+### Cloudflare-native relay: intentional differences
+
+The hosted relay is being moved to a Cloudflare-native build (`relay-native/`), which answers as the Go relay does. Its conformance suite (`scripts/relay-conformance.py`) checks that. Where it differs on purpose, the difference is listed here. On Cloudflare every stored row is billed, and any well-formed key is an account, so the native relay bounds what one account can store:
+
+| | Go relay | Native relay |
+|---|---|---|
+| Live share links per account | no limit | 100. One more is refused with `429 too many live share links (100); revoke some first`. Expired links don't count. |
+| Share link lifetime (`ttl_secs`, `repowire advanced share --ttl`) | any positive number of seconds | at most 2592000 (30 days), the default. More is refused with `400 ttl_secs must be at most 2592000 (30 days)`. |
+
+Three tunnel details differ as well:
+
+| | Go relay | Native relay |
+|---|---|---|
+| Path of a tunneled request | sent to the daemon decoded (`r.URL.Path`), so an escaped character takes effect at the daemon: `%2F` becomes a path separator, `%3F` starts a query, `%23` starts a fragment | sent as the client wrote it, escapes kept, so an escaped character stays inside its path segment |
+| `X-Repowire-Timeout` | read with Go's `ParseFloat` | read the same for decimal seconds and `inf`. Other spellings may differ: native reads `0x10`, `0b1` and `0o7` as numbers and caps `1e400` at 90 seconds, where Go uses the 30-second default for all four |
+| A daemon's `daemon_id` and install id | any length | at most about 16 KiB together, the limit on what a socket can keep through hibernation. A longer dial is refused with `400 daemon_id or install is too long`. |
+
+Native's path handling is deliberate: an escaped `/`, `?` or `#` in a client's path cannot change which daemon route it reaches, or split the path into a query or a fragment.
+
+Remote MCP sign-in uses Cloudflare's OAuth library (`workers-oauth-provider`) instead of a port of Go's, so OAuth grants do not carry over: each remote MCP client signs in again once after the switch. Scopes (`agents:read`, `agents:write`), the 15-minute access token, the 30-day grant, a reused refresh token revoking its whole grant, Go's client registration limits, its protected-resource metadata and its `/oauth/revoke` (`200` whatever the token) are kept. One detail differs:
+
+| | Go relay | Native relay |
+|---|---|---|
+| Consent with a key in its rotation overlap | approved, until the overlap ends | refused: `409` and the consent page with "this key was rotated; use its successor". Denying still works. A rotation often answers a leak, and the overlap exists so daemons keep connecting, not so the old key can approve apps. |
+
+Frames to the daemon are the same bytes from either relay: keys sorted at every level, as Go writes its maps, and the 16 MiB frame limit counted in UTF-8 bytes. A test pins this against a golden captured from the Go relay (`relay-native/test/fixtures/frames.golden.json`).
+
 ## Self-hosted relay
 
 Self-hosting runs the same relay server under your own deployment and points the daemon at your relay URL.

@@ -7,6 +7,7 @@
 import { encodeBody } from "../codec";
 import * as proto from "../proto.gen";
 import { byteLength, goMarshal } from "../wire";
+import { goFrame } from "./conn";
 
 // One connection's machine_requests run 16 at a time, and 64 more wait their
 // turn; past that a request is refused 429 at once (Go's machineWorkers and
@@ -34,15 +35,15 @@ export function passBody(b64: string): string {
 	return bare.length % 4 === 0 && /^[A-Za-z0-9+/]*={0,2}$/.test(bare) ? b64 : "";
 }
 
-// remoteRequest is the frame a machine is asked with, keys in Go's map order.
+// remoteRequest is the frame a machine is asked with.
 export function remoteRequest(id: string, from: string, method: string, route: string, body: string, deadline: number): string {
-	return goMarshal({ body, deadline, from_machine: from, method, path: route, request_id: id, type: proto.RelayRemoteRequest });
+	return goFrame({ type: proto.RelayRemoteRequest, request_id: id, from_machine: from, method, path: route, body, deadline });
 }
 
-// machineResponse is the frame answering a source's request id, keys in
-// Go's map order. One that would not fit the source's tunnel says so instead.
+// machineResponse is the frame answering a source's request id. One that
+// would not fit the source's tunnel says so instead.
 export function machineResponse(id: string, a: Answer): string {
-	const text = goMarshal({ body: a.body, id, status: a.status, type: proto.RelayMachineResponse });
+	const text = goFrame({ type: proto.RelayMachineResponse, id, status: a.status, body: a.body });
 	if (byteLength(text) <= proto.RelayFrameLimit) return text;
 	return machineResponse(id, answer(502, "the machine's answer is larger than the tunnel carries"));
 }

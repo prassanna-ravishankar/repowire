@@ -31,9 +31,9 @@ const ROUTES: Route[] = [
 
 export default {
 	async fetch(request: Request, env: Env): Promise<Response> {
-		// Held (rollback): no route runs, so nothing writes D1 while it is
-		// copied back. A deploy that sets RELAY_HOLD resets every Tenant, which
-		// drops the daemons' sockets; their redials meet this 503 and back off.
+		// Held (rollback): no route runs, so no request writes D1 while it is
+		// copied back. A deploy does not drop hibernated daemon sockets, so the
+		// Tenant checks the hold on its own wakes too (Tenant.held).
 		if (env.RELAY_HOLD === "1") {
 			return mark(new Response("relay held\n", { status: 503, headers: { "Retry-After": "30" } }));
 		}

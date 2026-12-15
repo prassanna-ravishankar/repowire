@@ -142,6 +142,8 @@ Authorization codes expire after one minute; consent forms expire after ten.
 OAuth errors and token responses are not cacheable, and tokens are never placed
 in the MCP URL or plugin package.
 
+The Cloudflare-native relay keeps this contract on Cloudflare's OAuth library (`workers-oauth-provider`), with the grant and replay checks above held in its D1 database so they apply at once everywhere. Its few differences, and the one-time sign-in again when the hosted relay moves to it, are listed in [Cloudflare-native relay: intentional differences](../operate/relay.md#cloudflare-native-relay-intentional-differences).
+
 ## Relay identity and migration
 
 Relay secrets are bearer capabilities. The full secret's SHA-256 digest defines
@@ -212,7 +214,11 @@ also holds. The Worker sends it in `X-Repowire-Edge-Secret` with each request.
 Only when that header matches does the relay take the caller's address from a
 single `CF-Connecting-IP`; otherwise it uses the socket address. The relay
 removes `X-Repowire-Edge-Secret` before any route runs, in every mode, so it is
-never tunnelled to a daemon.
+never tunnelled to a daemon. On the daemon side, the relay client drops every header that
+names a caller's address (`X-Forwarded-For`, `X-Forwarded-Proto`,
+`X-Forwarded-Host`, `X-Real-IP`, `Forwarded`, `CF-Connecting-IP`,
+`True-Client-IP`) before a tunnelled request reaches the local daemon, so no
+daemon check reads an address the caller's side chose.
 
 A proxy mode that is set but unusable stops the relay from starting, with or
 without OAuth: an unknown mode, `gclb` without a valid forwarding IP, or

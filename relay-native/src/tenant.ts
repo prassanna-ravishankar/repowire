@@ -10,12 +10,14 @@ import { Alarms } from "./alarms";
 import { decodeBody, encodeBody } from "./codec";
 import type { Env } from "./env";
 import * as proto from "./proto.gen";
-import { type Conn, RELAY_KEY_ENDS, RELAY_KEY_HASH, keyTag, sameMachine } from "./tunnel/conn";
+import { type Conn, RELAY_KEY_ENDS, RELAY_KEY_HASH, RELAY_KEY_RECORDED, goFrame, keyTag, sameMachine } from "./tunnel/conn";
 import { DIAL_OP, type KeyUse } from "./tunnel/ops";
 import { handlePush, observeRegistration } from "./push";
+import { seedHome } from "./homes-seed";
 import { HomeStore, type HomeView, byString, descriptor, homeOfflineDetail, homeView, ownerOf, parseHello } from "./tunnel/machines";
 import { type Answer, MACHINE_DEADLINE_MS, MACHINE_QUEUE, MACHINE_WORKERS, answer, machineResponse, passBody, remotePath, remoteRequest, stringValue } from "./tunnel/crossmachine";
 import { Budget } from "./tunnel/budget";
+import { type KeyState, RegistryUnavailable, keyStates } from "./keys";
 import { byteLength, goError, goJSON, goMarshal, rfc3339Nano } from "./wire";
 import { encodeQuery, parseQuery } from "./tunnel/query";
 
@@ -26,6 +28,11 @@ const TUNNEL_TIMEOUT_MS = 30_000;
 // header that asks (TunnelTimeoutHeader): long-polling routes outlast 30s.
 const TUNNEL_MAX_MS = 90_000;
 const TIMEOUT_HEADER = "X-Repowire-Timeout";
+// How stale a socket's or stream's view of its key may get (sweep).
+const KEY_SWEEP_MS = 60_000;
+// What an MCP tool that asks the daemon to wait adds to the tunnel's wait
+// (relayserver tunnelWaitMargin).
+const TUNNEL_WAIT_MARGIN_MS = 10_000;
 const STREAM_START_MS = 10_000;
 // Go's StatusServiceRestart and its reason (relayserver restartCloseMsg).
 const CLOSE_RESTART = 1012;
@@ -44,6 +51,7 @@ const DROPPED_HEADERS = new Set([
 	"x-repowire-machine",
 	RELAY_KEY_HASH.toLowerCase(),
 	RELAY_KEY_ENDS.toLowerCase(),
+	RELAY_KEY_RECORDED.toLowerCase(),
 ]);
 // The header naming the machine a client request is for. EventSource cannot
 // send headers, so ?machine= does the same; the header wins.
@@ -65,8 +73,16 @@ const SOURCE_GONE = "source_gone";
 // deliverPending, failPendingLocked).
 // A stream also names its key, so the key's end closes it (relayserver
 // keyUses: a daemon connection and an event stream are a key's long uses).
-type Pending = { conn: string; resolve: (frame: Frame) => void; stream?: ReadableStreamDefaultController<Uint8Array>; keyHash?: string };
+type Pending = { conn: string; resolve: (frame: Frame) => void; stream?: ReadableStreamDefaultController<Uint8Array>; keyHash?: string; recorded?: boolean };
 type Live = { ws: WebSocket; conn: Conn };
+// request's answer: the daemon's, with the machine that gave it; or the
+// online machines to choose from; or the relay's refusal.
+export type MachineAnswer = { machine: string; response: Response } | { machineRequired: string[] } | { refused: Response };
+// The methods an MCP tool's call may use.
+const REQUEST_METHODS = new Set(["GET", "POST", "PUT", "PATCH", "DELETE"]);
+
+// One request for a daemon, as data (relayserver tunnel's request and path).
+type Outbound = { method: string; path: string; query: string; headers: Record<string, string>; body: Uint8Array; deadline: number };
 // One source connection's machine_requests (relayserver machineWork): ids
 // admitted (running or waiting), the waiting frames, and for each running one
 // the relay's id it went out under, so the source's disconnect can end it.
@@ -76,7 +92,7 @@ export class Tenant extends DurableObject<Env> {
 	// In memory only: a request in flight keeps the object awake, so nothing
 	// pending is lost to hibernation.
 	private pending = new Map<string, Pending>();
-	private readonly alarms: Alarms;
+	private readonly alarms!: Alarms; // unset while held: nothing may reach storage
 	// Each source connection's machine_requests: those running and waiting.
 	private work = new Map<string, Work>();
 	// The bodies held by requests waiting on a daemon, tunnel and
@@ -85,13 +101,35 @@ export class Tenant extends DurableObject<Env> {
 	// How long a cross-machine request may take once it runs (a field, so a
 	// test can shorten it).
 	private machineDeadlineMs = MACHINE_DEADLINE_MS;
-	private homes: HomeStore;
+	// The tunnel's wait when a request names none (a field, so a test can
+	// shorten it).
+	private tunnelTimeoutMs = TUNNEL_TIMEOUT_MS;
+	private homes!: HomeStore; // unset while held
 
 	constructor(ctx: DurableObjectState, env: Env) {
 		super(ctx, env);
+		// Held: no store is opened and the seed (D1 and storage writes) does
+		// not run, so a path that missed its check fails loudly on an unset
+		// store instead of writing.
+		if (this.held()) return;
 		this.homes = new HomeStore(ctx.storage.sql);
+		// A home carried over from the Go relay at cutover is in before any
+		// hello is settled (lane E, src/homes-seed.ts).
+		ctx.blockConcurrencyWhile(() => seedHome(ctx, env.RELAY_DB, this.homes));
 		// When each key stops working, for the alarm that closes its sockets.
 		this.alarms = new Alarms(ctx);
+		// Swept sockets that outlived the last instance (a deploy, an eviction) get
+		// their sweep on this wake, whatever woke the object, when no sweep row
+		// is armed or no alarm is set (a row left due by a held alarm, which
+		// spent the alarm). arm keeps a row's time and points the alarm at the
+		// earliest row. The daemon itself sends nothing periodic that wakes the
+		// object: its keepalive is a protocol ping the runtime answers
+		// (relay/client.go keepalive).
+		if (this.swept().size) {
+			ctx.blockConcurrencyWhile(async () => {
+				if (!this.alarms.pending().some((a) => a.kind === "sweep") || (await ctx.storage.getAlarm()) === null) await this.keepSweeping();
+			});
+		}
 	}
 
 	// The Tenant's three entries, one per kind of request, which the Worker's
@@ -101,6 +139,7 @@ export class Tenant extends DurableObject<Env> {
 	// fetch is a daemon's dial and nothing else, at DIAL_OP (tunnel/ops.ts):
 	// a client's URL, forwarded, is never that.
 	async fetch(request: Request): Promise<Response> {
+		if (this.held()) return heldResponse();
 		const url = new URL(request.url);
 		if (url.origin + url.pathname !== DIAL_OP) return new Response("404 page not found\n", { status: 404, headers: { "Content-Type": "text/plain; charset=utf-8" } });
 		return this.dial(request, url);
@@ -110,6 +149,7 @@ export class Tenant extends DurableObject<Env> {
 	// machine it names, whatever its path: Go's /d/ tunnel carries /ws/relay
 	// and the stream paths this way too.
 	async tunnelRequest(request: Request): Promise<Response> {
+		this.refuseHeld();
 		const url = new URL(request.url);
 		const to = this.requestTarget(request, url);
 		if (to instanceof Response) return to;
@@ -121,12 +161,13 @@ export class Tenant extends DurableObject<Env> {
 	// dial: one that starts in its key's overlap ends with it, even after the
 	// key's alarm fired.
 	async streamRequest(request: Request, key: KeyUse): Promise<Response> {
+		this.refuseHeld();
 		const url = new URL(request.url);
 		if (!isStream(request.method, url.pathname)) return goError(404, "Not a stream");
 		const to = this.requestTarget(request, url);
 		if (to instanceof Response) return to;
 		if (key.ends > 0) await this.endKey(key.hash, key.ends);
-		return this.stream(to, url, key.hash);
+		return this.stream(to, url, key);
 	}
 
 	// live is every connected daemon of the tenant, as its socket and Conn.
@@ -176,10 +217,13 @@ export class Tenant extends DurableObject<Env> {
 		const install = url.searchParams.get("install") ?? "";
 		const keyHash = request.headers.get(RELAY_KEY_HASH) ?? "";
 		const ends = Number(request.headers.get(RELAY_KEY_ENDS) ?? 0);
+		const recorded = request.headers.get(RELAY_KEY_RECORDED) === "1";
 		// A key still in its rotation overlap closes the socket when it ends.
 		// Armed first, so a failure leaves no socket accepted without it; an
 		// end armed for a dial refused below finds no socket and is dropped.
 		if (ends > 0) await this.endKey(keyHash, ends);
+		// The sweep, for the same reason: no swept socket is accepted unarmed.
+		if (recorded) await this.keepSweeping();
 		const existing = this.connected(daemon);
 		if (existing && !sameMachine(existing.conn.install, install)) {
 			return goJSON(409, {
@@ -189,9 +233,15 @@ export class Tenant extends DurableObject<Env> {
 			});
 		}
 		const [client, server] = Object.values(new WebSocketPair());
-		const conn: Conn = { id: crypto.randomUUID(), daemon, install, connectedAt: Date.now(), keyHash };
+		const conn: Conn = { id: crypto.randomUUID(), daemon, install, connectedAt: Date.now(), keyHash, recorded };
+		// The attachment first: one over its 16 KiB limit (a daemon_id or
+		// install that long) throws, and then no socket has been accepted.
+		try {
+			server.serializeAttachment(conn);
+		} catch {
+			return goError(400, "daemon_id or install is too long");
+		}
 		this.ctx.acceptWebSocket(server, [keyTag(keyHash)]);
-		server.serializeAttachment(conn);
 		if (existing) {
 			// Work sent to the replaced socket fails now, not at its deadline,
 			// and it is no longer the daemon's, even before its close lands.
@@ -204,6 +254,7 @@ export class Tenant extends DurableObject<Env> {
 	// daemons is GET /api/v1/daemons: the tenant's connected daemons by id,
 	// each a Go map (so its keys sorted: connected_at first).
 	async daemons(): Promise<{ connected_at: string; daemon_id: string }[]> {
+		this.refuseHeld();
 		return this.live()
 			.map((l) => l.conn)
 			.sort((a, b) => (a.daemon < b.daemon ? -1 : a.daemon > b.daemon ? 1 : 0))
@@ -213,13 +264,118 @@ export class Tenant extends DurableObject<Env> {
 	// endKey closes every socket dialled with the key whose hash this is,
 	// 4001, at `at` (epoch ms; now if it has passed). Lane B calls it on
 	// rotation and revocation; a dial with a key in its overlap calls it too.
-	// An end only ever moves earlier.
+	// An end only ever moves earlier. A key with an end armed is swept from
+	// then on (swept), so the sweep is armed when the key has a use here.
 	async endKey(keyHash: string, at: number): Promise<void> {
+		this.refuseHeld();
 		await this.alarms.arm("endKey", keyHash, at);
+		if (this.swept().has(keyHash)) await this.keepSweeping();
+	}
+
+	// keyDue is a key's end coming due. The row is a hint and the registry the
+	// truth: an endKey can arm here and still be reported failed (a timeout, a
+	// lost answer), and the rotation that sent it is then undone, leaving a
+	// key that works. So the key is read first, and cut only if it is revoked
+	// or its end has passed. A later end is armed instead; no end (an undone
+	// rotation) cuts nothing. A registry outage cuts nothing either (a 4001
+	// would make a daemon drop a good key) and reads again a minute on; that
+	// holds for a revocation's end too, so one that meets an outage right after
+	// its write is cut a minute later, while new requests with the key get 503.
+	private async keyDue(keyHash: string): Promise<void> {
+		let state: KeyState | undefined;
+		try {
+			state = (await keyStates(this.env, [keyHash])).get(keyHash);
+		} catch (e) {
+			console.error(`relay: key end ${keyHash.slice(0, 8)}: registry unavailable, its uses kept, read again in a minute: ${e}`);
+			await this.alarms.rearm("endKey", keyHash, Date.now() + KEY_SWEEP_MS);
+			return;
+		}
+		if (state && (state.revoked || (state.ends !== null && state.ends <= Date.now()))) this.closeKey(keyHash);
+		else if (state && state.ends !== null) await this.alarms.rearm("endKey", keyHash, state.ends);
 	}
 
 	async alarm(): Promise<void> {
-		await this.alarms.run({ endKey: (keyHash) => this.closeKey(keyHash) });
+		// Held: nothing runs and nothing is re-armed (run itself deletes rows).
+		// The alarm is spent, but its rows stay: once the hold lifts, the next
+		// arm points the alarm at the earliest row again (Alarms.sync), so an
+		// overdue key end runs then. A redialling daemon's dial arms; an idle
+		// socket's first frame on the new instance arms (sweeping starts false).
+		if (this.held()) return;
+		await this.alarms.run({ endKey: (keyHash) => this.keyDue(keyHash), sweep: () => this.sweep() });
+	}
+
+	// sweep is the backstop for a key end that never reached this object
+	// (keys.ts endKey failed every try): once a minute while any key is in use
+	// here, every key a socket or a client's stream uses is read again, in one
+	// batched read. A revoked or ended key's sockets close 4001 and its streams
+	// end; a key that has gained an end gets it armed. A registry that cannot
+	// answer ends nothing and the next sweep tries again, since a 4001 for an
+	// outage would make a daemon drop a good key. With no key in use it is not
+	// re-armed; the next dial or stream with a swept key starts it again.
+	private async sweep(): Promise<void> {
+		const used = this.swept();
+		if (!used.size) return;
+		// The next sweep a minute on, replacing this one's row (arm would keep
+		// the earlier time, and run would then delete it). Should this throw,
+		// run keeps the row and retries it shortly: still armed.
+		await this.alarms.rearm("sweep", "", Date.now() + KEY_SWEEP_MS);
+		let states: Map<string, KeyState>;
+		try {
+			states = await keyStates(this.env, [...used]);
+		} catch (e) {
+			console.error(`relay: key sweep: ${e instanceof RegistryUnavailable ? "registry unavailable, every use kept" : "read failed"}: ${e}`);
+			return;
+		}
+		// Each key on its own: one that fails is logged, and the rest still end.
+		const now = Date.now();
+		for (const [hash, state] of states) {
+			try {
+				if (state.revoked || (state.ends !== null && state.ends <= now)) {
+					console.log(`relay: key sweep: ${hash.slice(0, 8)} ${state.revoked ? "revoked" : "ended"}, its sockets and streams end`);
+					this.closeKey(hash);
+				} else if (state.ends !== null) {
+					await this.endKey(hash, state.ends);
+				}
+			} catch (e) {
+				console.error(`relay: key sweep: ${hash.slice(0, 8)}: ${e}`);
+			}
+		}
+	}
+
+	// swept is the keys the sweep reads: those in use here that had a registry
+	// row when their socket or stream began, or that have an end armed here.
+	// The sweep is what makes "cut within a minute" true when a key-ending
+	// action's endKey fails (END_ERROR), so every key that can be ended
+	// without this Tenant hearing must be in it:
+	//   - a key with a row at dial or stream time: recorded;
+	//   - a key that had none (an invented key, or a plain key before its
+	//     first rotation) gets one only by that first rotation, which delivers
+	//     its end here before it succeeds, or is refused and undone (api/keys.ts
+	//     rotate). The end's row then puts the key in this set, so a later
+	//     revoke-previous whose endKey fails is still cut within a minute.
+	// A key with neither changes only by that rotation, so an invented key's
+	// socket costs no wake or D1 read while it is held, and a plain key drops
+	// out again once its end has fired. Recorded keys are bounded by the limits
+	// that mint them (NEW_KEYS, the device cap).
+	private swept(): Set<string> {
+		const ending = new Set(this.alarms.pending().flatMap((a) => (a.kind === "endKey" ? [a.key] : [])));
+		const keys = new Set<string>();
+		for (const l of this.live()) if (l.conn.keyHash && (l.conn.recorded !== false || ending.has(l.conn.keyHash))) keys.add(l.conn.keyHash);
+		for (const entry of this.pending.values()) if (entry.keyHash && (entry.recorded || ending.has(entry.keyHash))) keys.add(entry.keyHash);
+		return keys;
+	}
+
+	// keepSweeping arms the next sweep a minute on, unless one is due sooner.
+	//
+	// A dial arms before it accepts, and a sweep that finds no key in use is
+	// not re-armed, so the two must not interleave with the dial's socket
+	// missed. They cannot: the arm ends in setAlarm, a storage operation, and
+	// the input gate delivers no event (the alarm included) until it is done;
+	// the dial's check and accept then follow with no await. So a sweep runs
+	// either before the dial arms (the dial's arm then sets a fresh row) or
+	// after its socket is accepted (and sees it).
+	private keepSweeping(): Promise<void> {
+		return this.alarms.arm("sweep", "", Date.now() + KEY_SWEEP_MS);
 	}
 
 	// closeKey ends a key now: its sockets close 4001 and its streams end,
@@ -244,6 +400,7 @@ export class Tenant extends DurableObject<Env> {
 	// machines is GET /api/v1/machines: the tenant's online machines by id,
 	// home marked, and home_id naming home even while it is offline.
 	async machines(): Promise<{ machines: Record<string, unknown>[] } & HomeView> {
+		this.refuseHeld();
 		const home = this.homes.get();
 		const rows = this.live()
 			.map((l) => l.conn)
@@ -256,6 +413,7 @@ export class Tenant extends DurableObject<Env> {
 	// to an online machine with an inbox (one too old to say hello may still
 	// be home: capabilities are advice). Answers status and body.
 	async setHome(id: string): Promise<{ status: number; body: Record<string, string | boolean> }> {
+		this.refuseHeld();
 		const to = this.connected(id);
 		if (!to) {
 			return { status: 404, body: { detail: `Machine ${id} is not connected`, error: "machine_offline", machine: id } };
@@ -281,7 +439,16 @@ export class Tenant extends DurableObject<Env> {
 			console.error(`relay: machine_hello from ${conn.daemon} not kept: ${err}`);
 			conn.hello = undefined;
 		}
-		const { home, moved } = this.homes.settle(conn, hello.capabilities.includes("inbox"));
+		let settled: { home: string; moved: boolean };
+		try {
+			settled = this.homes.settle(conn, hello.capabilities.includes("inbox"));
+		} catch (err) {
+			// The object's storage failed: Go's answer when its home store does.
+			console.error(`relay: home for ${conn.daemon} not settled: ${err}`);
+			send(ws, { error: "home unavailable", home: false, home_id: "", id: conn.daemon, type: proto.RelayMachineHelloAck });
+			return;
+		}
+		const { home, moved } = settled;
 		if (moved) {
 			this.announceHome(home);
 		} else {
@@ -300,6 +467,7 @@ export class Tenant extends DurableObject<Env> {
 	// socket or a stream (relayserver keyUses.active). Lane B's device list
 	// shows a device as connected by it.
 	async keysInUse(hashes: string[]): Promise<string[]> {
+		this.refuseHeld();
 		const used = new Set(this.live().map((l) => l.conn.keyHash));
 		for (const entry of this.pending.values()) {
 			if (entry.keyHash) used.add(entry.keyHash);
@@ -311,6 +479,7 @@ export class Tenant extends DurableObject<Env> {
 	// daemon to go to (relayserver target != nil). Lane B's share viewer and
 	// ask answer for an owner that is not connected before they tunnel.
 	async hasTarget(machine: string): Promise<boolean> {
+		this.refuseHeld();
 		return !(this.target(machine.trim()) instanceof Response);
 	}
 
@@ -320,24 +489,59 @@ export class Tenant extends DurableObject<Env> {
 	// ("" for home). Lane B checks the link and filters the stream; a share is
 	// no key's use. shareId names the link in the logs.
 	async shareStream(shareId: string, machine: string): Promise<Response> {
+		this.refuseHeld();
 		const to = this.target(machine.trim());
 		if (to instanceof Response) return to;
 		console.log(`relay: share ${shareId} streams from ${to.conn.daemon}`);
-		return this.stream(to, new URL("https://relay/events/stream"), "");
+		return this.stream(to, new URL("https://relay/events/stream"), null);
 	}
 
 	async shareAsk(shareId: string, machine: string, body: string): Promise<Response> {
+		this.refuseHeld();
 		const to = this.target(machine.trim());
 		if (to instanceof Response) return to;
 		console.log(`relay: share ${shareId} asks ${to.conn.daemon}`);
-		return this.tunnel(to, new URL("https://relay/ask"), new Request("https://relay/ask", { method: "POST", headers: { "Content-Type": "application/json" }, body }));
+		return this.forward(to, { method: "POST", path: "/ask", query: "", headers: { "Content-Type": "application/json" }, body: new TextEncoder().encode(body), deadline: tunnelDeadline(null, this.tunnelTimeoutMs) });
+	}
+
+	// request is an MCP tool's call to a daemon (relayserver mcpDaemonCall),
+	// lane F's only way to one: a fixed request the relay builds from the
+	// tool's own arguments, with no header, cookie or URL of the caller's,
+	// buffered whatever the path. path goes into the frame as given (escaped
+	// by the tool, as Go's url.PathEscape), query is Go-encoded (tunnel/
+	// query.ts encodeQuery), and body is the JSON the tool sends (Go sends
+	// "null" for none). waitMs, for a tool that asks the daemon to wait, holds
+	// the tunnel that long plus Go's margin.
+	//
+	// The machine is Go's mcpMachine: the one named, else home, else the only
+	// one online; with no home and several online it is the caller's to name
+	// (machineRequired, sorted, for Go's "name a machine" text). The answer
+	// names the machine that served it.
+	async request(machine: string, method: string, path: string, query: string, body: string, waitMs = 0): Promise<MachineAnswer> {
+		this.refuseHeld();
+		const wrong = requestShapeError(method, path, query);
+		if (wrong) return { refused: goError(400, wrong) };
+		const named = machine.trim();
+		if (!named && !this.homes.get().machine) {
+			const online = this.live().map((l) => l.conn.daemon);
+			if (online.length > 1) return { machineRequired: [...new Set(online)].sort(byString((id) => id)) };
+		}
+		const to = this.target(named);
+		if (to instanceof Response) return { refused: to };
+		const headers: Record<string, string> = { "Content-Type": "application/json" };
+		if (waitMs > 0) headers[TIMEOUT_HEADER] = String((waitMs + TUNNEL_WAIT_MARGIN_MS) / 1000);
+		const deadline = tunnelDeadline(headers[TIMEOUT_HEADER] ?? null, this.tunnelTimeoutMs);
+		const response = await this.forward(to, { method, path, query, headers, body: new TextEncoder().encode(body), deadline });
+		return { machine: to.conn.daemon, response };
 	}
 
 	// requestTarget is target for a client request: the machine it names by
 	// header or ?machine=, which is the relay's, so it leaves the URL before
 	// the request is tunnelled.
 	private requestTarget(request: Request, url: URL): Live | Response {
-		let named = (request.headers.get(MACHINE_HEADER) ?? "").trim();
+		// Go's Header.Get: the first value. The runtime joins a repeated
+		// header with ", ", so the first is what precedes the first comma.
+		let named = (request.headers.get(MACHINE_HEADER) ?? "").split(",")[0].trim();
 		const query = parseQuery(url.search.slice(1));
 		const machine = query.get("machine");
 		if (machine) {
@@ -379,21 +583,27 @@ export class Tenant extends DurableObject<Env> {
 		// Read no further than the limit: a body far past it never sits whole
 		// in the object's memory (relayserver reads limit+1 the same way).
 		const body = await readCapped(request, proto.RelayFrameLimit);
-		if (!body) {
-			return goError(413, `Request body is larger than the tunnel carries (${proto.RelayFrameLimit} bytes)`);
-		}
+		if (!body) return bodyTooLarge();
 		const headers: Record<string, string> = {};
 		for (const [name, value] of request.headers) {
 			if (!DROPPED_HEADERS.has(name)) headers[canonicalHeader(name)] = value;
 		}
+		const deadline = tunnelDeadline(request.headers.get(TIMEOUT_HEADER), this.tunnelTimeoutMs);
+		return this.forward(to, { method: request.method, path: url.pathname, query: url.search.slice(1), headers, body, deadline });
+	}
+
+	// forward sends one request to a daemon and answers with its reply
+	// (relayserver tunnel, from its frame on): every way to a daemon's HTTP
+	// ends here, a client's, a share's and an MCP tool's.
+	private async forward(to: Live, out: Outbound): Promise<Response> {
+		if (out.body.length > proto.RelayFrameLimit) return bodyTooLarge();
+		const { deadline } = out;
 		const id = crypto.randomUUID();
-		const frame: Frame = { type: proto.RelayHTTPRequest, request_id: id, method: request.method, path: url.pathname, headers, query_string: url.search.slice(1), timeout_ms: 0 };
 		// The daemon bounds its local request by the same deadline, so both ends
 		// give up together.
-		const deadline = tunnelDeadline(request.headers.get(TIMEOUT_HEADER));
-		frame.timeout_ms = deadline;
-		if (body.length) frame.body = encodeBody(body);
-		const text = goMarshal(frame);
+		const frame: Frame = { type: proto.RelayHTTPRequest, request_id: id, method: out.method, path: out.path, headers: out.headers, query_string: out.query, timeout_ms: deadline };
+		if (out.body.length) frame.body = encodeBody(out.body);
+		const text = goFrame(frame);
 		delete frame.body; // the frame's text is the one copy kept while it waits
 		const size = byteLength(text);
 		if (size > proto.RelayFrameLimit) {
@@ -424,19 +634,20 @@ export class Tenant extends DurableObject<Env> {
 		}
 		const status = statusOf(response.status);
 		// An app's push device registration or delete, seen on its way back (lane D).
-		this.ctx.waitUntil(observeRegistration(this.env, { method: request.method, path: url.pathname, body }, status, this.ctx.id.name ?? ""));
+		this.ctx.waitUntil(observeRegistration(this.env, { method: out.method, path: out.path, body: out.body }, status, this.ctx.id.name ?? ""));
 		// A status that carries no body drops the daemon's, as Go's writer does.
 		const bodyless = status === 204 || status === 205 || status === 304;
 		return new Response(bodyless ? null : decodeBody(response.body as string | undefined), { status, headers: daemonHeaders(response.headers) });
 	}
 
-	private async stream(to: Live, url: URL, keyHash: string): Promise<Response> {
+	private async stream(to: Live, url: URL, key: KeyUse | null): Promise<Response> {
 		const id = crypto.randomUUID();
-		const entry: Pending = { conn: to.conn.id, resolve: () => {}, keyHash };
+		const entry: Pending = { conn: to.conn.id, resolve: () => {}, keyHash: key?.hash, recorded: key?.recorded };
 		const started = new Promise<Frame>((resolve) => {
 			entry.resolve = resolve;
 		});
 		this.pending.set(id, entry);
+		if (key?.recorded) await this.keepSweeping();
 		const body = new ReadableStream<Uint8Array>({
 			start: (controller) => {
 				entry.stream = controller;
@@ -555,6 +766,7 @@ export class Tenant extends DurableObject<Env> {
 	}
 
 	async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
+		if (this.held()) return this.closeHeld();
 		const conn = ws.deserializeAttachment() as Conn | null;
 		if (!conn) return; // replaced or ended: what it still sends is dropped
 		const frame = JSON.parse(typeof message === "string" ? message : new TextDecoder().decode(message)) as Frame;
@@ -591,7 +803,7 @@ export class Tenant extends DurableObject<Env> {
 	}
 
 	async webSocketClose(ws: WebSocket, code: number, reason: string): Promise<void> {
-		this.gone(ws);
+		if (!this.held()) this.gone(ws); // held: home's last-seen is not written
 		try {
 			// Echo the daemon's close. 1005 (no code sent) and the other
 			// reserved codes cannot be sent back, so those echo 1000.
@@ -602,7 +814,36 @@ export class Tenant extends DurableObject<Env> {
 	}
 
 	async webSocketError(ws: WebSocket): Promise<void> {
-		this.gone(ws);
+		if (!this.held()) this.gone(ws);
+	}
+
+	// held is the rollback hold (RELAY_HOLD "1", src/index.ts): while the
+	// Go relay's state is copied back, nothing here writes D1 or this
+	// object's storage. The Worker answers every request 503, but a socket
+	// accepted before the hold deploy outlives it (hibernation keeps it), so
+	// every wake path checks first: a frame closes every daemon socket 1012,
+	// which a daemon redials (every second for a minute, then backing off;
+	// relay/client.go reconnectPolicy) into the Worker's 503 until the hold
+	// lifts. Nothing else runs.
+	private held(): boolean {
+		return this.env.RELAY_HOLD === "1";
+	}
+
+	// refuseHeld is every RPC's first line: a request on the previous Worker
+	// version (during the hold deploy), or an endKey retry already in flight,
+	// can still reach a held Tenant. It fails loudly; it writes nothing.
+	private refuseHeld(): void {
+		if (this.held()) throw new Error("relay held");
+	}
+
+	private closeHeld(): void {
+		for (const ws of this.ctx.getWebSockets()) {
+			try {
+				ws.close(CLOSE_RESTART, "relay held");
+			} catch {
+				// already closing
+			}
+		}
 	}
 
 	// gone is a daemon connection ending, however it ends (relayserver's
@@ -646,7 +887,7 @@ export class Tenant extends DurableObject<Env> {
 // send writes a frame to a daemon's socket, reporting whether it went: a
 // socket closing under a replace or a key's end throws, and that is the
 // caller's 502, never a 500.
-function send(ws: WebSocket, frame: Frame, text = goMarshal(frame)): boolean {
+function send(ws: WebSocket, frame: Frame, text = goFrame(frame)): boolean {
 	try {
 		ws.send(text);
 		return true;
@@ -666,6 +907,28 @@ function helloAck(id: string, home: string): Frame {
 // paneStream). The Worker has checked who may open each.
 function isStream(method: string, path: string): boolean {
 	return (method === "GET" || method === "HEAD") && (path === "/events/stream" || /^\/peers\/[^/]+\/pane\/stream$/.test(path));
+}
+
+// requestShapeError refuses an MCP tool's request that could carry more than
+// it says: a method outside the five, or a path or query that could end the
+// path early, smuggle a query or fragment, or split the request (raw ?, #,
+// \\, a control character, or a % that is no %XX escape). Escapes stay
+// allowed: Go's tools url.PathEscape their ids into paths.
+function requestShapeError(method: string, path: string, query: string): string {
+	if (!REQUEST_METHODS.has(method)) return `method ${JSON.stringify(method)} is not one a tool may use`;
+	if (!path.startsWith("/") || /[?#\\\x00-\x1f\x7f]|%(?![0-9A-Fa-f]{2})/.test(path)) return "path is not a plain escaped path";
+	if (/[#\x00-\x1f\x7f]|%(?![0-9A-Fa-f]{2})/.test(query)) return "query is not a plain encoded query";
+	return "";
+}
+
+// heldResponse is the Worker's answer while held (src/index.ts).
+function heldResponse(): Response {
+	return new Response("relay held\n", { status: 503, headers: { "Retry-After": "30" } });
+}
+
+// bodyTooLarge is Go's answer to a body past the frame limit.
+function bodyTooLarge(): Response {
+	return goError(413, `Request body is larger than the tunnel carries (${proto.RelayFrameLimit} bytes)`);
 }
 
 // readCapped is a request's body, or null once it passes limit bytes.
@@ -695,11 +958,11 @@ async function readCapped(request: Request, limit: number): Promise<Uint8Array |
 
 // tunnelDeadline is how long the tunnel waits (relayserver tunnelDeadline):
 // the caller's X-Repowire-Timeout in seconds, capped, else the default.
-function tunnelDeadline(raw: string | null): number {
+function tunnelDeadline(raw: string | null, fallback: number): number {
 	const text = (raw ?? "").trim();
-	if (!text) return TUNNEL_TIMEOUT_MS;
+	if (!text) return fallback;
 	const secs = /^[+]?inf(inity)?$/i.test(text) ? Infinity : Number(text); // ParseFloat spells infinity so
-	if (Number.isNaN(secs) || secs <= 0) return TUNNEL_TIMEOUT_MS;
+	if (Number.isNaN(secs) || secs <= 0) return fallback;
 	return secs * 1000 >= TUNNEL_MAX_MS ? TUNNEL_MAX_MS : Math.trunc(secs * 1000);
 }
 

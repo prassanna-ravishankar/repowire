@@ -271,6 +271,16 @@ final class AppModel {
     /// An agent on a machine other than home.
     func isRemote(_ peer: Peer) -> Bool { peer.machineId != nil && peer.machineId != homeMachine?.id }
 
+    /// Whether files can go with a send to whoever a conversation key names:
+    /// always at home; on another machine, only when its descriptor and
+    /// home's say so (#1134). An older machine would be refused (422).
+    func takesAttachments(key: String) -> Bool {
+        let machine: String?
+        if let peer = peer(id: key) { machine = isRemote(peer) ? peer.machineId : nil } else { machine = remoteRef(key)?.machine }
+        guard let machine else { return true }
+        return homeMachine?.takesAttachments == true && machines.first { $0.id == machine }?.takesAttachments == true
+    }
+
     /// Where an agent runs: its machine, else home.
     func machineName(_ peer: Peer) -> String? { peer.machineId ?? homeMachine?.id }
 
@@ -318,18 +328,31 @@ final class AppModel {
 
     /// `-noMachines`: fixtures as a relay without the machine registry.
     /// `-manyAgents`: 60 more agents, for measuring the agent list.
+    /// `-remoteAttachments`: machines that take files across (#1134).
     /// `-keyRejected`: a relay that refuses the key, until it is replaced.
+    /// `-rowSamples`: the same agents with long names, for text that must truncate.
     private static func fixtureMesh(keyRejected: Bool = ProcessInfo.processInfo.arguments.contains("-keyRejected")) -> FixtureMesh {
         let arguments = ProcessInfo.processInfo.arguments
         return FixtureMesh(
             keyRejected: keyRejected,
             registry: !arguments.contains("-noMachines"), nameless: arguments.contains("-namelessAgent"),
-            excerptOnly: arguments.contains("-excerptOnly"), trickle: arguments.contains("-trickle"),
+            excerptOnly: arguments.contains("-excerptOnly"), rowSamples: arguments.contains("-rowSamples"),
+            trickle: arguments.contains("-trickle"),
             oldAsk: arguments.contains("-oldAsk"), buriedAsk: arguments.contains("-buriedAsk"),
             longNewest: arguments.contains("-longNewest"), longWork: arguments.contains("-longWork"),
             seamWork: arguments.contains("-seamWork"),
-            mail: !arguments.contains("-noMail"), manyAgents: arguments.contains("-manyAgents"))
+            mail: !arguments.contains("-noMail"), manyAgents: arguments.contains("-manyAgents"),
+            remoteAttachments: arguments.contains("-remoteAttachments"))
     }
+
+    #if DEBUG
+        /// A UI test's cue to the fixtures, through the debug probe
+        /// (`-trickle`'s notes start on it).
+        func cueFixtures() {
+            guard let fixture = service as? FixtureMesh else { return }
+            Task { await fixture.cue() }
+        }
+    #endif
 
     /// Validates credentials against the relay before keeping them. A key
     /// from pairing comes with its id, kept beside it for signing out.

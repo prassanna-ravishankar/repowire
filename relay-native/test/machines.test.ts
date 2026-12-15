@@ -5,7 +5,7 @@ import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import { HomeStore, ownerOf } from "../src/tunnel/machines";
 import { encodeQuery, parseQuery } from "../src/tunnel/query";
-import { type Owner, call, dial, hello, leave, owner, waitFor } from "./daemon";
+import { type Owner, call, dial, hello, keyRow, leave, owner, waitFor } from "./daemon";
 
 async function homeOf(o: Owner): Promise<string> {
 	return ((await (await call(o, "/api/v1/machines")).json()) as { home_id: string }).home_id;
@@ -52,6 +52,22 @@ describe("home election", () => {
 		await runInDurableObject(o.stub, (_, state) => {
 			expect(new HomeStore(state.storage.sql).get()).toMatchObject({ machine: "desk", install: "i1" });
 		});
+	});
+});
+
+describe("a home that cannot be settled", () => {
+	it("is Go's hello_ack error, byte for byte, and the machine stays connected", async () => {
+		const o = await owner();
+		const desk = await dial(o, "desk", "i1");
+		await runInDurableObject(o.stub, (t) => {
+			(t as unknown as { homes: { settle: () => never } }).homes.settle = () => {
+				throw new Error("SQLITE_FULL");
+			};
+		});
+		const ack = await hello(desk, true);
+		// Go's onMachineHello when settleHome fails: a map, so keys sorted.
+		expect(JSON.stringify(ack)).toBe('{"error":"home unavailable","home":false,"home_id":"","id":"desk","type":"machine_hello_ack"}');
+		expect(desk.ws.readyState).toBe(WebSocket.OPEN);
 	});
 });
 
@@ -104,6 +120,40 @@ describe("PUT /api/v1/machines/home", () => {
 			[404, '{"detail":"Machine gone is not connected","error":"machine_offline","machine":"gone"}\n'],
 			[409, '{"detail":"Machine cli has no inbox, so it cannot be home"}\n'],
 		]);
+	});
+});
+
+describe("Go's reading of a request", () => {
+	it("matches PUT's id field case-insensitively, the last match winning, and refuses a non-string match", async () => {
+		const o = await owner();
+		const desk = await dial(o, "desk", "i1");
+		await hello(desk, true);
+		const put = (body: string) => call(o, "/api/v1/machines/home", { method: "PUT", body });
+		const answers = [];
+		for (const body of ['{"ID":"desk"}', '{"id":"nope","Id":"desk"}', '{"Id":"desk","iD":7}']) answers.push((await put(body)).status);
+		expect(answers).toEqual([200, 200, 400]);
+	});
+
+	it("takes the first X-Repowire-Machine when it is sent twice", async () => {
+		const o = await owner();
+		const desk = await dial(o, "desk", "i1");
+		await hello(desk, true);
+		const laptop = await dial(o, "laptop", "i2");
+		await hello(laptop, true);
+		const headers = new Headers();
+		headers.append("X-Repowire-Machine", "laptop");
+		headers.append("X-Repowire-Machine", "desk");
+		const pending = call(o, "/peers", { headers });
+		const request = await waitFor(laptop, "http_request");
+		laptop.ws.send(JSON.stringify({ type: "http_response", request_id: request.request_id, status: 200, body: "" }));
+		expect((await pending).status).toBe(200);
+	});
+
+	it("refuses 400, accepting no socket, a dial whose id cannot be kept on its socket (16 KiB)", async () => {
+		const o = await owner();
+		const r = await o.stub.fetch(`https://tenant/op/dial?daemon_id=${"d".repeat(17_000)}&install=i1`, { headers: { Upgrade: "websocket" } });
+		expect([r.status, await r.text()]).toEqual([400, '{"detail":"daemon_id or install is too long"}\n']);
+		expect(await runInDurableObject(o.stub, (_, state) => state.getWebSockets().length)).toBe(0);
 	});
 });
 
@@ -189,6 +239,7 @@ describe("disconnects", () => {
 			const homes = new HomeStore(state.storage.sql);
 			homes.put({ ...homes.get(), seenAt: 1 });
 		});
+		await keyRow(o, "k", { revoked: true });
 		await o.stub.endKey("k", Date.now() - 1);
 		await runDurableObjectAlarm(o.stub);
 		expect(await desk.closed).toBe(4001);
@@ -204,5 +255,29 @@ describe("disconnects", () => {
 		d.ws.addEventListener("message", (e) => raw.push(e.data as string));
 		await hello(d, true);
 		expect(raw.find((t) => t.includes("machine_hello_ack"))).toContain('"id":"a\\u003cb"');
+	});
+});
+
+describe("cutover seed", () => {
+	it("takes the Go relay's home on first wake and deletes the seed row", async () => {
+		const o = await owner();
+		await env.RELAY_DB.prepare("INSERT INTO relay_homes_seed (user_id, machine, install, seen_at) VALUES (?, 'moved', 'i9', 1700000000)").bind(o.tenant).run();
+		const r = await call(o, "/api/v1/machines");
+		expect(await r.text()).toBe('{"machines":[],"home_id":"moved","home_seen_at":"2023-11-14T22:13:20Z"}\n');
+		expect(await env.RELAY_DB.prepare("SELECT 1 FROM relay_homes_seed WHERE user_id = ?").bind(o.tenant).first()).toBeNull();
+		const laptop = await dial(o, "laptop", "i2");
+		expect((await hello(laptop, true)).home_id).toBe("moved"); // never re-elected over the seed
+	});
+
+	it("is in before the first event is handled: a dial and hello that would elect themselves find the seed", async () => {
+		const o = await owner();
+		await env.RELAY_DB.prepare("INSERT INTO relay_homes_seed (user_id, machine, install, seen_at) VALUES (?, 'moved', 'i9', 1700000000)").bind(o.tenant).run();
+		// The object's first event is this dial. (It does not by itself prove
+		// the seed blocks: a dial's own work gives an unblocked seed time to
+		// land. The test above, whose first event is a read, fails if the seed
+		// runs outside blockConcurrencyWhile.)
+		const laptop = await dial(o, "laptop", "i2");
+		expect((await hello(laptop, true)).home_id).toBe("moved");
+		expect(await env.RELAY_DB.prepare("SELECT 1 FROM relay_homes_seed WHERE user_id = ?").bind(o.tenant).first()).toBeNull();
 	});
 });

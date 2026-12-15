@@ -55,15 +55,18 @@ const (
 	readBodyLimit = readLimit/4*3 + 1
 )
 
-// strippedForwardHeaders are proxy headers removed before forwarding a tunneled
-// request to the local daemon, so a remote caller cannot spoof the daemon's
-// require_localhost / forwarded-for checks. Mirrors relay_client.py.
+// strippedForwardHeaders are the headers naming a caller's address, removed
+// before a tunneled request reaches the local daemon: the caller's side chose
+// them (Cloudflare's edge sets CF-Connecting-IP and True-Client-IP), so no
+// daemon check may ever trust one (#1241).
 var strippedForwardHeaders = map[string]bool{
 	"x-forwarded-for":   true,
 	"x-forwarded-proto": true,
 	"x-forwarded-host":  true,
 	"x-real-ip":         true,
 	"forwarded":         true,
+	"cf-connecting-ip":  true,
+	"true-client-ip":    true,
 }
 
 // Client maintains the outbound relay connection and tunnels frames.

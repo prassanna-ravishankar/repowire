@@ -31,13 +31,13 @@ final class FlowTests: XCTestCase {
 
     /// At the largest text size the relay URL wraps instead of scrolling out
     /// of sight, Return moves on to the key, and the composer's placeholder
-    /// wraps whole instead of reading "Mess…" (#1180).
+    /// is one line, scaled to fit: never "Mess…", never "Messa" / "ge" (#1180).
     func testFieldsShowTheirWholeValueAtTheLargestSize() {
         let size = "UICTContentSizeCategoryAccessibilityXXXL"
         let onboarding = XCUIApplication.fixtures(onboarding: true, textSize: size)
         onboarding.launch()
         // Below Pair with your computer, past the fold at this size.
-        let relay = onboarding.reveal(onboarding.element("onboarding.relay").waitToAppear())
+        let relay = onboarding.reveal(onboarding.element("onboarding.relay").waitToAppear(), in: onboarding.list("onboarding"))
         relay.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.95)).tap()
         relay.typeText(XCUIKeyboardKey.delete.rawValue.repeated(30))
         let oneLine = relay.frame.height
@@ -57,8 +57,7 @@ final class FlowTests: XCTestCase {
         let empty = field.frame.height
         field.tap()
         field.typeText("a")
-        // "Message" wraps to two lines at this size (the agent's name is in the header).
-        XCTAssertGreaterThan(empty, field.frame.height * 1.5, "The empty field is as tall as its wrapped placeholder")
+        XCTAssertEqual(empty, field.frame.height, accuracy: 2, "The empty field is one line, as with one letter in it")
     }
 
     /// Pairing with a code (#1143): a code that isn't one is refused there,
@@ -89,8 +88,12 @@ final class FlowTests: XCTestCase {
         code.tap()
         code.typeText(XCUIKeyboardKey.delete.rawValue.repeated(11) + "abcde-l2345")
         app.buttons["pair.submit"].tap()
-        let waiting = app.element("pair.waiting").waitToAppear()
-        XCTAssertTrue(waiting.label.contains("ABCDE-12345"), "The code as the computer shows it, L read as 1: \(waiting.label)")
+        // One query for the waiting screen and its code: it shows for 1.5 s
+        // (FixturePairing), and on a slow runner a wait then a second read of
+        // its label straddled its end (#1249).
+        let waiting = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier == 'pair.waiting' AND label CONTAINS 'ABCDE-12345'")).firstMatch
+        XCTAssertTrue(waiting.appears(within: 5), "The code as the computer shows it, L read as 1")
         app.buttons["chat.switcher"].waitToAppear(15)
     }
 
@@ -99,7 +102,7 @@ final class FlowTests: XCTestCase {
         app.launch()
         app.buttons["chat.settings"].waitToAppear().tap()
         app.element("settings.machine.studio").waitToAppear()
-        app.reveal(app.buttons["settings.disconnect"]).tap()
+        app.reveal(app.buttons["settings.disconnect"], in: app.list("settings")).tap()
         app.sheets.buttons["Disconnect"].firstMatch.waitToAppear().tap()
         app.buttons["onboarding.connect"].waitToAppear()
     }
@@ -126,7 +129,9 @@ final class FlowTests: XCTestCase {
         key.typeText(XCUIKeyboardKey.delete.rawValue.repeated(12) + "rw_new_demo")
         replace.tap()
         app.bubble("Slice 2 is the conversation view").waitToAppear(10)
-        XCTAssertFalse(app.element("connection.banner").exists, "The new key is taken")
+        // The banner leaves as Chat comes back: on a slow runner it was still
+        // leaving when the bubble showed (#1359).
+        app.element("connection.banner").waitToDisappear()
         XCTAssertFalse(app.buttons["onboarding.connect"].exists, "No onboarding")
     }
 
@@ -136,7 +141,7 @@ final class FlowTests: XCTestCase {
         app.launch()
         app.buttons["chat.settings"].waitToAppear().tap()
         app.element("settings.machine.studio").waitToAppear()
-        app.reveal(app.buttons["settings.replaceKey"]).tap()
+        app.reveal(app.buttons["settings.replaceKey"], in: app.list("settings")).tap()
         let key = app.secureTextFields["replaceKey.key"].waitToAppear()
         key.tap()
         key.typeText("rw_rotated_demo")
@@ -201,7 +206,7 @@ final class FlowTests: XCTestCase {
         app.buttons["composer.send"].tap()
         let read = NSPredicate(format: "label CONTAINS 'Is the relay fix out?' AND value BEGINSWITH 'Read'")
         let sent = app.descendants(matching: .any).matching(read)
-        XCTAssertTrue(sent.firstMatch.waitForExistence(timeout: 10), "Read under it once its agent has it")
+        XCTAssertTrue(sent.firstMatch.appears(within: 10), "Read under it once its agent has it")
     }
 
     /// A question with nothing to choose closes with Done: an empty reply,
@@ -236,9 +241,25 @@ final class FlowTests: XCTestCase {
         app.viewSwitch("Expanded").tap()
         app.buttons["agent.info"].waitToAppear().tap()
         let grant = app.descendants(matching: .any)["grant.Bash"]
-        XCTAssertTrue(app.reveal(grant).waitForExistence(timeout: 5), "About lists the session's grant")
+        XCTAssertTrue(app.reveal(grant, in: app.list("about")).appears(within: 5), "About lists the session's grant")
         app.buttons["grant.revoke.Bash"].tap()
         grant.waitToDisappear()
+    }
+
+    /// A drag never starts in the screen's edge strips, where the system's own
+    /// gestures can take it: About opens at half height, its list reaching the
+    /// home indicator, and a drag from there once closed the sheet (#1373).
+    func testRevealKeepsItsDragsClearOfTheScreenEdges() {
+        let app = XCUIApplication.fixtures()
+        app.launch()
+        app.chat(with: "backend")
+        app.viewSwitch("Expanded").tap()
+        app.buttons["agent.info"].waitToAppear().tap()
+        let list = app.list("about").waitToAppear()
+        guard let band = app.band(of: list) else { return XCTFail("About has no stretch to drag in") }
+        let screen = app.frame
+        XCTAssertGreaterThanOrEqual(band.lowerBound, screen.minY + 44, "\(band) starts in the top edge strip of \(screen)")
+        XCTAssertLessThanOrEqual(band.upperBound, screen.maxY - 44, "\(band) ends in the bottom edge strip of \(screen)")
     }
 
     /// An agent's row says what it changed this session; one with no edits
@@ -247,9 +268,9 @@ final class FlowTests: XCTestCase {
         let app = XCUIApplication.fixtures()
         app.launch()
         app.tab("Agents")
-        let backend = app.reveal(app.buttons["peer.backend"])
+        let backend = app.reveal(app.buttons["peer.backend"], in: app.list("agents"))
         XCTAssertTrue((backend.value as? String)?.contains("120 lines added, 34 removed") == true, "\(backend.value ?? "")")
-        let web = app.reveal(app.buttons["peer.web"])
+        let web = app.reveal(app.buttons["peer.web"], in: app.list("agents"))
         XCTAssertFalse((web.value as? String)?.contains("lines added") == true, "\(web.value ?? "")")
     }
 
@@ -301,14 +322,14 @@ final class FlowTests: XCTestCase {
         app.launch()
         app.chat(with: "infra")
         let card = app.element("question.ask-infra-1").waitToAppear()
-        XCTAssertFalse(app.element("composer.replyTo").waitForExistence(timeout: 2), "No question is attached by default")
+        XCTAssertFalse(app.element("composer.replyTo").appears(within: 2), "No question is attached by default")
         let field = app.textViews["composer.text"]
         field.tap()
         field.typeText("Unrelated: is the backup done?")
         app.buttons["composer.send"].tap()
         app.bubble("Unrelated: is the backup done?").waitToAppear(10)
         XCTAssertTrue(card.exists, "A plain send leaves the question open")
-        app.reveal(card.buttons["question.reply"]).tap()
+        app.reveal(card.buttons["question.reply"], in: app.list("thread")).tap()
         app.element("composer.replyTo").waitToAppear()
         app.element("composer.reply.dismiss").waitToAppear()
         field.typeText("Yes, after nine")
@@ -331,7 +352,7 @@ final class FlowTests: XCTestCase {
         XCTAssertEqual(pill.label, "1 open")
         pill.tap()
         let shown = NSPredicate { _, _ in card.exists && card.isHittable }
-        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: shown, object: nil)], timeout: 5), .completed)
+        XCTAssertEqual(UIWait.wait(for: [XCTNSPredicateExpectation(predicate: shown, object: nil)], 5), .completed)
         card.buttons["question.ack"].tap()
         pill.waitToDisappear(10)
     }
@@ -342,11 +363,11 @@ final class FlowTests: XCTestCase {
         let app = XCUIApplication.fixtures()
         app.launch()
         app.tab("Agents")
-        app.reveal(app.buttons["peer.backend"]).tap()
+        app.openAgent("backend")
         let needs = app.element("agent.needsYou").waitToAppear()
         XCTAssertTrue(needs.staticTexts["Needs you"].exists)
         let card = needs.descendants(matching: .any)["question.ask-backend-1"]
-        XCTAssertTrue(card.waitForExistence(timeout: 5), "The approval waits above the composer")
+        XCTAssertTrue(card.appears(within: 5), "The approval waits above the composer")
         XCTAssertFalse(app.element("composer.replyTo").exists, "An approval is not answered in words")
         card.buttons["question.allow"].tap()
         app.element("agent.needsYou").waitToDisappear(10)
@@ -358,18 +379,18 @@ final class FlowTests: XCTestCase {
         let app = XCUIApplication.fixtures(textSize: "UICTContentSizeCategoryAccessibilityXXXL")
         app.launch()
         app.tab("Agents")
-        app.reveal(app.buttons["peer.backend"]).tap()
+        app.openAgent("backend")
         let needs = app.element("agent.needsYou").waitToAppear()
         let card = needs.descendants(matching: .any)["question.ask-backend-1"]
-        XCTAssertTrue(card.waitForExistence(timeout: 5))
-        Thread.sleep(forTimeInterval: 1)
+        XCTAssertTrue(card.appears(within: 5))
+        card.waitToRest()
         let allow = card.buttons["question.allow"]
         let field = app.visibleComposer()
         XCTAssertTrue(allow.isHittable && allow.frame.maxY <= field.frame.minY, "Allow in view above the composer: \(allow.frame)")
         // A third of the screen at most, so the work keeps room: a call is
         // still in view and opens.
         XCTAssertLessThanOrEqual(needs.frame.height, app.frame.height / 3 + 40, "Needs you takes about a third: \(needs.frame)")
-        app.scrollDown(to: app.buttons["call.tc-test"]).tap()
+        app.reveal(app.buttons["call.tc-test"], in: app.list("work")).tap()
         let output = app.staticTexts["tool.output"].waitToAppear()
         XCTAssertLessThan(app.element("tool.sheet").frame.minY, app.frame.height / 4, "At this size the sheet opens large")
         // At this size output wraps inside the screen rather than scrolling
@@ -378,7 +399,7 @@ final class FlowTests: XCTestCase {
         XCTAssertFalse(output.label.contains("-\n"), "No hyphen added")
         app.closeSheet()
         // A path with a part wider than the line wraps too: never cut.
-        app.scrollDown(to: app.buttons["call.tc-edit"]).tap()
+        app.reveal(app.buttons["call.tc-edit"], in: app.list("work")).tap()
         let path = app.descendants(matching: .any)["state/session_bindings.go, 3 added, 2 removed"].waitToAppear()
         XCTAssertLessThanOrEqual(path.frame.maxX, app.frame.width, "The path wraps within the screen: \(path.frame)")
         app.closeSheet()
@@ -394,9 +415,9 @@ final class FlowTests: XCTestCase {
         app.chat(with: "backend")
         let cards = app.descendants(matching: .any).matching(identifier: "question.ask-backend-1")
         let shown = NSPredicate { _, _ in cards.allElementsBoundByIndex.contains { $0.buttons["question.allow"].isHittable } }
-        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: shown, object: nil)], timeout: 10), .completed)
-        Thread.sleep(forTimeInterval: 1)
+        XCTAssertEqual(UIWait.wait(for: [XCTNSPredicateExpectation(predicate: shown, object: nil)], 10), .completed)
         guard let card = cards.allElementsBoundByIndex.first(where: { $0.buttons["question.allow"].isHittable }) else { return }
+        card.waitToRest()
         XCTAssertLessThanOrEqual(card.frame.height, app.frame.height / 3 + 40, "The card takes about a third: \(card.frame)")
         let allow = card.buttons["question.allow"]
         let deny = card.buttons["question.deny"]
@@ -417,7 +438,7 @@ final class FlowTests: XCTestCase {
         XCTAssertFalse(app.element("composer.replyTo").exists, "Chat's composer does not reply to a choice")
         app.viewSwitch("Expanded").tap()
         let needs = app.element("agent.needsYou").waitToAppear()
-        XCTAssertTrue(needs.descendants(matching: .any)["question.ask-docs-1"].waitForExistence(timeout: 5))
+        XCTAssertTrue(needs.descendants(matching: .any)["question.ask-docs-1"].appears(within: 5))
         XCTAssertFalse(app.element("composer.replyTo").isHittable, "Nor does Expanded's")
     }
 
@@ -428,12 +449,12 @@ final class FlowTests: XCTestCase {
         let app = XCUIApplication.fixtures()
         app.launch()
         app.tab("Agents")
-        app.reveal(app.buttons["peer.infra"]).tap()
+        app.openAgent("infra")
         let field = app.visibleComposer()
         func shown(_ id: String) -> XCUIElement {
             let query = app.descendants(matching: .any).matching(identifier: id)
             let found = NSPredicate { _, _ in query.allElementsBoundByIndex.contains { $0.isHittable } }
-            _ = XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: found, object: nil)], timeout: 10)
+            _ = UIWait.wait(for: [XCTNSPredicateExpectation(predicate: found, object: nil)], 10)
             return query.allElementsBoundByIndex.first { $0.isHittable } ?? query.firstMatch
         }
         let pinned = app.element("agent.needsYou").waitToAppear()
@@ -444,7 +465,7 @@ final class FlowTests: XCTestCase {
         field.typeText("Yes, after nine")
         shown("composer.send").tap()
         let gone = NSPredicate { _, _ in !attached.allElementsBoundByIndex.contains { $0.isHittable } }
-        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: gone, object: nil)], timeout: 10), .completed)
+        XCTAssertEqual(UIWait.wait(for: [XCTNSPredicateExpectation(predicate: gone, object: nil)], 10), .completed)
         app.viewSwitch("Simplified").tap()
         app.bubble("Yes, after nine").waitToAppear(10)
         app.element("question.ask-infra-1").waitToDisappear(10)
@@ -478,7 +499,7 @@ final class FlowTests: XCTestCase {
         app.buttons["chat.switcher"].tap()
         let read = NSPredicate(format: "NOT (label CONTAINS 'unread')")
         XCTAssertEqual(
-            XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: read, object: app.buttons["switcher.infra"])], timeout: 5),
+            UIWait.wait(for: [XCTNSPredicateExpectation(predicate: read, object: app.buttons["switcher.infra"])], 5),
             .completed, "Seen, it is read: \(app.buttons["switcher.infra"].label)")
     }
 
@@ -488,7 +509,7 @@ final class FlowTests: XCTestCase {
         let app = XCUIApplication.fixtures(extra: ["-longWork"])
         app.launch()
         app.tab("Agents")
-        app.reveal(app.buttons["peer.backend"]).tap()
+        app.openAgent("backend")
         app.viewSwitch("Simplified").waitToAppear()
         let older = app.buttons["agent.older"]
         // Clear of the view switch, not only hittable: XCUI calls a control
@@ -501,23 +522,12 @@ final class FlowTests: XCTestCase {
         // The oldest of the 100 loaded, the first row under the control.
         let row = app.bubble("Earlier step 35").waitToAppear()
         XCTAssertFalse(app.bubble("Earlier step 34").exists, "Only the newest 100 load first")
-        var still = row.frame
-        for _ in 0..<10 {
-            Thread.sleep(forTimeInterval: 0.3)
-            if row.frame == still { break }
-            still = row.frame
-        }
-        let top = row.frame.minY
+        let top = row.waitToRest().frame.minY
         older.tap()
         // The last page: nothing older is left.
         older.waitToDisappear()
         // Let any settle finish before measuring.
-        var last = row.frame
-        for _ in 0..<10 {
-            Thread.sleep(forTimeInterval: 0.3)
-            if row.frame == last { break }
-            last = row.frame
-        }
+        row.waitToRest()
         XCTAssertEqual(row.frame.minY, top, accuracy: 2, "The row in view stays put when older work loads above it")
         app.swipeDown()
         app.bubble("Earlier step 34").waitToAppear()
@@ -527,7 +537,7 @@ final class FlowTests: XCTestCase {
         let app = XCUIApplication.fixtures()
         app.launch()
         app.tab("Agents")
-        app.reveal(app.buttons["peer.reviewer"]).tap()
+        app.openAgent("reviewer")
         app.viewSwitch("Simplified").waitToAppear().tap()
         XCTAssertTrue(app.buttons["chat.switcher"].waitToAppear().label.localizedCaseInsensitiveContains("reviewer"))
         let field = app.textViews["composer.text"].waitToAppear()
@@ -649,20 +659,29 @@ final class FlowTests: XCTestCase {
 
     /// Scrolled up, a reply that arrives does not move the rows being read.
     func testAReplyWhileScrolledUpLeavesTheReaderInPlace() {
-        let app = XCUIApplication.fixtures(extra: ["-trickle"])
+        let app = XCUIApplication.fixtures(extra: ["-trickle", "-speechAudit"])
         app.launch()
         app.textViews["composer.text"].waitToAppear()
         app.bubble("Slice 2 is the conversation view").waitToAppear()
+        // The notes start on the cue, after the scroll (#1352).
         app.swipeDown()
         app.swipeDown()
         let jump = app.buttons["conversation.jump"].waitToAppear()
-        Thread.sleep(forTimeInterval: 1)
-        let reading = app.staticTexts.allElementsBoundByIndex.first { $0.isHittable && $0.frame.minY > 200 && $0.frame.height > 30 }
-        guard let reading else { return XCTFail("A row in view") }
+        app.list("thread").waitForRowsToRest()
+        let row = app.staticTexts.allElementsBoundByIndex.first { $0.isHittable && $0.frame.minY > 200 && $0.frame.height > 30 }
+        guard let row else { return XCTFail("A row in view") }
+        // Held by its words, not its place in the list: the jump button's
+        // count adds a text ahead of it, and an index then names another row.
+        let reading = app.staticTexts[row.label]
         let before = reading.frame
+        app.cueFixtures()
         let counted = NSPredicate(format: "value CONTAINS 'new'")
-        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: counted, object: jump)], timeout: 15), .completed)
-        Thread.sleep(forTimeInterval: 1)
+        // Once every note has landed and the rows have come to rest, the row
+        // being read is where it was, looked at once.
+        // Six notes a second and a half apart: about 9 s of the 20.
+        let all = NSPredicate(format: "value == '6 new'")
+        XCTAssertEqual(UIWait.wait(for: [XCTNSPredicateExpectation(predicate: all, object: jump)], 20, "all six notes"), .completed)
+        app.list("thread").waitForRowsToRest()
         XCTAssertEqual(reading.frame.minY, before.minY, accuracy: 1, "The row being read stays where it was")
     }
 
@@ -700,8 +719,10 @@ final class FlowTests: XCTestCase {
         app.bubble("Slice 2 is the conversation view").waitToAppear()
         XCTAssertFalse(app.buttons["conversation.jump"].exists, "Opens at its end")
         field.tap()
-        app.keyboards.firstMatch.waitToAppear()
-        Thread.sleep(forTimeInterval: 1)
+        app.keyboards.firstMatch.waitToAppear().waitToRest()
+        // Once the keyboard and the composer riding it have come to rest, the
+        // thread is still at its end: no jump button, looked for once.
+        field.waitToRest()
         XCTAssertFalse(app.buttons["conversation.jump"].exists, "Still at its end with the keyboard up")
         app.assertRowsShown(above: field, "with the keyboard up")
     }
@@ -719,7 +740,10 @@ final class FlowTests: XCTestCase {
         let inView = NSPredicate { _, _ in
             allow.isHittable && allow.frame.maxY <= field.frame.minY && more.exists && more.frame.maxY <= field.frame.minY
         }
-        wait(for: [XCTNSPredicateExpectation(predicate: inView, object: nil)], timeout: 10)
+        XCTAssertEqual(
+            UIWait.wait(for: [XCTNSPredicateExpectation(predicate: inView, object: nil)], 10, "Allow and More above the composer"),
+            .completed,
+            "Allow and More in view")
         XCTAssertFalse(app.buttons["conversation.jump"].exists, "Opened at its end")
 
         // That thread fits now the card takes a third; a longer one scrolls.
@@ -736,7 +760,9 @@ final class FlowTests: XCTestCase {
         let field = app.textViews["composer.text"].waitToAppear()
         let newest = app.bubble(agent == nil ? "Slice 2 is the conversation view" : "Yes, ship it.").waitToAppear()
         let landed = NSPredicate { _, _ in newest.isHittable && newest.frame.maxY <= field.frame.minY }
-        wait(for: [XCTNSPredicateExpectation(predicate: landed, object: nil)], timeout: 10)
+        XCTAssertEqual(
+            UIWait.wait(for: [XCTNSPredicateExpectation(predicate: landed, object: nil)], 10, "the newest above the composer"), .completed,
+            "Opened at the newest")
         app.assertRowsShown(above: field, "on opening")
 
         field.tap()
@@ -753,9 +779,12 @@ final class FlowTests: XCTestCase {
 
         app.buttons["composer.send"].tap()
         let reply = app.bubble("Got it. Looking now")
-        let deadline = Date.now.addingTimeInterval(10)
-        while !reply.exists, Date.now < deadline { app.assertRowsShown(above: field, "while the send and its reply land") }
-        XCTAssertTrue(reply.exists, "The reply landed")
+        // Each look checks the rows too, as the send and its reply land.
+        let landing = UIWait.until(10, "the reply", poll: 0) {
+            app.assertRowsShown(above: field, "while the send and its reply land")
+            return reply.exists
+        }
+        XCTAssertTrue(landing.held, "The reply landed")
         app.assertRowsShown(above: field, "with the reply in")
     }
 
@@ -765,40 +794,53 @@ final class FlowTests: XCTestCase {
         let field = app.textViews["composer.text"].waitToAppear()
         let newest = app.bubble("Slice 2 is the conversation view").waitToAppear()
         let visible = NSPredicate { _, _ in newest.isHittable && newest.frame.maxY <= field.frame.minY }
-        wait(for: [XCTNSPredicateExpectation(predicate: visible, object: nil)], timeout: 10)
+        XCTAssertEqual(
+            UIWait.wait(for: [XCTNSPredicateExpectation(predicate: visible, object: nil)], 10, "the newest above the composer"), .completed,
+            "Opened at the newest")
         XCTAssertFalse(app.buttons["conversation.jump"].exists, "At the newest message there is nothing to jump to")
     }
 
     /// At the bottom, the thread follows what arrives: the newest stays in
     /// view and no jump button counts it.
     func testAtTheBottomTheThreadFollowsNewMessages() {
-        let app = XCUIApplication.fixtures(extra: ["-trickle"])
+        let app = XCUIApplication.fixtures(extra: ["-trickle", "-speechAudit"])
         app.launch()
         let field = app.textViews["composer.text"].waitToAppear()
+        app.cueFixtures()
         let last = app.bubble("Progress note 6 of 6.").waitToAppear(20)
         let visible = NSPredicate { _, _ in last.isHittable && last.frame.maxY <= field.frame.minY }
-        wait(for: [XCTNSPredicateExpectation(predicate: visible, object: nil)], timeout: 5)
-        XCTAssertFalse(app.buttons["conversation.jump"].exists, "Followed, so nothing unseen")
+        // Scaled: on CI one look took 4 s while the notes landed, and an
+        // unscaled 5 s ran out with the thread already right (#1359).
+        XCTAssertEqual(
+            UIWait.wait(for: [XCTNSPredicateExpectation(predicate: visible, object: nil)], 5, "the last note above the composer"),
+            .completed,
+            "Followed to the last note")
+        // Followed, so nothing unseen: once the last arrival has come to rest,
+        // no jump button, looked for once.
+        last.waitToRest()
+        XCTAssertFalse(app.buttons["conversation.jump"].exists, "At the bottom there is nothing to jump to")
     }
 
     /// Scrolled up, the thread keeps your place, and the jump button counts
     /// what arrived; a tap returns to the newest.
     func testScrolledUpTheJumpButtonCountsWhatArrived() {
-        let app = XCUIApplication.fixtures(extra: ["-trickle"])
+        let app = XCUIApplication.fixtures(extra: ["-trickle", "-speechAudit"])
         app.launch()
         let field = app.textViews["composer.text"].waitToAppear()
         app.bubble("Slice 2 is the conversation view").waitToAppear()
+        // The notes start on the cue, after the scroll (#1352).
         app.swipeDown()
         app.swipeDown()
         let jump = app.buttons["conversation.jump"].waitToAppear()
+        app.cueFixtures()
         let counted = NSPredicate(format: "value CONTAINS 'new'")
         XCTAssertEqual(
-            XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: counted, object: jump)], timeout: 15), .completed,
+            UIWait.wait(for: [XCTNSPredicateExpectation(predicate: counted, object: jump)], 15), .completed,
             "Arrivals while scrolled up are counted: \(String(describing: jump.value))")
         jump.tap()
         jump.waitToDisappear(15)
         let newest = app.bubble("Progress note").firstMatch
-        XCTAssertTrue(newest.waitForExistence(timeout: 5) && newest.frame.maxY <= field.frame.minY)
+        XCTAssertTrue(newest.appears(within: 5) && newest.frame.maxY <= field.frame.minY)
     }
 
     func testAJumpButtonReturnsToTheNewestMessage() {
@@ -855,37 +897,61 @@ final class FlowTests: XCTestCase {
         let app = XCUIApplication.fixtures()
         app.launch()
         app.tab("Agents")
-        app.reveal(app.buttons["peer.backend"]).tap()
+        app.openAgent("backend")
         let running = app.buttons["call.tc-race"].waitToAppear(10)
         XCTAssertTrue(running.label.contains("running"), "A running subagent says so: \(running.label)")
         // Running, it starts open, its own calls in view.
         XCTAssertTrue(app.buttons["call.tc-race-2"].waitToAppear().label.contains("running"))
         let failed = app.buttons["call.tc-test"]
-        XCTAssertTrue(app.reveal(failed, in: app, swipes: 0).label.contains("failed"), "\(failed.label)")
+        XCTAssertTrue(app.reveal(failed, in: app.list("work"), swipes: 0).label.contains("failed"), "\(failed.label)")
         app.staticTexts["FAIL state 0.412s: TestImportTwice"].waitToAppear()
         // Finished, it is folded; a tap opens its calls and its answer.
         let review = app.buttons["call.tc-review"]
         XCTAssertFalse(app.buttons["call.tc-r1"].exists)
-        // Clear of the header: the approval under Needs you lifts the work.
-        let header = app.navigationBars.firstMatch.frame.maxY + 60
-        for _ in 0..<4 where review.frame.minY < header { app.swipeDown(velocity: .slow) }
-        // And clear of Needs you, pinned over the work's end: a row whose
-        // middle sits in the card's bottom padding reads hittable, so the tap
-        // isn't scrolled to it and the card takes it (#1164).
-        let pinned = app.element("agent.needsYou").frame.minY - 24
-        if review.frame.maxY > pinned {
-            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-            start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: 0, dy: pinned - review.frame.maxY)))
-        }
-        XCTAssertLessThanOrEqual(review.frame.maxY, app.element("agent.needsYou").frame.minY, "The row is clear of Needs you")
-        review.tap()
+        // Clear of the header and of Needs you, pinned over the work's end: a
+        // row whose middle sits in the card's bottom padding reads hittable,
+        // so the tap isn't scrolled to it and the card takes it (#1164).
+        app.reveal(review, in: app.list("work")).tap()
         app.buttons["call.tc-r1"].waitToAppear()
         // Unfolding the earlier calls above it keeps it open: rows go by id.
-        app.reveal(app.buttons["calls.earlier"].firstMatch, in: app, swipes: 4).tap()
+        app.reveal(app.buttons["calls.earlier"].firstMatch, in: app.list("work")).tap()
         app.buttons["call.tc-plan"].waitToAppear()
         XCTAssertTrue(app.buttons["call.tc-r1"].exists, "The opened subagent is still open after the earlier calls unfold")
         app.buttons["agent.info"].tap()
         app.element("info.machine").waitToAppear()
+    }
+
+    /// Reveal drags only in the part of the list you can see. Here the
+    /// approval pinned under Needs you sits over the work's lower part, where
+    /// a drag moves nothing; a row above the bar still comes into view (#1244).
+    func testRevealScrollsTheWorkPastAPinnedApproval() {
+        let app = XCUIApplication.fixtures()
+        app.launch()
+        app.tab("Agents")
+        app.openAgent("backend")
+        app.buttons["call.tc-race"].waitToAppear(10)
+        app.buttons["call.tc-review"].tap()
+        app.buttons["call.tc-r1"].waitToAppear()
+        // The failure's state: the card under the old drag point, 70% down
+        // the screen, and the row above the bar.
+        let card = app.element("agent.needsYou").frame
+        XCTAssertTrue(card.minY...card.maxY ~= app.frame.height * 0.7, "The card \(card) is under the old drag point")
+        // The row wholly over the bar, so a tap on it lands on the bar. The
+        // setup drags between the bar and the card, where the work scrolls.
+        let earlier = app.buttons["calls.earlier"].firstMatch
+        let bar = app.navigationBars.firstMatch.frame
+        let start = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: app.frame.midX, dy: (bar.maxY + card.minY) / 2))
+        for _ in 0..<4 where earlier.frame.maxY > bar.maxY {
+            start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -60)))
+        }
+        XCTAssertLessThanOrEqual(earlier.frame.maxY, bar.maxY, "The row is over the bar \(bar): \(earlier.frame)")
+        // Revealed means between the bar and the card: a tap's own scroll
+        // can't be relied on, since a row over the bar reads hittable and
+        // the bar takes the tap.
+        let row = app.reveal(earlier, in: app.list("work")).frame
+        XCTAssertTrue(row.minY >= bar.maxY && row.maxY <= card.minY, "The row \(row) is between the bar \(bar) and the card \(card)")
+        earlier.tap()
+        app.buttons["call.tc-plan"].waitToAppear()
     }
 
     /// Both tabs stay on screen and in the accessibility tree however the
@@ -913,16 +979,16 @@ final class FlowTests: XCTestCase {
         let app = XCUIApplication.fixtures(extra: ["-seamWork"])
         app.launch()
         app.tab("Agents")
-        app.reveal(app.buttons["peer.backend"]).tap()
+        app.openAgent("backend")
         app.staticTexts["Later step 27"].waitToAppear(10)
-        app.scrollDown(to: app.buttons["calls.earlier"].firstMatch).tap()
-        app.scrollDown(to: app.buttons["call.tc-review"]).tap()
+        app.reveal(app.buttons["calls.earlier"].firstMatch, in: app.list("work")).tap()
+        app.reveal(app.buttons["call.tc-review"], in: app.list("work")).tap()
         app.buttons["call.tc-r1"].waitToAppear()
-        app.scrollDown(to: app.buttons["call.tc-plan"]).tap()
+        app.reveal(app.buttons["call.tc-plan"], in: app.list("work")).tap()
         app.element("tool.sheet").waitToAppear()
         // The turn it lands, out of sight under the sheet, pushes the row
         // out of the newest rows.
-        Thread.sleep(forTimeInterval: 3)
+        Thread.sleep(forTimeInterval: 3)  // unscaled: as on main until #1380
         XCTAssertTrue(app.element("tool.sheet").exists, "The sheet stays open as its row leaves the newest rows")
         app.closeSheet()
         XCTAssertTrue(app.buttons["call.tc-r1"].waitToAppear().exists, "The opened subagent is still open")
@@ -940,10 +1006,10 @@ final class FlowTests: XCTestCase {
         let app = XCUIApplication.fixtures()
         app.launch()
         app.tab("Agents")
-        app.reveal(app.buttons["peer.backend"]).tap()
+        app.openAgent("backend")
         app.buttons["call.tc-race"].waitToAppear(10)
 
-        app.scrollDown(to: app.buttons["call.tc-edit"]).tap()
+        app.reveal(app.buttons["call.tc-edit"], in: app.list("work")).tap()
         app.element("tool.diff").waitToAppear()
         let counts = app.descendants(matching: .any)["state/session_bindings.go, 3 added, 2 removed"]
         XCTAssertTrue(counts.exists, "The file and its counts")
@@ -951,21 +1017,21 @@ final class FlowTests: XCTestCase {
         XCTAssertTrue(removed.firstMatch.exists, "A removed line reads as removed")
         app.closeSheet()
 
-        app.scrollDown(to: app.buttons["call.tc-test"]).tap()
+        app.reveal(app.buttons["call.tc-test"], in: app.list("work")).tap()
         XCTAssertEqual(app.element("tool.exit").waitToAppear().label, "Exit 1")
         XCTAssertTrue(app.staticTexts["tool.output"].label.contains("second import added 3 rows"))
         XCTAssertTrue(app.staticTexts["tool.command"].label.hasPrefix("$ go test ./state/"))
         app.closeSheet()
 
-        app.scrollDown(to: app.buttons["call.tc-fix"]).tap()
+        app.reveal(app.buttons["call.tc-fix"], in: app.list("work")).tap()
         app.element("tool.unavailable").waitToAppear()
         let input = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'state/import.go'"))
         XCTAssertTrue(input.firstMatch.exists, "Its input")
         app.closeSheet()
 
         // A subagent's call, once its run is unfolded.
-        app.scrollDown(to: app.buttons["call.tc-review"]).tap()
-        app.scrollDown(to: app.buttons["call.tc-r2"].waitToAppear()).tap()
+        app.reveal(app.buttons["call.tc-review"], in: app.list("work")).tap()
+        app.reveal(app.buttons["call.tc-r2"].waitToAppear(), in: app.list("work")).tap()
         XCTAssertTrue(app.element("tool.hits").waitToAppear().exists)
         let hit = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'state/migrate.go:212'"))
         XCTAssertTrue(hit.firstMatch.exists, "A hit names its file and line")
@@ -978,8 +1044,10 @@ final class FlowTests: XCTestCase {
         let app = XCUIApplication.fixtures()
         app.launch()
         app.tab("Agents")
-        XCTAssertTrue(app.reveal(app.buttons["peer.backend"]).label.contains("Claude Code"), app.buttons["peer.backend"].label)
-        XCTAssertTrue(app.reveal(app.buttons["peer.web"]).label.contains("Codex"), app.buttons["peer.web"].label)
+        XCTAssertTrue(
+            app.reveal(app.buttons["peer.backend"], in: app.list("agents")).label.contains("Claude Code"), app.buttons["peer.backend"].label
+        )
+        XCTAssertTrue(app.reveal(app.buttons["peer.web"], in: app.list("agents")).label.contains("Codex"), app.buttons["peer.web"].label)
         XCTAssertFalse(app.buttons["peer.backend"].label.contains("claude-code"), "Never the raw id")
     }
 
@@ -989,7 +1057,7 @@ final class FlowTests: XCTestCase {
         let app = XCUIApplication.fixtures()
         app.launch()
         app.tab("Agents")
-        app.reveal(app.buttons["peer.web"]).tap()
+        app.openAgent("web")
         XCTAssertTrue(app.viewSwitch("Expanded").waitToAppear().isSelected, "An agent opens Expanded")
         app.viewSwitch("Simplified").tap()
         XCTAssertTrue(app.buttons["chat.switcher"].waitToAppear().label.localizedCaseInsensitiveContains("web"))
@@ -1018,13 +1086,13 @@ final class FlowTests: XCTestCase {
         let app = XCUIApplication.fixtures()
         app.launch()
         app.tab("Agents")
-        app.reveal(app.buttons["peer.backend"]).tap()
+        app.openAgent("backend")
         let field = app.visibleComposer()
         field.tap()
         field.typeText("Run the race tests again")
         app.buttons.matching(identifier: "composer.send").allElementsBoundByIndex.first { $0.isHittable }?.tap()
         let cleared = NSPredicate(format: "value == '' OR value == nil OR placeholderValue == value")
-        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: cleared, object: field)], timeout: 5), .completed)
+        XCTAssertEqual(UIWait.wait(for: [XCTNSPredicateExpectation(predicate: cleared, object: field)], 5), .completed)
         app.viewSwitch("Simplified").tap()
         XCTAssertTrue(app.buttons["chat.switcher"].waitToAppear().label.localizedCaseInsensitiveContains("backend"))
         app.bubble("Run the race tests again").waitToAppear()
@@ -1038,7 +1106,7 @@ final class FlowTests: XCTestCase {
             let app = XCUIApplication.fixtures(textSize: size)
             app.launch()
             app.tab("Agents")
-            app.reveal(app.buttons["peer.backend"]).tap()
+            app.openAgent("backend")
             let field = app.visibleComposer()
             let newest = app.bubble("Building the state package").waitToAppear()
             // The bar starts at the approval waiting above the composer, and
@@ -1048,7 +1116,7 @@ final class FlowTests: XCTestCase {
             func settled() -> CGFloat {
                 var last = gap()
                 for _ in 0..<10 {
-                    Thread.sleep(forTimeInterval: 0.3)
+                    Thread.sleep(forTimeInterval: 0.3)  // unscaled: as on main until #1380
                     if abs(gap() - last) < 0.5 { break }
                     last = gap()
                 }
@@ -1120,7 +1188,7 @@ final class FlowTests: XCTestCase {
         XCTAssertTrue(turn.staticTexts["1 tool · 1 subagent"].exists, "Its header counts as Chat's line does")
         // A prompt's header reads its parts, not the dot between them.
         let prompt = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'typed in terminal'")).firstMatch
-        XCTAssertTrue(prompt.waitForExistence(timeout: 5))
+        XCTAssertTrue(prompt.appears(within: 5))
         XCTAssertFalse(prompt.label.contains("·"), "No dot read aloud: \(prompt.label)")
     }
 
@@ -1140,7 +1208,7 @@ final class FlowTests: XCTestCase {
         let app = XCUIApplication.fixtures()
         app.launch()
         app.tab("Agents")
-        app.reveal(app.buttons["peer.backend"]).tap()
+        app.openAgent("backend")
         let notify = app.buttons["call.tc-notify"].waitToAppear()
         XCTAssertTrue(notify.label.hasPrefix("Notify peer, repowire,"), notify.label)
         XCTAssertTrue(app.buttons["call.tc-docs"].label.hasPrefix("Query docs, context7,"), app.buttons["call.tc-docs"].label)
@@ -1154,10 +1222,10 @@ final class FlowTests: XCTestCase {
         let app = XCUIApplication.fixtures()
         app.launch()
         app.tab("Agents")
-        let circle = app.reveal(app.element("circle.1@build-box").firstMatch)
+        let circle = app.reveal(app.element("circle.1@build-box").firstMatch, in: app.list("agents"))
         XCTAssertTrue(circle.label.contains("Session 1 on build-box"), "The local circle names its machine: \(circle.label)")
         XCTAssertTrue(circle.label.contains("local only"), "A tmux session's circle stays on its machine: \(circle.label)")
-        let row = app.reveal(app.buttons["peer.gpu-runner"])
+        let row = app.reveal(app.buttons["peer.gpu-runner"], in: app.list("agents"))
         XCTAssertTrue(row.label.contains("build-box"), "The row names its machine: \(row.label)")
     }
 
@@ -1174,6 +1242,20 @@ final class FlowTests: XCTestCase {
         backend.waitToAppear()
     }
 
+    /// An agent opens by name even when its circle is folded: finding it
+    /// never depends on how the list was left (a folded circle hid a row
+    /// from every scroll, #1244).
+    func testAnAgentInAFoldedCircleOpensByName() {
+        let app = XCUIApplication.fixtures()
+        app.launch()
+        app.tab("Agents")
+        let backend = app.buttons["peer.backend"].waitToAppear()
+        app.buttons["circle.repowire"].firstMatch.tap()
+        backend.waitToDisappear()
+        app.openAgent("backend")
+        app.buttons["agent.info"].waitToAppear()
+    }
+
     /// Spawn picks the machine, then a runtime it has, then a folder.
     func testSpawningOnAnotherMachine() {
         let app = XCUIApplication.fixtures()
@@ -1187,7 +1269,7 @@ final class FlowTests: XCTestCase {
         app.buttons["spawn.start"].firstMatch.tap()
         app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Started'")).firstMatch.waitToAppear(10)
         app.buttons["Done"].firstMatch.tap()
-        app.reveal(app.buttons["peer.bench-claude-code"]).waitToAppear(10)
+        app.reveal(app.buttons["peer.bench-claude-code"], in: app.list("agents")).waitToAppear(10)
     }
 
     /// An agent on another machine: the send goes to `peer_id@machine` and
@@ -1196,11 +1278,11 @@ final class FlowTests: XCTestCase {
         let app = XCUIApplication.fixtures()
         app.launch()
         app.tab("Agents")
-        app.reveal(app.buttons["peer.gpu-runner"]).tap()
+        app.openAgent("gpu-runner")
         app.viewSwitch("Simplified").waitToAppear().tap()
         let field = app.textViews["composer.text"].waitToAppear()
-        // Only text crosses machines: no Attach to offer.
-        XCTAssertFalse(app.buttons["composer.attach"].exists, "No Attach for an agent on another machine")
+        // The build box runs a version without remote_attachments: text only.
+        XCTAssertFalse(app.buttons["composer.attach"].exists, "No Attach for a machine that can't take files")
         field.tap()
         field.typeText("How fast is the relay?")
         app.buttons["composer.send"].tap()
@@ -1209,19 +1291,31 @@ final class FlowTests: XCTestCase {
         XCTAssertFalse(app.element("conversation.retry").exists, "Sent to its address")
     }
 
+    /// An agent on a machine whose descriptor carries `remote_attachments`
+    /// (and home's too) is offered Attach, as one at home is (#1134).
+    func testAnAgentOnAMachineThatTakesFilesOffersAttach() {
+        let app = XCUIApplication.fixtures(extra: ["-remoteAttachments"])
+        app.launch()
+        app.tab("Agents")
+        app.openAgent("gpu-runner")
+        app.viewSwitch("Simplified").waitToAppear().tap()
+        app.textViews["composer.text"].waitToAppear()
+        XCTAssertTrue(app.buttons["composer.attach"].appears(within: 5), "Attach for a machine that takes files")
+    }
+
     /// Expanded reads an agent's work again on its chat turns: the answer
     /// an agent on another machine gives lands in its Expanded view (#713).
     func testExpandedShowsAnAgentsNewTurn() {
         let app = XCUIApplication.fixtures()
         app.launch()
         app.tab("Agents")
-        app.reveal(app.buttons["peer.gpu-runner"]).tap()
+        app.openAgent("gpu-runner")
         let field = app.visibleComposer()
         field.tap()
         field.typeText("How fast is the relay?")
         app.descendants(matching: .any).matching(identifier: "composer.send").allElementsBoundByIndex.first { $0.isHittable }?.tap()
         let answer = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Benchmarks done'")).firstMatch
-        XCTAssertTrue(answer.waitForExistence(timeout: 15), "The agent's new turn shows in Expanded")
+        XCTAssertTrue(answer.appears(within: 15), "The agent's new turn shows in Expanded")
     }
 
     /// A relay without the machine registry: nothing is on another machine,
@@ -1230,7 +1324,7 @@ final class FlowTests: XCTestCase {
         let app = XCUIApplication.fixtures(extra: ["-noMachines"])
         app.launch()
         app.tab("Agents")
-        let row = app.reveal(app.buttons["peer.web"])
+        let row = app.reveal(app.buttons["peer.web"], in: app.list("agents"))
         XCTAssertFalse(row.label.contains("desk.local"), "No machine from the row's host: \(row.label)")
         XCTAssertFalse(app.buttons["peer.gpu-runner"].exists, "Another machine's agents load only once home is named")
         row.tap()
@@ -1240,7 +1334,7 @@ final class FlowTests: XCTestCase {
         field.typeText("Local after all")
         app.buttons["composer.send"].tap()
         app.bubble("Local after all").waitToAppear()
-        XCTAssertFalse(app.element("conversation.retry").waitForExistence(timeout: 3), "Sent to its own id")
+        XCTAssertFalse(app.element("conversation.retry").appears(within: 3), "Sent to its own id")
     }
 
     /// An old daemon (no registry, no default_circle) still spawns where
@@ -1258,7 +1352,7 @@ final class FlowTests: XCTestCase {
         app.buttons["spawn.start"].firstMatch.tap()
         app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Started'")).firstMatch.waitToAppear(10)
         app.buttons["Done"].firstMatch.tap()
-        app.reveal(app.buttons["peer.bench-claude-code"]).waitToAppear(10)
+        app.reveal(app.buttons["peer.bench-claude-code"], in: app.list("agents")).waitToAppear(10)
     }
 
     /// An agent on another machine home recorded no name for (daemon #829):
@@ -1268,7 +1362,7 @@ final class FlowTests: XCTestCase {
         app.launch()
         app.buttons["chat.switcher"].waitToAppear().tap()
         let named = app.buttons.matching(NSPredicate(format: "label CONTAINS 'an agent on spare-box'")).firstMatch
-        app.reveal(named).waitToAppear()
+        app.reveal(named, in: app.list("switcher")).waitToAppear()
         XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label CONTAINS 'p-old'")).firstMatch.exists, "Never its id")
     }
 }

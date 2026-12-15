@@ -5,6 +5,7 @@ import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import type { Tenant } from "../src/tenant";
 import { RELAY_KEY_ENDS, RELAY_KEY_HASH } from "../src/tunnel/conn";
+import { keyRow } from "./daemon";
 
 type Daemon = { ws: WebSocket; frames: Record<string, unknown>[]; closed: Promise<{ code: number; reason: string }> };
 
@@ -106,7 +107,7 @@ describe("keysInUse", () => {
 	it("names the hashes with a live socket or stream", async () => {
 		const stub = tenant();
 		const desk = await dial(stub, "desk", "", "daemon-key");
-		const answer = stub.streamRequest(new Request("https://relay/events/stream"), { hash: "phone-key", ends: 0 });
+		const answer = stub.streamRequest(new Request("https://relay/events/stream"), { hash: "phone-key", ends: 0, recorded: true });
 		const request = await frame(desk, "http_stream_request");
 		desk.ws.send(JSON.stringify({ type: "http_stream_start", request_id: request.request_id, status: 200, headers: {} }));
 		await answer;
@@ -211,10 +212,11 @@ describe("endKey", () => {
 	it("ends the key's event streams and cancels them at the daemon", async () => {
 		const stub = tenant();
 		const desk = await dial(stub, "desk", "", "daemon-key");
-		const answer = stub.streamRequest(new Request("https://relay/events/stream"), { hash: "phone-key", ends: 0 });
+		const answer = stub.streamRequest(new Request("https://relay/events/stream"), { hash: "phone-key", ends: 0, recorded: true });
 		const request = await frame(desk, "http_stream_request");
 		desk.ws.send(JSON.stringify({ type: "http_stream_start", request_id: request.request_id, status: 200, headers: {} }));
 		const body = (await answer).text();
+		await keyRow({ tenant: "t" }, "phone-key", { revoked: true }); // the alarm cuts only what the registry has ended
 		await stub.endKey("phone-key", Date.now() - 1);
 		await runDurableObjectAlarm(stub);
 		expect(await body).toBe("");
@@ -228,13 +230,24 @@ describe("endKey", () => {
 		const a = await dial(stub, "a", "", "k1");
 		const b = await dial(stub, "b", "", "k2");
 		const c = await dial(stub, "c", "", "k3");
+		await keyRow({ tenant: "t" }, "k1", { revoked: true });
+		await keyRow({ tenant: "t" }, "k2", { ends: Date.now() - 1000 });
 		await stub.endKey("k1", Date.now() - 1);
 		await stub.endKey("k2", Date.now() - 1);
 		expect(await runDurableObjectAlarm(stub)).toBe(true);
 		expect(await a.closed).toEqual({ code: 4001, reason: "relay key expired or revoked" });
 		expect(await b.closed).toEqual({ code: 4001, reason: "relay key expired or revoked" });
 		expect((await stub.daemons()).map((r) => r.daemon_id)).toEqual(["c"]);
-		expect(await runDurableObjectAlarm(stub)).toBe(false); // nothing left to fire
+		// No key end is left to fire. The sweep the ends armed (their keys were
+		// in use) runs once more, finds c's key unrecorded with no end, and stops.
+		await runInDurableObject(stub, async (_, state) => {
+			expect(state.storage.sql.exec("SELECT kind FROM alarms").toArray()).toEqual([{ kind: "sweep" }]);
+			state.storage.sql.exec("UPDATE alarms SET at = ?", Date.now() - 1);
+		});
+		await runDurableObjectAlarm(stub);
+		await runInDurableObject(stub, async (_, state) => {
+			expect(state.storage.sql.exec("SELECT kind FROM alarms").toArray()).toEqual([]);
+		});
 		c.ws.close();
 	});
 
@@ -269,5 +282,32 @@ describe("endKey", () => {
 			expect(await state.storage.getAlarm()).toBe(ends);
 		});
 		d.ws.close();
+	});
+});
+
+// An invented key is a tenant (any well-formed key is, as in Go), so every
+// route that wakes one must leave nothing stored for a tenant that never had
+// a daemon: storage kept per invented key would grow without bound.
+describe("a tenant that never had a daemon", () => {
+	it("stores nothing, whichever route woke it", async () => {
+		const { default: worker } = await import("../src/index");
+		const { secretHash } = await import("../src/keys");
+		const key = "rw_stored-" + crypto.randomUUID().replaceAll("-", "");
+		const E = env as unknown as import("../src/env").Env;
+		const get = (path: string, headers: Record<string, string> = { Authorization: `Bearer ${key}` }) => worker.fetch(new Request("https://relay.test" + path, { headers }), E);
+		const answers = [
+			(await get("/api/v1/daemons")).status,
+			(await get("/api/v1/machines")).status,
+			(await get("/peers")).status,
+			(await get(`/d/${key}/peers`, {})).status,
+			(await worker.fetch(new Request("https://relay.test/api/v1/machines/home", { method: "PUT", headers: { Authorization: `Bearer ${key}` }, body: '{"id":"desk"}' }), E)).status,
+		];
+		expect(answers).toEqual([200, 200, 502, 502, 404]); // Go's, for a tenant with no daemon
+		const stub = env.TENANT.getByName("token-" + (await secretHash(key)));
+		const stored = await runInDurableObject(stub, (_o, state) => ({
+			tables: state.storage.sql.exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '\\_cf\\_%' ESCAPE '\\' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'").toArray().map((r) => r.name),
+			kv: [...state.storage.kv.list()].length,
+		}));
+		expect(stored).toEqual({ tables: [], kv: 0 });
 	});
 });

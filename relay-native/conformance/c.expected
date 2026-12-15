@@ -9,8 +9,39 @@ mcp tools/list matches the pinned schemas
 mcp takes POST only (stateless: no stream to GET)
 mcp refuses a JSON-RPC batch
 mcp machines lists the caller's daemon, as structured content and its JSON text
+mcp peers lists the daemon's agents
+mcp send delivers a note through the daemon, from this connection
+mcp refuses a device key as the bearer
+mcp refuses a revoked device key
+consent POST from another origin is refused
+consent POST without a decision is 400
+consent POST with a query string is an invalid form
 # Shadow only (no test auth): "mcp refuses a relay key as the bearer". CI and
 # seams.sh turn test auth on and pass --mcp-test-auth, which skips it; it is
 # not listed here, and a run without the flag (the shadow) must pass it.
 # Device keys: test auth refuses them (unit-tested in test/mcp.test.ts). A
 # conformance check comes when native serves pairing (lane B), which mints one.
+# Decision 1 (workers-oauth-provider): discovery, registration, the token endpoint.
+oauth metadata
+oauth DCR is 201
+access: GET /.well-known/oauth-protected-resource
+access: GET /.well-known/oauth-protected-resource/mcp
+access: GET /.well-known/oauth-authorization-server
+access: POST /oauth/register
+access: POST /oauth/token
+# Go's /oauth/revoke: 200 whatever the token.
+access: POST /oauth/revoke
+# Decision 1: the consent page and the scripted flow.
+access: GET /oauth/authorize (cookie)
+oauth flow: consent and PKCE exchange issue tokens
+oauth flow: MCP tools/list with the access token
+oauth flow: refresh issues new tokens
+oauth flow: a reused refresh token is refused
+oauth flow: refresh reuse revokes the whole grant
+oauth flow: revoke ends the grant
+oauth consent refuses a revoked device key's relay secret
+# Decision 1: Connected apps.
+access: GET /oauth/connections (cookie)
+access: POST /oauth/connections (cookie)
+# Decision B2: a key in its rotation overlap approves no app (native only).
+native: consent refuses a key in its rotation overlap

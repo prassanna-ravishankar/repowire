@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -33,6 +34,10 @@ const maxNameLen = 64
 // flushWriteTimeout bounds each queued-delivery replay write on the connect
 // path: a wedged client must not park the connect handshake forever.
 const flushWriteTimeout = 10 * time.Second
+
+// connectedWriteTimeout bounds the connected frame's write: frames to a new
+// socket wait for it, so a handshake must end one way or the other.
+const connectedWriteTimeout = 10 * time.Second
 
 // defaultQueueMax duplicates service/delivery.go's defaultQueueMax (the queued-
 // delivery producer's per-peer cap): the connect-path flush lists at most this
@@ -254,7 +259,7 @@ func (h *Hub) HandleWS(w http.ResponseWriter, r *http.Request) {
 
 	params.ClaimedPeerID = paneConfirmedClaim(cf.PaneID, cf.AgentPID, cf.PeerID)
 	if cf.PaneID != nil && *cf.PaneID != "" {
-		if code := h.paneConnectRefusal(ctx, *cf.PaneID, cf.AgentPID, params.ClaimedPeerID, derefString(cf.HookBuild)); code != "" {
+		if code := h.paneConnectRefusal(ctx, *cf.PaneID, cf.AgentPID, params.ClaimedPeerID, derefString(cf.HookBuild), slices.Contains(cf.Capabilities, proto.CapThreadSteering)); code != "" {
 			h.refusePaneConnect(ctx, conn, code, params.ClaimedPeerID)
 			return
 		}
@@ -306,11 +311,17 @@ func (h *Hub) HandleWS(w http.ResponseWriter, r *http.Request) {
 	})
 	h.reg.SocketAttached(peerID) // registered attaching, so lazy repair could not demote it meanwhile
 
-	if err := wsjson.Write(ctx, conn, proto.ConnectedFrame{
+	// Every frame to this socket waits for Ready, so the handshake is
+	// bounded: a client that does not take its connected frame in time ends
+	// the socket (the deferred Disconnect), and the frames waiting with it.
+	connectedCtx, cancelConnected := context.WithTimeout(ctx, connectedWriteTimeout)
+	err = wsjson.Write(connectedCtx, conn, proto.ConnectedFrame{
 		Type:        proto.FrameConnected,
 		SessionID:   peerID,
 		DisplayName: assignedName,
-	}); err != nil {
+	})
+	cancelConnected()
+	if err != nil {
 		return
 	}
 	h.transport.Ready(peerID, conn)
