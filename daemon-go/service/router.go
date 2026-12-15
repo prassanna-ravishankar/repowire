@@ -7,8 +7,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/google/uuid"
-
 	"github.com/repowire/repowire/daemon-go/peer"
 	"github.com/repowire/repowire/daemon-go/proto"
 )
@@ -187,7 +185,7 @@ func (m *MessageRouter) SendAsk(
 
 	frame := map[string]any{
 		"type":           string(proto.FrameAsk),
-		"delivery_id":    "ask-delivery-" + uuid.NewString()[:8],
+		"delivery_id":    NewAskDeliveryID(),
 		"correlation_id": correlationID,
 		"to_peer":        string(toName),
 		"text":           hintedText,

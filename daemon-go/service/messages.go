@@ -101,8 +101,13 @@ func ValidMessageDelivery(mode string) bool {
 	return mode == MessageDeliveryPush || mode == MessageDeliveryPull
 }
 
-// NewNotifyDeliveryID mints a notify's delivery id, which is also its trace id.
-func NewNotifyDeliveryID() string { return "notif-delivery-" + uuid.NewString()[:8] }
+// NewNotifyDeliveryID mints a notify's delivery id, which is also its trace
+// id. Delivery ids carry a whole UUID: a receiver skips a delivery_id it has
+// already injected (#1366), so two deliveries must never share one.
+func NewNotifyDeliveryID() string { return "notif-delivery-" + uuid.NewString() }
+
+// NewAskDeliveryID mints an ask frame's delivery id (see NewNotifyDeliveryID).
+func NewAskDeliveryID() string { return "ask-delivery-" + uuid.NewString() }
 
 // Mode is p's delivery mode: the one p chose, else the daemon default for a
 // peer that can follow a nudge (an agent or orchestrator calls read).
