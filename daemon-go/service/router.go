@@ -7,8 +7,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/google/uuid"
-
 	"github.com/repowire/repowire/daemon-go/peer"
 	"github.com/repowire/repowire/daemon-go/proto"
 )
@@ -180,14 +178,18 @@ func (m *MessageRouter) SendAsk(
 	replyTo *string,
 	question map[string]any,
 	attachments []map[string]any,
+	deliveryID string,
 	messageID string,
 	recall string,
 ) (hookDelivery map[string]any, err error) {
+	if deliveryID == "" {
+		deliveryID = NewAskDeliveryID()
+	}
 	hintedText := proto.WithAskHint(text, proto.AskHint(firstNonEmpty(messageID, correlationID), question != nil))
 
 	frame := map[string]any{
 		"type":           string(proto.FrameAsk),
-		"delivery_id":    "ask-delivery-" + uuid.NewString()[:8],
+		"delivery_id":    deliveryID,
 		"correlation_id": correlationID,
 		"to_peer":        string(toName),
 		"text":           hintedText,

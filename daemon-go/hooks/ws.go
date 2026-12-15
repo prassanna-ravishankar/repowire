@@ -322,6 +322,9 @@ func RunWS() int {
 		}
 	}
 	unsafeStrikes, failures, goneStrikes := 0, 0, 0
+	// ledger outlives each connection, so a repeat sent on a replacement
+	// socket or in a later replay is acked, not injected again (#1366).
+	ledger := NewDeliveryLedger()
 	for {
 		// A gone pane ends the hook whatever is known of its agent (#553):
 		// with an unknown (0) or recycled live agent pid, the check below
@@ -452,7 +455,7 @@ func RunWS() int {
 				}
 				break
 			}
-			stop, unsafeStrikes = handleMessage(ctx, conn, message, pane, expectedCommand, boundary, unsafeStrikes)
+			stop, unsafeStrikes = handleMessage(ctx, conn, ledger, message, pane, expectedCommand, boundary, unsafeStrikes)
 		}
 		_ = conn.CloseNow()
 		cancel()
@@ -522,7 +525,7 @@ func watchAgent(ctx context.Context, conn *websocket.Conn, pane proto.Pane, agen
 	}
 }
 
-func handleMessage(ctx context.Context, conn *websocket.Conn, data map[string]any, pane proto.Pane, expectedCommand string, boundary proto.CircleBoundary, unsafeStrikes int) (bool, int) {
+func handleMessage(ctx context.Context, conn *websocket.Conn, ledger *DeliveryLedger, data map[string]any, pane proto.Pane, expectedCommand string, boundary proto.CircleBoundary, unsafeStrikes int) (bool, int) {
 	typ := stringValue(data, "type")
 	if typ == "ping" {
 		safe := paneSafe(pane, expectedCommand)
@@ -544,6 +547,17 @@ func handleMessage(ctx context.Context, conn *websocket.Conn, data map[string]an
 	if typ != "ask" && typ != "notify" && typ != "broadcast" {
 		return false, unsafeStrikes
 	}
+	seen, done, err := ledger.Begin(ctx, stringValue(data, "delivery_id"))
+	switch {
+	case err != nil: // gave up waiting on the first copy's injection
+		return false, unsafeStrikes
+	case seen:
+		sendDeliveryAck(ctx, conn, data, "accepted", DuplicateDetail)
+		return false, unsafeStrikes
+	}
+	// Each outcome settles the claim before its receipt, which may block on a
+	// dying socket; the deferred one is a backstop.
+	defer done(false)
 	from, to, text := firstNonempty(stringValue(data, "from_peer"), "unknown"), stringValue(data, "to_peer"), stringValue(data, "text")+formatAttachments(data["attachments"])
 	injected := formatInboundMessage(from, stringValue(data, "from_role"), to, typ, stringValue(data, "correlation_id"), stringValue(data, "message_id"), text) + proto.RecallBlock(stringValue(data, "recall"))
 	backend := firstNonempty(os.Getenv("REPOWIRE_BACKEND"), "claude-code")
@@ -553,6 +567,7 @@ func handleMessage(ctx context.Context, conn *websocket.Conn, data map[string]an
 		if socket == "" {
 			detail = "Claude native inbox unavailable; Claude Code 2.1.224 or newer is required"
 		} else if err := injectClaudeInbox(socket, injected); err == nil {
+			done(true)
 			sendDeliveryAck(ctx, conn, data, "accepted", "claude inbox socket")
 			return false, unsafeStrikes
 		} else {
@@ -562,6 +577,7 @@ func handleMessage(ctx context.Context, conn *websocket.Conn, data map[string]an
 	} else {
 		detail = "runtime " + backend + " has no native inbox transport"
 	}
+	done(false) // a repeat retries now, not after this receipt
 	sendDeliveryAck(ctx, conn, data, "failed", detail)
 	if typ == "ask" {
 		sendFrameError(ctx, conn, stringValue(data, "correlation_id"), detail)

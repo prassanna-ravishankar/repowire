@@ -58,6 +58,11 @@ type Bridge struct {
 	pending                map[int64]chan rpcReply
 	threadsMu              sync.Mutex
 	threads                map[string]*threadPeer
+	// deliveries are the delivery_ids this bridge injected, into any of its
+	// threads (#1366). Bridge-wide, not per thread: a thread closed and
+	// found again gets a new threadPeer, and a repeat must still be known.
+	deliveriesOnce sync.Once
+	deliveries     *hooks.DeliveryLedger
 	// closed tracks threads whose peer an operator closed (#530); guarded by threadsMu.
 	closed map[string]tombstone
 	// internal holds the runtime's own helper threads (see meshThread), so
@@ -1178,7 +1183,20 @@ func (p *threadPeer) inject(ctx context.Context, conn *websocket.Conn, frame map
 	cid := stringValue(frame, "correlation_id")
 	text := stringValue(frame, "text") + hooks.FormatAttachments(frame["attachments"])
 	deliveryID := stringValue(frame, "delivery_id")
+	seen, done, err := p.bridge.injected().Begin(ctx, deliveryID)
+	switch {
+	case err != nil: // gave up waiting on the first copy's injection
+		return
+	case seen:
+		p.deliveryAck(ctx, conn, deliveryID, kind, "accepted", hooks.DuplicateDetail)
+		return
+	}
+	// Each outcome settles the claim before its receipt, which may block on a
+	// dying socket; the deferred one is a backstop (a later done(false)
+	// never undoes a record).
+	defer done(false)
 	if text == "" {
+		done(false)
 		p.deliveryAck(ctx, conn, deliveryID, stringValue(frame, "type"), "failed", "empty delivery")
 		return
 	}
@@ -1191,7 +1209,6 @@ func (p *threadPeer) inject(ctx context.Context, conn *websocket.Conn, frame map
 	text = hooks.FormatInboundMessage(firstNonempty(stringValue(frame, "from_peer"), "unknown"), stringValue(frame, "from_role"), stringValue(frame, "to_peer"), kind, cid, stringValue(frame, "message_id"), text) + proto.RecallBlock(stringValue(frame, "recall"))
 	input := []any{map[string]any{"type": "text", "text": text}}
 	input = append(input, attachmentInputs(frame["attachments"])...)
-	var err error
 	if activeTurn != "" {
 		_, err = p.bridge.call(callCtx, "turn/steer", map[string]any{"threadId": p.id, "expectedTurnId": activeTurn, "input": input})
 		if err != nil {
@@ -1202,10 +1219,19 @@ func (p *threadPeer) inject(ctx context.Context, conn *websocket.Conn, frame map
 	}
 	if err != nil {
 		p.demoteIfDenied(ctx, err)
+		done(false) // a repeat retries now, not after this receipt
 		p.deliveryAck(ctx, conn, deliveryID, kind, "failed", err.Error())
 		return
 	}
+	done(true) // before the receipt, which may block on a dying socket
 	p.deliveryAck(ctx, conn, deliveryID, kind, "accepted", "codex thread API")
+}
+
+// injected is the thread's delivery ledger (#1366), kept across its mesh
+// reconnects.
+func (b *Bridge) injected() *hooks.DeliveryLedger {
+	b.deliveriesOnce.Do(func() { b.deliveries = hooks.NewDeliveryLedger() })
+	return b.deliveries
 }
 
 // directInputDenied is the App Server's exact refusal for multi-agent v2

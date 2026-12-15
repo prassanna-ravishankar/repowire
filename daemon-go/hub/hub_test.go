@@ -225,7 +225,7 @@ func TestSendAskRealSocketAckWithin750ms(t *testing.T) {
 
 	start := time.Now()
 	hook, err := h.router.SendAsk(context.Background(), service.Sender{Name: "alpha"}, peerID, "beta", "beta",
-		"cid-real", "real ask", nil, nil, nil, "", "")
+		"cid-real", "real ask", nil, nil, nil, "", "", "")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}

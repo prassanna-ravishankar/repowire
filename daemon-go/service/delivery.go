@@ -503,7 +503,7 @@ func inboxHookDelivery(receipt InboxReceipt) map[string]any {
 // queueNotify does a notify. Best effort: the ask stays open whether or not it
 // could be queued, and a structured question still reaches the recipient
 // through its Stop reminder.
-func (d *PeerDelivery) queueAsk(ctx context.Context, params DeliverAskParams, from *proto.Peer, target *proto.Peer, msg *state.PeerMessage, pull bool) error {
+func (d *PeerDelivery) queueAsk(ctx context.Context, params DeliverAskParams, deliveryID string, from *proto.Peer, target *proto.Peer, msg *state.PeerMessage, pull bool) error {
 	if d.store == nil {
 		return ErrQueueUnavailable
 	}
@@ -519,6 +519,7 @@ func (d *PeerDelivery) queueAsk(ctx context.Context, params DeliverAskParams, fr
 	}
 	cid := params.CorrelationID
 	queued, err := d.store.EnqueueDelivery(ctx, state.QueuedDelivery{
+		DeliveryID:        deliveryID, // the live send's id, so a receiver that took it skips the replay
 		PeerID:            string(target.PeerID),
 		RepowireSessionID: d.sessionIDForPeer(ctx, &target.PeerID),
 		Kind:              state.DeliveryAsk,
@@ -728,12 +729,16 @@ func (d *PeerDelivery) DeliverAsk(ctx context.Context, params DeliverAskParams) 
 		params.Attachments = nil
 	}
 
+	// One delivery id for the live send and any queued copy, so a receiver
+	// that took the live frame skips the replay (#1366).
+	deliveryID := NewAskDeliveryID()
+
 	// A busy recipient is not interrupted: the ask waits in the durable
 	// queue, as a notify does, and is replayed when the turn ends (by the
 	// Stop hook where one drains it, else over the peer's socket when it
 	// reports idle; see hub replayAtIdle).
 	if wsRecipientWaits(target) {
-		if err := d.queueAsk(ctx, params, from, target, msg, pull); err != nil {
+		if err := d.queueAsk(ctx, params, deliveryID, from, target, msg, pull); err != nil {
 			return AskResult{}, err
 		}
 		return AskResult{Transport: "deferred", MessageID: messageID(msg)}, nil
@@ -741,7 +746,7 @@ func (d *PeerDelivery) DeliverAsk(ctx context.Context, params DeliverAskParams) 
 
 	hookDelivery, err := d.router.SendAsk(
 		ctx, SenderOf(from, params.FromPeer), target.PeerID, target.DisplayName, proto.DisplayName(params.ToPeer),
-		params.CorrelationID, params.Text, params.ReplyTo, params.Question, params.Attachments, messageID(msg), recall.Text,
+		params.CorrelationID, params.Text, params.ReplyTo, params.Question, params.Attachments, deliveryID, messageID(msg), recall.Text,
 	)
 	if err != nil {
 		// Injection failure at a live pane: do NOT mark unreachable (fail loud,
@@ -755,7 +760,7 @@ func (d *PeerDelivery) DeliverAsk(ctx context.Context, params DeliverAskParams) 
 				// The open ask waits, and a copy waits in the durable queue,
 				// replayed in full (text, attachments, message id) when the
 				// recipient reconnects; closing the ask drops it.
-				if qerr := d.queueAsk(ctx, params, from, target, msg, pull); qerr != nil {
+				if qerr := d.queueAsk(ctx, params, deliveryID, from, target, msg, pull); qerr != nil {
 					return AskResult{}, fmt.Errorf("%w (%w)", err, qerr)
 				}
 				return AskResult{Transport: "deferred", MessageID: messageID(msg)}, nil

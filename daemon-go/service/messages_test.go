@@ -11,6 +11,8 @@ import (
 
 	"github.com/repowire/repowire/daemon-go/proto"
 	"github.com/repowire/repowire/daemon-go/state"
+
+	"github.com/google/uuid"
 )
 
 func newMessageStore(t *testing.T) *state.Store {
@@ -525,5 +527,23 @@ func TestALostReceiptKeepsAPullAskReadable(t *testing.T) {
 	id, _ := f.lastFrame.(map[string]any)["message_id"].(string)
 	if msg, _ := messages.Get(ctx, id); msg == nil || msg.Text != "the question body" {
 		t.Fatalf("the nudged ask %q is gone: %+v", id, msg)
+	}
+}
+
+// Delivery ids are whole UUIDs, unique enough for a receiver to skip one it
+// has already injected (#1366): 8 hex digits left two deliveries in 65,536
+// sharing one within a receiver's 4,096-id ledger.
+func TestDeliveryIDsCarryAWholeUUID(t *testing.T) {
+	for _, mint := range []struct {
+		prefix string
+		id     func() string
+	}{{"notif-delivery-", NewNotifyDeliveryID}, {"ask-delivery-", NewAskDeliveryID}} {
+		id := mint.id()
+		if !strings.HasPrefix(id, mint.prefix) {
+			t.Fatalf("%s lacks %s", id, mint.prefix)
+		}
+		if _, err := uuid.Parse(strings.TrimPrefix(id, mint.prefix)); err != nil {
+			t.Fatalf("%s: not a whole UUID: %v", id, err)
+		}
 	}
 }

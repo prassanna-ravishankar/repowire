@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -100,7 +101,9 @@ func (q *fakeQueue) EnqueueDelivery(ctx context.Context, d state.QueuedDelivery,
 		return nil, nil
 	}
 	out := d
-	out.DeliveryID = "qd-test"
+	if out.DeliveryID == "" { // as the store: a given id is kept
+		out.DeliveryID = "qd-test"
+	}
 	q.enqueued = append(q.enqueued, out)
 	return &out, nil
 }
@@ -613,5 +616,24 @@ func TestWaitingAskFailsLoudWithoutAQueue(t *testing.T) {
 	_, err := d.DeliverAsk(context.Background(), DeliverAskParams{FromPeer: "alpha", ToPeer: "beta", Text: "q", CorrelationID: "cid-2", DeferUnreachable: true})
 	if !errors.Is(err, ErrNotConnected) || !errors.Is(err, ErrQueueUnavailable) {
 		t.Fatalf("unreachable ask err = %v", err)
+	}
+}
+
+// An ask whose live frame may have reached its recipient, and is then queued
+// because the recipient is unreachable, is queued under that frame's own
+// delivery_id: a receiver that took the live copy skips the replay (#1366).
+func TestAQueuedAskKeepsItsLiveDeliveryID(t *testing.T) {
+	offline := peerWith("repow-default-bbbb", "beta", "default", proto.StatusOnline)
+	f := &fakeTransport{ackErr: fmt.Errorf("%w: %w", ErrNotConnected, ErrReceiptLost)}
+	q := &fakeQueue{}
+	d := NewPeerDelivery(&fakeRegistry{peers: []*proto.Peer{offline}}, newRouterWithFake(f), f, NewAskTracker(0), q)
+	if _, err := d.DeliverAsk(context.Background(), DeliverAskParams{FromPeer: "alpha", ToPeer: "beta", Text: "q", CorrelationID: "cid-live", DeferUnreachable: true}); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	live, _ := f.lastFrame.(map[string]any)["delivery_id"].(string)
+	f.mu.Unlock()
+	if len(q.enqueued) != 1 || live == "" || q.enqueued[0].DeliveryID != live {
+		t.Fatalf("live delivery_id %q, queued %+v", live, q.enqueued)
 	}
 }
