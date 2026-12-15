@@ -104,6 +104,41 @@ func TestTheBridgeInjectsARepeatedDeliveryOnce(t *testing.T) {
 	}
 }
 
+// The thread records a delivery the App Server took before writing its
+// receipt, so a receipt stuck on a dying socket never holds up a repeat on
+// the replacement: while the receipt cannot be written, the id is seen.
+func TestTheBridgeRecordsADeliveryBeforeItsReceipt(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	b, took := appServerCounting(t, ctx, new(atomic.Bool))
+	p := &threadPeer{bridge: b, id: "thread-1"}
+	conn, daemon := meshPair(t, ctx)
+	p.writeMu.Lock() // the receipt cannot be written
+	injected := make(chan struct{})
+	go func() {
+		defer close(injected)
+		p.inject(ctx, conn, map[string]any{"type": "notify", "delivery_id": dedupID, "text": "hello"})
+	}()
+	settled := false
+	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline) && !settled; time.Sleep(10 * time.Millisecond) {
+		now, stop := context.WithCancel(ctx)
+		stop() // no waiting on an in-flight injection
+		seen, done, _ := b.injected().Begin(now, dedupID)
+		if done != nil {
+			done(false) // claimed it before the inject did: let it go
+		}
+		settled = seen && took.Load() == 1
+	}
+	p.writeMu.Unlock()
+	if !settled {
+		t.Fatal("the delivery was not recorded while its receipt was blocked")
+	}
+	<-injected
+	if ack := ackOn(t, ctx, daemon); ack["status"] != "accepted" {
+		t.Fatalf("ack = %v", ack)
+	}
+}
+
 // A failed start is not recorded: its repeat is started.
 func TestTheBridgeRetriesARepeatWhoseStartFailed(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

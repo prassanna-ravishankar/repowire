@@ -112,8 +112,15 @@ func TestARepeatWaitsForTheFirstCopysInjection(t *testing.T) {
 			t.Fatalf("first taken=%v: repeat seen=%v", ok, s)
 		}
 	}
+	// A deferred done(false) after done(true) does not undo the record.
+	_, done, _ := l.Begin(context.Background(), uid(13))
+	done(true)
+	done(false)
+	if !seen(l, uid(13)) {
+		t.Fatal("a second done undid the first")
+	}
 	id := uid(12)
-	_, done, _ := l.Begin(context.Background(), id)
+	_, done, _ = l.Begin(context.Background(), id)
 	defer done(false)
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()

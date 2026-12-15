@@ -555,8 +555,7 @@ func handleMessage(ctx context.Context, conn *websocket.Conn, ledger *DeliveryLe
 		sendDeliveryAck(ctx, conn, data, "accepted", DuplicateDetail)
 		return false, unsafeStrikes
 	}
-	taken := false
-	defer func() { done(taken) }()
+	defer done(false) // a path that returns without injecting
 	from, to, text := firstNonempty(stringValue(data, "from_peer"), "unknown"), stringValue(data, "to_peer"), stringValue(data, "text")+formatAttachments(data["attachments"])
 	injected := formatInboundMessage(from, stringValue(data, "from_role"), to, typ, stringValue(data, "correlation_id"), stringValue(data, "message_id"), text) + proto.RecallBlock(stringValue(data, "recall"))
 	backend := firstNonempty(os.Getenv("REPOWIRE_BACKEND"), "claude-code")
@@ -566,7 +565,7 @@ func handleMessage(ctx context.Context, conn *websocket.Conn, ledger *DeliveryLe
 		if socket == "" {
 			detail = "Claude native inbox unavailable; Claude Code 2.1.224 or newer is required"
 		} else if err := injectClaudeInbox(socket, injected); err == nil {
-			taken = true
+			done(true)
 			sendDeliveryAck(ctx, conn, data, "accepted", "claude inbox socket")
 			return false, unsafeStrikes
 		} else {

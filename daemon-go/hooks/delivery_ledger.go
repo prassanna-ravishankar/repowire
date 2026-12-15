@@ -68,7 +68,10 @@ func uniqueID(id string) bool {
 // Begin claims id for one injection. seen is true when id was injected
 // already: the caller acks the repeat and injects nothing. Otherwise the
 // caller injects and then calls done with whether the runtime took it, so
-// only a taken frame is remembered and a failed one is retried. A repeat
+// only a taken frame is remembered and a failed one is retried. Call done as
+// soon as the runtime answers, before writing the receipt: a receipt stuck
+// on a dying socket must not hold up a repeat on its replacement. A later
+// done(false) never undoes a record, so a deferred one is a safe backstop. A repeat
 // that comes while the first is still being injected (a replacement socket,
 // a reopened thread) waits for its outcome; err is ctx's if it gives up
 // first. An id that is empty or not unique (uniqueID) is never tracked.

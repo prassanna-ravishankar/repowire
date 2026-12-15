@@ -1191,8 +1191,7 @@ func (p *threadPeer) inject(ctx context.Context, conn *websocket.Conn, frame map
 		p.deliveryAck(ctx, conn, deliveryID, kind, "accepted", hooks.DuplicateDetail)
 		return
 	}
-	taken := false
-	defer func() { done(taken) }()
+	defer done(false) // a path that returns without injecting
 	if text == "" {
 		p.deliveryAck(ctx, conn, deliveryID, stringValue(frame, "type"), "failed", "empty delivery")
 		return
@@ -1219,7 +1218,7 @@ func (p *threadPeer) inject(ctx context.Context, conn *websocket.Conn, frame map
 		p.deliveryAck(ctx, conn, deliveryID, kind, "failed", err.Error())
 		return
 	}
-	taken = true
+	done(true) // before the receipt, which may block on a dying socket
 	p.deliveryAck(ctx, conn, deliveryID, kind, "accepted", "codex thread API")
 }
 
