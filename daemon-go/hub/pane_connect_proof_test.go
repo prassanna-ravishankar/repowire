@@ -322,7 +322,8 @@ func TestAfterARehookThePeerKeepsItsSocket(t *testing.T) {
 func TestAPaneOnAnotherServerIsNotVerifiedAgainstTheDaemonsPane(t *testing.T) {
 	s := newPaneConnectHub(t, paneProcs{alive: map[int]bool{901: true}, root: map[int]int{901: 900}})
 	resp, _ := s.connect(t, "%40", 901, "", map[string]any{"tmux_socket": "/srv/other"})
-	if resp["type"] != "error" || !strings.Contains(fmt.Sprint(resp["error"]), "foreign_tmux_server") {
+	if resp["type"] != "error" || resp["code"] != codeForeignTmuxServer || resp["final"] != true ||
+		!strings.Contains(fmt.Sprint(resp["error"]), "run the agent in the daemon's tmux server") {
 		t.Fatalf("connect from another server = %v, want foreign_tmux_server", resp)
 	}
 	if peers := s.h.reg.GetAllPeers(); len(peers) != 0 {

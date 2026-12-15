@@ -331,7 +331,10 @@ func (o *fileOwnership) ValidateBootstrap(pane proto.Pane) OwnershipValidation {
 		return OwnershipValidation{Error: "missing_ownership", Hint: "Pane-backed registration requires a pane id."}
 	}
 	if pane.Socket != "" && !o.ownServer(pane) {
-		return foreignPane(pane, o.local(pane.ID))
+		refusal := foreignPane(pane, o.local(pane.ID))
+		refusal.Hint = fmt.Sprintf("The agent's pane is on tmux server %s, and this daemon registers panes only on its own server (%s): run the agent in the daemon's tmux server, or see #1400.",
+			pane.Socket, firstNonEmpty(o.local(pane.ID).Socket, "none running"))
+		return refusal
 	}
 	paneID := pane.ID
 	ev := o.probe(paneID)

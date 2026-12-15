@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"strings"
 	"sync"
 	"time"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/coder/websocket/wsjson"
 
 	"github.com/repowire/repowire/daemon-go/proto"
+	"github.com/repowire/repowire/daemon-go/service"
 )
 
 // handoverStallAfter is how long a minted epoch may wait for its hook to
@@ -111,17 +113,26 @@ type epochLapse int
 
 const (
 	lapseNone epochLapse = iota
-	lapseHold            // offline, or its agent exited: its hold ends
-	lapseAll             // gone from the registry
+	lapseHold            // its agent exited or its pane died: its hold ends
+	lapseAll             // gone from the registry, or retired
 )
 
-// judge applies the rules to c and records the outcome. lapsed says what
-// remains of each peer's entry.
-func (e *hookEpochs) judge(c epochConnect, lapsed func(proto.PeerID) epochLapse) epochVerdict {
+// epochEvidence says what remains of id's entry, whose hold is on hold. deep
+// asks for the evidence that costs a process or tmux query (agent exited,
+// pane dead); without it only the registry is read (gone, retired). A peer
+// merely offline keeps its hold: a socket blip marks it offline, and its own
+// hook must get the socket back, not whichever hook reconnects first.
+type epochEvidence func(id proto.PeerID, hold proto.Pane, deep bool) epochLapse
+
+// judge applies the rules to c and records the outcome. Every entry is
+// checked against the registry; the entries this connect consults (its own
+// peer's, and any hold on its pane) also against their agent and pane.
+func (e *hookEpochs) judge(c epochConnect, lapsed epochEvidence) epochVerdict {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	for id, st := range e.peers {
-		switch lapsed(id) {
+		deep := st.current != "" && (id == c.peer || st.currentPane.Same(c.pane))
+		switch lapsed(id, st.currentPane, deep) {
 		case lapseAll:
 			delete(e.peers, id)
 		case lapseHold:
@@ -196,20 +207,43 @@ func (e *hookEpochs) stalledSince(peer proto.PeerID, now time.Time) (time.Time, 
 	return st.pendingSince, true
 }
 
-// epochLapse is what remains of id's epoch entry, from the registry: a peer
-// gone loses it, and one offline or whose agent exited loses its hold.
-func (h *Hub) epochLapse(id proto.PeerID) epochLapse {
+// epochLapse is the registry's and the host's evidence for id's entry (see
+// epochEvidence): a peer gone or retired loses it; one whose agent exited, or,
+// with no agent pid known, whose pane is dead, loses its hold.
+func (h *Hub) epochLapse(id proto.PeerID, hold proto.Pane, deep bool) epochLapse {
 	p, ok := h.reg.GetPeer(id)
-	if !ok {
+	if !ok || h.reg.Retirement(id) != "none" {
 		return lapseAll
 	}
-	if p.Status == proto.StatusOffline {
-		return lapseHold
+	if !deep {
+		return lapseNone
 	}
-	if p.AgentPID != nil && *p.AgentPID > 0 && h.spawn != nil && h.spawn.proc != nil && !h.spawn.proc.Alive(*p.AgentPID) {
+	if p.AgentPID != nil && *p.AgentPID > 0 {
+		if h.spawn != nil && h.spawn.proc != nil && !h.spawn.proc.Alive(*p.AgentPID) {
+			return lapseHold
+		}
+		return lapseNone
+	}
+	if h.paneGone(hold) {
 		return lapseHold
 	}
 	return lapseNone
+}
+
+// paneGone reports whether pane, on the daemon's own tmux server, no longer
+// exists. A pane on another or an unknown server is never judged gone.
+func (h *Hub) paneGone(pane proto.Pane) bool {
+	if h.paneGoneProbe != nil {
+		return h.paneGoneProbe(pane)
+	}
+	if pane.ID == "" || !pane.Same(service.LocalPane(pane.ID)) {
+		return false
+	}
+	// One field, so no separator a locale could rewrite (#1402).
+	cmd, cancel := service.TmuxCommand("display-message", "-t", pane.ID, "-p", "#{pane_id}")
+	defer cancel()
+	out, err := cmd.Output()
+	return err != nil || strings.TrimSpace(string(out)) != pane.ID
 }
 
 // refuseStaleHook answers a connect the epoch rules refuse: a hook that no

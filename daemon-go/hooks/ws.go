@@ -654,15 +654,16 @@ func nextGoneStrikes(prev int, gone bool) (int, bool) {
 	return prev + 1, prev+1 >= goneStrikeLimit
 }
 
-// refusedHookCode is the daemon's refusal of this hook's pane claim (#1200),
-// or "": its agent is not running in the pane, or it reports no agent pid
-// while another hook holds the peer's socket. The hook stops on either.
+// refusedHookCode is the daemon's refusal of this hook's pane claim (#1200,
+// #1399), or "": its agent is not running in the pane, another hook holds
+// the peer or pane, or the pane is on another tmux server. The hook stops on
+// each.
 func refusedHookCode(response map[string]any) string {
 	if stringValue(response, "type") != "error" {
 		return ""
 	}
 	switch code := stringValue(response, "code"); code {
-	case "agent_not_in_pane", "unproven_takeover":
+	case "agent_not_in_pane", "unproven_takeover", "foreign_tmux_server":
 		return code
 	}
 	return ""

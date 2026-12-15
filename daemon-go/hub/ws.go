@@ -186,13 +186,19 @@ func (h *Hub) HandleWS(w http.ResponseWriter, r *http.Request) {
 	}
 	circleSource := derefString(cf.CircleSource)
 	if cf.PaneID != nil && *cf.PaneID != "" {
-		verifiedCircle, verifiedRole, code, detail := h.verifiedPaneIdentity(proto.PaneOf(derefString(cf.TmuxSocket), *cf.PaneID), backend, derefString(path), circle, requestedRole)
-		if code != http.StatusOK {
-			_ = wsjson.Write(ctx, conn, proto.ErrorFrame{Type: proto.FrameError, Error: detail})
+		v := h.verifiedPaneIdentity(proto.PaneOf(derefString(cf.TmuxSocket), *cf.PaneID), backend, derefString(path), circle, requestedRole)
+		if v.status != http.StatusOK {
+			// A pane on another tmux server stays refused however often the
+			// client retries: final, so it stops and says so (#1399).
+			frame := proto.ErrorFrame{Type: proto.FrameError, Error: v.detail}
+			if v.code == codeForeignTmuxServer {
+				frame.Code, frame.Final = v.code, true
+			}
+			_ = wsjson.Write(ctx, conn, frame)
 			_ = conn.Close(4003, "Unverified pane identity")
 			return
 		}
-		circle, role = verifiedCircle, verifiedRole
+		circle, role = v.circle, v.role
 		circleSource = "tmux"
 		if h.spawn.boundary == proto.CircleBoundaryWindow {
 			circleSource = "tmux_window"

@@ -176,12 +176,11 @@ func (h *Hub) registerPeerImpl(r *http.Request, req RegisterPeerRequest, persist
 	}
 	role, circle, circleSource := req.Role, "", derefString(req.CircleSource)
 	if req.PaneID != nil && *req.PaneID != "" {
-		var code int
-		var detail string
-		circle, role, code, detail = h.verifiedPaneIdentity(proto.PaneOf(derefString(req.TmuxSocket), *req.PaneID), backend, derefString(req.Path), derefString(req.Circle), req.Role)
-		if code != http.StatusOK {
-			return RegisterResponse{}, code, detail
+		v := h.verifiedPaneIdentity(proto.PaneOf(derefString(req.TmuxSocket), *req.PaneID), backend, derefString(req.Path), derefString(req.Circle), req.Role)
+		if v.status != http.StatusOK {
+			return RegisterResponse{}, v.status, v.detail
 		}
+		circle, role = v.circle, v.role
 		circleSource = "tmux"
 		if h.spawn.boundary == proto.CircleBoundaryWindow {
 			circleSource = "tmux_window"
@@ -301,38 +300,53 @@ func validCircleSource(source string) bool {
 	}
 }
 
-func (h *Hub) verifiedPaneIdentity(pane proto.Pane, backend proto.AgentType, path, requestedCircle string, requestedRole proto.PeerRole) (string, proto.PeerRole, int, string) {
+// paneVerdict is the outcome of checking a pane-backed registration against
+// the daemon's tmux evidence: the verified circle and role, or an HTTP status
+// with its detail and, for a proof refusal, the proof's code.
+type paneVerdict struct {
+	circle string
+	role   proto.PeerRole
+	status int
+	detail string
+	code   string
+}
+
+func (h *Hub) verifiedPaneIdentity(pane proto.Pane, backend proto.AgentType, path, requestedCircle string, requestedRole proto.PeerRole) paneVerdict {
 	if h.spawn == nil || h.spawn.svc == nil {
-		return "", "", http.StatusForbidden, "pane-backed runtime registration requires live tmux evidence"
+		return paneVerdict{status: http.StatusForbidden, detail: "pane-backed runtime registration requires live tmux evidence"}
 	}
 	proof := h.spawn.svc.Ownership().ValidateBootstrap(pane)
 	if !proof.OK || proof.Evidence == nil {
-		return "", "", http.StatusForbidden, "pane-backed runtime registration rejected: " + proof.Error
+		detail := "pane-backed runtime registration rejected: " + proof.Error
+		if proof.Hint != "" {
+			detail += ": " + proof.Hint
+		}
+		return paneVerdict{status: http.StatusForbidden, detail: detail, code: proof.Error}
 	}
 	circle := tmuxEvidenceCircle(h.spawn.boundary, proof.Evidence)
 	role := proto.RoleAgent
 	if proof.Record != nil {
 		if proof.Record.Backend != string(backend) || service.NormPath(proof.Record.Path) != service.NormPath(path) {
-			return "", "", http.StatusForbidden, "pane-backed runtime registration does not match spawn ownership"
+			return paneVerdict{status: http.StatusForbidden, detail: "pane-backed runtime registration does not match spawn ownership"}
 		}
 		if proof.Record.Circle != circle {
-			return "", "", http.StatusForbidden, "pane-backed runtime registration circle contradicts live tmux evidence"
+			return paneVerdict{status: http.StatusForbidden, detail: "pane-backed runtime registration circle contradicts live tmux evidence"}
 		}
 		role = proto.PeerRole(proof.Record.Role)
 	}
 	if !isValidIdentifier(circle) || !role.Valid() {
-		return "", "", http.StatusConflict, "pane evidence has invalid circle or role"
+		return paneVerdict{status: http.StatusConflict, detail: "pane evidence has invalid circle or role"}
 	}
 	if service.NormPath(proof.Evidence.CurrentPath) != service.NormPath(path) {
-		return "", "", http.StatusForbidden, "pane-backed runtime path contradicts live tmux evidence"
+		return paneVerdict{status: http.StatusForbidden, detail: "pane-backed runtime path contradicts live tmux evidence"}
 	}
 	if requestedCircle != "" && requestedCircle != circle {
-		return "", "", http.StatusForbidden, "pane-backed runtime registration circle contradicts pane evidence"
+		return paneVerdict{status: http.StatusForbidden, detail: "pane-backed runtime registration circle contradicts pane evidence"}
 	}
 	if requestedRole != "" && requestedRole != role {
-		return "", "", http.StatusForbidden, "pane-backed runtime registration role contradicts pane evidence"
+		return paneVerdict{status: http.StatusForbidden, detail: "pane-backed runtime registration role contradicts pane evidence"}
 	}
-	return circle, role, http.StatusOK, ""
+	return paneVerdict{circle: circle, role: role, status: http.StatusOK}
 }
 
 func tmuxEvidenceCircle(boundary proto.CircleBoundary, evidence *service.TmuxPaneEvidence) string {

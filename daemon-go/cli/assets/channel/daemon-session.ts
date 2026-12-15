@@ -194,15 +194,16 @@ export function connectFrame(
 }
 
 /**
- * What a refused connect means for the next one: a final refusal (an operator
- * closed the peer) stops reconnecting, as running ws-hooks do; a soft
- * retirement drops the claim, so the next connect registers afresh; and a
- * newer connection holding the session's pane (#1399) stops it too.
+ * What a refused connect means for the next one: an operator's close stops
+ * reconnecting, as running ws-hooks do; any other final refusal (a newer
+ * connection holds the session's pane, or the pane is on another tmux server
+ * than the daemon's, #1399) stops too, and the session is told the daemon's
+ * reason; a soft retirement drops the claim, so the next connect registers
+ * afresh.
  */
-export function afterRefusal(msg: { code?: string; final?: boolean }): "stop" | "forget" | "replaced" | null {
-  if (msg.code === "unproven_takeover" && msg.final) return "replaced";
-  if (msg.code !== "peer_retired") return null;
-  return msg.final ? "stop" : "forget";
+export function afterRefusal(msg: { code?: string; final?: boolean }): "stop" | "forget" | "refused" | null {
+  if (msg.code === "peer_retired") return msg.final ? "stop" : "forget";
+  return msg.final ? "refused" : null;
 }
 
 export interface InboundMessage {
@@ -317,14 +318,12 @@ export class DaemonSession {
 
       if (msg.type === "error") {
         const next = afterRefusal(msg);
-        if (next === "replaced") {
+        if (next === "refused") {
           this.stopped = true;
-          console.error(`repowire: a newer connection holds this session's pane (${this.sessionId}); not reconnecting`);
+          const reason = String(msg.error || msg.code);
+          console.error(`repowire: the daemon refused this session for good (${msg.code}): ${reason}; not reconnecting`);
           try {
-            await this.onStop(
-              "Another Repowire connection now holds this session's tmux pane, so this one left the mesh and will not reconnect. " +
-                "If this session is the one in use, restart it to rejoin.",
-            );
+            await this.onStop(`Repowire refused this session's connection and it will not reconnect: ${reason}`);
           } catch (err) {
             console.error(`repowire: could not tell the session it left the mesh: ${err instanceof Error ? err.message : String(err)}`);
           }

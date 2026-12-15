@@ -421,9 +421,10 @@ async function handleDaemonMessage(conn: PeerConn, data: Record<string, unknown>
     sendStatus(conn, conn.busy ? "busy" : "idle")
   } else if (msgType === "error") {
     console.error(`[repowire] Daemon rejected ${conn.peerName}: ${String(data.error || "unknown error")}`)
-    if ((data.code === "peer_retired" || data.code === "unproven_takeover") && data.final === true) {
-      // An operator closed this peer (kill_peer), or a newer instance holds
-      // its pane (#1399): stay off the mesh, don't retry.
+    if (data.final === true) {
+      // A final refusal holds however often we retry: an operator closed this
+      // peer (kill_peer), a newer instance holds its pane, or the pane is on
+      // another tmux server than the daemon's (#1399). Stay off the mesh.
       conn.closed = true
       if (conn.reconnectTimeout) clearTimeout(conn.reconnectTimeout)
       conn.reconnectTimeout = null

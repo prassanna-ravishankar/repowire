@@ -219,3 +219,69 @@ func TestAStalledHandoverShowsInThePeersRowAndDoctor(t *testing.T) {
 		t.Fatal("a completed handover is still reported as stalled")
 	}
 }
+
+// A socket blip, and a plain offline, are not evidence the hook is gone
+// (#1399, rev 3): only its agent's exit, its pane's death or the peer's
+// retirement or removal end the hold. So a hook that reconnects first
+// without the current epoch (an older one for the peer, or one with none) is
+// refused, and the current hook gets its socket back (mutation: lapse the
+// hold on offline alone). The teardown leaves a pane-backed peer's status to
+// lazy repair, which demotes it only without runtime evidence; the plain
+// offline here stands for any other non-terminal one.
+func TestASocketBlipKeepsTheHold(t *testing.T) {
+	s := newPaneConnectHub(t, paneProcs{alive: map[int]bool{901: true}, root: map[int]int{901: 900}})
+	mux := http.NewServeMux()
+	s.h.Routes(mux)
+
+	id, current := s.registerOnPane(t, mux, "")
+	resp, conn := s.connect(t, "%40", 901, string(id), hookFields(&current))
+	if resp["type"] != "connected" || resp["hook_epoch"] != current {
+		t.Fatalf("hook = %v", resp)
+	}
+	_ = conn.Close(websocket.StatusGoingAway, "blip")
+	deadline := time.Now().Add(2 * time.Second)
+	for s.h.transport.IsConnected(id) {
+		if time.Now().After(deadline) {
+			t.Fatal("the dropped connection kept the peer's socket")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, err := s.h.reg.MarkOffline(context.Background(), id, false); err != nil {
+		t.Fatal(err)
+	}
+	if p, _ := s.h.reg.GetPeer(id); p.Status != proto.StatusOffline {
+		t.Fatalf("fixture: the peer is %s, not offline", p.Status)
+	}
+
+	stale := "an-older-epoch"
+	for name, epoch := range map[string]*string{"an older epoch": &stale, "an empty one": presents(""), "none (an older hook)": nil} {
+		resp, _ := s.connect(t, "%40", 901, string(id), hookFields(epoch))
+		if resp["type"] != "error" || resp["code"] != codeUnprovenTakeover {
+			t.Fatalf("a hook presenting %s took the socket in the blip: %v", name, resp)
+		}
+	}
+	resp, back := s.connect(t, "%40", 901, string(id), hookFields(&current))
+	if resp["type"] != "connected" || resp["hook_epoch"] != current {
+		t.Fatalf("the current hook's reconnect = %v", resp)
+	}
+	reading(back)
+	if !s.h.transport.IsConnected(id) {
+		t.Fatal("the current hook is not the peer's socket after the blip")
+	}
+}
+
+// A pane on another tmux server is refused at registration, and the refusal
+// says what to do (#1399): the daemon registers panes only on its own server.
+func TestRegistrationFromAnotherServerSaysWhatToDo(t *testing.T) {
+	s := newPaneConnectHub(t, paneProcs{alive: map[int]bool{901: true}, root: map[int]int{901: 900}})
+	mux := http.NewServeMux()
+	s.h.Routes(mux)
+	pane, socket, circle := "%40", "/nonexistent-repowire-test/other/default", "1"
+	rec := postLifecycleJSON(t, mux, "/peers", RegisterPeerRequest{Name: "work", Path: &s.path, PaneID: &pane,
+		TmuxSocket: &socket, Backend: proto.AgentClaudeCode, Circle: &circle})
+	body := rec.Body.String()
+	if rec.Code != http.StatusForbidden || !strings.Contains(body, "foreign_tmux_server") ||
+		!strings.Contains(body, "run the agent in the daemon's tmux server, or see #1400") {
+		t.Fatalf("registration from another server = %d %s", rec.Code, body)
+	}
+}

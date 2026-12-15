@@ -1,10 +1,12 @@
 package hub
 
 import (
+	"context"
 	"testing"
 	"time"
 
 	"github.com/repowire/repowire/daemon-go/proto"
+	"github.com/repowire/repowire/daemon-go/service"
 )
 
 var (
@@ -15,7 +17,7 @@ var (
 	paneB0  = proto.Pane{Socket: serverB, ID: "%0"}
 )
 
-func never(proto.PeerID) epochLapse { return lapseNone }
+func never(proto.PeerID, proto.Pane, bool) epochLapse { return lapseNone }
 
 func presents(epoch string) *string { return &epoch }
 
@@ -108,28 +110,36 @@ func TestAHoldIsOnOneServersPane(t *testing.T) {
 	connectAs(t, e, "legacy", proto.Pane{ID: "%0"}, nil, false)
 }
 
-// A hold lapses when its peer is offline or its agent exited, checked when a
-// connect needs it; a pending epoch survives that (registration leaves the
-// peer offline until its new hook connects), and only a peer gone from the
-// registry loses it.
+// A hold lapses on evidence its hook is gone (its agent exited, or its pane
+// died), asked only of the entries a connect consults; a pending epoch
+// survives that (registration leaves the peer offline until its new hook
+// connects), and only a peer gone from the registry, or retired, loses it.
 func TestAHoldLapsesWithItsPeer(t *testing.T) {
 	e := &hookEpochs{}
 	connectAs(t, e, "p", paneA0, presents(""), false)
+	connectAs(t, e, "s", paneB0, presents(""), false)
 	next := e.mint("p", paneA0, time.Now())
-	offline := func(id proto.PeerID) epochLapse {
-		if id == "p" {
+	var asked []proto.PeerID
+	exited := func(id proto.PeerID, _ proto.Pane, deep bool) epochLapse {
+		if deep {
+			asked = append(asked, id)
+		}
+		if id == "p" && deep {
 			return lapseHold
 		}
 		return lapseNone
 	}
-	if v := e.judge(epochConnect{peer: "q", pane: paneA0, epoch: presents("")}, offline); v.refuse {
-		t.Fatal("an offline peer still held the pane")
+	if v := e.judge(epochConnect{peer: "q", pane: paneA0, epoch: presents("")}, exited); v.refuse {
+		t.Fatal("a peer whose agent exited still held the pane")
 	}
-	if v := e.judge(epochConnect{peer: "p", pane: paneA0, epoch: presents(next)}, offline); !v.handover {
-		t.Fatalf("the pending epoch did not survive offline: %+v", v)
+	if len(asked) != 1 || asked[0] != "p" {
+		t.Fatalf("deep evidence asked of %v, want only the pane's holder", asked)
+	}
+	if v := e.judge(epochConnect{peer: "p", pane: paneA0, epoch: presents(next)}, exited); !v.handover {
+		t.Fatalf("the pending epoch did not survive its agent's exit: %+v", v)
 	}
 	e.mint("p", paneA1, time.Now())
-	e.judge(epochConnect{peer: "r", pane: paneB0, epoch: presents("")}, func(id proto.PeerID) epochLapse {
+	e.judge(epochConnect{peer: "r", pane: paneB0, epoch: presents("")}, func(id proto.PeerID, _ proto.Pane, _ bool) epochLapse {
 		if id == "p" {
 			return lapseAll
 		}
@@ -165,5 +175,44 @@ func TestOnlyTheCurrentHookSpeaksForItsPeer(t *testing.T) {
 	cur := connectAs(t, e, "p", paneA0, presents(""), false).current
 	if !e.holds("p", cur) || e.holds("p", "old") || e.holds("p", "") {
 		t.Fatal("holds does not follow the current epoch")
+	}
+}
+
+// The evidence a hold lapses on (#1399, rev 3): the registry's (gone,
+// retired) always; the agent's or pane's only when asked deep, and the pane's
+// only for a peer with no agent pid. A plain offline is no evidence.
+func TestAHoldLapsesOnlyOnEvidence(t *testing.T) {
+	h := newTestHub(t)
+	ctx := context.Background()
+	pane := proto.Pane{Socket: service.TestDaemonSocket, ID: "%42"}
+	id := registerSocketPeer(t, h.reg, "/w/evidence", pane.Socket, pane.ID)
+	gone := false
+	h.paneGoneProbe = func(p proto.Pane) bool {
+		if !p.Same(pane) {
+			t.Fatalf("pane evidence asked of %+v", p)
+		}
+		return gone
+	}
+	if _, err := h.reg.MarkOffline(ctx, id, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.epochLapse(id, pane, true); got != lapseNone {
+		t.Fatalf("a plain offline lapsed the hold: %v", got)
+	}
+	gone = true
+	if got := h.epochLapse(id, pane, false); got != lapseNone {
+		t.Fatalf("a shallow check asked the pane: %v", got)
+	}
+	if got := h.epochLapse(id, pane, true); got != lapseHold {
+		t.Fatalf("a dead pane kept the hold: %v", got)
+	}
+	if _, err := h.reg.MarkOffline(ctx, id, true); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.epochLapse(id, pane, false); got != lapseAll {
+		t.Fatalf("a retired peer kept its entry: %v", got)
+	}
+	if got := h.epochLapse("repow-nobody", pane, false); got != lapseAll {
+		t.Fatalf("a peer gone from the registry kept its entry: %v", got)
 	}
 }

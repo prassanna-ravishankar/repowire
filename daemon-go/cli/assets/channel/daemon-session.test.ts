@@ -39,9 +39,10 @@ describe("afterRefusal", () => {
   test("a soft retirement drops the claim", () => {
     expect(afterRefusal({ code: "peer_retired", final: false })).toBe("forget");
   });
-  // #1399: a newer connection holds the session's pane.
-  test("a final takeover refusal stops as replaced", () => {
-    expect(afterRefusal({ code: "unproven_takeover", final: true })).toBe("replaced");
+  // #1399: a newer connection holds the session's pane, or it is on another tmux server.
+  test("any other final refusal stops, with the daemon's reason", () => {
+    expect(afterRefusal({ code: "unproven_takeover", final: true })).toBe("refused");
+    expect(afterRefusal({ code: "foreign_tmux_server", final: true })).toBe("refused");
   });
   test("other errors change nothing", () => {
     expect(afterRefusal({ code: "something_else" })).toBeNull();
