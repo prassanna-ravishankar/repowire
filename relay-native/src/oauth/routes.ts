@@ -16,7 +16,12 @@ import { oauthError, withOAuthHeaders } from "./http";
 
 // Client registrations (newOAuthRegistrationLimit): 5 per client, one more a
 // minute; 20 at once over all clients, 5 a second after.
-const REGISTRATIONS: Limit = { name: "oauth-clients", client: { everyMs: 60_000, burst: 5 }, global: { everyMs: 200, burst: 20 } };
+// Hosted connectors register from a shared egress pool (claude.ai's is two
+// published ranges for every customer), so one address carries many users:
+// 10, then one every 5 s, where Go allows 5, then one a minute (relay.md).
+// The burst stays under the relay-wide one, so one address still cannot
+// spend every slot; that bucket, unchanged, is the bound on storage.
+const REGISTRATIONS: Limit = { name: "oauth-clients", client: { everyMs: 5_000, burst: 10 }, global: { everyMs: 200, burst: 20 } };
 const REGISTRATION_LIMIT = 16 << 10; // oauthRegister's MaxBytesReader
 const FORM_LIMIT = 16 << 10; // parseOAuthForm's MaxBytesReader
 
@@ -38,7 +43,7 @@ const protocol: Handler = async (request, env, url) => {
 	if (url.pathname === "/oauth/register") {
 		if (!(await allow(env, request, REGISTRATIONS))) {
 			const refused = oauthError(429, "temporarily_unavailable", "Too many client registrations");
-			refused.headers.set("Retry-After", "60");
+			refused.headers.set("Retry-After", "5");
 			return refused;
 		}
 		const body = await readCapped(request, REGISTRATION_LIMIT);

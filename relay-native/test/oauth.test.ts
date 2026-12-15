@@ -113,13 +113,17 @@ describe("registration", () => {
 		expect(big.status, "over 16 KiB").toBe(400);
 	});
 
-	it("allows 5 registrations per client network, then 429 for a minute", async () => {
+	it("allows 10 registrations per client network (a hosted connector's shared egress), then 429 for 5 s", async () => {
 		const statuses = [];
-		for (let i = 0; i < 6; i++) statuses.push((await register({ redirect_uris: ["https://c.example/cb"] }, "203.0.113.77")).status);
-		expect(statuses).toEqual([201, 201, 201, 201, 201, 429]);
+		for (let i = 0; i < 11; i++) statuses.push((await register({ redirect_uris: ["https://c.example/cb"] }, "203.0.113.77")).status);
+		expect(statuses).toEqual([...Array(10).fill(201), 429]);
+		// One address's burst is under the relay-wide one: another still gets in.
+		expect((await register({ redirect_uris: ["https://c.example/cb"] }, "203.0.113.78")).status).toBe(201);
 		const refused = await register({ redirect_uris: ["https://c.example/cb"] }, "203.0.113.77");
-		expect(refused.headers.get("Retry-After")).toBe("60");
+		expect(refused.headers.get("Retry-After")).toBe("5");
 		expect(await refused.json()).toEqual({ error: "temporarily_unavailable", error_description: "Too many client registrations" });
+		// The relay-wide bucket is this file's too: leave it full (5 a second).
+		await new Promise((r) => setTimeout(r, 4_200));
 	});
 });
 
