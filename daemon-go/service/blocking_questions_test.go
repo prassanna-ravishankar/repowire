@@ -63,10 +63,13 @@ func TestABlockingQuestionNeedsAPromptAndAnAllowOption(t *testing.T) {
 	}
 }
 
-func TestAnUnansweredPermissionIsDeniedAndAnUnansweredQuestionTimesOut(t *testing.T) {
+// An unanswered permission times out, recorded as what happened (#1278): its
+// caller refuses anything but allow, so it still fails closed, and nothing
+// says a person denied it.
+func TestAnUnansweredPermissionAndAnUnansweredQuestionTimeOut(t *testing.T) {
 	q := NewBlockingQuestions(NewAskTracker(0), &questionEvents{}, &ApprovalGrants{})
 	got, err := q.Ask(context.Background(), BlockingQuestion{Prompt: "Run Bash?", Scope: "tool_permission", Wait: 50 * time.Millisecond, Options: []BlockingOption{{ID: AllowOption, Title: "Allow"}}})
-	if err != nil || got.Outcome != "denied" {
+	if err != nil || got.Outcome != "timed_out" || got.OptionID != nil {
 		t.Fatalf("permission: %+v %v", got, err)
 	}
 	got, err = q.Ask(context.Background(), BlockingQuestion{Prompt: "Ship it?", Wait: 50 * time.Millisecond})

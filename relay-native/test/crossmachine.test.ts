@@ -131,7 +131,7 @@ describe("the body budget", () => {
 		ask(alpha, "over", { body: btoa("x".repeat(600)) });
 		const a = await answered(alpha, "over");
 		expect([a.status, detail(a.body)]).toEqual([429, '{"detail":"overloaded, not processed"}']);
-		const r = await o.stub.fetch("https://relay/peers?machine=beta", { method: "POST", body: "y".repeat(600) });
+		const r = await o.stub.tunnelRequest(new Request("https://relay/peers?machine=beta", { method: "POST", body: "y".repeat(600) }));
 		expect(r.status).toBe(429);
 		beta.ws.send(JSON.stringify({ type: "http_response", request_id: remote.request_id, status: 200, body: "" }));
 		await answered(alpha, "fits");

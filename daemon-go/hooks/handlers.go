@@ -456,12 +456,17 @@ func runPreToolUse(backend string) int {
 		}})
 		return 0
 	}
-	reason := map[string]string{"timed_out": "approval timed out", "denied": "denied by operator", "cancelled": "approval cancelled"}[stringValue(body, "outcome")]
+	// The reason says who decided: only a person's Deny reads as theirs.
+	outcome := stringValue(body, "outcome")
+	reason := map[string]string{"denied": "denied by operator", "cancelled": "approval cancelled"}[outcome]
 	if reason == "" {
-		reason = "approval not granted (" + stringValue(body, "outcome") + ")"
+		reason = "approval not granted (" + outcome + ")"
 	}
 	if message := stringValue(body, "message"); message != "" {
 		reason += ": " + message
+	}
+	if outcome == "timed_out" {
+		reason = "approval timed out: no answer within " + strconv.Itoa(int(timeout.Seconds())) + "s"
 	}
 	printJSON(denyDecision(reason))
 	return 0

@@ -1,25 +1,29 @@
 // The native relay's Worker: the one front door. Each lane's module owns its
 // routes; this file only composes them. A surface not built yet answers 501
 // naming its lane, and conformance/*.expected is the ratchet.
+import { Bell } from "./api/bell";
 import { apiRoutes } from "./api/routes";
 import { dashboardRoutes } from "./dashboard/routes";
+import { RegistryUnavailable } from "./keys";
 import { Limiter } from "./limiter";
+import { mcpRoutes } from "./mcp/routes";
 import { oauthRoutes } from "./oauth/routes";
 import { pushRoutes } from "./push/routes";
 import type { Route } from "./route";
 import type { Env } from "./env";
 import { Tenant } from "./tenant";
 import { tunnel, tunnelRoutes } from "./tunnel/routes";
-import { RELAY } from "./wire";
+import { RELAY, goError } from "./wire";
 
 // Only handlers and Durable Object classes may be exported from here: workerd
 // takes every export as an entrypoint.
-export { Limiter, Tenant };
+export { Bell, Limiter, Tenant };
 
 const ROUTES: Route[] = [
 	{ method: "GET", pattern: new URLPattern({ pathname: "/health" }), handle: async () => Response.json({ status: "ok" }) },
 	...tunnelRoutes, // first: lane A's /api/v1/daemons and /machines precede lane B's /api/v1/*
 	...apiRoutes,
+	...mcpRoutes,
 	...oauthRoutes,
 	...pushRoutes,
 	...dashboardRoutes,
@@ -27,15 +31,23 @@ const ROUTES: Route[] = [
 
 export default {
 	async fetch(request: Request, env: Env): Promise<Response> {
-		// Held (rollback): no route runs, so nothing writes D1 while it is
-		// copied back. A deploy that sets RELAY_HOLD resets every Tenant, which
-		// drops the daemons' sockets; their redials meet this 503 and back off.
+		// Held (rollback): no route runs, so no request writes D1 while it is
+		// copied back. A deploy does not drop hibernated daemon sockets, so the
+		// Tenant checks the hold on its own wakes too (Tenant.held).
 		if (env.RELAY_HOLD === "1") {
 			return mark(new Response("relay held\n", { status: 503, headers: { "Retry-After": "30" } }));
 		}
 		const url = new URL(request.url);
 		const match = ROUTES.find((r) => (r.method === "*" || r.method === request.method || (r.method === "GET" && request.method === "HEAD")) && r.pattern.test(url));
-		return mark(await (match?.handle ?? tunnel)(request, env, url));
+		try {
+			return mark(await (match?.handle ?? tunnel)(request, env, url));
+		} catch (e) {
+			// A key-registry outage is 503 on every route, never 401 (a client
+			// must not drop a good key) and never an unexplained 500.
+			if (!(e instanceof RegistryUnavailable)) throw e;
+			console.error(`relay: ${e.message}`);
+			return mark(goError(503, "key registry unavailable"));
+		}
 	},
 } satisfies ExportedHandler<Env>;
 

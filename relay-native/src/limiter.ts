@@ -20,12 +20,15 @@ interface Bucket {
 export interface Limit {
 	name: string;
 	client: Bucket;
-	global: Bucket;
+	global?: Bucket;
 }
 
 // New relay_keys rows (newKeyRecordLimit): 3 per client, one more a minute;
 // 20 at once over all clients, one a second after.
 export const NEW_KEYS: Limit = { name: "keys", client: { everyMs: 60_000, burst: 3 }, global: { everyMs: 1_000, burst: 20 } };
+// Pairing codes per tenant (native only: Go has no limit on POST
+// /api/v1/pair): 10, then one every 6 s. Each code is a row and a bell.
+export const PAIR_CODES: Limit = { name: "codes", client: { everyMs: 6_000, burst: 10 } };
 // Pairing claims (newPairings): 10 per client, one more every 6 s; 50 at
 // once over all clients, 5 a second after.
 export const PAIR_CLAIMS: Limit = { name: "claims", client: { everyMs: 6_000, burst: 10 }, global: { everyMs: 200, burst: 50 } };
@@ -43,8 +46,18 @@ const IDLE = "idle";
 export class Limiter extends DurableObject<Env> {
 	private readonly alarms = new Alarms(this.ctx);
 
-	// take spends one token of the named bucket, if it has one.
+	// held is the rollback hold (RELAY_HOLD "1", src/index.ts): nothing writes
+	// anywhere while held, this object's own buckets included. The Worker
+	// answers 503 before any limit, but a request on the previous version
+	// can still reach this one during the hold deploy.
+	private held(): boolean {
+		return this.env.RELAY_HOLD === "1";
+	}
+
+	// take spends one token of the named bucket, if it has one. Held, it
+	// refuses, writing nothing.
 	async take(name: string, bucket: Bucket): Promise<boolean> {
+		if (this.held()) return false;
 		const now = Date.now();
 		const kv = this.ctx.storage.kv;
 		const last = kv.get<State>(name);
@@ -56,6 +69,7 @@ export class Limiter extends DurableObject<Env> {
 
 	// refund gives back a token take spent, when the ceiling refused.
 	async refund(name: string, bucket: Bucket): Promise<void> {
+		if (this.held()) return;
 		const last = this.ctx.storage.kv.get<State>(name);
 		if (last) await this.save(name, bucket, Math.min(bucket.burst, last.tokens + 1), last.at);
 	}
@@ -68,22 +82,22 @@ export class Limiter extends DurableObject<Env> {
 	}
 
 	// idle forgets a bucket that is full again (a full bucket is the same as
-	// none), or moves its cleanup to when it will be: arm only moves a
-	// deadline earlier, so a later one is a cancel and a fresh arm.
+	// none), or moves its cleanup to when it will be (rearm: the new deadline
+	// may be later).
 	private async idle(name: string): Promise<void> {
 		const state = this.ctx.storage.kv.get<State>(name);
 		if (!state || state.fullAt <= Date.now()) {
 			this.ctx.storage.kv.delete(name);
 			return;
 		}
-		await this.alarms.cancel(IDLE, name);
-		await this.alarms.arm(IDLE, name, state.fullAt);
+		await this.alarms.rearm(IDLE, name, state.fullAt);
 	}
 
 	// alarm runs the due cleanups; an object left with nothing is deleted,
 	// so a client that never returns leaves nothing behind. This is cleanup
 	// only; no limit waits on it.
 	async alarm(): Promise<void> {
+		if (this.held()) return; // what was due runs on the next arm after the hold
 		await this.alarms.run({ [IDLE]: (name) => this.idle(name) });
 		if (this.alarms.pending().length === 0 && [...this.ctx.storage.kv.list()].length === 0) {
 			await this.alarms.deleteAll();
@@ -91,13 +105,18 @@ export class Limiter extends DurableObject<Env> {
 	}
 }
 
-// allow spends one of limit's tokens for the request's client: its own
-// bucket, then the relay-wide one. A client refused by the ceiling keeps
-// its token.
-export async function allow(env: Env, request: Request, limit: Limit): Promise<boolean> {
-	const client = env.LIMITER.getByName(`client:${clientNetwork(request)}`);
-	if (!(await client.take(limit.name, limit.client))) return false;
-	if (await env.LIMITER.getByName(`global:${limit.name}`).take(limit.name, limit.global)) return true;
-	await client.refund(limit.name, limit.client);
+// allow spends one of limit's tokens for the request's client network.
+export function allow(env: Env, request: Request, limit: Limit): Promise<boolean> {
+	return allowFor(env, `client:${clientNetwork(request)}`, limit);
+}
+
+// allowFor spends one of limit's tokens from the bucket named by who (a
+// client network, or a tenant), then the relay-wide one if the limit has
+// it. A caller refused by the ceiling keeps its token.
+export async function allowFor(env: Env, who: string, limit: Limit): Promise<boolean> {
+	const own = env.LIMITER.getByName(who);
+	if (!(await own.take(limit.name, limit.client))) return false;
+	if (!limit.global || (await env.LIMITER.getByName(`global:${limit.name}`).take(limit.name, limit.global))) return true;
+	await own.refund(limit.name, limit.client);
 	return false;
 }

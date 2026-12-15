@@ -805,7 +805,7 @@ export const RepowirePlugin: Plugin = async ({ client, directory }) => {
           if (!pendingPermissions.has(cid)) return // answered locally
           let response: "once" | "reject" | undefined
           if (answer.outcome === "answered" && answer.option_id === "allow") response = "once"
-          else if (answer.outcome === "denied" && answer.message !== "blocking question timed out") response = "reject"
+          else if (answer.outcome === "denied") response = "reject" // a person's Deny; a timeout (timed_out) leaves OpenCode's prompt up
           if (response) {
             await opencodeClient?.postSessionIdPermissionsPermissionId({
               path: { id: sid, permissionID },

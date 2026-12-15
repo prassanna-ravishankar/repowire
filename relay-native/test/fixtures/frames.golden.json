@@ -1,0 +1,10 @@
+[
+  {
+    "name": "machine_hello_ack, home elected",
+    "raw": "{\"home\":true,\"home_id\":\"desk\",\"id\":\"desk\",\"type\":\"machine_hello_ack\"}"
+  },
+  {
+    "name": "http_request with a body and unordered headers",
+    "raw": "{\"body\":\"aGk=\",\"headers\":{\"Accept\":\"a\",\"Accept-Encoding\":\"identity\",\"Content-Length\":\"2\",\"Content-Type\":\"text/plain;charset=UTF-8\",\"User-Agent\":\"golden\",\"X-Zeta\":\"z\"},\"method\":\"POST\",\"path\":\"/peers\",\"query_string\":\"b=2\",\"request_id\":\"REQ\",\"timeout_ms\":30000,\"type\":\"http_request\"}"
+  }
+]

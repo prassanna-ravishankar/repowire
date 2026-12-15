@@ -119,10 +119,10 @@ func (b *BlockingQuestions) Ask(ctx context.Context, q BlockingQuestion) (Blocki
 	for _, option := range q.Options {
 		options = append(options, map[string]any{"id": option.ID, "title": option.Title})
 	}
+	// No answer is a timeout, whatever the scope: a tool permission's caller
+	// refuses anything but allow, so it still fails closed, and nothing
+	// records a person's denial that never happened (#1278).
 	outcome := "timed_out"
-	if q.Scope == "tool_permission" {
-		outcome = "denied"
-	}
 	timeoutMessage := "blocking question timed out"
 	question := map[string]any{"kind": "choice", "prompt": q.Prompt, "options": options, "blocking": true, "timeout_seconds": wait.Seconds(), "default_answer": map[string]any{"outcome": outcome, "message": timeoutMessage}, "scope": q.Scope, "metadata": q.Metadata}
 	registered, err := b.asks.Register(ctx, RegisterAskParams{FromPeerID: proto.PeerID(from), FromPeerName: proto.DisplayName(from), ToPeerID: proto.PeerID("__repowire_control__"), ToPeerName: proto.DisplayName("human"), Text: q.Prompt, CorrelationID: cid, Question: question, SkipHistory: true})

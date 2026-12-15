@@ -84,7 +84,10 @@ struct RootView: View {
         .background(KeyboardDismissal())
         #if DEBUG
             .overlay(alignment: .topLeading) {
-                if SpeechAudit.enabled { SpeechAudit().frame(width: 1, height: 1) }
+                if MeasureAudit.enabled { MeasureAudit().frame(width: 1, height: 1) }
+            }
+            .overlay(alignment: .leading) {
+                if SpeechAudit.enabled { SpeechAudit(onCue: model.cueFixtures).frame(width: 44, height: 44) }
             }
         #endif
     }
@@ -103,12 +106,14 @@ struct MainView: View {
         TabView(selection: $tab) {
             SwiftUI.Tab("Chat", systemImage: "bubble.left.and.bubble.right", value: .chat) {
                 ChatView()
+                    .measuresRoom()
             }
             // What needs you, across every conversation.
             .badge(model.needsYouCount)
 
             SwiftUI.Tab("Agents", systemImage: "point.3.connected.trianglepath.dotted", value: .agents) {
                 AgentsView(path: $agentsPath)
+                    .measuresRoom()
             }
         }
         .tabBarStaysWhole()

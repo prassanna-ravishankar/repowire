@@ -22,10 +22,14 @@ or give it a real key: it rotates the keys it makes.
 import argparse
 import asyncio
 import base64
+import hashlib
+import html
 import json
+import re
 import secrets
 import sys
 import time
+import urllib.parse
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
@@ -34,6 +38,72 @@ import websockets
 
 FRAME = 16 << 20  # daemonFrameLimit; the relay refuses larger frames
 RESULTS: list[tuple[str, bool, str]] = []
+# The access matrix (lane B): with ACCESS_DUMP set, the section writes what it
+# saw, so ACCESS_GO can be read from a Go relay rather than written by hand.
+ACCESS_DUMP: str | None = None
+# Each row: the status Go answers for none, owner, device, rotated, revoked,
+# guest ("a|b" accepts either: a limit that runs before any credential is read
+# answers 429 by this suite's order, not by access).
+ACCESS_CREDS = ("none", "owner", "device", "rotated", "revoked", "guest")
+ACCESS_GO: dict[str, str] = {
+    "GET /health": "200 200 200 200 200 200",
+    "POST /auth": "303 303 303 303 303 303",
+    "GET /auth/check (cookie)": "401 204 204 401 401 401",
+    "GET /dashboard (cookie)": "302 200 200 302 302 302",
+    "GET /events/stream": "401 200 200 401 401 401",
+    "GET /peers/alice/pane/stream (cookie)": "401 200 200 401 401 401",
+    "GET /peers": "302 200 200 401 401 302",
+    "GET /peers (cookie)": "302 200 200 302 302 302",
+    "GET /ws/relay": "401 101 403 401 401 401",
+    "GET /d/{key}/peers": "401 200 200 401 401 401",
+    "POST /push/devices/verify": "401 403 403 401 401 401",
+    "POST /api/v1/register": "200 200 200 200 200 200",
+    "POST /api/v1/keys/rotate": "401 400 403 401 401 401",
+    "POST /api/v1/keys/revoke-previous": "401 200 403 401 401 401",
+    "GET /api/v1/devices": "401 200 403 401 401 401",
+    "DELETE /api/v1/devices/key_none": "401 404 403 401 401 401",
+    "POST /api/v1/pair": "401 200 403 401 401 401",
+    # Go's claimPairing (and native's) spends the client's claim limit before
+    # it reads anything: a 429 is "not reached", whatever earlier sections spent.
+    "POST /api/v1/pair/claim": "404|429 404|429 404|429 404|429 404|429 404|429",
+    "POST /api/v1/pair/collect": "404 404 404 404 404 404",
+    "GET /api/v1/pair/{pair}": "401 200 403 401 401 401",
+    "POST /api/v1/pair/{pair}/approve": "401 410 403 401 401 401",
+    "GET /api/v1/daemons": "401 200 200 401 401 401",
+    "GET /api/v1/machines": "401 200 200 401 401 401",
+    "PUT /api/v1/machines/home": "401 404 404 401 401 401",
+    "POST /api/v1/share": "401 200 200 401 401 401",
+    "GET /api/v1/share": "401 200 200 401 401 401",
+    "DELETE /api/v1/share/sh_none": "401 404 404 401 401 401",
+    "GET /s/{sid}": "404 404 404 404 404 200",
+    "GET /s/{sid}/stream": "404 404 404 404 404 200",
+    "POST /s/{sid}/ask": "404 404 404 404 404 200",
+    "GET /s/{expired}": "404 404 404 404 404 404",
+    "GET /s/{expired}/stream": "404 404 404 404 404 404",
+    "POST /s/{expired}/ask": "404 404 404 404 404 404",
+    "GET /s/{revoked}": "404 404 404 404 404 404",
+    "GET /s/{revoked}/stream": "404 404 404 404 404 404",
+    "POST /s/{revoked}/ask": "404 404 404 404 404 404",
+    "POST /mcp": "401 401 401 401 401 401",
+    "GET /.well-known/oauth-protected-resource": "200 200 200 200 200 200",
+    "GET /.well-known/oauth-protected-resource/mcp": "200 200 200 200 200 200",
+    "GET /.well-known/oauth-authorization-server": "200 200 200 200 200 200",
+    "POST /oauth/register": "201|429 201|429 201|429 201|429 201|429 201|429",
+    "GET /oauth/authorize (cookie)": "400 400 400 400 400 400",
+    "POST /oauth/authorize (cookie)": "400 400 400 400 400 400",
+    "POST /oauth/token": "400 400 400 400 400 400",
+    "POST /oauth/revoke": "200 200 200 200 200 200",
+    "GET /oauth/connections (cookie)": "200 200 200 200 200 200",
+    "POST /oauth/connections (cookie)": "403 403 403 403 403 403",
+}
+# Where native answers differently on purpose. Every entry says why.
+ACCESS_NATIVE: dict[str, str] = {
+}
+
+
+def access_want(row: dict[str, str], name: str) -> dict[str, set[int]] | None:
+    cells = row.get(name)
+    return None if cells is None else {c: {int(x) for x in cell.split("|")} for c, cell in zip(ACCESS_CREDS, cells.split())}
 
 
 def check(name: str, ok: bool, detail: str = "") -> None:
@@ -192,7 +262,87 @@ async def next_frame(daemon: "Daemon", match, timeout: float = 10) -> dict | Non
     return None
 
 
-async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: str | None = None) -> None:
+async def mcp_rpc(http: httpx.AsyncClient, bearer: str, method: str, params: dict) -> tuple[int, dict]:
+    r = await http.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params}, headers={"Authorization": f"Bearer {bearer}", "Accept": "application/json, text/event-stream"})
+    try:
+        return r.status_code, r.json()
+    except ValueError:
+        return r.status_code, {}
+
+
+# One registered client per relay, reused by every grant: registration is
+# limited (Go: 5 at once per client network, then one a minute), and the
+# access matrix spends most of that allowance.
+OAUTH_CLIENTS: dict[str, dict] = {}
+
+
+async def oauth_grant(http: httpx.AsyncClient, base: str, key: str) -> dict:
+    """The connector journey a client such as claude.ai takes, for key's
+    tenant (its daemon online): DCR, consent with the relay secret in its own
+    browser (cookie jar), PKCE code exchange. Returns the token answer with
+    the client id and the exchange's status."""
+    redirect = "https://client.example/callback"
+    resource = base + "/mcp"
+    if base not in OAUTH_CLIENTS:
+        r = await http.post("/oauth/register", json={"redirect_uris": [redirect], "client_name": "conformance", "token_endpoint_auth_method": "none"})
+        if r.status_code != 201:
+            raise RuntimeError(f"client registration {r.status_code}")
+        OAUTH_CLIENTS[base] = r.json()
+    c = OAUTH_CLIENTS[base]
+    verifier = secrets.token_urlsafe(48)
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+    state = secrets.token_urlsafe(12)
+    async with httpx.AsyncClient(base_url=base, timeout=60, follow_redirects=False) as browser:
+        q = {"response_type": "code", "client_id": c["client_id"], "redirect_uri": redirect, "code_challenge": challenge, "code_challenge_method": "S256", "scope": "agents:read agents:write", "state": state, "resource": resource}
+        page = await browser.get("/oauth/authorize", params=q)
+        request_id = re.search(r'name="request" value="([^"]+)"', page.text)
+        if page.status_code != 200 or not request_id:
+            raise RuntimeError(f"consent page {page.status_code}")
+        r = await browser.post("/oauth/authorize", data={"request": html.unescape(request_id.group(1)), "decision": "allow", "relay_secret": key})
+    back = urllib.parse.urlparse(r.headers.get("location", ""))
+    got = dict(urllib.parse.parse_qsl(back.query))
+    if r.status_code != 303 or got.get("state") != state or "code" not in got:
+        raise RuntimeError(f"consent {r.status_code} {r.headers.get('location', '')[:80]}")
+    t = await http.post("/oauth/token", data={"grant_type": "authorization_code", "code": got["code"], "redirect_uri": redirect, "client_id": c["client_id"], "code_verifier": verifier, "resource": resource})
+    return {"client": c["client_id"], "status": t.status_code, **(t.json() if t.status_code == 200 else {})}
+
+
+async def pair_device(http: httpx.AsyncClient, owner_key: str, name: str) -> dict:
+    """A device key for owner_key's tenant, paired end to end (open, claim,
+    approve, collect). Returns the collect answer: api_key and key_id."""
+    owner = {"Authorization": f"Bearer {owner_key}"}
+    p = (await http.post("/api/v1/pair", headers=owner)).json()
+    # Claims are limited per client (10, then one every 6 s, on both
+    # relays); earlier sections spend the burst, so wait out a 429.
+    for _ in range(4):
+        r = await http.post("/api/v1/pair/claim", json={"code": p["code"], "device_name": name})
+        if r.status_code != 429:
+            break
+        await asyncio.sleep(7)
+    if r.status_code != 200:
+        raise RuntimeError(f"pairing claim {r.status_code} {r.text[:80]}")
+    c = r.json()
+    await http.post(f"/api/v1/pair/{p['pair_id']}/approve", headers=owner, json={"approve": True})
+    r = await http.post("/api/v1/pair/collect", json={"claim_secret": c["claim_secret"], "wait": 0})
+    got = r.json() if r.status_code == 200 else {}
+    if not got.get("api_key"):
+        raise RuntimeError(f"pairing collect {r.status_code} {r.text[:80]}")
+    return got
+
+
+async def mcp_bearer(http: httpx.AsyncClient, base: str, key: str) -> str:
+    """An MCP bearer for key's tenant. A relay in MCP test auth (native under
+    wrangler dev or CI) takes the key itself; otherwise the OAuth flow."""
+    status, _ = await mcp_rpc(http, key, "initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "conformance", "version": "1"}})
+    if status == 200:
+        return key
+    g = await oauth_grant(http, base, key)
+    if g["status"] != 200:
+        raise RuntimeError(f"token exchange refused ({g['status']})")
+    return g["access_token"]
+
+
+async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: str | None = None, mcp_test_auth: bool = False, only: set[str] | None = None) -> None:
     async with httpx.AsyncClient(base_url=base, timeout=60, follow_redirects=False) as http:
         key = desk = cookie = again = None
 
@@ -296,6 +446,60 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
             check("oauth metadata", r.status_code == 200 and "registration_endpoint" in r.json(), str(r.status_code))
             r = await http.post("/oauth/register", json={"redirect_uris": ["https://client.example/callback"]})
             check("oauth DCR is 201", r.status_code == 201, str(r.status_code))
+
+        @section("oauth flow")
+        async def oauth_flow():
+            # The whole connector journey a client such as claude.ai takes: DCR,
+            # consent with the relay secret (its daemon online), PKCE code
+            # exchange, MCP tools/list, refresh, refresh-reuse revoking the
+            # family, and revoke. Each browser is its own cookie jar.
+            owner = new_key()
+            daemon = await Daemon(base, owner, "oauth-desk").connect()
+            await wait_listed(http, owner, "oauth-desk")
+            resource = base + "/mcp"
+
+            def grant() -> Awaitable[dict]:
+                return oauth_grant(http, base, owner)
+
+            async def tools(access: str) -> tuple[int, list[str]]:
+                h = {"Authorization": f"Bearer {access}", "Accept": "application/json, text/event-stream", "Content-Type": "application/json"}
+                r = await http.post("/mcp", headers=h, json={"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})
+                names = [t["name"] for t in r.json().get("result", {}).get("tools", [])] if r.status_code == 200 else []
+                return r.status_code, names
+
+            def refresh(g: dict, token: str):
+                return http.post("/oauth/token", data={"grant_type": "refresh_token", "refresh_token": token, "client_id": g["client"], "resource": resource})
+
+            try:
+                g = await grant()
+                check("oauth flow: consent and PKCE exchange issue tokens", g["status"] == 200 and bool(g.get("access_token")) and bool(g.get("refresh_token")), str(g["status"]))
+                status, names = await tools(g["access_token"])
+                check("oauth flow: MCP tools/list with the access token", status == 200 and len(names) > 0, f"{status} {len(names)} tools")
+                r = await refresh(g, g["refresh_token"])
+                fresh = r.json() if r.status_code == 200 else {}
+                check("oauth flow: refresh issues new tokens", r.status_code == 200 and fresh.get("refresh_token") not in (None, g["refresh_token"]), str(r.status_code))
+                r = await refresh(g, g["refresh_token"])
+                check("oauth flow: a reused refresh token is refused", r.status_code == 400 and r.json().get("error") == "invalid_grant", f"{r.status_code} {r.text[:60]}")
+                status, _ = await tools(fresh.get("access_token", ""))
+                check("oauth flow: refresh reuse revokes the whole grant", status == 401, str(status))
+                g = await grant()
+                r = await http.post("/oauth/revoke", data={"token": g["refresh_token"], "client_id": g["client"]})
+                status, _ = await tools(g["access_token"])
+                check("oauth flow: revoke ends the grant", r.status_code == 200 and status == 401, f"revoke {r.status_code}, then MCP {status}")
+                # Native only, on purpose (relay.md, intentional differences): a
+                # key in its rotation overlap still connects daemons but no
+                # longer approves apps, since a rotation often answers a leak.
+                # Go approves with it until the overlap ends.
+                if (await http.get("/health")).headers.get("x-repowire-relay") == "native":
+                    r = await http.post("/api/v1/keys/rotate", headers={"Authorization": f"Bearer {owner}"}, json={"keep_shares": True})
+                    try:
+                        await grant()
+                        refused = "approved"
+                    except RuntimeError as e:
+                        refused = str(e)
+                    check("native: consent refuses a key in its rotation overlap", r.status_code == 200 and refused.startswith("consent 409"), f"rotate {r.status_code}, {refused}")
+            finally:
+                await daemon.close()
 
         @section("pairing")
         async def pairing():
@@ -774,8 +978,19 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
                 held.set()
                 return r.status_code == 200 and r.content == b"0", took
 
-            results = await asyncio.gather(*[up() for _ in range(4)], *[down() for _ in range(4)], small())
-            ok, (quick, took) = results[:-1], results[-1]
+            async def downs_after_ups():
+                # The daemon parks every transfer until all eight are in, and
+                # each waits at most the relay's 30 s for its answer. Over a
+                # real uplink the uploads take longer than that, so the
+                # downloads start only once the uploads have reached the daemon.
+                for _ in range(1200):
+                    if sum(1 for m in d.seen if m.get("path") == "/attachments/up") == 4:
+                        break
+                    await asyncio.sleep(0.1)
+                return await asyncio.gather(*[down() for _ in range(4)])
+
+            *ups, downs, (quick, took) = await asyncio.gather(*[up() for _ in range(4)], downs_after_ups(), small())
+            ok = [*ups, *downs]
             check("8 concurrent 10 MiB transfers in one tenant", all(ok), f"{sum(ok)}/8")
             check("a small request is answered at once while they are in flight", quick and took < 2.0, f"{took:.2f}s")
             await d.close()
@@ -786,7 +1001,10 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
             # under its edge with tunnel and cross-machine traffic at once, all
             # held at the daemons: every request is answered and no daemon's
             # socket drops, so the object did not reset. Frames are base64:
-            # 10 MiB of body is about 13.3 MiB waiting.
+            # 10 MiB of body is about 13.3 MiB waiting. The cross-machine
+            # requests go only once the uploads are held, and beta answers with
+            # a byte count, not an echo: their 30 s deadline then never spans
+            # the client's uplink, only the held frames the budget counts.
             owner = new_key()  # its own tenant: earlier sections may have rotated theirs away
             jar = {"rw_token": owner}
             alpha = await Daemon(base, owner, "edge-alpha", "install-edge-alpha").connect()
@@ -807,31 +1025,36 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
                 return r.status_code, r.content
 
             uploads = [asyncio.create_task(upload(n)) for n in sizes]
+            for _ in range(1200):
+                ups = sum(1 for m in alpha.seen if m.get("path", "").startswith("/attachments/up-"))
+                if ups == 3:
+                    break
+                await asyncio.sleep(0.1)
             payload = base64.b64encode(b"m" * (crossing // 2)).decode()
             for i in range(2):
                 await alpha.ws.send(json.dumps({"type": "machine_request", "id": f"edge-{i}", "machine": "edge-beta", "method": "POST", "path": "/remote/blob", "body": payload}))
             for _ in range(600):
-                ups = sum(1 for m in alpha.seen if m.get("path", "").startswith("/attachments/up-"))
                 blobs = [m for m in beta.seen if m.get("type") == "remote_request"]
-                if ups == 3 and len(blobs) == 2:
+                if len(blobs) == 2:
                     break
                 await asyncio.sleep(0.1)
             in_flight = (ups, len(blobs))
             held.set()
             for m in blobs:
-                await beta.ws.send(json.dumps({"type": "http_response", "request_id": m["request_id"], "status": 200, "body": payload}))
+                got = len(base64.b64decode(m.get("body", "")))
+                await beta.ws.send(json.dumps({"type": "http_response", "request_id": m["request_id"], "status": 200, "body": base64.b64encode(str(got).encode()).decode()}))
             done = await asyncio.gather(*uploads)
             answers = []
             for i in range(2):
                 for _ in range(300):
                     got = [m for m in alpha.seen if m.get("type") == "machine_response" and m.get("id") == f"edge-{i}"]
                     if got:
-                        answers.append((got[0].get("status"), len(base64.b64decode(got[0].get("body", "")))))
+                        answers.append((got[0].get("status"), base64.b64decode(got[0].get("body", ""))))
                         break
                     await asyncio.sleep(0.1)
             alive = not alpha.task.done() and not beta.task.done()
             check("the body budget's edge (62.7 MiB of tunnel and cross-machine frames) never resets the Tenant",
-                  in_flight == (3, 2) and alive and done == [(200, str(n).encode()) for n in sizes.values()] and answers == [(200, crossing // 2)] * 2,
+                  in_flight == (3, 2) and alive and done == [(200, str(n).encode()) for n in sizes.values()] and answers == [(200, str(crossing // 2).encode())] * 2,
                   f"in flight {in_flight}, sockets {'open' if alive else 'dropped'}, uploads {[c for c, _ in done]}, crossed {answers}")
             await alpha.close()
             await beta.close()
@@ -840,17 +1063,26 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
         @section("limits")
         async def limits():
             # New relay_keys rows are limited per client: 3, then one a minute.
-            # Rotate a fresh chain until refused; earlier sections may have
-            # spent some of this minute's keys, so at most 3 succeed.
-            # At least one must succeed, or a limiter refusing everything passes.
+            # Rotate a fresh chain until refused. Earlier sections may have
+            # spent this client's allowance (the Go relay records every new key
+            # a dial sends, native only rotated ones), so the section cannot
+            # count on any being left: when the first rotation is refused it
+            # waits for the one-a-minute refill, then rotates on. At least one
+            # must succeed, or a limiter refusing everything passes; at most 3.
             first = chain = new_key()
             minted, status = 0, 0
+            rotate = lambda: http.post("/api/v1/keys/rotate", headers={"Authorization": f"Bearer {chain}"}, json={"keep_shares": True})
+            r = await rotate()
+            deadline = time.monotonic() + 75
+            while r.status_code == 429 and time.monotonic() < deadline:
+                await asyncio.sleep(5)
+                r = await rotate()
             for _ in range(4):
-                r = await http.post("/api/v1/keys/rotate", headers={"Authorization": f"Bearer {chain}"}, json={"keep_shares": True})
                 status = r.status_code
                 if status != 200:
                     break
                 chain, minted = r.json()["api_key"], minted + 1
+                r = await rotate()
             check("new-key limit: the 4th key in a minute is 429", status == 429 and 1 <= minted <= 3 and "too many new keys" in r.text, f"{minted} minted, then {status}")
             # The chain's rotated keys are in their 24h overlap; revoke-previous
             # from the newest ends them now. The dial must consult the registry:
@@ -860,8 +1092,468 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
             check("revoke-previous: the old key's dial is 401, the successor's 101", minted and r.status_code == 200 and r.json().get("revoked") == minted and old == 401 and new == 101,
                   f"{r.status_code} {r.text.strip()[:40]}, dials {old} and {new}")
 
+        @section("devices")
+        async def devices():
+            # A device pairs end to end: the owner opens a code, the device
+            # claims it and long-polls collect, the owner's approval wakes it
+            # with a device key. Device keys mint no new-key limit rows.
+            owner = {"Authorization": f"Bearer {new_key()}"}
+            p = (await http.post("/api/v1/pair", headers=owner)).json()
+            c = (await http.post("/api/v1/pair/claim", json={"code": p["code"].lower(), "device_name": "conformance phone"})).json()
+            collect = asyncio.create_task(http.post("/api/v1/pair/collect", json={"claim_secret": c["claim_secret"], "wait": 20}))
+            await asyncio.sleep(1)
+            t0 = time.monotonic()
+            await http.post(f"/api/v1/pair/{p['pair_id']}/approve", headers=owner, json={"approve": True})
+            r = await collect
+            got = r.json() if r.status_code == 200 else {}
+            check("pairing collect wakes on approval", got.get("state") == "collected" and got.get("api_key", "").startswith("rw_") and time.monotonic() - t0 < 5,
+                  f"{r.status_code} {got.get('state')} {time.monotonic() - t0:.1f}s")
+            device = {"Authorization": f"Bearer {got.get('api_key', '')}"}
+            listed = (await http.get("/api/v1/devices", headers=owner)).json().get("devices", [])
+            check("device list shows the paired device", [(d["key_id"], d["label"]) for d in listed] == [(got.get("key_id"), "conformance phone")], str(listed)[:120])
+            r = await http.post("/api/v1/keys/rotate", headers=device)
+            check("device key cannot rotate (403)", r.status_code == 403, str(r.status_code))
+            status = await dial_status(base, got.get("api_key"), "phone")
+            check("device key cannot dial (403)", status == 403, str(status))
+            r = await http.delete(f"/api/v1/devices/{got.get('key_id')}", headers=device)
+            gone = (await http.get("/api/v1/devices", headers=device)).status_code
+            left = (await http.get("/api/v1/devices", headers=owner)).json().get("devices")
+            check("device revoke ends its key", r.status_code == 200 and r.json().get("revoked") == 1 and gone == 401 and left == [], f"{r.status_code} then {gone}, {left}")
+
+            # Refusals: a collected pairing is spent, another tenant's is
+            # unknown, a used code is unknown, a denied claim ends, and a
+            # device key may not pair. Statuses as Go's writePairError.
+            second = (await http.post("/api/v1/pair/collect", json={"claim_secret": c["claim_secret"]})).status_code
+            stranger = {"Authorization": f"Bearer {new_key()}"}
+            foreign = [(await http.get(f"/api/v1/pair/{p['pair_id']}", headers=stranger)).status_code,
+                       (await http.post(f"/api/v1/pair/{p['pair_id']}/approve", headers=stranger, json={"approve": True})).status_code]
+            replay = (await http.post("/api/v1/pair/claim", json={"code": p["code"], "device_name": "again"})).status_code
+            q = (await http.post("/api/v1/pair", headers=owner)).json()
+            d = (await http.post("/api/v1/pair/claim", json={"code": q["code"]})).json()
+            await http.post(f"/api/v1/pair/{q['pair_id']}/approve", headers=owner, json={"approve": False})
+            denied = await http.post("/api/v1/pair/collect", json={"claim_secret": d["claim_secret"]})
+            check("pairing refusals: spent 410, foreign 404, replay 404, denied 410",
+                  second == 410 and foreign == [404, 404] and replay == 404 and denied.status_code == 410 and denied.json().get("state") == "denied",
+                  f"{second} {foreign} {replay} {denied.status_code}")
+            # A device key (a fresh pairing's) may neither open nor approve one.
+            q = (await http.post("/api/v1/pair", headers=owner)).json()
+            d = (await http.post("/api/v1/pair/claim", json={"code": q["code"]})).json()
+            await http.post(f"/api/v1/pair/{q['pair_id']}/approve", headers=owner, json={"approve": True})
+            collected = (await http.post("/api/v1/pair/collect", json={"claim_secret": d["claim_secret"]})).json()
+            phone = {"Authorization": "Bearer " + collected.get("api_key", "")}
+            q = (await http.post("/api/v1/pair", headers=owner)).json()
+            refused = [(await http.post("/api/v1/pair", headers=phone)).status_code,
+                       (await http.post(f"/api/v1/pair/{q['pair_id']}/approve", headers=phone, json={"approve": True})).status_code]
+            check("device key cannot open or approve a pairing (403)", refused == [403, 403], str(refused))
+            await http.delete(f"/api/v1/devices/{collected.get('key_id', 'x')}", headers=owner)
+            # Claims are limited per client: 10, then one every 6 s.
+            statuses = [(await http.post("/api/v1/pair/claim", json={"code": "00000-00000"})).status_code for _ in range(12)]
+            check("pairing claims past the limit are 429", 429 in statuses and set(statuses) <= {404, 429}, str(statuses))
+
+        @section("shares")
+        async def shares():
+            # A share link: created by the owner, viewed, streamed and asked
+            # through without a key, then revoked. The stream shows only the
+            # shared peer's events; an ask arrives at the daemon from "guest".
+            owner = new_key()
+            asked, heard = [], []
+
+            async def serve(ws, msg):
+                rid = msg["request_id"]
+                if msg.get("type") == "http_stream_request":
+                    await ws.send(json.dumps({"type": "http_stream_start", "request_id": rid, "status": 200, "headers": {"Content-Type": "text/event-stream"}}))
+                    frames = b"".join(b"data: " + json.dumps(e).encode() + b"\n\n" for e in [{"type": "peer_online", "peer": "alice"}, {"type": "peer_online", "peer": "bob"}, {"type": "inbox_item", "peer": "alice"}])
+                    await ws.send(json.dumps({"type": "http_stream_chunk", "request_id": rid, "body": base64.b64encode(frames).decode()}))
+                    await ws.send(json.dumps({"type": "http_stream_end", "request_id": rid}))
+                else:
+                    heard.append({k.lower() for k in msg.get("headers") or {}})
+                    if msg.get("path") != "/peers":
+                        asked.append((msg.get("method"), msg.get("path"), json.loads(base64.b64decode(msg.get("body") or "") or b"{}")))
+                    await reply(ws, msg, b'{"ok":true}')
+
+            daemon = await Daemon(base, owner, "sharer").connect()
+            daemon.handler = serve
+            headers = {"X-API-Key": owner}
+            for _ in range(50):
+                r = await http.post("/api/v1/share", headers=headers, json={"peer_name": "alice", "permissions": "rw", "ttl_secs": 300})
+                if r.status_code != 502:
+                    break
+                await asyncio.sleep(0.1)
+            sid = r.json().get("share_id", "") if r.status_code == 200 else ""
+            listed = [x.get("share_id") for x in (await http.get("/api/v1/share", headers=headers)).json()] if sid else []
+            page = await http.get(f"/s/{sid}")
+            check("share create, list and view", sid.startswith("sh_") and listed == [sid] and page.status_code == 200 and "@alice" in page.text, f"{r.status_code} {listed} {page.status_code}")
+            async with http.stream("GET", f"/s/{sid}/stream", timeout=30) as st:
+                text = (await st.aread()).decode()
+            check("share stream shows only the shared peer", '"alice"' in text and '"bob"' not in text and "inbox_item" not in text, text[:120])
+            r = await http.post(f"/s/{sid}/ask", json={"text": " hello "})
+            check("share ask reaches the daemon as guest", r.status_code == 200 and asked == [("POST", "/ask", {"from_peer": "guest", "text": "hello", "to_peer": "alice"})], f"{r.status_code} {asked}")
+            # A share header from a client is no credential: without a key the
+            # request is refused and never reaches the owner's daemon.
+            before = len(asked)
+            forged = [(await http.request(m, "/peers", headers={"X-Relay-Share": sid})).status_code for m in ("GET", "POST")]
+            keyed = await http.get("/peers", headers={**headers, "X-Relay-Share": sid})
+            check("a client-sent X-Relay-Share without a key reaches no daemon", all(c in (302, 401) for c in forged) and len(asked) == before, f"{forged} {asked[before:]}")
+            # With a key, Go forwards the header to the daemon as an inert
+            # client header: nothing in the Go relay or the daemon reads it, so
+            # it grants nothing there. On native it is the Worker's internal
+            # marker for a share request (tunnel/ops.ts drops a client's copy),
+            # so only native must keep it from the daemon.
+            if (await http.get("/health")).headers.get("x-repowire-relay") == "native":
+                check("native: a keyed client's X-Relay-Share never reaches the daemon", keyed.status_code == 200 and bool(heard) and "x-relay-share" not in heard[-1],
+                      f"{keyed.status_code} {sorted(heard[-1]) if heard else None}")
+            r = await http.delete(f"/api/v1/share/{sid}", headers=headers)
+            gone = (await http.get(f"/s/{sid}")).status_code
+            check("revoked share link is 404", r.status_code == 200 and gone == 404, f"{r.status_code} then {gone}")
+            await daemon.close()
+
+        @section("legacy")
+        async def legacy():
+            # Old clients carry the key in the path: /d/{key}/{path...} goes to
+            # the key's daemon as /{path...}; a bad key is Go's 401.
+            owner, seen = new_key(), []
+
+            async def serve(ws, msg):
+                seen.append((msg.get("method"), msg.get("path")))
+                await reply(ws, msg, b'{"ok":true}')
+
+            daemon = await Daemon(base, owner, "legacy").connect()
+            daemon.handler = serve
+            for _ in range(50):
+                r = await http.get(f"/d/{owner}/peers")
+                if r.status_code not in (502, 503):
+                    break
+                await asyncio.sleep(0.1)
+            bad = await http.get("/d/rw_short/peers")
+            check("legacy /d/{key}/ path tunnels to the daemon", r.status_code == 200 and seen[:1] == [("GET", "/peers")] and bad.status_code == 401 and bad.json() == {"detail": "Invalid API key"},
+                  f"{r.status_code} {seen[:1]} {bad.status_code}")
+
+            # Attack paths: /d/ reaches only the buffered tunnel. A paired
+            # device's key asking for /ws/relay through it never connects as
+            # a daemon, and the owner's daemon stays connected (no 4000); a
+            # pane stream through it is one buffered request, never live.
+            p = (await http.post("/api/v1/pair", headers={"X-API-Key": owner})).json()
+            # The devices section spends this client's claims (10, then one
+            # every 6 s): wait out the refill.
+            for _ in range(30):
+                c = await http.post("/api/v1/pair/claim", json={"code": p["code"], "device_name": "legacy"})
+                if c.status_code != 429:
+                    break
+                await asyncio.sleep(1)
+            c = c.json()
+            await http.post(f"/api/v1/pair/{p['pair_id']}/approve", headers={"X-API-Key": owner}, json={"approve": True})
+            device = (await http.post("/api/v1/pair/collect", json={"claim_secret": c["claim_secret"]})).json().get("api_key", "")
+            try:
+                ws = await websockets.connect(f"{base.replace('http', 'ws', 1)}/d/{device}/ws/relay?daemon_id=legacy&install=evil")
+                status = 101
+                await ws.close()
+            except websockets.InvalidStatus as e:
+                status = e.response.status_code
+            await asyncio.sleep(0.5)
+            listed = [d.get("daemon_id") for d in (await http.get("/api/v1/daemons", headers={"X-API-Key": owner})).json()]
+            stays = not daemon.task.done() and daemon.ws.protocol.close_rcvd is None
+            check("a device key's legacy /d/ dial never connects", bool(device) and status != 101 and stays and listed == ["legacy"], f"{status} stays={stays} {listed}")
+            before = len(daemon.seen)
+            r = await http.get(f"/d/{owner}/peers/x/pane/stream", timeout=10)
+            kinds = [m.get("type") for m in daemon.seen[before:] if m.get("path") == "/peers/x/pane/stream"]
+            check("a legacy /d/ pane stream is buffered, never live", r.status_code == 200 and kinds == ["http_request"], f"{r.status_code} {kinds}")
+            await daemon.close()
+
+        @section("access")
+        async def access():
+            # The access matrix: every entry point, crossed with every kind of
+            # credential, must answer as the Go relay does (ACCESS_GO below,
+            # read from a Go relay with ACCESS_DUMP). What a device key, a dead
+            # key or a share guest may reach is the point: one more 2xx than
+            # Go gives is a hole, whatever else matches.
+            native = (await http.get("/health")).headers.get("x-repowire-relay") == "native"
+            owner = new_key()
+            o = {"X-API-Key": owner}
+            async def serve(ws, msg):
+                if msg.get("type") == "http_stream_request":
+                    rid = msg["request_id"]
+                    await ws.send(json.dumps({"type": "http_stream_start", "request_id": rid, "status": 200, "headers": {"Content-Type": "text/event-stream"}}))
+                    await ws.send(json.dumps({"type": "http_stream_end", "request_id": rid}))
+                else:
+                    await reply(ws, msg, b'{"ok":true}')
+
+            daemon = await Daemon(base, owner, "access").connect()
+            daemon.handler = serve
+            await wait_listed(http, owner, "access")
+
+            async def patient(call):
+                # Limits this suite's earlier sections spend (claims, new keys)
+                # refill within a minute; a 429 here is waited out.
+                r = await call()
+                for _ in range(80):
+                    if r.status_code != 429:
+                        break
+                    await asyncio.sleep(1)
+                    r = await call()
+                return r
+
+            async def paired() -> tuple[str, str]:
+                p = (await http.post("/api/v1/pair", headers=o)).json()
+                c = (await patient(lambda: http.post("/api/v1/pair/claim", json={"code": p["code"], "device_name": "access"}))).json()
+                await http.post(f"/api/v1/pair/{p['pair_id']}/approve", headers=o, json={"approve": True})
+                got = (await patient(lambda: http.post("/api/v1/pair/collect", json={"claim_secret": c["claim_secret"]}))).json()
+                return got.get("api_key", ""), got.get("key_id", "")
+
+            device, _ = await paired()
+            revoked, revoked_id = await paired()
+            await http.delete(f"/api/v1/devices/{revoked_id}", headers=o)
+            old = new_key()
+            succ = (await patient(lambda: http.post("/api/v1/keys/rotate", headers={"X-API-Key": old}, json={"keep_shares": True}))).json().get("api_key", "")
+            await http.post("/api/v1/keys/revoke-previous", headers={"X-API-Key": succ})
+            sid = (await http.post("/api/v1/share", headers=o, json={"peer_name": "alice", "permissions": "rw", "ttl_secs": 600})).json().get("share_id", "")
+            pending = (await http.post("/api/v1/pair", headers=o)).json().get("pair_id", "")
+            # A share is dead two ways: its owner revoked it, or its TTL ran out.
+            expired = (await http.post("/api/v1/share", headers=o, json={"peer_name": "alice", "permissions": "rw", "ttl_secs": 1})).json().get("share_id", "")
+            gone = (await http.post("/api/v1/share", headers=o, json={"peer_name": "alice", "permissions": "rw", "ttl_secs": 600})).json().get("share_id", "")
+            await http.delete(f"/api/v1/share/{gone}", headers=o)
+            await asyncio.sleep(1.5)
+            creds = dict(zip(ACCESS_CREDS, (None, owner, device, old, revoked, None)))
+
+            # A row: method, path ({sid}, {pair} filled in), how the credential
+            # travels (header, cookie, form, path), and a body.
+            rows = [
+                ("GET", "/health", "header", None),
+                ("POST", "/auth", "form", None),
+                ("GET", "/auth/check", "cookie", None),
+                ("GET", "/dashboard", "cookie", None),
+                ("GET", "/events/stream", "header", None),
+                ("GET", "/peers/alice/pane/stream", "cookie", None),
+                ("GET", "/peers", "header", None),
+                ("GET", "/peers", "cookie", None),
+                ("GET", "/ws/relay", "dial", None),
+                ("GET", "/d/{key}/peers", "path", None),
+                ("POST", "/push/devices/verify", "header", {"token": "ab" * 32, "nonce": "pv_none"}),
+                ("POST", "/api/v1/register", "header", {"user_id": "access"}),
+                ("POST", "/api/v1/keys/rotate", "header", {"overlap_seconds": 0}),
+                ("POST", "/api/v1/keys/revoke-previous", "header", None),
+                ("GET", "/api/v1/devices", "header", None),
+                ("DELETE", "/api/v1/devices/key_none", "header", None),
+                ("POST", "/api/v1/pair", "header", None),
+                ("POST", "/api/v1/pair/claim", "header", {"code": "00000-00000"}),
+                ("POST", "/api/v1/pair/collect", "header", {"claim_secret": "none"}),
+                ("GET", "/api/v1/pair/{pair}", "header", None),
+                ("POST", "/api/v1/pair/{pair}/approve", "header", {"approve": True}),
+                ("GET", "/api/v1/daemons", "header", None),
+                ("GET", "/api/v1/machines", "header", None),
+                ("PUT", "/api/v1/machines/home", "header", {"id": "nowhere"}),
+                ("POST", "/api/v1/share", "header", {"peer_name": "alice"}),
+                ("GET", "/api/v1/share", "header", None),
+                ("DELETE", "/api/v1/share/sh_none", "header", None),
+                ("GET", "/s/{sid}", "share", None),
+                ("GET", "/s/{sid}/stream", "share", None),
+                ("POST", "/s/{sid}/ask", "share", {"text": "hi"}),
+                ("GET", "/s/{expired}", "share", None),
+                ("GET", "/s/{expired}/stream", "share", None),
+                ("POST", "/s/{expired}/ask", "share", {"text": "hi"}),
+                ("GET", "/s/{revoked}", "share", None),
+                ("GET", "/s/{revoked}/stream", "share", None),
+                ("POST", "/s/{revoked}/ask", "share", {"text": "hi"}),
+                ("POST", "/mcp", "header", {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}),
+                ("GET", "/.well-known/oauth-protected-resource", "header", None),
+                ("GET", "/.well-known/oauth-protected-resource/mcp", "header", None),
+                ("GET", "/.well-known/oauth-authorization-server", "header", None),
+                ("POST", "/oauth/register", "header", {"redirect_uris": ["http://127.0.0.1:9/cb"], "client_name": "access"}),
+                ("GET", "/oauth/authorize", "cookie", None),
+                ("POST", "/oauth/authorize", "cookie", None),
+                ("POST", "/oauth/token", "header", None),
+                ("POST", "/oauth/revoke", "header", None),
+                ("GET", "/oauth/connections", "cookie", None),
+                ("POST", "/oauth/connections", "cookie", None),
+            ]
+
+            async def status(method, path, how, body, cred, key):
+                path = path.replace("{pair}", pending).replace("{sid}", sid if cred == "guest" else "sh_none")
+                path = path.replace("{expired}", expired).replace("{revoked}", gone)  # every credential, the guest's included
+                # Each cell carries only its own credential. The owner's POST /auth
+                # cell signs in, and over HTTPS the jar keeps that Secure cookie:
+                # without this, every later cell would also send the owner's.
+                http.cookies.clear()
+                headers, cookies, data = {}, {}, None
+                if path == "/mcp":
+                    headers["Accept"] = "application/json, text/event-stream"  # streamable HTTP's, or 406 before access
+                if how == "share" and key:
+                    headers["X-API-Key"] = key
+                elif how in ("header", "share") and cred == "guest":
+                    headers["X-Relay-Share"] = sid
+                elif how == "header" and key:
+                    headers["Authorization"] = f"Bearer {key}"
+                elif how == "cookie" and key:
+                    cookies["rw_token"] = key
+                elif how == "form":
+                    data = {"token": key or ""}
+                if how == "path":
+                    path = path.replace("{key}", key or "rw_none")
+                if how == "dial":
+                    try:
+                        ws = await websockets.connect(f"{base.replace('http', 'ws', 1)}/ws/relay?daemon_id=access-{cred}&install=matrix",
+                                                      additional_headers={"Authorization": f"Bearer {key}"} if key else {})
+                        await ws.close()
+                        return 101
+                    except websockets.InvalidStatus as e:
+                        return e.response.status_code
+                async with http.stream(method, path, headers=headers, cookies=cookies, data=data, json=body, timeout=15) as r:
+                    return r.status_code
+
+            seen: dict[str, dict[str, int]] = {}
+            for method, path, how, body in rows:
+                name = f"{method} {path}" + (" (cookie)" if how == "cookie" else "")
+                seen[name] = {cred: await status(method, path, how, body, cred, key) for cred, key in creds.items()}
+            await daemon.close()
+            if ACCESS_DUMP:
+                Path(ACCESS_DUMP).write_text(json.dumps(seen, indent=1) + "\n")
+            for name, got in seen.items():
+                go = access_want(ACCESS_GO, name)
+                if go is None:
+                    check(f"access: {name}", False, f"no Go row; saw {got}")
+                    continue
+                want = (access_want(ACCESS_NATIVE, name) or go) if native else go
+                if mcp_test_auth and name == "POST /mcp":
+                    want = {**want, "owner": {200}}  # dev-vars' test auth takes a relay key
+                wrong = {c: f"{got[c]} (want {'|'.join(map(str, sorted(want[c])))})" for c in ACCESS_CREDS if got[c] not in want[c]}
+                check(f"access: {name}", not wrong, str(wrong or "as Go"))
+            # The rule the matrix exists for: nothing a device key, a dead key
+            # or a guest reaches that Go refuses, whatever ACCESS_NATIVE says.
+            holes = [f"{n} {c} {seen[n][c]}" for n in seen if (go := access_want(ACCESS_GO, n))
+                     for c in ("none", "device", "rotated", "revoked", "guest") if seen[n][c] < 400 and min(go[c]) >= 400]
+            check("access: nothing refused by Go is reachable with a device key, a dead key or as a guest", not holes, "; ".join(holes))
 
         # ---- lane C (OAuth): new sections below this line ----
+
+        @section("consent")
+        async def consent():
+            # The consent POST's front, in relayserver oauthConsent's order:
+            # the form, the origin, the decision. (What follows needs a
+            # sealed request from the consent GET.)
+            async with httpx.AsyncClient(base_url=base, timeout=30, follow_redirects=False) as browser:
+                r = await browser.post("/oauth/authorize", data={"decision": "allow", "request": "x"}, headers={"Origin": "https://evil.example"})
+                check("consent POST from another origin is refused", r.status_code == 403 and r.json().get("error") == "access_denied", f"{r.status_code} {r.text[:60]}")
+                r = await browser.post("/oauth/authorize", data={"request": "x"})
+                check("consent POST without a decision is 400", r.status_code == 400 and r.json().get("error_description") == "Choose allow or deny", f"{r.status_code} {r.text[:60]}")
+                r = await browser.post("/oauth/authorize?decision=allow", data={"decision": "allow"})
+                check("consent POST with a query string is an invalid form", r.status_code == 400 and r.json().get("error_description") == "Invalid form", f"{r.status_code} {r.text[:60]}")
+
+        @section("mcp")
+        async def mcp():
+            # The relay's MCP surface (relayserver registerRelayMCP): the server
+            # it announces, its six tools exactly as relay-native/src/mcp/
+            # relay-tools.json pins them (relayserver's TestRelayMCPGolden keeps
+            # that file equal to the Go relay's own answers), and a read tool.
+            owner = new_key()  # its own tenant: earlier sections may have rotated theirs away
+            desk = await Daemon(base, owner, "mcp-desk").connect()
+            try:
+                await wait_listed(http, owner, "mcp-desk")
+                # A relay key is not an MCP credential. Under MCP test auth it
+                # is, by design, so the runner that turned test auth on says
+                # so with --mcp-test-auth and the check is skipped. Never
+                # decided from the relay's answers: a shadow left in test mode
+                # must fail here, not skip.
+                if mcp_test_auth:
+                    print("SKIP  mcp refuses a relay key as the bearer (--mcp-test-auth: this run turned test auth on)", flush=True)
+                else:
+                    status, _ = await mcp_rpc(http, owner, "initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "conformance", "version": "1"}})
+                    check("mcp refuses a relay key as the bearer", status == 401, str(status))
+                bearer = await mcp_bearer(http, base, owner)
+                # What a guest (no key) and a retired key reach: nothing. The
+                # rotate section leaves the shared key rotated away; reusing it
+                # mints no key (new keys are 3 a minute per client).
+                r = await http.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, headers={"Accept": "application/json, text/event-stream"})
+                check("mcp with no bearer is 401 with Go's WWW-Authenticate", r.status_code == 401 and r.headers.get("www-authenticate", "").startswith('Bearer resource_metadata="') and 'scope="agents:read agents:write"' in r.headers.get("www-authenticate", ""), f"{r.status_code} {r.headers.get('www-authenticate', '')[:60]}")
+                if await dial_status(base, key, "mcp-retired") == 401:
+                    status, _ = await mcp_rpc(http, key, "initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "conformance", "version": "1"}})
+                    check("mcp refuses a rotated-away key", status == 401, str(status))
+                r = await http.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, headers={"Authorization": "Bearer bogus", "Accept": "application/json, text/event-stream"})
+                check("mcp without a valid bearer is 401 naming its resource metadata", r.status_code == 401 and "oauth-protected-resource/mcp" in r.headers.get("www-authenticate", ""), str(r.status_code))
+                status, init = await mcp_rpc(http, bearer, "initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "conformance", "version": "1"}})
+                info = (init.get("result") or {}).get("serverInfo", {})
+                check("mcp initialize announces the relay", status == 200 and info.get("name") == "repowire-relay", f"{status} {info}")
+                status, listed = await mcp_rpc(http, bearer, "tools/list", {})
+                tools = (listed.get("result") or {}).get("tools", [])
+                check("mcp tools/list is the relay's six tools", sorted(t.get("name") for t in tools) == ["inbox", "machines", "peers", "reply", "send", "wait"], str(sorted(t.get("name") for t in tools)))
+                pinned = json.loads((Path(__file__).parent.parent / "relay-native/src/mcp/relay-tools.json").read_text())["tools"]
+                check("mcp tools/list matches the pinned schemas", tools == pinned, "equal" if tools == pinned else "differs from relay-tools.json")
+                r = await http.get("/mcp", headers={"Authorization": f"Bearer {bearer}", "Accept": "application/json, text/event-stream"})
+                check("mcp takes POST only (stateless: no stream to GET)", r.status_code == 405 and r.headers.get("allow") == "POST", f"{r.status_code} {r.headers.get('allow')}")
+                batch = [{"jsonrpc": "2.0", "id": i, "method": "tools/call", "params": {"name": "machines", "arguments": {}}} for i in (1, 2)]
+                r = await http.post("/mcp", json=batch, headers={"Authorization": f"Bearer {bearer}", "Accept": "application/json, text/event-stream", "MCP-Protocol-Version": "2025-06-18"})
+                check("mcp refuses a JSON-RPC batch", r.status_code == 400 and "batching is not supported" in r.text, f"{r.status_code} {r.text[:60]!r}")
+                # A read tool and a write tool, through a daemon that answers.
+                got = []
+
+                async def answer(ws, msg):
+                    path, body = msg.get("path", ""), base64.b64decode(msg.get("body") or "")
+                    got.append((msg.get("method"), path, body))
+                    if path == "/peers":
+                        out = {"peers": [{"peer_id": "repow-mcp-1", "display_name": "api", "status": "online"}]}
+                    elif path.startswith("/peers/"):
+                        out = {"peer_id": path.removeprefix("/peers/")}
+                    elif path == "/notify":
+                        out = {"delivery_id": "d-1", "delivery_state": "delivered", "delivered": True}
+                    else:
+                        out = {}
+                    await reply(ws, msg, json.dumps(out).encode())
+
+                desk.handler = answer
+                status, listed_peers = await mcp_rpc(http, bearer, "tools/call", {"name": "peers", "arguments": {"machine": "mcp-desk"}})
+                peers_out = (listed_peers.get("result") or {}).get("structuredContent") or {}
+                check("mcp peers lists the daemon's agents", status == 200 and peers_out.get("machine") == "mcp-desk" and [p.get("peer_id") for p in peers_out.get("peers", [])] == ["repow-mcp-1"], f"{status} {peers_out}")
+                status, sent = await mcp_rpc(http, bearer, "tools/call", {"name": "send", "arguments": {"machine": "mcp-desk", "to": "repow-mcp-1", "message": "conformance note"}})
+                sent_out = (sent.get("result") or {}).get("structuredContent") or {}
+                again, _ = await mcp_rpc(http, bearer, "tools/call", {"name": "send", "arguments": {"machine": "mcp-desk", "to": "repow-mcp-1", "message": "conformance note 2"}})
+                notes = [json.loads(b) for m, p, b in got if m == "POST" and p == "/notify"]
+                senders = {n.get("from_peer") for n in notes}
+                # The sender is the connection's (Go's "relay-mcp-" + grant
+                # id; under test auth, "test-" + the key's hash prefix), the
+                # same on every call, and never the key itself.
+                if bearer == owner:
+                    want_sender = "test-" + hashlib.sha256(owner.encode()).hexdigest()[:16]
+                    sender_ok = senders == {want_sender}
+                else:
+                    sender_ok = len(senders) == 1 and re.fullmatch(r"relay-mcp-rwg_[A-Za-z0-9_-]+", next(iter(senders)) or "") is not None
+                check("mcp send delivers a note through the daemon, from this connection", status == 200 and again == 200 and sent_out.get("delivery_state") == "delivered" and len(notes) == 2 and notes[0].get("to_peer") == "repow-mcp-1" and sender_ok and not any(owner in (x or "") for x in senders),
+                      f"{status} {sent_out} notes={len(notes)} senders={sorted(x or '' for x in senders)}")
+                desk.handler = None
+                status, called = await mcp_rpc(http, bearer, "tools/call", {"name": "machines", "arguments": {}})
+                result = called.get("result") or {}
+                listed_ids = [m.get("id") for m in (result.get("structuredContent") or {}).get("machines", [])]
+                text = (result.get("content") or [{}])[0].get("text", "")
+                check("mcp machines lists the caller's daemon, as structured content and its JSON text", status == 200 and listed_ids == ["mcp-desk"] and json.loads(text or "null") == result.get("structuredContent"), f"{status} {listed_ids}")
+                # Last, and guarded: pairing a device spends limited claims, and
+                # a failure here must cost only these rows.
+                try:
+                    # A paired device's key is a client of its owner's machines:
+                    # never an MCP bearer (Go takes no relay key there; native's
+                    # test auth refuses a device's), live or revoked.
+                    phone = await pair_device(http, owner, "mcp phone")
+                    status, _ = await mcp_rpc(http, phone["api_key"], "initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "conformance", "version": "1"}})
+                    check("mcp refuses a device key as the bearer", status == 401, str(status))
+                    # Go's consent takes any live key of a tenant whose daemon is
+                    # online, a device's included (relayserver oauthConsent:
+                    # keyFor, no device check). Pinned as Go does it; whether a
+                    # device should grant at all is an open question (lane C).
+                    try:
+                        g = await oauth_grant(http, base, phone["api_key"])
+                        device_grant = (g["status"], "access_token" in g)
+                    except Exception as e:  # a relay without OAuth must not end the section
+                        device_grant = (0, str(e)[:60])
+                    check("oauth consent takes a device key's relay secret, as Go does", device_grant == (200, True), str(device_grant))
+                    revoked = await http.delete(f"/api/v1/devices/{phone['key_id']}", headers={"Authorization": f"Bearer {owner}"})
+                    status, _ = await mcp_rpc(http, phone["api_key"], "initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "conformance", "version": "1"}})
+                    check("mcp refuses a revoked device key", revoked.status_code == 200 and status == 401, f"revoke {revoked.status_code}, then {status}")
+                    try:
+                        g = await oauth_grant(http, base, phone["api_key"])
+                        revoked_grant = f"granted {g['status']}"
+                    except Exception as e:
+                        revoked_grant = str(e)
+                    check("oauth consent refuses a revoked device key's relay secret", revoked_grant.startswith("consent 403"), revoked_grant[:80])
+                except Exception as e:
+                    check("mcp device-key checks ran", False, f"{type(e).__name__}: {e}"[:120])
+            finally:
+                await desk.close()
 
         # ---- lane D (push): new sections below this line ----
 
@@ -870,7 +1562,11 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
         # ---- lane F (dashboard): new sections below this line ----
 
         # ---- end of sections ----
+        if only and (unknown := only - {name for name, _ in sections}):
+            raise SystemExit(f"--only names no such section: {', '.join(sorted(unknown))}")
         for name, run_section in sections:
+            if only and name not in only:
+                continue
             try:
                 await run_section()
             except Exception as e:  # noqa: BLE001
@@ -899,11 +1595,16 @@ def main() -> None:
     p.add_argument("--expect", help="file, or directory of *.expected files, of check names that must pass (one per line, # comments); the rest are reported, not failed")
     p.add_argument("--apns-stub", type=int, metavar="PORT", help="run a stub APNs on this port (the relay's APNS_ENDPOINT must point at it) for the push checks")
     p.add_argument("--apns-key", metavar="PEM", help="the relay's throwaway APNs key, to verify its ES256 signature (needs --with cryptography)")
+    p.add_argument("--mcp-test-auth", action="store_true", help="this run started the relay with MCP test auth (conformance/dev-vars.sh): skip the check that a relay key is refused as the MCP bearer")
+    p.add_argument("--only", help="comma-separated section names: run just those (a drill, never a parity run)")
+    p.add_argument("--access-dump", metavar="JSON", help="write the access matrix this relay answered (to read ACCESS_GO from a Go relay)")
     a = p.parse_args()
+    global ACCESS_DUMP
+    ACCESS_DUMP = a.access_dump
     if "relay.repowire.io" in a.url:
         sys.exit("refusing: never run against the production relay")
     url = a.url.rstrip("/")
-    asyncio.run(run_held(url) if a.held else run(url, a.idle, a.apns_stub, Path(a.apns_key).read_text() if a.apns_key else None))
+    asyncio.run(run_held(url) if a.held else run(url, a.idle, a.apns_stub, Path(a.apns_key).read_text() if a.apns_key else None, a.mcp_test_auth, set(a.only.split(",")) if a.only else None))
     failed = [n for n, ok, _ in RESULTS if not ok]
     print(f"\n{len(RESULTS) - len(failed)}/{len(RESULTS)} passed")
     if not a.expect:

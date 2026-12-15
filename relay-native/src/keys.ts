@@ -19,10 +19,6 @@ export async function secretHash(value: string): Promise<string> {
 	return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-export async function tenantOf(key: string): Promise<string> {
-	return "token-" + (await secretHash(key));
-}
-
 // randomID is the Go relay's randomID: prefix + base64url of n random bytes.
 export function randomID(prefix: string, bytes: number): string {
 	const raw = crypto.getRandomValues(new Uint8Array(bytes));
@@ -79,13 +75,14 @@ export const DEVICE_KEY_ERROR = "a device key cannot do this; use the key of the
 // A key that validate accepted: the one decision on a key, used by every
 // route that reads one (relayserver keyFor), so a caller takes the tenant
 // from here, never computes it from the key. ends is when it stops working (epoch ms), a
-// rotated key's expiry or revocation; null while it has neither. keyId is
-// "" for a key relay_keys does not record.
+// rotated key's expiry or revocation; null while it has neither. recorded
+// is whether relay_keys has the key's row; keyId is "" when it has none.
 export interface APIKey {
 	key: string;
 	tenant: string;
 	hash: string;
 	keyId: string;
+	recorded: boolean;
 	device: boolean;
 	ends: number | null;
 }
@@ -128,25 +125,58 @@ export async function validate(env: Env, key: string | null, request?: Request):
 	if (!key || !validKeyShape(key)) return null;
 	const hash = await secretHash(key);
 	const row = await keyRow(env, hash);
-	if (!row) return { key, tenant: "token-" + hash, hash, keyId: "", device: false, ends: null };
+	if (!row) return { key, tenant: "token-" + hash, hash, keyId: "", recorded: false, device: false, ends: null };
 	const ends = rowEnds(row);
 	if (ends !== null && Date.now() >= ends) {
 		if (request) noteRetired(request, row);
 		return null;
 	}
-	return { key, tenant: row.tenant_id, hash, keyId: row.key_id, device: row.origin === KEY_DEVICE, ends };
+	return { key, tenant: row.tenant_id, hash, keyId: row.key_id, recorded: true, device: row.origin === KEY_DEVICE, ends };
 }
 
-function keyRow(env: Env, hash: string): Promise<KeyRow | null> {
-	return env.RELAY_DB.prepare(`SELECT ${KEY_COLUMNS} FROM relay_keys WHERE key_hash=?`).bind(hash).first<KeyRow>();
+// RegistryUnavailable is the one error a key check throws: the registry
+// could not be read. The Worker answers it 503 "key registry unavailable"
+// wherever it surfaces (index.ts), never 401, so a daemon or app does not
+// drop a good key over an outage.
+export class RegistryUnavailable extends Error {
+	constructor(cause: unknown) {
+		super(`key registry unavailable: ${cause}`, { cause });
+		this.name = "RegistryUnavailable";
+	}
 }
 
-// keyState is a key's life by hash, the same primary read validate makes:
-// the Tenant's lazy re-check of a socket's key (lane A). null is a key with
-// no record: a plain key, valid with no end. ends is epoch ms.
-export async function keyState(env: Env, hash: string): Promise<{ ends: number | null; revoked: boolean } | null> {
-	const row = await keyRow(env, hash);
-	return row && { ends: rowEnds(row), revoked: row.revoked_at !== null };
+async function keyRow(env: Env, hash: string): Promise<KeyRow | null> {
+	try {
+		return await env.RELAY_DB.prepare(`SELECT ${KEY_COLUMNS} FROM relay_keys WHERE key_hash=?`).bind(hash).first<KeyRow>();
+	} catch (e) {
+		throw new RegistryUnavailable(e);
+	}
+}
+
+// KeyState is a key's life: when it stops working (epoch ms, or null), and
+// whether it was revoked.
+export type KeyState = { ends: number | null; revoked: boolean };
+
+// keyStates is the life of each key by hash, the same primary read validate
+// makes, in as few reads as D1's 100 bound values allow: the Tenant's sweep
+// of the keys its sockets and streams use (lane A). A key with no record is
+// absent: a plain key, valid with no end. One failed read fails the whole
+// call, chunks already read included: the sweep then ends nothing and tries
+// again a minute on (only a tenant with over 100 keys in use has chunks).
+export async function keyStates(env: Env, hashes: string[]): Promise<Map<string, KeyState>> {
+	const out = new Map<string, KeyState>();
+	for (let i = 0; i < hashes.length; i += 100) {
+		const chunk = hashes.slice(i, i + 100);
+		let rows: KeyRow[];
+		try {
+			const q = `SELECT ${KEY_COLUMNS} FROM relay_keys WHERE key_hash IN (${chunk.map(() => "?").join(",")})`;
+			rows = (await env.RELAY_DB.prepare(q).bind(...chunk).all<KeyRow>()).results;
+		} catch (e) {
+			throw new RegistryUnavailable(e);
+		}
+		for (const row of rows) out.set(row.key_hash, { ends: rowEnds(row), revoked: row.revoked_at !== null });
+	}
+	return out;
 }
 
 // A dial with a retired key is the best sign that a key leaked, or that a
@@ -209,27 +239,51 @@ export function ipv6Groups(ip: string): string[] | null {
 // validate would refuse (lane A's Tenant.endKey). It reports whether the
 // first try worked; after a failure it retries in the background (it is
 // idempotent, and only ever moves an end earlier), the caller says so in its
-// response, and lane A's lazy re-check of a socket's key (keyState, at most
-// a minute stale) is the backstop.
-export async function endKey(env: Env, tenant: string, hash: string, at: number): Promise<boolean> {
+// response, and lane A's sweep of the keys a tenant's sockets and streams
+// use (keyStates, once a minute) is the backstop.
+//
+// inline makes all three tries before answering, for a caller that must
+// know the end arrived (a key's first rotation, which the sweep does not
+// back). Each try is bounded by END_TRY_MS and they run back to back, so the
+// three take at most about 9 s, well inside a client's patience. A try
+// reported failed may still have armed the end (a timeout, a lost answer):
+// the Tenant reads the registry before it cuts (Tenant.keyDue), so an end
+// left by an undone rotation cuts nothing.
+export async function endKey(env: Env, tenant: string, hash: string, at: number, inline = false): Promise<boolean> {
 	const stub = env.TENANT.getByName(tenant) as unknown as { endKey(hash: string, at: number): Promise<void> };
 	const attempt = async (n: number): Promise<boolean> => {
+		let timer: ReturnType<typeof setTimeout> | undefined;
 		try {
-			await stub.endKey(hash, at);
+			const late = new Promise<never>((_, reject) => {
+				timer = setTimeout(() => reject(new Error(`no answer in ${END_TRY_MS} ms`)), END_TRY_MS);
+			});
+			await Promise.race([stub.endKey(hash, at), late]);
 			return true;
 		} catch (e) {
 			console.error(`relay: could not end key uses for ${shortTenant(tenant)} (try ${n} of 3): ${e}`);
 			return false;
+		} finally {
+			if (timer !== undefined) clearTimeout(timer);
 		}
 	};
 	if (await attempt(1)) return true;
+	if (inline) return (await attempt(2)) || (await attempt(3));
 	waitUntil((async () => (await attempt(2)) || (await attempt(3)))());
 	return false;
 }
 
+// END_TRY_MS bounds one endKey try (one Tenant RPC, normally milliseconds).
+export const END_TRY_MS = 3_000;
+
 // END_ERROR is a response's note that a key ended in the registry but some
 // of its live connections may stay up until the tenant re-checks them.
 export const END_ERROR = "the key was ended, but not every live connection using it was cut; they are cut within a minute";
+
+// END_UNDELIVERED is rotation's note when a key's first rotation could
+// neither tell its tenant nor be undone: the rotation stands, but the old
+// key's connections from before it are no sweep's (Tenant.swept), so no
+// minute is promised.
+export const END_UNDELIVERED = "the key was rotated, but connections using the old key may stay connected until they reconnect: restart the daemons that use it";
 
 // keysInUse is which of hashes hold a live use (a stream or a connection) in
 // the tenant's object: a device's "connected". Lane A's Tenant.keysInUse;

@@ -74,13 +74,17 @@ jobs:
       - run: npm ci
       - run: npm run check
       - run: npm test
+      - name: startup budget (every dial waits for the Worker's startup)
+        run: python3 startup-budget.py
+      - name: migration tool (lane E) unit tests, offline
+        run: python3 -m unittest migrate/test_migrate.py
       - run: npx wrangler d1 migrations apply RELAY_DB --local
       - name: conformance ratchet
         run: |
-          conformance/apns-stub.sh 8799
+          conformance/dev-vars.sh 8788 8799
           npx wrangler dev --ip 127.0.0.1 --port 8788 > wrangler-dev.log 2>&1 &
           for i in $(seq 1 90); do curl -sf http://127.0.0.1:8788/health && break; sleep 1; done
-          uv run --with websockets --with httpx --with cryptography python ../scripts/relay-conformance.py http://127.0.0.1:8788 --expect conformance --apns-stub 8799 --apns-key apns-test.p8
+          uv run --with websockets --with httpx --with cryptography python ../scripts/relay-conformance.py http://127.0.0.1:8788 --expect conformance --apns-stub 8799 --apns-key apns-test.p8 --mcp-test-auth
       - name: hold (RELAY_HOLD=1, the rollback switch)
         run: |
           npx wrangler dev --ip 127.0.0.1 --port 8789 --inspector-port 9289 --persist-to .wrangler/held --var RELAY_HOLD:1 > wrangler-held.log 2>&1 &

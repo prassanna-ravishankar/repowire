@@ -2,6 +2,7 @@
 // adds its bindings in its own block below (or extends Env with its own
 // interface, as lane D does), never in another's, so two lanes' PRs never
 // touch the same lines.
+import type { Bell } from "./api/bell";
 import type { Limiter } from "./limiter";
 import type { PushEnv } from "./push/env";
 import type { Tenant } from "./tenant";
@@ -16,8 +17,13 @@ export interface Env extends PushEnv {
 
 	// ---- lane B (keys, pairing, shares) ----
 	LIMITER: DurableObjectNamespace<Limiter>; // exact abuse limits
+	BELL: DurableObjectNamespace<Bell>; // pairing long-poll wake-ups
 
 	// ---- lane C (OAuth) ----
+	OAUTH_ISSUER?: string; // this relay's public origin, as the Go relay's REPOWIRE_RELAY_OAUTH_ISSUER
+	MCP_TEST_AUTH?: string; // "1": a relay key is an MCP bearer (dev and CI only; src/mcp/auth.ts fails closed)
+	OAUTH_KEY?: string; // secret: signs consent requests and keys grant user ids (src/oauth/server.ts hmac)
+	OAUTH_KV: KVNamespace; // workers-oauth-provider's store: clients, grants, tokens (src/oauth/server.ts)
 
 	// ---- lane D (push): PushEnv, in src/push/env.ts ----
 

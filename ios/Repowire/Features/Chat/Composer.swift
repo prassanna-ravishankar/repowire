@@ -68,6 +68,7 @@ nonisolated struct PendingAttachment: Equatable, Identifiable {
 struct Composer: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.verticalSizeClass) private var verticalSize
     /// The conversation the message goes to.
     let key: String
     @Binding var focused: Bool
@@ -100,12 +101,20 @@ struct Composer: View {
             })
     }
 
+    /// Send and Attach grow with the text (#936), up to the first
+    /// accessibility size on a phone on its side: past it, at about 100 pt,
+    /// they'd set the bar's height and push it under the tab bar (#1203).
+    /// The field keeps the text size; the size class alone sets the cap.
+    private var controlSizes: PartialRangeThrough<DynamicTypeSize> {
+        ...(verticalSize == .compact ? DynamicTypeSize.accessibility1 : .accessibility5)
+    }
+
     private var text: String { textBinding.wrappedValue }
     private var canSend: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty }
     private var peer: Peer? { model.peer(id: key) }
-    /// An agent on another machine takes text only: the daemon refuses an
-    /// attachment there, so Attach isn't offered.
-    private var textOnly: Bool { key.hasPrefix("remote:") || peer.map(model.isRemote) == true }
+    /// An agent on a machine that can't take files gets text only: the
+    /// daemon would refuse them, so Attach isn't offered.
+    private var textOnly: Bool { !model.takesAttachments(key: key) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Space.xs) {
@@ -135,12 +144,14 @@ struct Composer: View {
                         }
                         .accessibilityLabel("Attach")
                         .accessibilityIdentifier("composer.attach")
+                        .dynamicTypeSize(controlSizes)
                     }
 
                     MessageField(text: textBinding, focused: $focused, label: label, placeholder: placeholder) { data, name, type in
                         Task { await attachDropped(data, name: name, type: type) }
                     }
                     sendButton
+                        .dynamicTypeSize(controlSizes)
                 }
             }
             .padding(.horizontal, Theme.Space.xs)

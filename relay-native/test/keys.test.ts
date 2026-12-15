@@ -6,7 +6,7 @@ import { env } from "cloudflare:workers";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Env } from "../src/env";
 import worker from "../src/index";
-import { keyState, secretHash, validKeyShape, validate } from "../src/keys";
+import { RegistryUnavailable, keyStates, secretHash, validKeyShape, validate } from "../src/keys";
 import type { Limiter } from "../src/limiter";
 
 const E = env as unknown as Env;
@@ -48,8 +48,8 @@ describe("validate", () => {
 	it("accepts a well-formed key under its own hash, with no record", async () => {
 		const key = newKey();
 		const v = await validate(E, key);
-		expect(v).toMatchObject({ key, tenant: "token-" + (await secretHash(key)), device: false, ends: null, keyId: "" });
-		expect(await keyState(E, v!.hash)).toBeNull();
+		expect(v).toMatchObject({ key, tenant: "token-" + (await secretHash(key)), device: false, ends: null, keyId: "", recorded: false });
+		expect((await keyStates(E, [v!.hash])).has(v!.hash)).toBe(false);
 	});
 
 	it("refuses a malformed key, counting bytes as Go's len does", async () => {
@@ -69,7 +69,7 @@ describe("register", () => {
 		const out = (await r.json()) as { api_key: string; user_id: string };
 		expect(out.api_key).toMatch(/^rw_[A-Za-z0-9_-]{32}$/);
 		expect(out.user_id).toBe("token-" + (await secretHash(out.api_key)));
-		expect(await keyState(E, await secretHash(out.api_key))).toBeNull();
+		expect((await keyStates(E, [await secretHash(out.api_key)])).size).toBe(0);
 		expect((await call("/api/v1/register", { method: "POST", body: "{}" })).status).toBe(400);
 		expect((await call("/api/v1/register", { method: "GET" })).status).toBe(405);
 	});
@@ -111,7 +111,7 @@ describe("rotation", () => {
 		expect(await validate(E, first)).toBeNull();
 		expect(await validate(E, second)).toBeNull();
 		expect(await validate(E, third)).not.toBeNull();
-		expect(await keyState(E, await secretHash(first))).toMatchObject({ revoked: true });
+		expect([...(await keyStates(E, [await secretHash(first)])).values()]).toMatchObject([{ revoked: true }]);
 	});
 
 	it("names its overlap within 1 s to 24 h, and refuses a body Go would not decode", async () => {
@@ -137,6 +137,28 @@ describe("rotation", () => {
 		await share("sh_gone");
 		const r = (await (await rotate(kept.api_key, {})).json()) as { shares_revoked: number; grants_revoked: number };
 		expect(r).toMatchObject({ shares_revoked: 2, grants_revoked: 0 });
+	});
+
+	it("refuses a body past 16 MiB as Go's decodeJSON does, without reading it whole", async () => {
+		// register decodes as rotate does but records no key, so it spends
+		// none of the relay-wide new-key ceiling later tests rely on.
+		const pad = (n: number) => '{"user_id":"u","pad":"' + "x".repeat(n) + '"}';
+		const post = (body: string) => call("/api/v1/register", { method: "POST", body });
+		// Just under the cap decodes; just over is refused.
+		expect((await post(pad((16 << 20) - 64))).status).toBe(200);
+		expect((await post(pad(16 << 20))).status).toBe(400);
+		// Streamed with no Content-Length, the cap still holds.
+		const chunks = new ReadableStream({
+			start(c) {
+				for (let i = 0; i < 17; i++) c.enqueue(new TextEncoder().encode("x".repeat(1 << 20)));
+				c.close();
+			},
+		});
+		const r = await worker.fetch(
+			new Request("https://relay.test/api/v1/register", { method: "POST", headers: { "CF-Connecting-IP": freshIP() }, body: chunks, duplex: "half" } as RequestInit),
+			E,
+		);
+		expect(r.status).toBe(400);
 	});
 
 	it("answers in Go's shape: map keys sorted, RFC 3339 seconds, a trailing newline", async () => {
@@ -169,6 +191,30 @@ describe("retired keys", () => {
 		await call("/api/v1/keys/revoke-previous", { method: "POST", key: second });
 		await call("/api/v1/devices", { key: first });
 		expect(log.mock.calls.some((c) => String(c[0]).startsWith("relay: refused a revoked key"))).toBe(true);
+	});
+});
+
+describe("a held Limiter", () => {
+	it("refuses, refunds and cleans up nothing, writing nothing, until the hold lifts", async () => {
+		const stub = E.LIMITER.getByName(`client:held-${crypto.randomUUID()}`) as DurableObjectStub<Limiter>;
+		const bucket = { everyMs: 60_000, burst: 3 };
+		expect(await stub.take("keys", bucket)).toBe(true); // one bucket and its cleanup, before the hold
+		const stored = () =>
+			runInDurableObject(stub, (_l, state) => ({ kv: [...state.storage.kv.list()], alarms: state.storage.sql.exec("SELECT kind, key, at FROM alarms").toArray() }));
+		const before = await stored();
+		const hold = (on: boolean) =>
+			runInDurableObject(stub, (l: Limiter) => {
+				const i = l as unknown as { env: Env };
+				i.env = { ...i.env, RELAY_HOLD: on ? "1" : "0" };
+			});
+		await hold(true);
+		expect(await stub.take("keys", bucket)).toBe(false);
+		await stub.refund("keys", bucket);
+		await runInDurableObject(stub, (_l, state) => state.storage.setAlarm(Date.now())); // its cleanup comes due
+		expect(await runDurableObjectAlarm(stub)).toBe(true);
+		expect(await stored()).toEqual(before);
+		await hold(false);
+		expect(await stub.take("keys", bucket)).toBe(true);
 	});
 });
 
@@ -239,5 +285,26 @@ describe("devices", () => {
 		expect(await validate(E, device)).toBeNull();
 		expect((await call("/api/v1/devices/key_phone", { method: "DELETE", key: owner })).status).toBe(404);
 		expect((await call("/api/v1/devices/%E0%A4%A", { method: "DELETE", key: owner })).status).toBe(404);
+	});
+});
+
+describe("keyStates", () => {
+	it("reads past D1's 100 bound values: recorded keys either side of a chunk boundary, plain ones absent", async () => {
+		const hashes = Array.from({ length: 150 }, (_, i) => `chunk-${i}`);
+		const tenant = "token-chunks";
+		for (const [i, revoked] of [[0, true], [120, false]] as const) {
+			await E.RELAY_DB.prepare("INSERT INTO relay_keys(key_hash,tenant_id,key_id,origin,label,created_at,revoked_at) VALUES(?,?,?,?,?,?,?)")
+				.bind(hashes[i], tenant, `key_chunk_${i}`, "rotation", "desk", Date.now() * 1e6, revoked ? Date.now() * 1e6 : null)
+				.run();
+		}
+		const states = await keyStates(E, hashes);
+		expect([...states.keys()].sort()).toEqual(["chunk-0", "chunk-120"]);
+		expect([states.get("chunk-0")?.revoked, states.get("chunk-120")]).toEqual([true, { ends: null, revoked: false }]);
+	});
+
+	it("names a registry that cannot answer RegistryUnavailable", async () => {
+		const failing = { prepare: () => ({ bind: () => ({ all: async () => Promise.reject(new Error("D1_ERROR: unavailable")) }) }) } as unknown as D1Database;
+		await expect(keyStates({ ...E, RELAY_DB: failing }, ["k"])).rejects.toBeInstanceOf(RegistryUnavailable);
+		expect((await keyStates(E, [])).size).toBe(0);
 	});
 });

@@ -26,8 +26,10 @@ public actor FixtureMesh: MeshService {
     private var inboxItems: [InboxItem]
     /// The human's own sends, as the Direct view projects them.
     private var humanItems: [ConversationItem] = []
-    /// `trickle`: the orchestrator posts a few notes once its thread is read,
-    /// for checking how the thread follows new messages.
+    /// `trickle`: the orchestrator posts a few notes on the test's cue
+    /// (`cue()`), for checking how the thread follows new messages. On a cue,
+    /// not a clock: started on the first read, the notes were all in before a
+    /// slow runner had scrolled up to watch them arrive (#1352).
     private let trickle: Bool
     /// The daemon has `mail`: your sends read sent, then read; `-noMail` is one before it.
     private let mail: Bool
@@ -50,6 +52,9 @@ public actor FixtureMesh: MeshService {
     private let filesMetadataFixture: FilesMetadataFixture?
     private let recallFixture: RecallFixture?
     private let registry: Bool
+    /// True: both machines carry `remote_attachments` (#1134); false: a
+    /// version before it, which home refuses files for.
+    private let remoteAttachments: Bool
     /// True: /conversation as a daemon before v0.22.0, excerpts only.
     private let excerptOnly: Bool
     private let jobDetailFixture: JobDetailFixture?
@@ -66,8 +71,9 @@ public actor FixtureMesh: MeshService {
         compactRecipients: Bool = false, jobDetailFixture: JobDetailFixture? = nil, agentsHomeFixture: AgentsHomeFixture? = nil,
         filesMetadataFixture: FilesMetadataFixture? = nil, recallFixture: RecallFixture? = nil, trickle: Bool = false,
         oldAsk: Bool = false, buriedAsk: Bool = false, longNewest: Bool = false, longWork: Bool = false, seamWork: Bool = false,
-        mail: Bool = true, manyAgents: Bool = false
+        mail: Bool = true, manyAgents: Bool = false, remoteAttachments: Bool = false
     ) {
+        self.remoteAttachments = remoteAttachments
         self.keyRejected = keyRejected
         self.seamWork = seamWork
         self.trickle = trickle
@@ -704,6 +710,10 @@ public actor FixtureMesh: MeshService {
         if to.hasPrefix("remote:") { throw MeshError.server(status: 404, message: "no peer \(to)") }
         var result: ConversationSent
         if post.forward == nil, let remote = remotePeer(to) {
+            // As home refuses files for a version before them, before uploading.
+            guard post.attachments.isEmpty || remoteAttachments else {
+                throw MeshError.server(status: 422, message: "build-box runs a version that cannot receive attachments")
+            }
             result = sendAcross(post.text, to: remote)
         } else if let forward = post.forward {
             let remote = remotePeer(to)
@@ -918,10 +928,6 @@ public actor FixtureMesh: MeshService {
             return projected
         }
         let mine = humanItems.filter { peer == ConversationSummary.everyAgent || $0.peer == peer }
-        if trickle, peer == "p-orch", !trickling {
-            trickling = true
-            Task { await self.trickleNotes() }
-        }
         let all = (items + mine).sorted { $0.createdAt < $1.createdAt }
         // Pages the way the daemon does: newest `limit`, `older` to go back.
         let end: Int
@@ -1199,7 +1205,12 @@ public actor FixtureMesh: MeshService {
     }
 
     public func machines() async throws -> [Machine] {
-        registry ? Self.machineList : [Machine(id: "desk.local", kind: nil), Machine(id: "build-box", kind: nil)]
+        guard registry else { return [Machine(id: "desk.local", kind: nil), Machine(id: "build-box", kind: nil)] }
+        return Self.machineList.map { machine in
+            var machine = machine
+            if remoteAttachments { machine.capabilities?["remote_attachments"] = true }
+            return machine
+        }
     }
 
     public func peers(machine: String?) async throws -> [Peer] {
@@ -1372,6 +1383,13 @@ public actor FixtureMesh: MeshService {
             surface: "ios")
         item.text = text
         return item
+    }
+
+    /// The test's cue: starts the orchestrator's notes, once.
+    public func cue() {
+        guard trickle, !trickling else { return }
+        trickling = true
+        Task { await self.trickleNotes() }
     }
 
     /// Notes from the orchestrator, a second and a half apart.

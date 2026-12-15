@@ -2,8 +2,9 @@
 import type { Env } from "../env";
 import { type APIKey, DEVICE_KEY_ERROR, cookieKey, headerKey, requestKey, sendsHeaderKey, validKeyShape, validate } from "../keys";
 import { type Route, route } from "../route";
-import { RELAY_KEY_ENDS, RELAY_KEY_HASH } from "./conn";
+import { dialTenant, streamTenant, toTenant } from "./ops";
 import { goError, goJSON } from "../wire";
+import { isObject, readJSON } from "../api/http";
 
 // Lane A's REST views read the Tenant's live state, so they live here, ahead
 // of lane B's /api/v1/* (index.ts puts these first).
@@ -39,8 +40,7 @@ export async function tunnel(request: Request, env: Env, url: URL): Promise<Resp
 	if (url.pathname === "/ws/relay") {
 		// A dial's key is a header key, or, when it sends none, the URL's
 		// (relayserver daemonKey); never the cookie.
-		const valid = await validated(env, sendsHeaderKey(request) ? headerKey(request) : legacyURLKey(url), request);
-		if (valid instanceof Response) return valid;
+		const valid = await validate(env, sendsHeaderKey(request) ? headerKey(request) : legacyURLKey(url), request);
 		if (!valid || !url.searchParams.get("daemon_id")) {
 			return new Response("invalid api_key or daemon_id", { status: 401 });
 		}
@@ -48,11 +48,10 @@ export async function tunnel(request: Request, env: Env, url: URL): Promise<Resp
 			// A paired device is a client of its owner's machines, never one.
 			return new Response(DEVICE_KEY_ERROR + "\n", { status: 403, headers: { "Content-Type": "text/plain; charset=utf-8", "X-Content-Type-Options": "nosniff" } });
 		}
-		return toTenant(env, request, valid);
+		return dialTenant(env, request, valid);
 	}
 	if (!isTunnelPath(url.pathname)) return notFound();
-	const valid = await validated(env, requestKey(request), request);
-	if (valid instanceof Response) return valid;
+	const valid = await validate(env, requestKey(request), request);
 	if (!valid) {
 		// An app sent a key that does not work; a browser is sent to sign in.
 		return sendsHeaderKey(request) ? goError(401, "Invalid API key") : redirectHome(request.method);
@@ -60,24 +59,12 @@ export async function tunnel(request: Request, env: Env, url: URL): Promise<Resp
 	return toTenant(env, request, valid);
 }
 
-// validated is validate() with a registry outage answered 503, never as a
-// refused key: a daemon or app must not drop a good key on a 401 (lane B).
-async function validated(env: Env, key: string | null, request: Request): Promise<APIKey | null | Response> {
-	try {
-		return await validate(env, key, request);
-	} catch (e) {
-		console.error(`relay: key registry: ${e}`);
-		return goError(503, "key registry unavailable");
-	}
-}
-
 // eventsStream is GET /events/stream: the owner's event stream, by header
 // key or cookie (relayserver eventsStream).
 async function eventsStream(request: Request, env: Env): Promise<Response> {
-	const valid = await validated(env, requestKey(request), request);
-	if (valid instanceof Response) return valid;
+	const valid = await validate(env, requestKey(request), request);
 	if (!valid) return goError(401, "Unauthorized");
-	return toTenant(env, request, valid);
+	return streamTenant(env, request, valid);
 }
 
 // paneStream is GET /peers/:peer/pane/stream: a peer's read-only pane view,
@@ -87,8 +74,7 @@ async function eventsStream(request: Request, env: Env): Promise<Response> {
 // the URL, so such a request never matches this route: it is an ordinary
 // tunnelled request for the path it resolves to, under the same cookie.
 async function paneStream(request: Request, env: Env, url: URL): Promise<Response> {
-	const valid = await validated(env, cookieKey(request), request);
-	if (valid instanceof Response) return valid;
+	const valid = await validate(env, cookieKey(request), request);
 	if (!valid) return goError(401, "Unauthorized");
 	let peer: string;
 	try {
@@ -98,30 +84,12 @@ async function paneStream(request: Request, env: Env, url: URL): Promise<Respons
 	}
 	const target = new URL(url);
 	target.pathname = `/peers/${goPathEscape(peer)}/pane/stream`;
-	return toTenant(env, new Request(target, request), valid);
-}
-
-// toTenant hands a request to its key's Tenant (lane B's /d/ legacy tunnel
-// calls it too): the tenant validate() chose, with the key by its hash and by
-// when it stops working, in headers the Worker sets over any a caller sent (the Tenant drops them before a daemon
-// toTenant hands a request to its key's Tenant: the tenant validate() chose,
-// and the key by its hash and by when it stops working, in headers the
-// Worker sets over any a caller sent (the Tenant drops them before a daemon
-// sees the request).
-export async function toTenant(env: Env, request: Request, valid: APIKey): Promise<Response> {
-	const headers = new Headers(request.headers);
-	headers.set(RELAY_KEY_HASH, valid.hash);
-	headers.delete("X-Relay-Share"); // a client's never means anything (shares use the share RPCs)
-	const ends = valid.ends;
-	if (ends) headers.set(RELAY_KEY_ENDS, String(ends));
-	else headers.delete(RELAY_KEY_ENDS);
-	return env.TENANT.getByName(valid.tenant).fetch(new Request(request, { headers }));
+	return streamTenant(env, new Request(target, request), valid);
 }
 
 // listDaemons is GET /api/v1/daemons: a header key only, as in Go.
 async function listDaemons(request: Request, env: Env): Promise<Response> {
-	const valid = await validated(env, headerKey(request), request);
-	if (valid instanceof Response) return valid;
+	const valid = await validate(env, headerKey(request), request);
 	if (!valid) return goError(401, "Invalid API key");
 	return goJSON(200, await env.TENANT.getByName(valid.tenant).daemons());
 }
@@ -136,24 +104,33 @@ function redirectHome(method: string): Response {
 // listMachines is GET /api/v1/machines: the owner's online machines, home
 // marked (relayserver listMachines).
 async function listMachines(request: Request, env: Env): Promise<Response> {
-	const valid = await validated(env, requestKey(request), request);
-	if (valid instanceof Response) return valid;
+	const valid = await validate(env, requestKey(request), request);
 	if (!valid) return goError(401, "Invalid API key");
 	return goJSON(200, await env.TENANT.getByName(valid.tenant).machines());
 }
 
 // setHome is PUT /api/v1/machines/home {"id"} (relayserver setHomeMachine).
 async function setHome(request: Request, env: Env): Promise<Response> {
-	const valid = await validated(env, requestKey(request), request);
-	if (valid instanceof Response) return valid;
+	const valid = await validate(env, requestKey(request), request);
 	if (!valid) return goError(401, "Invalid API key");
-	const id = await request
-		.json<{ id?: unknown }>()
-		.then((body) => (typeof body?.id === "string" ? body.id : ""))
-		.catch(() => "");
+	const body = await readJSON(request);
+	const id = isObject(body) && body ? goStringField(body, "id") : "";
 	if (!id.trim()) return goError(400, "id is required");
 	const answer = await env.TENANT.getByName(valid.tenant).setHome(id);
 	return goJSON(answer.status, answer.body);
+}
+
+// goStringField is a string field as Go's decoder fills one: every key that
+// matches the name case-insensitively assigns it, the last one winning, and
+// a match that is not a string fails the decode (""), as Go's does.
+function goStringField(body: Record<string, unknown>, name: string): string {
+	let out = "";
+	for (const [key, value] of Object.entries(body)) {
+		if (key.toLowerCase() !== name) continue;
+		if (typeof value !== "string") return "";
+		out = value;
+	}
+	return out;
 }
 
 // goPathEscape is Go's url.PathEscape: a path segment, "/" escaped too.

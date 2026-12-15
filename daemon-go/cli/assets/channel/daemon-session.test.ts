@@ -73,7 +73,7 @@ describe("permission relay", () => {
   test("allow, deny, and a timeout that decides nothing", () => {
     expect(permissionVerdict({ outcome: "answered", option_id: "allow" })).toBe("allow");
     expect(permissionVerdict({ outcome: "denied", message: "no" })).toBe("deny");
-    expect(permissionVerdict({ outcome: "denied", message: "blocking question timed out" })).toBeNull();
+    expect(permissionVerdict({ outcome: "timed_out", message: "blocking question timed out" })).toBeNull();
     expect(permissionVerdict({ outcome: "cancelled" })).toBeNull();
   });
 });

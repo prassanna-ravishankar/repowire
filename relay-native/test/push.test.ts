@@ -5,6 +5,7 @@
 import { env } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../src/index";
+import { validate } from "../src/keys";
 import { apnsFrom, post } from "../src/push/apns";
 import type { PushEnv } from "../src/push/env";
 import { handlePush, observeRegistration } from "../src/push/index";
@@ -299,13 +300,46 @@ describe("POST /push/devices/verify", () => {
 
 	it("answers byte for byte as Go does: 401, 400, 403, then 200 bound", async () => {
 		const key = "rw_unit-" + unique();
-		const { tenantOf } = await import("../src/keys");
 		const t = token();
-		const nonce = (await openChallenge(db, t, await tenantOf(key)))!;
+		const nonce = (await openChallenge(db, t, (await validate(env, key))!.tenant))!;
 		const body = async (r: Response) => [r.status, r.headers.get("Content-Type"), await r.text()];
 		expect(await body(await verify({ token: t, nonce }, undefined))).toEqual([401, "application/json", '{"detail":"Invalid API key"}\n']);
 		expect(await body(await verify({ token: t }, key))).toEqual([400, "application/json", '{"detail":"token and nonce are required"}\n']);
 		expect(await body(await verify({ token: t, nonce: "pv_wrong" }, key))).toEqual([403, "application/json", '{"detail":"no matching challenge for this device"}\n']);
 		expect(await body(await verify({ token: t.toUpperCase(), nonce }, key))).toEqual([200, "application/json", '{"bound":true,"ok":true}\n']);
+	});
+
+	// A paired device's key (lane B's relay_keys row, origin "device") lives in
+	// its owner's tenant: the challenge its registration opened is there, and
+	// the binding records the device key's own hash, so revoking the device
+	// drops exactly what it verified.
+	async function deviceKey(ownerTenant: string, revokedAt: number | null = null): Promise<{ key: string; hash: string }> {
+		const key = "rw_device-" + unique();
+		const hash = (await validate(env, key))!.hash; // no row yet: a plain key's hash
+		await db
+			.prepare(`INSERT INTO relay_keys (key_hash, tenant_id, key_id, origin, created_at, revoked_at) VALUES (?, ?, ?, 'device', ?, ?)`)
+			.bind(hash, ownerTenant, "key_" + unique(), Date.now() * 1e6, revokedAt)
+			.run();
+		return { key, hash };
+	}
+
+	it("binds a device key's token into its owner's tenant, under the device key's hash", async () => {
+		const owner = (await validate(env, "rw_owner-" + unique()))!.tenant;
+		const device = await deviceKey(owner);
+		const t = token();
+		const nonce = (await openChallenge(db, t, owner))!;
+		const r = await verify({ token: t, nonce }, device.key);
+		expect([r.status, await r.text()]).toEqual([200, '{"bound":true,"ok":true}\n']);
+		expect(await db.prepare(`SELECT user_id, key_hash FROM push_bindings WHERE token = ?`).bind(t).first()).toEqual({ user_id: owner, key_hash: device.hash });
+	});
+
+	it("refuses a revoked device key with 401, its challenge untouched", async () => {
+		const owner = (await validate(env, "rw_owner-" + unique()))!.tenant;
+		const device = await deviceKey(owner, (Date.now() - 1000) * 1e6);
+		const t = token();
+		const nonce = (await openChallenge(db, t, owner))!;
+		const r = await verify({ token: t, nonce }, device.key);
+		expect([r.status, await r.text()]).toEqual([401, '{"detail":"Invalid API key"}\n']);
+		expect(await db.prepare(`SELECT nonce FROM push_challenges WHERE token = ? AND user_id = ?`).bind(t, owner).first()).toEqual({ nonce });
 	});
 });

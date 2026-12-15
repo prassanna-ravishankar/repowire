@@ -11,6 +11,8 @@ Repowire peers use WebSocket delivery for live messages and daemon events. The d
 
 `ask` and `notify` frames to an agent peer carry an optional `message_id`, the recipient's [message record](mcp-tools.md#inbox-read); renderers show it as `message-id="..."` on the `<peer-message>` tag. For a peer in pull delivery the frame's `text` is a one-line nudge naming that id instead of the body.
 
+The `connected` reply is always the first frame a socket receives: the daemon holds every other frame to it (a delivery, a liveness `ping`) until that reply is written. A client may treat any other first frame as a failed handshake. A socket that does not take its `connected` reply within 10 seconds is closed.
+
 A `connect` frame may carry `native_name`, the runtime's own session name; the `connected` reply's `display_name` is then that name, normalized (OpenCode and Pi send it). Renames are reported over HTTP (`POST /session/update`); there is no rename frame.
 
 The ws-hook `connect` frame advertises `hook_version` and `capabilities` (e.g. `delivery_receipts`) so the daemon can report per-peer inbound health and receipt support; capability is also inferred from an observed delivery acknowledgement.
