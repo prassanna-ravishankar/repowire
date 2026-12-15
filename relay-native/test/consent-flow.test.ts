@@ -11,6 +11,7 @@ import { mcpRoutes } from "../src/mcp/routes";
 import { CONSENT_DEVICE_KEY } from "../src/oauth/consent";
 import { oauthRoutes } from "../src/oauth/routes";
 import { authorizationServer, consentUsed, grantUser, seal, unseal } from "../src/oauth/server";
+import imported from "./fixtures/oauth-client-import.golden.json";
 
 const ISSUER = "http://127.0.0.1:8788";
 const REDIRECT = "http://127.0.0.1:9/cb";
@@ -39,9 +40,9 @@ async function pkce() {
 
 // open shows the consent page; it returns the sealed request and the
 // browser's nonce cookie.
-async function open(scope = "agents:read agents:write", redirect = REDIRECT) {
+async function open(scope = "agents:read agents:write", redirect = REDIRECT, client?: string) {
 	const { verifier, challenge } = await pkce();
-	const q = new URLSearchParams({ response_type: "code", client_id: await clientId(), redirect_uri: redirect, scope, state: "st", code_challenge: challenge, code_challenge_method: "S256", resource: ISSUER + "/mcp" });
+	const q = new URLSearchParams({ response_type: "code", client_id: client ?? (await clientId()), redirect_uri: redirect, scope, state: "st", code_challenge: challenge, code_challenge_method: "S256", resource: ISSUER + "/mcp" });
 	const r = await call("GET", `/oauth/authorize?${q}`);
 	const html = await r.text();
 	const nonce = /rw_oauth_csrf=([^;]+)/.exec(r.headers.get("Set-Cookie") ?? "")?.[1] ?? "";
@@ -270,5 +271,36 @@ describe("a key-registry outage", () => {
 		} finally {
 			log.mockRestore();
 		}
+	});
+});
+
+// The stage-2 re-sign-in: a client that kept its Go client_id but no refresh
+// token reaches consent only if its registration came over. The entry is the
+// one migrate/oauth_clients.py writes (its test checks the same fixture), so a
+// library upgrade that changes its client record fails here, not at cutover.
+describe("a client registration imported from the Go relay", () => {
+	it("reaches consent, a code and the tools, and Go's refresh token is invalid_grant, not invalid_client", async () => {
+		const [entry] = imported.kv;
+		await (env as Env).OAUTH_KV.put(entry.key, entry.value, { expiration: entry.expiration });
+		const id = (JSON.parse(entry.value) as { clientId: string }).clientId;
+		const key = newKey();
+		const page = await open("agents:read agents:write", REDIRECT, id);
+		expect(page.status).toBe(200);
+		expect(page.html).toContain("<strong>Golden &lt;client&gt;</strong>");
+		const r = await online(key, () => decide(unescape(page.sealed), page.nonce, { decision: "allow", relay_secret: key }));
+		expect(r.status).toBe(303);
+		const code = new URL(r.headers.get("Location")!).searchParams.get("code")!;
+		const t = await call("POST", "/oauth/token", { type: "application/x-www-form-urlencoded", body: new URLSearchParams({ grant_type: "authorization_code", code, redirect_uri: REDIRECT, client_id: id, code_verifier: page.verifier, resource: ISSUER + "/mcp" }).toString() });
+		expect(t.status).toBe(200);
+		const { access_token } = (await t.json()) as { access_token: string };
+		const mcp = await call("POST", "/mcp", { type: "application/json", body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }), headers: { Accept: "application/json, text/event-stream", Authorization: `Bearer ${access_token}` } });
+		expect(mcp.status).toBe(200);
+
+		// A Go refresh token (go-oauth2's opaque form): the client is known,
+		// so the SDK drops only its tokens and keeps its registration.
+		const refresh = await call("POST", "/oauth/token", { type: "application/x-www-form-urlencoded", body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: "ZJQ5NTGXMJKTNDZLZS01MZK2LWE5NTMTODLKZJC0ZDY1NZA2", client_id: id, resource: ISSUER + "/mcp" }).toString() });
+		expect(refresh.status).toBe(400);
+		expect(((await refresh.json()) as { error: string }).error).toBe("invalid_grant");
+		expect(await authorizationServer(ISSUER).getOAuthApi(vars()).lookupClient(id)).toMatchObject({ clientId: id, clientName: "Golden <client>", redirectUris: [REDIRECT], tokenEndpointAuthMethod: "none" });
 	});
 });

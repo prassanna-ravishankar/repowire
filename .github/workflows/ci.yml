@@ -77,7 +77,7 @@ jobs:
       - name: startup budget (every dial waits for the Worker's startup)
         run: python3 startup-budget.py
       - name: migration tool (lane E) unit tests, offline
-        run: python3 -m unittest migrate/test_migrate.py
+        run: python3 -m unittest migrate/test_migrate.py migrate/test_oauth_clients.py
       - run: npx wrangler d1 migrations apply RELAY_DB --local
       - name: conformance ratchet
         run: |
