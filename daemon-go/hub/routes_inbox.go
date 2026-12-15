@@ -2,6 +2,7 @@ package hub
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log"
 	"net/http"
@@ -58,9 +59,10 @@ type InboxReplyRequest struct {
 	// Attachments ride the answer or the new ask.
 	Attachments []map[string]any `json:"attachments,omitempty"`
 	// AnswerOnly is only read to refuse it: answer_only was removed
-	// (#1124), and a client still sending it is told so rather than having
-	// its plain text silently taken as an ordinary reply.
-	AnswerOnly *bool `json:"answer_only,omitempty"`
+	// (#1124), and a client still sending it, with any value (null
+	// included), is told so rather than having its plain text silently taken
+	// as an ordinary reply. Raw, because a *bool cannot tell null from absent.
+	AnswerOnly json.RawMessage `json:"answer_only,omitempty"`
 }
 
 type inboxReadRequest struct {
@@ -225,7 +227,7 @@ func (h *Hub) handleInboxReply(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	if req.AnswerOnly != nil {
+	if len(req.AnswerOnly) > 0 {
 		writeJSONError(w, http.StatusBadRequest, "answer_only was removed (#1124): reply on the ask's own message to answer it")
 		return
 	}

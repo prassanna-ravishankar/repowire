@@ -1031,8 +1031,8 @@ func TestInReplyToIsStoredAndReturned(t *testing.T) {
 	}
 }
 
-// answer_only was removed (#1124): a request still carrying it, true or
-// false, is refused before any lookup, and nothing is sent or answered.
+// answer_only was removed (#1124): a request still carrying it, true, false
+// or null, is refused before any lookup, and nothing is sent or answered.
 func TestHumanInboxReplyRefusesTheRemovedAnswerOnly(t *testing.T) {
 	s := newInboxStack(t)
 	s.connect(t, map[string]any{"display_name": "telegram", "circle": "default", "backend": "claude-code",
@@ -1044,7 +1044,7 @@ func TestHumanInboxReplyRefusesTheRemovedAnswerOnly(t *testing.T) {
 	asked := decodeBody(t, postJSON(t, s.srv.URL+"/ask", map[string]any{"from_peer": string(agent.id), "to_peer": "prass", "text": "build it?"}))
 	cid := asked["correlation_id"].(string)
 	s.waitStage(t, cid, "surface_pushed")
-	for _, answerOnly := range []bool{true, false} {
+	for _, answerOnly := range []any{true, false, nil} {
 		resp := postJSON(t, s.srv.URL+"/inbox/reply", map[string]any{
 			"surface": "telegram", "surface_ref": "701", "ref": "900", "text": "go", "answer_only": answerOnly})
 		body, _ := io.ReadAll(resp.Body)
