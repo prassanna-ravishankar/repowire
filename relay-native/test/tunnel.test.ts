@@ -153,7 +153,7 @@ describe("share RPCs", () => {
 	it("stream the event stream with no query or headers, and use no key", async () => {
 		const o = await owner();
 		const desk = await dial(o, "desk", "i1");
-		const pending = o.stub.shareStream("share_1", "");
+		const pending = o.stub.shareStream("");
 		const request = await waitFor(desk, proto.RelayStreamRequest);
 		expect(request).toMatchObject({ method: "GET", path: "/events/stream", headers: {}, query_string: "" });
 		desk.ws.send(JSON.stringify({ type: proto.RelayStreamStart, request_id: request.request_id, status: 200, headers: {} }));
@@ -166,7 +166,7 @@ describe("share RPCs", () => {
 	it("ask with a fresh POST /ask whose only header is its type", async () => {
 		const o = await owner();
 		const desk = await dial(o, "desk", "i1");
-		const pending = o.stub.shareAsk("share_1", "desk", '{"from_peer":"guest","text":"hi","to_peer":"p"}');
+		const pending = o.stub.shareAsk("desk", '{"from_peer":"guest","text":"hi","to_peer":"p"}');
 		const request = await waitFor(desk, "http_request");
 		expect(request).toMatchObject({ method: "POST", path: "/ask", query_string: "", headers: { "Content-Type": "application/json" }, timeout_ms: 30_000 });
 		expect(Object.keys(request.headers as object)).toEqual(["Content-Type"]);
@@ -178,7 +178,7 @@ describe("share RPCs", () => {
 	it("refuse a machine that is not connected as Go's target does", async () => {
 		const o = await owner();
 		await dial(o, "desk", "i1");
-		const r = await o.stub.shareAsk("share_1", "gone", "{}");
+		const r = await o.stub.shareAsk("gone", "{}");
 		expect([r.status, await r.text()]).toEqual([404, '{"detail":"Machine gone is not connected","error":"machine_offline","machine":"gone"}\n']);
 	});
 });

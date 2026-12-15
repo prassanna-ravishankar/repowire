@@ -13,7 +13,7 @@ function newKey(): string {
 	return "rw_test-" + crypto.randomUUID().replaceAll("-", "");
 }
 
-type Calls = { stream: [string, string][]; ask: [string, string, string][] };
+type Calls = { stream: [string][]; ask: [string, string][] };
 
 // owner is a Tenant with one daemon connected whose event stream is frames,
 // sent as the given chunks (a frame may be split across them).
@@ -22,8 +22,8 @@ function withOwner(chunks: string[] = [], connected = true, status = 200): { env
 	const stub = {
 		hasTarget: async () => connected,
 		daemons: async () => (connected ? [{ daemon_id: "desk" }] : []),
-		shareStream: async (id: string, machine: string) => {
-			calls.stream.push([id, machine]);
+		shareStream: async (machine: string) => {
+			calls.stream.push([machine]);
 			const enc = new TextEncoder();
 			const body = new ReadableStream<Uint8Array>({
 				async start(c) {
@@ -33,8 +33,8 @@ function withOwner(chunks: string[] = [], connected = true, status = 200): { env
 			});
 			return new Response(body, { status, headers: { "Content-Type": "text/event-stream" } });
 		},
-		shareAsk: async (id: string, machine: string, body: string) => {
-			calls.ask.push([id, machine, body]);
+		shareAsk: async (machine: string, body: string) => {
+			calls.ask.push([machine, body]);
 			return new Response('{"ok":true}', { headers: { "Content-Type": "application/json" } });
 		},
 	};
@@ -110,7 +110,7 @@ describe("shares", () => {
 		const rw = await create(e, owner, { peer_name: "alice", machine: "laptop", permissions: "rw" });
 		const r = await call(e, `/s/${rw.share_id}/ask?machine=elsewhere`, { method: "POST", body: JSON.stringify({ text: " hi <b>\u2028x " }) });
 		expect(r.status).toBe(200);
-		expect(calls.ask).toEqual([[rw.share_id, "laptop", '{"from_peer":"guest","text":"hi \\u003cb\\u003e\\u2028x","to_peer":"alice"}']]);
+		expect(calls.ask).toEqual([["laptop", '{"from_peer":"guest","text":"hi \\u003cb\\u003e\\u2028x","to_peer":"alice"}']]);
 		const ro = await create(e, owner, { peer_name: "alice" });
 		expect((await call(e, `/s/${ro.share_id}/ask`, { method: "POST", body: '{"text":"hi"}' })).status).toBe(403);
 		expect((await call(e, `/s/${rw.share_id}/ask`, { method: "POST", body: '{"text":"  "}' })).status).toBe(400);
@@ -130,7 +130,7 @@ describe("shares", () => {
 		const r = await call(e, `/s/${s.share_id}/stream?machine=elsewhere`);
 		expect(r.status).toBe(200);
 		expect(await r.text()).toBe('data: {"type":"peer_online","peer":"alice"}\n\n: keepalive\n\ndata: {"type":"chat","from_peer":"alice","text":"x"}\n\n');
-		expect(calls.stream).toEqual([[s.share_id, ""]]);
+		expect(calls.stream).toEqual([[""]]);
 	});
 
 	it("filter a daemon's stream whatever its status, as Go's streamTunnel does", async () => {

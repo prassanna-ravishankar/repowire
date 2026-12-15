@@ -12,6 +12,7 @@ export interface Env extends PushEnv {
 	TENANT: DurableObjectNamespace<Tenant>;
 	RELAY_DB: D1Database;
 	RELAY_HOLD?: string; // "1": answer 503 to everything, write nothing (rollback)
+	CF_VERSION_METADATA?: WorkerVersionMetadata; // which deploy answered, in each request-log line
 
 	// ---- lane A (tunnel, machines) ----
 

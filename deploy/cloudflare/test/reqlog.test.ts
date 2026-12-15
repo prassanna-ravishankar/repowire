@@ -1,7 +1,7 @@
 import { inspect } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import worker from "../src/index";
-import { classify } from "../src/reqlog";
+import { classify } from "../../../relay-native/src/reqlog";
 
 const KEY = "rw_fakekey0123456789abcdefghij";
 
@@ -17,9 +17,10 @@ function capture(): { text: () => string; lines: () => Record<string, unknown>[]
 	return { text, lines };
 }
 
-function env(relay: (r: Request) => Promise<Response>) {
+// env's Relay stub records the requests the Worker hands the Relay object.
+function env(relay: (r: Request) => Promise<Response>, seen: Request[] = []) {
 	return {
-		RELAY: { getByName: () => ({ fetch: relay }) },
+		RELAY: { getByName: () => ({ fetch: (r: Request) => (seen.push(r), relay(r)) }) },
 		ASSETS: { fetch: async () => new Response("asset") },
 		CF_VERSION_METADATA: { id: "v-test", tag: "", timestamp: "" },
 		EDGE_SECRET: "s".repeat(32),
@@ -29,24 +30,63 @@ function env(relay: (r: Request) => Promise<Response>) {
 afterEach(() => vi.restoreAllMocks());
 
 describe("the Worker's request log", () => {
-	it("never logs a legacy /d/ key, on success or on a relay failure", async () => {
+	it("makes no console call for a URL holding a capability, on success or a relay failure", async () => {
 		const log = capture();
-		const ok = await worker.fetch(new Request(`https://relay.test/d/${KEY}/peers/x?api_key=${KEY}`), env(async () => new Response("hi")));
-		expect(ok.status).toBe(200);
-		await expect(worker.fetch(new Request(`https://relay.test/d/${KEY}/x`), env(async () => Promise.reject(new Error(`boom ${KEY}`))))).rejects.toThrow();
-		expect(log.text()).not.toContain(KEY);
-		expect(log.text()).not.toContain("fakekey");
-		expect(log.lines()).toEqual([
-			{ message: "request", class: "legacy_d", route: "/d/:redacted/...", method: "GET", status: 200, outcome: "ok", duration_ms: expect.any(Number), version: "v-test" },
-			{ message: "request", class: "legacy_d", route: "/d/:redacted/...", method: "GET", status: 500, outcome: "exception", duration_ms: expect.any(Number), version: "v-test" },
-		]);
+		const paths = [`/d/${KEY}/peers/x?api_key=${KEY}`, "/s/sh_guestcapability", "/s/sh_guestcapability/stream", "/s/sh_guestcapability/ask", "/api/v1/share/sh_guestcapability", `/peers?api_key=${KEY}`];
+		for (const path of paths) {
+			expect((await worker.fetch(new Request("https://relay.test" + path), env(async () => new Response("hi")))).status).toBe(200);
+		}
+		expect((await worker.fetch(new Request("https://relay.test/s/sh_guestcapability"), env(async () => Promise.reject(new Error("boom"))))).status).toBe(500);
+		await worker.fetch(new Request(`https://relay.test/ws/relay?daemon_id=alpha&api_key=${KEY}`, { headers: { Upgrade: "websocket" } }), env(async () => new Response(null, { status: 401 })));
+		expect(log.text()).toBe("");
 	});
 
-	it("keeps a dial's daemon_id and nothing else of its query", async () => {
+	it("answers a relay failure on a capability URL with a 500 rather than throwing, and still throws elsewhere", async () => {
 		const log = capture();
-		await worker.fetch(new Request(`https://relay.test/ws/relay?daemon_id=alpha&install=i1&api_key=${KEY}`), env(async () => new Response(null, { status: 401 })));
+		for (const path of ["/s/sh_guestcapability/ask", `/d/${KEY}/peers`, `/peers?api_key=${KEY}`]) {
+			const r = await worker.fetch(new Request("https://relay.test" + path), env(async () => Promise.reject(new Error("boom"))));
+			expect(r.status).toBe(500);
+			expect(await r.text()).not.toContain("sh_guestcapability");
+		}
+		await expect(worker.fetch(new Request("https://relay.test/peers/x"), env(async () => Promise.reject(new Error("boom"))))).rejects.toThrow("boom");
+		expect(log.text()).not.toContain("sh_guestcapability");
+		expect(log.text()).not.toContain(KEY);
+	});
+
+	it("hands the Relay object the route's template as its URL, and the real path and query only in the internal header", async () => {
+		const seen: Request[] = [];
+		const cases: [string, string][] = [
+			["/s/sh_guestcapability/ask?x=1", "https://relay.test/s/:share_id/ask"],
+			[`/d/${KEY}/peers`, "https://relay.test/d/:redacted/..."],
+			["/peers/my-peer/messages?since=5", "https://relay.test/:tunneled"],
+			[`/ws/relay?daemon_id=alpha&api_key=${KEY}`, "https://relay.test/ws/relay"],
+		];
+		for (const [path] of cases) {
+			await worker.fetch(new Request("https://relay.test" + path, { headers: { "X-Repowire-Edge-Path": "/evil?api_key=chosen" } }), env(async () => new Response("ok"), seen));
+		}
+		expect(seen.map((r) => r.url)).toEqual(cases.map(([, url]) => url));
+		// The client's own copy of the header is replaced, never passed on.
+		expect(seen.map((r) => r.headers.get("X-Repowire-Edge-Path"))).toEqual(cases.map(([path]) => path));
+	});
+
+	it("logs a dial without a key in its URL, keeping its daemon_id and nothing else of its query", async () => {
+		const log = capture();
+		await worker.fetch(new Request("https://relay.test/ws/relay?daemon_id=alpha&install=i1", { headers: { Upgrade: "websocket", "X-API-Key": KEY } }), env(async () => new Response(null, { status: 401 })));
 		expect(log.text()).not.toContain(KEY);
 		expect(log.lines()).toMatchObject([{ class: "ws", route: "/ws/relay", daemon_id: "alpha", status: 401 }]);
+		expect("install" in log.lines()[0]).toBe(false);
+	});
+
+	it("logs other routes by template, and a relay failure as an exception line", async () => {
+		const log = capture();
+		await worker.fetch(new Request("https://relay.test/peers/my-peer/messages"), env(async () => new Response("ok")));
+		await expect(worker.fetch(new Request("https://relay.test/api/v1/devices"), env(async () => Promise.reject(new Error(`boom ${KEY}`))))).rejects.toThrow();
+		expect(log.text()).not.toContain("my-peer");
+		expect(log.text()).not.toContain(KEY);
+		expect(log.lines()).toEqual([
+			{ message: "request", class: "tunnel", route: "/:tunneled", method: "GET", status: 200, outcome: "ok", duration_ms: expect.any(Number), version: "v-test" },
+			{ message: "request", class: "api", route: "/api/v1/devices", method: "GET", status: 500, outcome: "exception", duration_ms: expect.any(Number), version: "v-test" },
+		]);
 	});
 
 	it("names each Go relay route by its template, and keeps no tunneled path", () => {

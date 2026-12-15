@@ -487,20 +487,22 @@ export class Tenant extends DurableObject<Env> {
 	// (relayserver shareStream, shareAsk): fixed requests the relay builds,
 	// with no path, query or header of the viewer's, to the share's machine
 	// ("" for home). Lane B checks the link and filters the stream; a share is
-	// no key's use. shareId names the link in the logs.
-	async shareStream(shareId: string, machine: string): Promise<Response> {
+	// no key's use. They take no share id: it is a guest capability, and a log
+	// line here must never hold one (reached over RPC, their events carry no
+	// URL either).
+	async shareStream(machine: string): Promise<Response> {
 		this.refuseHeld();
 		const to = this.target(machine.trim());
 		if (to instanceof Response) return to;
-		console.log(`relay: share ${shareId} streams from ${to.conn.daemon}`);
+		console.log(`relay: a share link streams from ${to.conn.daemon}`);
 		return this.stream(to, new URL("https://relay/events/stream"), null);
 	}
 
-	async shareAsk(shareId: string, machine: string, body: string): Promise<Response> {
+	async shareAsk(machine: string, body: string): Promise<Response> {
 		this.refuseHeld();
 		const to = this.target(machine.trim());
 		if (to instanceof Response) return to;
-		console.log(`relay: share ${shareId} asks ${to.conn.daemon}`);
+		console.log(`relay: a share link asks ${to.conn.daemon}`);
 		return this.forward(to, { method: "POST", path: "/ask", query: "", headers: { "Content-Type": "application/json" }, body: new TextEncoder().encode(body), deadline: tunnelDeadline(null, this.tunnelTimeoutMs) });
 	}
 

@@ -203,6 +203,29 @@ Remote MCP sign-in uses Cloudflare's OAuth library (`workers-oauth-provider`) in
 
 Frames to the daemon are the same bytes from either relay: keys sorted at every level, as Go writes its maps, and the 16 MiB frame limit counted in UTF-8 bytes. A test pins this against a golden captured from the Go relay (`relay-native/test/fixtures/frames.golden.json`).
 
+**Request logs on Cloudflare.** Both Cloudflare relays, the container relay
+(`deploy/cloudflare`) and the native relay, write one JSON line per request in
+the same shape (`relay-native/src/reqlog.ts`): `message: "request"`, the
+route's `class` and `route` template (such as `/s/:share_id/ask`), `method`,
+`status`, `outcome` (`ok`, or `exception` for a 500 the Worker threw),
+`duration_ms`, the deploy's `version`, and a dial's `daemon_id`. A raw path or
+query never appears, since some carry a relay key or a share id; a path
+tunnelled to a daemon is `/:tunneled`. Production keeps no invocation logs,
+so these lines are the per-request record.
+
+Workers Logs attaches the request's URL to every console event, whatever the
+line says, so a request whose URL holds a capability (a share link `/s/{id}`
+or `/api/v1/share/{id}`, a legacy `/d/{key}/` path, or `?api_key=`) gets no
+line at all, and the Workers write nothing else to the console while handling
+one. The container relay's Worker hands its Relay object the route's template
+as the URL, and the real path and query in an internal header that the object
+restores only for the relay itself, so the object's own lines (a drain, a
+start, a hold) never carry one either; a request reaching the object without
+that header is refused with a 500. A failure while serving a capability URL is
+answered with a 500 rather than thrown, so the platform writes no exception
+event holding the URL. Request headers are not attached to
+those events today; the leak drill checks that on every run.
+
 ## Self-hosted relay
 
 Self-hosting runs the same relay server under your own deployment and points the daemon at your relay URL.

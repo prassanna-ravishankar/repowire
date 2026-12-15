@@ -1,9 +1,13 @@
-// One structured log line per request, written by this Worker instead of
-// Workers Logs' invocation log (off in wrangler.jsonc). The invocation log
-// records each request's URL, and a legacy /d/{key}/... path carries a relay
-// key in the clear. This line names the route by its template only: a path
+// One structured log line per request, written by each Cloudflare relay
+// Worker instead of Workers Logs' invocation log (off in production). The
+// invocation log records each request's URL, and some URLs carry a secret: a
+// legacy /d/{key}/... path or a dial's ?api_key= (a relay key), a share
+// link's /s/{id}. This line names the route by its template only: a path
 // segment that varies (a key, a share or pairing id, a peer, a tunneled
 // daemon path) never reaches it.
+//
+// It lives here, with the native relay, which outlives the container relay;
+// deploy/cloudflare (stage 1) imports it from here, so both log one shape.
 
 export type RouteClass = "health" | "ws" | "legacy_d" | "mcp" | "oauth" | "api" | "share" | "push" | "tunnel" | "page" | "static";
 
@@ -85,4 +89,25 @@ export function requestLog(request: Request, status: number, outcome: "ok" | "ex
 		if (id) line.daemon_id = id.slice(0, 256);
 	}
 	return line;
+}
+
+// holdsCapability says whether a request's URL carries a secret: a share
+// link's id (/s/{id}, /api/v1/share/{id}), a legacy /d/{key}/ path, or a
+// relay key in the query (?api_key=, a legacy dial). Workers Logs attaches
+// the request's URL to every console event of the invocation, invocation
+// logs or not, so a console call while handling such a request stores the
+// secret whatever the line says (2026-12-15, a share id found by --find).
+export function holdsCapability(url: URL): boolean {
+	if (url.searchParams.has("api_key")) return true;
+	const { class: cls } = classify(url.pathname);
+	return cls === "share" || cls === "legacy_d" || /^\/api\/v1\/share\/[^/]+$/.test(url.pathname);
+}
+
+// logRequest writes the request's line, unless its URL holds a capability:
+// then nothing, since the line would carry the URL with it.
+export function logRequest(request: Request, status: number, outcome: "ok" | "exception", startedAt: number, version: string): void {
+	if (holdsCapability(new URL(request.url))) return;
+	const line = JSON.stringify(requestLog(request, status, outcome, startedAt, version));
+	if (outcome === "ok") console.log(line);
+	else console.error(line);
 }

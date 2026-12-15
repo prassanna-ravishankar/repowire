@@ -9,8 +9,8 @@ import type { Share } from "./shares";
 interface ShareSeam {
 	hasTarget(machine: string): Promise<boolean>;
 	daemons(): Promise<unknown[]>;
-	shareStream(shareId: string, machine: string): Promise<Response>;
-	shareAsk(shareId: string, machine: string, body: string): Promise<Response>;
+	shareStream(machine: string): Promise<Response>;
+	shareAsk(machine: string, body: string): Promise<Response>;
 }
 
 function tenant(env: Env, id: string): ShareSeam {
@@ -31,10 +31,10 @@ export async function anyDaemon(env: Env, owner: string): Promise<boolean> {
 // shareStream is the owner's daemon's raw /events/stream, for share s; the
 // caller filters it to the shared peer.
 export function shareStream(env: Env, s: Share): Promise<Response> {
-	return tenant(env, s.user_id).shareStream(s.share_id, s.machine);
+	return tenant(env, s.user_id).shareStream(s.machine);
 }
 
 // shareAsk posts body, the ask the Worker built, to the owner's daemon.
 export function shareAsk(env: Env, s: Share, body: string): Promise<Response> {
-	return tenant(env, s.user_id).shareAsk(s.share_id, s.machine, body);
+	return tenant(env, s.user_id).shareAsk(s.machine, body);
 }
