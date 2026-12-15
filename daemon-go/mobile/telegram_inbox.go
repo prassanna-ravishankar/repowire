@@ -417,6 +417,13 @@ func (b *Telegram) replyOn(ctx context.Context, replyTo int64, text string, mess
 		_ = b.react(ctx, messageID, reactionSent)
 		b.noteSent(ctx, textField(result, "sent_item"), messageID)
 	}
+	if w := textField(result, "warning"); w != "" {
+		// Sent, and not sent again: a failed post of the caveat is logged,
+		// never a failed reply (#1435).
+		if err := b.send(ctx, "⚠️ "+w, nil); err != nil {
+			log.Printf("telegram: post a reply's warning: %v", err)
+		}
+	}
 	return true, nil
 }
 

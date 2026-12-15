@@ -146,3 +146,53 @@ func TestSlackConfirmsAnUncertainSendWithItsWarning(t *testing.T) {
 		}
 	}
 }
+
+// An inbox reply the daemon accepted with a warning (an uncertain delivery to
+// another machine) says so on the surface it came from, and a failed post
+// of the warning never fails the reply (#1435 review).
+func TestInboxRepliesShowTheirWarning(t *testing.T) {
+	const warning = "delivery to bob@beta is uncertain; do not resend"
+	daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/inbox/reply" {
+			_, _ = w.Write([]byte(`{"ok":true,"action":"replied","sent_item":"inb-5","warning":"` + warning + `"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"items":[]}`))
+	}))
+	t.Cleanup(daemon.Close)
+
+	bot, sent := commandBot(t, daemon.URL)
+	update := map[string]any{"update_id": float64(9), "message": map[string]any{
+		"message_id": float64(620), "text": "thanks, ship it", "chat": map[string]any{"id": float64(42)},
+		"reply_to_message": map[string]any{"message_id": float64(600)},
+	}}
+	if err := bot.onUpdate(context.Background(), update); err != nil {
+		t.Fatal(err)
+	}
+	if got := sent(); len(got) != 1 || got[0] != "⚠️ "+warning {
+		t.Fatalf("telegram said %q", got)
+	}
+
+	for _, postFails := range []bool{false, true} {
+		api := newFakeSlackAPI(t, func(_ int, call slackCall, w http.ResponseWriter) bool {
+			if call.method == "chat.postMessage" && postFails {
+				_, _ = w.Write([]byte(`{"ok":false,"error":"channel_not_found"}`))
+				return true
+			}
+			return false
+		})
+		slack, _ := newSlackSurface(t, api.URL, daemon.URL)
+		handled, err := slack.onThreadReply(context.Background(), "1.000100", "1.000200", "thanks, ship it")
+		if !handled || err != nil {
+			t.Fatalf("postFails=%v: handled %v, %v", postFails, handled, err)
+		}
+		var texts []string
+		for _, p := range api.posts() {
+			texts = append(texts, p.payload["text"].(string))
+		}
+		if len(texts) != 1 || !strings.Contains(texts[0], "uncertain") {
+			t.Fatalf("postFails=%v: slack posted %q, want the warning", postFails, texts)
+		}
+	}
+}

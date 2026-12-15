@@ -142,7 +142,7 @@ const StageDeliveryUncertain = "delivery_uncertain"
 // written reads as NULL: no caveat.
 const inboxSelect = inboxColumns + `,
 	(SELECT json_extract(t.detail_json, '$.warning') FROM delivery_traces t
-		WHERE t.trace_id = inbox_items.trace_id AND t.stage = '` + StageDeliveryUncertain + `'
+		WHERE t.trace_id = inbox_items.trace_id AND json_extract(t.detail_json, '$.item_id') = inbox_items.id AND t.stage = '` + StageDeliveryUncertain + `'
 		ORDER BY t.seq DESC LIMIT 1)`
 
 // NewInboxItemID mints an inbox item id ("inb-" + 8 hex).

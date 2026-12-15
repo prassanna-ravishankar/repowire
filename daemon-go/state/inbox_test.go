@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func newInboxStore(t *testing.T) *Store {
@@ -257,7 +258,7 @@ func TestAnInboxItemReadsItsDeliveryCaveatFromItsTrace(t *testing.T) {
 		}
 		ids = append(ids, item.ID)
 		if i%2 == 0 {
-			if err := store.RecordTrace(ctx, trace, "notify", StageDeliveryUncertain, "uncertain", trace, "repow-h", "repow-h", map[string]any{"warning": "uncertain " + trace}); err != nil {
+			if err := store.RecordTrace(ctx, trace, "notify", StageDeliveryUncertain, "uncertain", trace, "repow-h", "repow-h", map[string]any{"item_id": item.ID, "warning": "uncertain " + trace}); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -302,6 +303,15 @@ func TestAnInboxItemReadsItsDeliveryCaveatFromItsTrace(t *testing.T) {
 	if got, err := store.InboxItem(ctx, ids[4]); err != nil || got.Delivery != "" {
 		t.Fatalf("resolved: %+v %v", got, err)
 	}
+	// Another item on the same trace (an answer's copy, #1435 review) does
+	// not inherit a caveat recorded for its sibling.
+	sibling := &InboxItem{Direction: InboxIn, Kind: "notify", TraceID: "notif-6", TraceKind: "notify", FromPeerID: "repow-h", FromName: "human", ToPeerID: "remote:beta:bob", ToName: "bob@beta", Text: "answer"}
+	if err := store.InsertInboxItem(ctx, sibling); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := store.InboxItem(ctx, sibling.ID); err != nil || got.Delivery != "" {
+		t.Fatalf("sibling on a doubted trace: %+v %v", got, err)
+	}
 	// A trace pruned under the item: no caveat, no error.
 	if _, err := store.db.ExecContext(ctx, `DELETE FROM delivery_traces WHERE trace_id = 'notif-0'`); err != nil {
 		t.Fatal(err)
@@ -309,5 +319,46 @@ func TestAnInboxItemReadsItsDeliveryCaveatFromItsTrace(t *testing.T) {
 	got, err := store.InboxItem(ctx, ids[0])
 	if err != nil || got == nil || got.Delivery != "" || got.DeliveryWarning != "" {
 		t.Fatalf("after pruning: %+v %v", got, err)
+	}
+}
+
+// A received ask's delivery_uncertain stage outlives the records window
+// while its record can still be created again, so a repeat answers it the
+// same; the record's other stages, and a stage with no record, are swept
+// as ever (#1435 review).
+func TestRetentionKeepsAReceivedAsksDoubtWhileItsRecordLives(t *testing.T) {
+	ctx := context.Background()
+	store := newInboxStore(t)
+	rec, _, err := store.CreateInbound(ctx, RemoteInbound{ID: "rq-1", Kind: "ask", FromMachine: "alpha", From: RemotePrincipal{PeerID: "p", DisplayName: "carol", Circle: "c"}, ToPeerID: "bob", Text: "x", CreatedAt: time.Now().Unix(), State: RemoteDispatching})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := store.OpenInboundUncertain(ctx, rec.ID, RemoteDispatching, "bob"); err != nil || !ok {
+		t.Fatalf("open uncertain: %v %v", ok, err)
+	}
+	for _, trace := range []string{"rq-1", "gone"} {
+		if err := store.RecordTrace(ctx, trace, "ask", "routed", "ok", trace, "bob", "", nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.RecordTrace(ctx, "gone", "ask", StageDeliveryUncertain, "uncertain", "gone", "bob", "", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Sweep(ctx, RetentionPolicy{Content: time.Hour, Records: time.Hour}, time.Now().Add(48*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	stages := func(id string) []string {
+		rows, _ := store.StagesFor(ctx, id)
+		var out []string
+		for _, r := range rows {
+			out = append(out, r.Stage)
+		}
+		return out
+	}
+	if got := stages("rq-1"); len(got) != 1 || got[0] != StageDeliveryUncertain {
+		t.Fatalf("rq-1 stages %v, want only its doubt kept", got)
+	}
+	if got := stages("gone"); len(got) != 0 {
+		t.Fatalf("gone stages %v, want swept", got)
 	}
 }

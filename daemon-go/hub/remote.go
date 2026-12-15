@@ -487,15 +487,15 @@ func (h *Hub) dispatchRemote(ctx context.Context, record state.RemoteInbound, ta
 		got, err := h.store.GetInbound(ctx, record.ID)
 		return got, dispatchOutcome{}, err
 	}
+	var openErr error
 	if sendErr != nil {
-		// Kept on the record's trace before it opens, so no repeat create
-		// ever finds it open without its doubt (#1435).
-		if err := h.store.RecordTrace(context.WithoutCancel(ctx), record.ID, "ask", state.StageDeliveryUncertain, "uncertain", record.ID, record.ToPeerID, "", nil); err != nil {
-			log.Printf("remote: record %s uncertain: %v", record.ID, err)
-		}
+		// Its doubt is on the record as it opens (#1435).
+		_, openErr = h.store.OpenInboundUncertain(context.WithoutCancel(ctx), record.ID, state.RemoteDispatching, record.ToPeerID)
+	} else {
+		_, openErr = h.store.AdvanceInbound(ctx, record.ID, state.RemoteDispatching, state.RemoteOpen)
 	}
-	if _, err := h.store.AdvanceInbound(ctx, record.ID, state.RemoteDispatching, state.RemoteOpen); err != nil {
-		return record, dispatchOutcome{}, err
+	if openErr != nil {
+		return record, dispatchOutcome{}, openErr
 	}
 	// Open either way; a send that may have landed is not sent again, and
 	// the source is told its delivery is unknown, unless the agent has
