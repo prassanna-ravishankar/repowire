@@ -18,6 +18,9 @@ Add the relay MCP URL in the client's remote MCP connection UI and choose OAuth.
 The client opens the relay consent page. An existing relay browser login can be
 reused; otherwise enter the relay secret **on that page**, then approve access.
 The client receives separate OAuth credentials, never the relay secret.
+The secret must be your daemon's own key (`relay.api_key`). A paired device's
+key, such as the iOS app's, cannot approve access, whether entered on the page
+or carried by a browser signed in with it.
 
 For the complete skill bundle, install the portable package under
 `plugins/repowire-remote`. Claude Code users can install the companion plugin:

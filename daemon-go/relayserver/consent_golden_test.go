@@ -25,6 +25,7 @@ func TestConsentPageGolden(t *testing.T) {
 		{Name: "read, signed out", View: map[string]any{"Name": "Claude", "Redirect": "https://claude.ai/api/mcp/auth_callback", "Request": "MTc2NTQ0|abc-_=", "LoggedIn": false, "Write": false}},
 		{Name: "write, signed in", View: map[string]any{"Name": "Claude", "Redirect": "https://claude.ai/api/mcp/auth_callback", "Request": "req", "LoggedIn": true, "Write": true}},
 		{Name: "refused secret", View: map[string]any{"Name": "Claude", "Redirect": "https://client.example/cb?x=1&y=2", "Request": "req", "LoggedIn": false, "Write": true, "Error": "No connected daemon matches this secret. Check the secret and ensure your daemon is online, then try again."}},
+		{Name: "device key refused", View: map[string]any{"Name": "Claude", "Redirect": "https://claude.ai/api/mcp/auth_callback", "Request": "req", "LoggedIn": true, "Write": true, "Error": errConsentDeviceKey}},
 		{Name: "hostile client fields", View: map[string]any{"Name": hostile, "Redirect": "javascript:" + hostile, "Request": `"><img src=x>`, "LoggedIn": false, "Write": false, "Error": hostile}},
 		{Name: "unicode", View: map[string]any{"Name": "Ünïcødé ✓  ", "Redirect": "https://例え.jp/cb", "Request": "r", "LoggedIn": false, "Write": false}},
 	}
