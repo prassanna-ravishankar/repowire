@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -483,5 +484,59 @@ func TestClient_SetKeyRedialsWithTheNewKey(t *testing.T) {
 	c.SetKey("rw_client-new-key-with-entropy")
 	if got := next(); got != "Bearer rw_client-new-key-with-entropy" {
 		t.Fatalf("dial after SetKey = %q, want the new key", got)
+	}
+}
+
+// A response the deadline cuts short is answered 504, never the daemon's
+// 200 with the part that arrived (#1429); one whose read fails otherwise is
+// answered 502.
+func TestClient_HTTPRequestCutShortIsNeverPassedOffAsWhole(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		want int
+		cut  func(w http.ResponseWriter, r *http.Request)
+	}{
+		{"deadline", http.StatusGatewayTimeout, func(w http.ResponseWriter, r *http.Request) {
+			<-r.Context().Done() // streams forever: the deadline ends it
+		}},
+		{"broken", http.StatusBadGateway, func(w http.ResponseWriter, r *http.Request) {
+			conn, _, err := http.NewResponseController(w).Hijack()
+			if err == nil {
+				_ = conn.Close() // the daemon's side ends mid-body
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			local := fakeLocal(t, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte("data: PARTIAL-1\n\n"))
+				http.NewResponseController(w).Flush()
+				tc.cut(w, r)
+			})
+			got := make(chan map[string]any, 1)
+			relay, _ := startRelay(t, func(ctx context.Context, c *websocket.Conn) {
+				_ = wsjson.Write(ctx, c, map[string]any{"type": "http_request", "request_id": "cut-1", "method": "GET", "path": "/events/stream", "timeout_ms": 1500})
+				var resp map[string]any
+				if err := wsjson.Read(ctx, c, &resp); err != nil {
+					return
+				}
+				got <- resp
+			})
+			c := NewClient(wsURL(relay.URL), "rw_test", "d1", local.URL)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			c.Start(ctx)
+			defer c.Stop()
+			select {
+			case resp := <-got:
+				body, _ := base64.StdEncoding.DecodeString(fmt.Sprint(resp["body"]))
+				if int(resp["status"].(float64)) != tc.want || strings.Contains(string(body), "PARTIAL") {
+					t.Fatalf("status %v body %q, want %d and no partial body", resp["status"], body, tc.want)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("timed out waiting for http_response")
+			}
+		})
 	}
 }
