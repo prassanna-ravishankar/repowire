@@ -66,8 +66,7 @@ final class LandscapeTests: XCTestCase {
         app.openAgent("backend")
         app.element("agent.needsYou").waitToAppear()
         app.element("agent.needsYou").descendants(matching: .any)["question.allow"].waitToAppear()
-        Thread.sleep(forTimeInterval: 1)
-        let composer = app.visibleComposer()
+        let composer = app.visibleComposer().waitToRest()
         // The tab bar's frame is its whole band, margin included; its
         // buttons are the floating pill you see.
         let pill = app.tabBars.buttons["Agents"].frame
@@ -108,17 +107,16 @@ final class LandscapeTests: XCTestCase {
         _ app: XCUIApplication, _ name: String, _ place: String, file: StaticString = #filePath, line: UInt = #line
     ) {
         app.segmentedControls["view.switch"].waitToAppear()
-        Thread.sleep(forTimeInterval: 1)
         let title = app.navigationBars.firstMatch.staticTexts[name]
-        XCTAssertTrue(title.exists, "\(place): the title is in the bar", file: file, line: line)
+        XCTAssertTrue(title.appears(within: 5), "\(place): the title is in the bar", file: file, line: line)
+        title.waitToRest(file: file, line: line)
         // About ten letters of the headline at its largest bar size.
         XCTAssertGreaterThanOrEqual(
             title.frame.width, 120, "\(place): the title shows a readable start: \(title.frame)", file: file, line: line)
     }
 
     private func assertSwitchInTheBar(_ app: XCUIApplication, _ place: String, file: StaticString = #filePath, line: UInt = #line) {
-        let toggle = app.segmentedControls["view.switch"].waitToAppear()
-        Thread.sleep(forTimeInterval: 1)
+        let toggle = app.segmentedControls["view.switch"].waitToAppear().waitToRest(file: file, line: line)
         let bar = app.navigationBars.firstMatch.frame
         let frame = toggle.frame
         XCTAssertLessThanOrEqual(frame.maxY, bar.maxY, "\(place): the switch \(frame) ends within the bar \(bar)", file: file, line: line)
@@ -176,7 +174,7 @@ final class LandscapeTests: XCTestCase {
         _ app: XCUIApplication, _ place: String, file: StaticString = #filePath, line: UInt = #line
     ) {
         let card = app.descendants(matching: .any).matching(identifier: "question.ask-backend-1").firstMatch.waitToAppear()
-        Thread.sleep(forTimeInterval: 2)
+            .waitToRest(file: file, line: line)
         let allow = card.buttons["question.allow"]
         guard allow.exists, allow.isHittable else { return }
         let subject = card.staticTexts["Approval needed"].firstMatch
@@ -216,11 +214,11 @@ final class LandscapeTests: XCTestCase {
         app.textViews["composer.text"].waitToAppear()
         for _ in 0..<3 { app.swipeUp() }
         for _ in 0..<2 { app.swipeDown() }
-        Thread.sleep(forTimeInterval: 1)
-        let agents = app.tabBars.buttons["Agents"]
+        app.list("thread").waitForRowsToRest()
+        let agents = app.tabBars.buttons["Agents"].waitToRest()
         XCTAssertTrue(agents.exists && agents.isHittable, "Agents in reach on its side")
         XCUIDevice.shared.orientation = .portrait
-        Thread.sleep(forTimeInterval: 1)
+        app.tabBars.buttons["Agents"].waitToRest()
         XCTAssertNotEqual(app.tabBars.buttons["Chat"].value as? String, "Collapsed", "Whole again upright")
         XCTAssertTrue(app.tabBars.buttons["Agents"].isHittable, "Agents upright")
     }

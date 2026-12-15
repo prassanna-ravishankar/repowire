@@ -100,12 +100,18 @@ def lint_zxx(path: pathlib.Path):
 # (#1359). A line that means to look without waiting says why: `// unscaled:`.
 RAW_WAIT = re.compile(r"(?<![.\w])wait\(for:|XCTWaiter|waitForExistence\(timeout|Date(\.now|\(\))\.addingTimeInterval")
 
+RAW_SLEEP = re.compile(r"Thread\.sleep|(?<![.\w])u?sleep\(")
+
 def lint_waits(path: pathlib.Path):
     if path.name == "UIWait.swift":
         return
     for number, line in enumerate(path.read_text().splitlines(), 1):
-        if RAW_WAIT.search(line) and not line.lstrip().startswith("//") and "// unscaled:" not in line:
+        if line.lstrip().startswith("//") or "// unscaled:" in line:
+            continue
+        if RAW_WAIT.search(line):
             yield f"{path}:{number}: [raw-wait] wait through UIWait, which scales for CI\n    {line.strip()}"
+        elif RAW_SLEEP.search(line):
+            yield f"{path}:{number}: [raw-sleep] wait for what the sleep stood for (waitToRest, UIWait.until), not a fixed time\n    {line.strip()}"
 
 def lint(path: pathlib.Path):
     for number, line in enumerate(path.read_text().splitlines(), 1):
