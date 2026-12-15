@@ -13,6 +13,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"os"
 	"sync"
 	"time"
 
@@ -38,6 +39,9 @@ type Hub struct {
 	paneProof paneProof
 	// epochs is which hook holds each pane-backed peer's socket (#1399).
 	epochs hookEpochs
+	// machine is this machine's name on the mesh (daemon.machine_name or the
+	// hostname, #1403); see machineName.
+	machine string
 	// paneGoneProbe replaces paneGone's tmux query in tests.
 	paneGoneProbe func(proto.Pane) bool
 
@@ -225,6 +229,25 @@ func (h *Hub) WithSchedules(store scheduleStore, scheduler scheduleWaker) *Hub {
 // WithLifecycle attaches the tmux-lifecycle hook route group built over the
 // supplied handler. The handler is constructed in main (it needs the tmux
 // PaneLister, a host concern). Returns the hub for chaining; call before Routes.
+// WithMachine sets this machine's name on the mesh, as main resolved it
+// (config.ResolveMachineName).
+func (h *Hub) WithMachine(name string) *Hub {
+	h.machine = name
+	return h
+}
+
+// machineName is this machine's name on the mesh: the one main set, else the
+// hostname (a hub built without WithMachine, as in tests).
+func (h *Hub) machineName() string {
+	if h.machine != "" {
+		return h.machine
+	}
+	if host, err := os.Hostname(); err == nil && host != "" {
+		return host
+	}
+	return "unknown"
+}
+
 func (h *Hub) WithLifecycle(lh *LifecycleHandler) *Hub {
 	h.lifecycle = lh
 	return h

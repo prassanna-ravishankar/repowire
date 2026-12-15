@@ -745,7 +745,7 @@ func (c *Client) connectAndServe(ctx context.Context) (bool, error) {
 		if resp != nil && resp.StatusCode == http.StatusConflict {
 			// Another machine is connected under this one's id (its
 			// hostname); the relay will not let either displace the other.
-			return false, fmt.Errorf("machine_id_taken: another machine is connected to the relay as %q; give this machine another hostname", c.daemonID)
+			return false, fmt.Errorf("machine_id_taken: another machine is connected to the relay as %q; give this machine another name with daemon.machine_name in ~/.repowire/config.yaml, then restart the daemon", c.daemonID)
 		}
 		if resp != nil && resp.StatusCode >= 500 {
 			return false, dialStatusError{status: resp.StatusCode, err: c.redact(err)}

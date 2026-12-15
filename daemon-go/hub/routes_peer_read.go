@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -164,7 +163,7 @@ func (h *Hub) getPeerDoctor(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusNotFound, "Peer not found: "+r.PathValue("identifier"))
 		return
 	}
-	host, _ := os.Hostname()
+	host := h.machineName()
 	local := peer.Machine == host || ((peer.Machine == "" || peer.Machine == "unknown") && peer.PaneID != nil)
 	report := map[string]any{"peer_id": peer.PeerID, "display_name": peer.DisplayName, "status": peer.Status, "turn_state": peer.TurnState, "last_seen": peer.LastSeen, "machine": peer.Machine, "backend": peer.Backend, "circle": peer.Circle, "role": peer.Role, "pane_id": peer.PaneID, "is_local_machine": local, "ws_connected": h.transport.IsConnected(peer.PeerID), "contradictions": []map[string]string{}}
 	if pane, ok := h.transport.ConnectionPaneID(peer.PeerID); ok {

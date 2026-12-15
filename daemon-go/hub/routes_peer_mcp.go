@@ -3,7 +3,6 @@ package hub
 import (
 	"errors"
 	"net/http"
-	"os"
 	"strings"
 
 	"github.com/repowire/repowire/daemon-go/proto"
@@ -36,7 +35,7 @@ func (h *Hub) resolveLocalMCPPeer(w http.ResponseWriter, r *http.Request) (*prot
 		writeJSONError(w, http.StatusNotImplemented, err.Error())
 		return nil, nil, false
 	}
-	host, _ := os.Hostname()
+	host := h.machineName()
 	sameHost := peer.Machine == "" || peer.Machine == host
 	scope["peer_id"], scope["peer_name"], scope["project_path"] = peer.PeerID, peer.DisplayName, peer.Path
 	scope["peer_machine"], scope["self_machine"], scope["same_host"] = peer.Machine, host, sameHost

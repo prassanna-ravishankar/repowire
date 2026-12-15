@@ -107,6 +107,9 @@ type DaemonConfig struct {
 	OrchestratorRecall OrchestratorRecallConfig `yaml:"orchestrator_recall"`
 	Spawn              SpawnConfig              `yaml:"spawn"`
 	MCPHTTP            MCPHTTPConfig            `yaml:"mcp_http"`
+	// MachineName is this machine's name on the mesh and the relay, in place
+	// of its hostname (#1403). See ResolveMachineName.
+	MachineName string `yaml:"machine_name"`
 }
 
 type SpawnConfig struct {
@@ -355,8 +358,9 @@ func rejected(path string, line int) string {
 
 // coreDaemonKeys are the settings the daemon cannot run correctly without: a
 // mistyped one fails the load rather than starting on a silently different
-// address, without its auth token, or with another circle boundary.
-var coreDaemonKeys = []string{"host", "port", "auth_token", "circle_boundary"}
+// address, without its auth token, with another circle boundary, or as
+// another machine.
+var coreDaemonKeys = []string{"host", "port", "auth_token", "circle_boundary", "machine_name"}
 
 // decodeFile reads the file into cfg one section and one key at a time (#427).
 // A syntax error, an unreadable daemon block, or a mistyped core daemon key is
@@ -644,6 +648,9 @@ func applyEnv(cfg *Config) {
 	}
 	if v := firstEnv("REPOWIRE_DAEMON__AUTH_TOKEN", "REPOWIRE_AUTH_TOKEN"); v != "" {
 		cfg.Daemon.AuthToken = v
+	}
+	if v := os.Getenv("REPOWIRE_DAEMON__MACHINE_NAME"); v != "" {
+		cfg.Daemon.MachineName = v
 	}
 	setIntEnv(&cfg.Daemon.HeartbeatInterval, "REPOWIRE_DAEMON__HEARTBEAT_INTERVAL")
 	setFloatEnv(&cfg.Daemon.PruneMaxAgeHours, "REPOWIRE_DAEMON__PRUNE_MAX_AGE_HOURS")

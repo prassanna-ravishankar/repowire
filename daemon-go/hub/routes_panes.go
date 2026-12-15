@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"log"
 	"net/http"
-	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -179,7 +178,7 @@ func (h *Hub) handleLinkPane(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusUnprocessableEntity, "circle is required when the pane has no tmux session")
 		return
 	}
-	machine, _ := os.Hostname()
+	machine := h.machineName()
 	pid := 0
 	if pane != nil {
 		pid = pane.PID

@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -637,21 +638,51 @@ func (o *fileOwnership) loadLocked() map[string]OwnershipRecord {
 // write failure is swallowed: ownership proof is best-effort durability, and the
 // in-memory spawned set still backstops destructive proof for this daemon life.
 func (o *fileOwnership) saveLocked(records map[string]OwnershipRecord) {
+	_ = o.writeLocked(records)
+}
+
+// writeLocked is saveLocked that says whether the records reached disk.
+func (o *fileOwnership) writeLocked(records map[string]OwnershipRecord) error {
 	if err := os.MkdirAll(filepath.Dir(o.path), 0o755); err != nil {
-		return
+		return err
 	}
 	// Marshal with sorted keys: build an ordered map equivalent by encoding a
 	// plain map (encoding/json already sorts string keys) so the on-disk shape
 	// matches Python's json.dumps(sort_keys=True).
 	blob, err := json.MarshalIndent(records, "", "  ")
 	if err != nil {
-		return
+		return err
 	}
 	tmp := o.path + ".tmp"
-	if os.WriteFile(tmp, blob, 0o600) != nil {
-		return
+	if err := os.WriteFile(tmp, blob, 0o600); err != nil {
+		return err
 	}
-	_ = os.Rename(tmp, o.path)
+	return os.Rename(tmp, o.path)
+}
+
+// RenameMachine moves the records written under any of from to to, this
+// machine's new name (#1403): without it, kill and restart proof refuses them
+// as written on another host. It is idempotent: a record already under to,
+// or another machine's, is left alone. It returns how many moved.
+func (o *fileOwnership) RenameMachine(from []string, to string) (int, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	records := o.loadLocked()
+	moved := 0
+	for id, rec := range records {
+		if rec.Machine != to && slices.Contains(from, rec.Machine) {
+			rec.Machine = to
+			records[id] = rec
+			moved++
+		}
+	}
+	if moved == 0 {
+		return 0, nil
+	}
+	if err := o.writeLocked(records); err != nil {
+		return 0, fmt.Errorf("rename machine in %s: %w", o.path, err)
+	}
+	return moved, nil
 }
 
 // NormPath ports _norm_path: realpath of the expanded path, "" for empty. Falls

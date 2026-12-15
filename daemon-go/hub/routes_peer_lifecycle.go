@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"maps"
 	"net/http"
-	"os"
 	"strings"
 	"time"
 
@@ -201,8 +200,8 @@ func (h *Hub) registerPeerImpl(r *http.Request, req RegisterPeerRequest, persist
 	machine := "unknown"
 	if req.Machine != nil && *req.Machine != "" {
 		machine = *req.Machine
-	} else if hn, err := os.Hostname(); err == nil && hn != "" {
-		machine = hn
+	} else {
+		machine = h.machineName()
 	}
 	runtimeSessionID := runtimeSessionIDFromMetadata(req.Metadata)
 
@@ -500,7 +499,7 @@ func (h *Hub) handleValidateRuntimeIdentity(w http.ResponseWriter, r *http.Reque
 	if value, ok := cert.Metadata["role"].(string); ok && value != "" {
 		role = proto.PeerRole(value)
 	}
-	machine, _ := os.Hostname()
+	machine := h.machineName()
 	metadata := map[string]any{"birth_certificate_nonce": cert.Nonce}
 	if cert.RuntimeSessionID != nil {
 		metadata["hook_session_id"] = *cert.RuntimeSessionID
