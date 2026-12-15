@@ -518,6 +518,13 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
 
             status, real_ip = await claim({})
             check("pairing claim records an address", status == 200 and real_ip != "", f"{status}")
+            # On Cloudflare, the edge's own view of this client is the truth the
+            # recorded address must match (the Worker vouches for it to the
+            # relay). Off Cloudflare there is no trace, so the check is skipped.
+            trace = await http.get("/cdn-cgi/trace")
+            edge_ip = next((line[3:] for line in trace.text.splitlines() if line.startswith("ip=")), "") if trace.status_code == 200 else ""
+            if edge_ip:
+                check("pairing claim records the caller's address as Cloudflare's edge sees it", real_ip == edge_ip, "same" if real_ip == edge_ip else "differs")
             status, ip = await claim({"X-Repowire-Edge-Secret": "forged-" + "x" * 40, "CF-Connecting-IP": "203.0.113.77"})
             # Cloudflare's edge refuses a client-supplied CF-Connecting-IP itself
             # (403, error code 1000); elsewhere the relay must ignore it.
