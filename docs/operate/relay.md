@@ -23,7 +23,6 @@ therefore deploys on purpose:
 > refuses while the GKE deployment is scaled to 0. The triggers below return
 > only if a rollback brings GKE back.
 
-
 - **A push to `main`** deploys at once when it changes the relay server
   (`daemon-go/relayserver/**`), the entry file and Go dependencies
   (`daemon-go/main.go`, `go.mod`, `go.sum`), the hosted dashboard (`web/**`),
