@@ -1464,3 +1464,47 @@ func TestACPUpdatesWaitForTheirPrompt(t *testing.T) {
 	close(gate)
 	<-done
 }
+
+// The restart after a broken pipe runs the policy check every way back
+// runs: a session whose command changed since is not launched again; the
+// peer waits offline, binding and rows kept (#1433 review).
+func TestACPBrokenPipeRestartHonorsTodaysPolicy(t *testing.T) {
+	rig := newACPRig(t)
+	_, p := rig.mustSpawn(t)
+	rig.plug.WithVet(func(_ context.Context, ad ACPAdoption) (ACPAdoption, string, error) {
+		return ad, "spawn_command_changed", errors.New("the command changed")
+	})
+	rig.breakPipe(t, p, "kept")
+	<-p.proc.Exited()
+	rows, _ := rig.store.ListDeliveries(context.Background(), string(p.id), 5, time.Time{})
+	if len(rows) != 1 {
+		t.Fatalf("inbox %+v", rows)
+	}
+	if got := rig.restartOutcome(t, rows[0].DeliveryID); got != "refused" {
+		t.Fatalf("restart outcome %q", got)
+	}
+	if rig.plug.get(p.id) != nil {
+		t.Fatal("relaunched under a command the policy refuses")
+	}
+}
+
+// From the broken process leaving the plug until its restart settles, the
+// peer is held as recovering, so a restart by hand never loads the same
+// session a second time (#1433 review).
+func TestACPBrokenPipeRecoveryIsReserved(t *testing.T) {
+	rig := newACPRig(t)
+	_, p := rig.mustSpawn(t)
+	vetting, proceed := make(chan struct{}), make(chan struct{})
+	rig.plug.WithVet(func(_ context.Context, ad ACPAdoption) (ACPAdoption, string, error) {
+		close(vetting)
+		<-proceed
+		return ad, "", nil
+	})
+	rig.breakPipe(t, p, "held")
+	<-vetting
+	if rig.plug.get(p.id) != nil || !rig.plug.Recovering(p.id) {
+		t.Fatalf("mid-recovery: owned %v recovering %v, want gone from the plug and held", rig.plug.get(p.id) != nil, rig.plug.Recovering(p.id))
+	}
+	close(proceed)
+	acpWait(t, "the recovery to settle", func() bool { return !rig.plug.Recovering(p.id) && rig.plug.get(p.id) != nil })
+}

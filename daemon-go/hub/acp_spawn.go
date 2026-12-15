@@ -17,7 +17,8 @@ import (
 func (h *Hub) WithACPPeers(plug *service.ACPPeers) *Hub {
 	// The peer's inbox gates on addressability before each take, as a
 	// replay does, and renders a row as a replay would.
-	h.acp = plug.WithInbox(func(ctx context.Context, id proto.PeerID) bool { return h.replayGate(ctx, id, "acp_inbox") }, h.queuedFrame, h.queuedDelivered)
+	h.acp = plug.WithInbox(func(ctx context.Context, id proto.PeerID) bool { return h.replayGate(ctx, id, "acp_inbox") }, h.queuedFrame, h.queuedDelivered).
+		WithVet(h.vetACP)
 	if h.ask != nil && h.ask.delivery != nil {
 		h.ask.delivery.WithQueuedHook(plug.Wake) // a row queued while it starts still wakes it
 	}
@@ -108,22 +109,34 @@ func (h *Hub) adoptACP(ctx context.Context, ad service.ACPAdoption) (service.ACP
 		h.reg.AddEvent(ctx, "acp_adopt_failed", map[string]any{"peer_id": string(ad.PeerID), "runtime_session_id": ad.SessionID, "detail": err.Error()})
 		return service.ACPSpawned{}, err
 	}
-	if err := h.acpCommandCurrent(ad.Spawn); err != nil {
-		h.acp.Abandon(ctx, ad, "spawn_command_changed")
-		return fail(err)
-	}
-	cfg, err := h.spawn.svc.PrepareReadopt(service.SpawnConfig{Path: ad.Spawn.Path, Circle: ad.Spawn.Circle, Backend: ad.Spawn.Backend, Command: ad.Spawn.Command, Role: ad.Spawn.Role})
+	ad, refused, err := h.vetACP(ctx, ad)
 	if err != nil {
-		h.acp.Abandon(ctx, ad, "spawn_refused")
+		h.acp.Abandon(ctx, ad, refused)
 		return fail(err)
 	}
-	ad.Spawn.Path, ad.Spawn.Env = cfg.Path, cfg.Env
 	spawned, err := h.acp.Adopt(ctx, ad)
 	if err != nil {
 		return fail(err)
 	}
 	h.reg.AddEvent(ctx, "acp_peer_adopted", map[string]any{"peer_id": string(spawned.PeerID), "runtime_session_id": spawned.SessionID})
 	return spawned, nil
+}
+
+// vetACP is the plug's ACPVet: the session's command must still be what
+// today's config resolves to, and its path one spawns may use. Read only.
+func (h *Hub) vetACP(_ context.Context, ad service.ACPAdoption) (service.ACPAdoption, string, error) {
+	if err := h.acpCommandCurrent(ad.Spawn); err != nil {
+		return ad, "spawn_command_changed", err
+	}
+	if h.spawn == nil || h.spawn.svc == nil {
+		return ad, "spawn_refused", errors.New("spawning is not enabled")
+	}
+	cfg, err := h.spawn.svc.PrepareReadopt(service.SpawnConfig{Path: ad.Spawn.Path, Circle: ad.Spawn.Circle, Backend: ad.Spawn.Backend, Command: ad.Spawn.Command, Role: ad.Spawn.Role})
+	if err != nil {
+		return ad, "spawn_refused", err
+	}
+	ad.Spawn.Path, ad.Spawn.Env = cfg.Path, cfg.Env
+	return ad, "", nil
 }
 
 // acpCommandCurrent reports whether s.Command is still what today's
@@ -161,11 +174,29 @@ func (h *Hub) restartACP(ctx context.Context, p *proto.Peer, req RestartPeerRequ
 		WouldRun:  RestartLaunch{Backend: p.Backend, CWD: p.Path, ResumeID: session},
 		Defaulted: []string{}, Warnings: []string{}, StartedAt: nowISO(),
 	}
-	if !h.acp.Owns(p) && !req.DryRun {
+	if !h.acp.Owns(p) && h.acp.Recovering(p.PeerID) {
+		// The daemon is restarting it after a broken pipe: one load of the
+		// session at a time (#1433 review).
+		result.Outcome, result.FinishedAt = restartOutcomeFailed, nowISO()
+		result.Failed = &RestartFailure{Stage: restartStagePrepare, Reason: "recovering", Hint: "the daemon is restarting " + string(p.DisplayName) + " after a broken pipe; try again shortly"}
+		if !req.DryRun {
+			h.recordFinishedRestart(p.PeerID, result)
+		}
+		return result
+	}
+	if !h.acp.Owns(p) {
 		// No process here, but a binding still active (a restart after a
 		// broken pipe that failed): it is taken back as the next daemon
 		// would, through the same command and path checks (#1433 review).
+		// A dry run checks it the same way and launches nothing.
 		if ad, ok := h.acpAdoptable(ctx, p.PeerID); ok {
+			if req.DryRun {
+				if _, refused, err := h.vetACP(ctx, ad); err != nil {
+					result.Outcome = restartOutcomeFailed
+					result.Failed = &RestartFailure{Stage: restartStagePrepare, Reason: refused, Hint: err.Error()}
+				}
+				return result
+			}
 			spawned, err := h.adoptACP(ctx, ad)
 			result.FinishedAt = nowISO()
 			if err != nil {

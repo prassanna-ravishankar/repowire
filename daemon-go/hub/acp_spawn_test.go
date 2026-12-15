@@ -721,3 +721,27 @@ func TestRestartTakesBackAnAgyWithNoProcess(t *testing.T) {
 		t.Fatal("the restart did not take the peer back")
 	}
 }
+
+// A dry run of that restart checks the active binding as the real one
+// does, answers planned, and neither launches nor records an attempt
+// (#1433 review).
+func TestADryRunRestartPreviewsAnAgyWithNoProcess(t *testing.T) {
+	s := newACPStack(t)
+	ctx := context.Background()
+	id := s.spawnAgy(t)
+	next := service.NewACPPeers(s.reg, s.store, s.h.ask.asks, s.h.BlockingQuestions(), s.h.RecordChatTurn, "/usr/bin/true")
+	t.Cleanup(func() { next.Close(context.Background()) })
+	s.h.WithACPPeers(next)
+	p, _ := s.reg.GetPeer(id)
+	if r := s.h.restartACP(ctx, p, RestartPeerRequest{DryRun: true}); r.Outcome != restartOutcomePlanned {
+		t.Fatalf("dry run: %+v %+v", r.Outcome, r.Failed)
+	}
+	if next.Owns(p) || s.h.spawn.restarts.get(id) != nil {
+		t.Fatal("a dry run launched or recorded a restart")
+	}
+	// A command changed since: the dry run says so, as the real one would.
+	s.commands[proto.AgentAntigravity] = "other-agy"
+	if r := s.h.restartACP(ctx, p, RestartPeerRequest{DryRun: true}); r.Outcome != restartOutcomeFailed || r.Failed == nil || r.Failed.Reason != "spawn_command_changed" {
+		t.Fatalf("dry run under a changed command: %+v %+v", r.Outcome, r.Failed)
+	}
+}

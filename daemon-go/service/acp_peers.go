@@ -53,6 +53,10 @@ type ACPPeers struct {
 	// process that breaks on the same row is not restarted again, so one
 	// row never relaunches the agent in a loop. A handoff clears it.
 	brokeOn map[proto.PeerID]string
+	// recovering holds a peer's id from its broken process leaving the
+	// plug until its restart settles (under mu).
+	recovering map[proto.PeerID]bool
+	vet        ACPVet
 
 	mu     sync.Mutex
 	peers  map[proto.PeerID]*acpPeer
@@ -106,6 +110,26 @@ func (a *ACPPeers) WithInbox(gate func(ctx context.Context, id proto.PeerID) boo
 
 // WithQueueConfig sets the inbox's ttl and cap from the daemon's queue
 // config (acpInboxLimits).
+// WithVet sets the policy check every way back runs (ACPVet).
+func (a *ACPPeers) WithVet(vet ACPVet) *ACPPeers {
+	a.vet = vet
+	return a
+}
+
+// ACPVet checks a session about to be taken back against today's spawn
+// policy (command, path) and returns it as it would launch. reason names
+// a refusal. One check for every way back: adoption, a restart by hand,
+// and the restart after a broken pipe.
+type ACPVet func(ctx context.Context, ad ACPAdoption) (out ACPAdoption, reason string, err error)
+
+// Recovering reports whether id's restart after a broken pipe is under
+// way: a restart by hand waits for it rather than loading the session twice.
+func (a *ACPPeers) Recovering(id proto.PeerID) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.recovering[id]
+}
+
 func (a *ACPPeers) WithQueueConfig(ttlSeconds float64, maxPerPeer int) *ACPPeers {
 	a.queueTTL, a.queueMax = ttlSeconds, maxPerPeer
 	return a
@@ -524,10 +548,24 @@ func (p *acpPeer) watch() {
 	// plain exit (#1433 review).
 	p.takeMu.Lock()
 	p.takeMu.Unlock() //nolint:staticcheck // a barrier, not a critical section
+	recover := p.broken.Load() && !p.stopping.Load()
+	if recover {
+		// Reserved before the process leaves the plug, so a restart by
+		// hand never sees a gap to load the session in twice.
+		p.plug.mu.Lock()
+		if p.plug.recovering == nil {
+			p.plug.recovering = map[proto.PeerID]bool{}
+		}
+		p.plug.recovering[p.id] = true
+		p.plug.mu.Unlock()
+	}
 	p.plug.forget(p)
-	if p.broken.Load() && !p.stopping.Load() {
+	if recover {
 		p.transcript.close()
 		p.restartBroken()
+		p.plug.mu.Lock()
+		delete(p.plug.recovering, p.id)
+		p.plug.mu.Unlock()
 		return
 	}
 	if p.stopping.Load() {
@@ -568,11 +606,25 @@ func (p *acpPeer) restartBroken() {
 	}
 	log.Printf("acp: %s stopped after a broken prompt pipe (%v); starting it again", p.id, p.proc.ExitErr())
 	// start, not Adopt: a failure leaves the binding for the next daemon.
+	// The same policy check as every way back first: a command changed
+	// since (say bypass to plain agy) is not run again (#1433 review).
 	ad := ACPAdoption{PeerID: p.id, SessionID: p.session, Spawn: p.spec}
-	_, err := p.plug.start(ctx, ad.Spawn, &ad)
 	detail := map[string]any{"reason": "acp_transport_broken", "outcome": "restarted"}
+	var err error
+	if p.plug.vet != nil {
+		var refused string
+		if ad, refused, err = p.plug.vet(ctx, ad); err != nil {
+			detail["outcome"], detail["refused"] = "refused", refused
+		}
+	}
+	if err == nil {
+		_, err = p.plug.start(ctx, ad.Spawn, &ad)
+		if err != nil {
+			detail["outcome"] = "failed"
+		}
+	}
 	if err != nil {
-		detail["outcome"], detail["error"] = "failed", err.Error()
+		detail["error"] = err.Error()
 		log.Printf("acp: %s: restart after a broken pipe failed: %v", p.id, err)
 		_, _ = p.plug.reg.MarkOfflineWithReason(ctx, p.id, false, "acp_transport_broken")
 	}
