@@ -473,7 +473,7 @@ func (b *Telegram) sendConversationSent(ctx context.Context, payload map[string]
 	if messageID != 0 {
 		ref = strconv.FormatInt(messageID, 10)
 	}
-	failure, item, err := chatSend(ctx, b.daemon, "telegram", ref, ref, payload)
+	failure, item, warning, err := chatSend(ctx, b.daemon, "telegram", ref, ref, payload)
 	if err != nil {
 		return false, err
 	}
@@ -483,6 +483,9 @@ func (b *Telegram) sendConversationSent(ctx context.Context, payload map[string]
 	if messageID != 0 {
 		_ = b.react(ctx, messageID, reactionSent)
 		b.noteSent(ctx, item, messageID)
+	}
+	if warning != "" {
+		return true, b.send(ctx, "⚠️ "+warning, nil)
 	}
 	return true, nil
 }

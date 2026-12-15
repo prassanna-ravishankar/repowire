@@ -325,7 +325,7 @@ func (b *Slack) onText(ctx context.Context, text, root, ts string) error {
 // sendConversation sends the human's message (chatSend) and says so in its
 // thread. An unknown outcome is returned.
 func (b *Slack) sendConversation(ctx context.Context, payload map[string]any, root, ts string) error {
-	failure, item, err := chatSend(ctx, b.daemon, "slack", ts, root, payload)
+	failure, item, warning, err := chatSend(ctx, b.daemon, "slack", ts, root, payload)
 	if detail, ok := TooLong(err); ok {
 		return b.sendThread(ctx, root, "✗ Too long to send: "+escapeSlack(detail))
 	}
@@ -338,6 +338,9 @@ func (b *Slack) sendConversation(ctx context.Context, payload map[string]any, ro
 		return b.sendThread(ctx, root, "✗ "+escapeSlack(failure))
 	}
 	b.noteSent(ctx, item, ts)
+	if warning != "" {
+		_ = b.sendThread(ctx, root, "⚠️ "+escapeSlack(warning))
+	}
 	// 👍 on the message means it is in, as on Telegram. The reaction needs
 	// the optional reactions:write scope; without it, say so in words.
 	if ts != "" && b.botAPI(ctx, "reactions.add", map[string]any{"channel": b.channel, "timestamp": ts, "name": "+1"}, nil) == nil {

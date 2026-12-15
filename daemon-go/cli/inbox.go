@@ -103,6 +103,9 @@ func inboxCommand(c *client, argv []string) int {
 			return fatal(err)
 		}
 		fmt.Printf("sent %s (conversation %s)\n", stringValue(result, "correlation_id"), stringValue(result, "peer"))
+		if w := stringValue(result, "warning"); w != "" {
+			fmt.Printf("warning: %s\n", w)
+		}
 		return 0
 	case "forward", "fwd":
 		if len(a.pos) < 2 || !strings.HasPrefix(a.pos[1], "@") {
@@ -117,6 +120,9 @@ func inboxCommand(c *client, argv []string) int {
 			return fatal(err)
 		}
 		fmt.Printf("forwarded (%s) %s\n", stringValue(result, "forwarded"), stringValue(result, "correlation_id"))
+		if w := stringValue(result, "warning"); w != "" {
+			fmt.Printf("warning: %s\n", w) // uncertain delivery: do not forward again
+		}
 		return 0
 	case "show":
 		if len(a.pos) < 1 {

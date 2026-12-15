@@ -527,7 +527,7 @@ func (b *Telegram) agentMessage(ctx context.Context, u, m map[string]any) (bool,
 		return deny("✗ " + err.Error())
 	}
 	ref := strconv.FormatInt(source, 10)
-	failure, item, sendErr := chatSend(ctx, b.daemon, "telegram", ref, ref, map[string]any{"to": p.target.address, "text": body})
+	failure, item, warning, sendErr := chatSend(ctx, b.daemon, "telegram", ref, ref, map[string]any{"to": p.target.address, "text": body})
 	a.mu.Lock()
 	if sendErr != nil {
 		p.state = "unknown"
@@ -546,5 +546,8 @@ func (b *Telegram) agentMessage(ctx context.Context, u, m map[string]any) (bool,
 	}
 	_ = b.react(ctx, source, reactionSent)
 	b.noteSent(ctx, item, source)
+	if warning != "" {
+		_ = b.send(ctx, "⚠️ "+warning, nil)
+	}
 	return true, nil
 }

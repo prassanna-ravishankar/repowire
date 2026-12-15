@@ -80,6 +80,23 @@ func TestTelegramForwardsTheItemItReplies(t *testing.T) {
 	}
 }
 
+// A forward the daemon accepted with a warning (an uncertain delivery to
+// another machine) says so in the chat: do not forward again (#1369 review).
+func TestTelegramShowsAForwardsWarning(t *testing.T) {
+	daemon, _ := commandDaemon(t, http.StatusOK, `{"ok":true,"forwarded":"delegated","warning":"delivery to bob@beta is uncertain; do not delegate again"}`)
+	bot, sent := commandBot(t, daemon.URL)
+	update := map[string]any{"update_id": float64(4), "message": map[string]any{
+		"message_id": float64(611), "text": "/fwd @bob@beta yours", "chat": map[string]any{"id": float64(42)},
+		"reply_to_message": map[string]any{"message_id": float64(600)},
+	}}
+	if err := bot.onUpdate(context.Background(), update); err != nil {
+		t.Fatal(err)
+	}
+	if got := sent(); len(got) != 1 || got[0] != "⚠️ delivery to bob@beta is uncertain; do not delegate again" {
+		t.Fatalf("telegram said %q", got)
+	}
+}
+
 func TestTelegramRetiredCommandsExplainAndSendNothing(t *testing.T) {
 	for _, text := range []string{"/select beta", "/switch beta", "/clear", "/notify @beta done", "/fyi done", "/to beta"} {
 		daemon, seen := commandDaemon(t, http.StatusOK, `{}`)

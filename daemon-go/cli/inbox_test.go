@@ -74,6 +74,24 @@ func TestInboxVerbsCallTheDaemon(t *testing.T) {
 	}
 }
 
+// A forward accepted with a warning (an uncertain delivery to another
+// machine) prints it (#1369 review).
+func TestInboxForwardPrintsItsWarning(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "correlation_id": "ask-9", "forwarded": "delegated", "warning": "delivery to bob@beta is uncertain; do not delegate again"})
+	}))
+	defer server.Close()
+	c := &client{base: server.URL, http: server.Client()}
+	out := captureStdout(t, func() {
+		if code := inboxCommand(c, []string{"forward", "inb-1", "@bob@beta"}); code != 0 {
+			t.Fatalf("exit %d", code)
+		}
+	})
+	if !strings.Contains(out, "warning: delivery to bob@beta is uncertain; do not delegate again") {
+		t.Fatalf("printed %q", out)
+	}
+}
+
 func TestInboxLineSaysHowAnItemClosed(t *testing.T) {
 	sender := map[string]any{"from": "alpha", "from_peer_id": "repow-1-alpha"}
 	with := func(fields map[string]any) map[string]any {
