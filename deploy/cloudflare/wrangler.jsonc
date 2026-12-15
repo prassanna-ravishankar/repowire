@@ -58,6 +58,9 @@
     "production": {
       "name": "repowire-relay",
       "workers_dev": true,
+      // No preview URLs: on by default, they give every version a hostname
+      // of its own (another host reaching production's data).
+      "preview_urls": false,
       "vars": {
         "OAUTH_ISSUER": "https://relay.repowire.io",
         "REPLICA_URL": "s3://repowire-relay/relay?endpoint=ACCOUNT_ID.r2.cloudflarestorage.com",

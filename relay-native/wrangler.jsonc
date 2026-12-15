@@ -64,6 +64,9 @@
       // workers.dev URL, and after the 2 h watch a deploy turns it off, so
       // relay.repowire.io is the Worker's only hostname.
       "workers_dev": true,
+      // No preview URLs: on by default, they give every version a hostname
+      // of its own (another host reaching production's data).
+      "preview_urls": false,
       "vars": {
         "OAUTH_ISSUER": "https://relay.repowire.io"
       },
