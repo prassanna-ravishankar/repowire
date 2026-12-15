@@ -258,9 +258,6 @@ struct AgentView: View {
             // An older page landing meanwhile is kept: the read joins below it.
             if page == nil { page = try await model.timeline(of: peer, limit: window.readLimit, before: nil) }
             if let page { window.reread(page) }
-            #if DEBUG
-                SpeechAudit.note("Work read")
-            #endif
             error = nil
         } catch is CancellationError {
             return

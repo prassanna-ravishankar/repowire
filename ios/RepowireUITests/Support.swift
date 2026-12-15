@@ -269,11 +269,11 @@ extension XCUIApplication {
                 : box.midY >= band.lowerBound + 8 && box.midY <= band.upperBound - 8
         }
         // A drag that ends while the list coasts measures a frame still on
-        // the move, and the next drag overshoots back: wait until it is still.
-        // A row that never rests fails here, with its last two frames, rather
-        // than hanging the test or hiding a coast.
+        // the move, and the next drag overshoots back. Waiting until the row
+        // is still needs two looks, and one look can stall for tens of
+        // seconds on CI's runner: until #1380, one look, as before #1367.
         func settle() {
-            if element.exists { element.waitToRest(file: file, line: line) }
+            if element.exists { _ = element.frame }
         }
         var left = swipes
         // A drag that closes the list's sheet, or leaves its screen, says so
