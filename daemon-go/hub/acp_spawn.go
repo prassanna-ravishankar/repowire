@@ -62,6 +62,11 @@ func (h *Hub) spawnACP(ctx context.Context, req SpawnRequest, backend proto.Agen
 		from = mcpDefaultIdentity
 	}
 	res, err := h.ask.delivery.Notify(ctx, service.NotifyParams{FromPeer: from, ToPeer: id, Text: *req.Message, BypassCircle: true, SkipSeedGate: true})
+	if err == nil && res.Queued() {
+		// In the agent's inbox, its first prompt once the session is up.
+		resp.SeedState = "queued"
+		return resp, nil
+	}
 	if err != nil || res.DeliveryState != "delivered" {
 		detail := res.DeliveryState
 		if err != nil {

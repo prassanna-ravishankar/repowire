@@ -225,7 +225,7 @@ func TestSendAskRealSocketAckWithin750ms(t *testing.T) {
 
 	start := time.Now()
 	hook, err := h.router.SendAsk(context.Background(), service.Sender{Name: "alpha"}, peerID, "beta", "beta",
-		"cid-real", "real ask", nil, nil, nil, "", "", "")
+		"cid-real", "real ask", nil, nil, nil, "", service.MessageRef{}, "")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -260,7 +260,7 @@ func TestSendNotificationRealSocketNoAckTimesOut(t *testing.T) {
 
 	start := time.Now()
 	hook, err := h.router.SendNotification(context.Background(), service.Sender{Name: "alpha"}, peerID, "gamma", "gamma",
-		"fyi no ack", nil, "", "", "")
+		"fyi no ack", nil, "", service.MessageRef{}, "")
 	if err != nil {
 		t.Fatalf("a missing ack must not error, got %v", err)
 	}

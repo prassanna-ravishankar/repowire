@@ -63,26 +63,84 @@ func (s *Store) EnqueueDelivery(
 	return s.enqueue(ctx, d, ttlSeconds, maxPerPeer, now, false)
 }
 
-// RequeueDelivery puts back a row taken and never handed over, as it was:
-// its own id, times and order (#1433).
-func (s *Store) RequeueDelivery(ctx context.Context, d QueuedDelivery) error {
-	attachments, err := json.Marshal(d.Attachments)
-	if err != nil {
-		return err
+// ClaimDelivery is a single consumer's take of a peer's head row (an ACP
+// peer's inbox, #1433): in one transaction it marks the oldest unexpired,
+// unparked row claimed by token and returns it, leaving it in place until
+// the consumer deletes it (DeleteDelivery) once it is handed over. A row
+// that never is stays where it was: ReleaseClaim, or ReleaseStaleClaims by
+// the next consumer. A head claimed under another token is busy: nil. The
+// head claimed under token itself comes again (its delete failed).
+func (s *Store) ClaimDelivery(ctx context.Context, peerID, token string, now time.Time) (*QueuedDelivery, error) {
+	if now.IsZero() {
+		now = time.Now()
 	}
-	metadata, err := json.Marshal(d.Metadata)
+	cutoff := formatISO(now.UTC())
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return nil, fmt.Errorf("begin claim tx: %w", err)
 	}
-	_, err = s.db.ExecContext(ctx, `INSERT OR IGNORE INTO queued_deliveries(
-		delivery_id, peer_id, repowire_session_id, kind, from_peer_id,
-		from_peer_name, to_peer_name, correlation_id, text,
-		attachments_json, metadata_json, created_at, expires_at
-	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		d.DeliveryID, d.PeerID, strOrNil(d.RepowireSessionID), string(d.Kind), strOrNil(d.FromPeerID),
-		d.FromPeerName, d.ToPeerName, strOrNil(d.CorrelationID), d.Text,
-		string(attachments), string(metadata), d.CreatedAt, d.ExpiresAt)
-	return err
+	defer func() { _ = tx.Rollback() }()
+	if err := deleteExpiredTx(ctx, tx, cutoff); err != nil {
+		return nil, err
+	}
+	rows, err := selectForPeerTx(ctx, tx, peerID, cutoff, 1)
+	if err != nil {
+		return nil, err
+	}
+	var d QueuedDelivery
+	claimed := false
+	if len(rows) > 0 {
+		d = rows[0]
+		if held, _ := d.Metadata[claimKey].(string); held == "" || held == token {
+			if _, err := tx.ExecContext(ctx, `UPDATE queued_deliveries
+				SET metadata_json = json_set(`+validMetadata+`, '$.`+claimKey+`', ?)
+				WHERE delivery_id = ?`, token, d.DeliveryID); err != nil {
+				return nil, fmt.Errorf("claim delivery %s: %w", d.DeliveryID, err)
+			}
+			claimed = true
+		}
+	}
+	// Committed whether or not a row was claimed: the expiry sweep stands.
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit claim: %w", err)
+	}
+	if !claimed {
+		return nil, nil
+	}
+	if d.Metadata == nil {
+		d.Metadata = map[string]any{}
+	}
+	d.Metadata[claimKey] = token
+	return &d, nil
+}
+
+// claimKey is the metadata field ClaimDelivery sets.
+const claimKey = "claim"
+
+// ReleaseClaim gives back a row token claimed and never handed over, in
+// place.
+func (s *Store) ReleaseClaim(ctx context.Context, deliveryID, token string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE queued_deliveries
+		SET metadata_json = json_remove(`+validMetadata+`, '$.`+claimKey+`')
+		WHERE delivery_id = ? AND json_extract(`+validMetadata+`, '$.`+claimKey+`') = ?`, deliveryID, token)
+	if err != nil {
+		return fmt.Errorf("release delivery %s: %w", deliveryID, err)
+	}
+	return nil
+}
+
+// ReleaseStaleClaims gives back the peer's rows claimed under any token but
+// token: a consumer that takes over the peer's inbox (a restart, the next
+// daemon) runs them first again, in their places.
+func (s *Store) ReleaseStaleClaims(ctx context.Context, peerID, token string) (int, error) {
+	res, err := s.db.ExecContext(ctx, `UPDATE queued_deliveries
+		SET metadata_json = json_remove(`+validMetadata+`, '$.`+claimKey+`')
+		WHERE peer_id = ? AND COALESCE(json_extract(`+validMetadata+`, '$.`+claimKey+`'), ?) != ?`, peerID, token, token)
+	if err != nil {
+		return 0, fmt.Errorf("release stale claims for %s: %w", peerID, err)
+	}
+	n, err := res.RowsAffected()
+	return int(n), err
 }
 
 // ErrInboxFull is AppendDelivery's refusal at the peer's cap.

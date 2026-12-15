@@ -430,3 +430,94 @@ func TestAppendDeliveryRefusesAtTheCap(t *testing.T) {
 		t.Fatalf("rows %+v, want the first two kept", rows)
 	}
 }
+
+// A claim holds the head in place for one taker (#1433 review): another
+// token finds it busy, its own token gets it again, a release by the next
+// taker gives it back first in line, and an expiry sweep stands even when
+// nothing is claimed.
+func TestClaimsHoldTheHeadInPlace(t *testing.T) {
+	s := newQDStore(t)
+	ctx := context.Background()
+	now := time.Now()
+	for _, text := range []string{"a", "b"} {
+		if _, err := s.AppendDelivery(ctx, QueuedDelivery{PeerID: "p1", Kind: DeliveryNotify, FromPeerName: "x", ToPeerName: "p1", Text: text}, 3600, 10, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	claim := func(token string) string {
+		t.Helper()
+		d, err := s.ClaimDelivery(ctx, "p1", token, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d == nil {
+			return ""
+		}
+		return d.Text
+	}
+	if got := claim("t1"); got != "a" {
+		t.Fatalf("t1 took %q", got)
+	}
+	if got := claim("t2"); got != "" {
+		t.Fatalf("t2 took %q from under t1's claim", got)
+	}
+	if got := claim("t1"); got != "a" {
+		t.Fatalf("t1 again took %q, want its own claim", got)
+	}
+	if n, err := s.ReleaseStaleClaims(ctx, "p1", "t2"); err != nil || n != 1 {
+		t.Fatalf("release stale: %d %v", n, err)
+	}
+	if got := claim("t2"); got != "a" {
+		t.Fatalf("after taking over t2 took %q, want a first", got)
+	}
+	if err := s.ReleaseClaim(ctx, "missing", "t2"); err != nil {
+		t.Fatal(err)
+	}
+	rows, _ := s.ListDeliveries(ctx, "p1", 5, now)
+	if err := s.ReleaseClaim(ctx, rows[0].DeliveryID, "t1"); err != nil {
+		t.Fatal(err)
+	}
+	if got := claim("t3"); got != "" {
+		t.Fatalf("a release by a token that does not hold it freed %q", got)
+	}
+	if err := s.ReleaseClaim(ctx, rows[0].DeliveryID, "t2"); err != nil {
+		t.Fatal(err)
+	}
+	if got := claim("t3"); got != "a" {
+		t.Fatalf("after its release t3 took %q, want a", got)
+	}
+	// Two takers racing for one head: exactly one gets it.
+	for i := 0; i < 20; i++ {
+		if _, err := s.DeleteDeliveriesForPeer(ctx, "p2"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.AppendDelivery(ctx, QueuedDelivery{PeerID: "p2", Kind: DeliveryNotify, FromPeerName: "x", ToPeerName: "p2", Text: "one"}, 3600, 10, now); err != nil {
+			t.Fatal(err)
+		}
+		var got [2]*QueuedDelivery
+		var wg sync.WaitGroup
+		for w := range got {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				d, err := s.ClaimDelivery(ctx, "p2", fmt.Sprintf("w%d", w), now)
+				if err != nil {
+					t.Error(err)
+				}
+				got[w] = d
+			}()
+		}
+		wg.Wait()
+		if (got[0] == nil) == (got[1] == nil) {
+			t.Fatalf("race %d: %+v %+v, want exactly one taker", i, got[0], got[1])
+		}
+	}
+	// Past its ttl, a row is swept as expired though nothing was claimed.
+	later := now.Add(2 * time.Hour)
+	if got, err := s.ClaimDelivery(ctx, "p1", "t9", later); err != nil || got != nil {
+		t.Fatalf("claim after expiry: %+v %v", got, err)
+	}
+	if rows, _ := s.ListDeliveries(ctx, "p1", 5, now); len(rows) != 0 {
+		t.Fatalf("expired rows %+v, want the sweep committed", rows)
+	}
+}

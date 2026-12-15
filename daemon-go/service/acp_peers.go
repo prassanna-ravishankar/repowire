@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/repowire/repowire/daemon-go/hooks"
 	"log"
 	"os"
 	"strings"
@@ -43,6 +44,11 @@ type ACPPeers struct {
 	taken    func(ctx context.Context, d state.QueuedDelivery)
 	queueTTL float64
 	queueMax int
+	// delivered is the rows the plug handed over, across its processes:
+	// a row handed over whose delete never landed (a store error, a
+	// replaced process) is dropped as a repeat, never prompted twice
+	// (#1414's ledger, as the ws-hook and the Codex bridge keep).
+	delivered *hooks.DeliveryLedger
 
 	mu     sync.Mutex
 	peers  map[proto.PeerID]*acpPeer
@@ -78,7 +84,7 @@ func NewACPPeers(reg acpRegistry, store *state.Store, asks *AskTracker, question
 		render: func(_ context.Context, _ proto.PeerID, _ proto.DisplayName, d state.QueuedDelivery) (map[string]any, bool) {
 			return QueuedFrame(d)
 		},
-		queueTTL: defaultQueueTTLSeconds, queueMax: defaultQueueMax}
+		queueTTL: defaultQueueTTLSeconds, queueMax: defaultQueueMax, delivered: hooks.NewDeliveryLedger()}
 }
 
 // ACPRender is the frame a queued row is sent as; false drops the row (an
@@ -200,8 +206,10 @@ type acpTurn struct {
 	reminder bool
 	// The delivered frame's ids, for the transcript's provenance.
 	messageID, correlationID string
-	// row is the inbox row it was taken from; nil for a reminder.
-	row *state.QueuedDelivery
+	// row is the inbox row it was claimed from, nil for a reminder; done
+	// ends its entry in the plug's ledger.
+	row  *state.QueuedDelivery
+	done func(bool)
 }
 
 type acpPeer struct {
@@ -220,6 +228,10 @@ type acpPeer struct {
 	reminderDue bool
 	takeMu      sync.Mutex
 	stopping    atomic.Bool
+	// token names this process's claims on its inbox rows; broken says a
+	// prompt could not be written, so it takes no more.
+	token  string
+	broken atomic.Bool
 	// loading is set while session/load replays the session's history:
 	// those updates are past turns, not this one.
 	loading    atomic.Bool
@@ -321,7 +333,7 @@ func (a *ACPPeers) start(ctx context.Context, s ACPSpawn, from *ACPAdoption) (AC
 	for k, v := range s.Env {
 		env = append(env, k+"="+v)
 	}
-	p := &acpPeer{plug: a, backend: s.Backend, path: s.Path, spec: s, wake: make(chan struct{}, 1)}
+	p := &acpPeer{plug: a, backend: s.Backend, path: s.Path, spec: s, wake: make(chan struct{}, 1), token: "acp-" + uuid.NewString()}
 	proc, err := acp.Start(acp.Command{Path: argv[0], Args: argv[1:], Dir: s.Path, Env: env}, acp.Handler{Update: p.update, Permission: p.permission})
 	if err != nil {
 		return ACPSpawned{}, fmt.Errorf("start %s: %w", strings.Join(argv, " "), err)
@@ -540,6 +552,9 @@ func (t acpTransport) SendAndWaitDeliveryAck(ctx context.Context, id proto.PeerI
 	}
 	if mid := str("message_id"); mid != "" {
 		row.Metadata["message_id"] = mid
+		if nudge, _ := frame["nudge"].(bool); nudge {
+			row.Metadata[QueuedNudgeKey] = true // read only when fetched
+		}
 	}
 	if atts, ok := frame["attachments"].([]map[string]any); ok {
 		row.Attachments = atts
@@ -613,10 +628,18 @@ func renderFrame(frame map[string]any) string {
 // --- the turn ---------------------------------------------------------------
 
 // work runs the inbox one turn at a time, oldest first, until the process
-// ends. A row is taken under takeMu, held until its prompt is written, so a
-// stop never falls between a row leaving the inbox and the agent getting
-// it.
+// ends. It first takes over the peer's inbox: rows an earlier process
+// claimed and never handed over run first again. A row is claimed under
+// takeMu, held until its prompt is written, so a stop never falls between
+// a take and its handoff.
 func (p *acpPeer) work() {
+	if p.plug.store != nil {
+		if n, err := p.plug.store.ReleaseStaleClaims(context.Background(), string(p.id), p.token); err != nil {
+			log.Printf("acp: take over %s's inbox: %v", p.id, err)
+		} else if n > 0 {
+			log.Printf("acp: %s's inbox: %d row(s) an earlier process never handed over run first", p.id, n)
+		}
+	}
 	for {
 		select {
 		case <-p.proc.Exited():
@@ -637,36 +660,48 @@ func (p *acpPeer) work() {
 	}
 }
 
-// next takes the inbox's head row (one transaction, so two takers never
+// next claims the inbox's head row (one transaction, so two takers never
 // share a row), or, with the inbox empty and a reminder due, the open-asks
 // reminder, read now. A peer that cannot take input takes nothing (the gate
-// drops its rows, as a replay does); a row the render drops (an ask settled
-// while it waited) is skipped; an expired one goes as the queue reports
-// expiry. A stopping peer takes nothing: its rows stay for the next
-// process. The caller holds takeMu.
+// drops its rows, as a replay does); a row handed over already is deleted
+// as a repeat; a row the render drops (an ask settled while it waited) is
+// deleted; an expired one goes as the queue reports expiry. A stopping or
+// broken process takes nothing: its rows stay for the next one. The caller
+// holds takeMu.
 func (p *acpPeer) next(ctx context.Context) (acpTurn, bool) {
-	if p.stopping.Load() {
+	if p.stopping.Load() || p.broken.Load() {
 		return acpTurn{}, false
 	}
 	for p.plug.store != nil {
 		if p.plug.gate != nil && p.plug.gate(ctx, p.id) {
 			return acpTurn{}, false
 		}
-		rows, err := p.plug.store.DrainDeliveries(ctx, string(p.id), 1, time.Time{})
+		d, err := p.plug.store.ClaimDelivery(ctx, string(p.id), p.token, time.Time{})
 		if err != nil {
 			log.Printf("acp: take from %s's inbox: %v", p.id, err)
 			break
 		}
-		if len(rows) == 0 {
+		if d == nil {
 			break
 		}
-		d := rows[0]
-		frame, ok := p.plug.render(ctx, p.id, p.name, d)
+		seen, done, err := p.plug.delivered.Begin(ctx, d.DeliveryID)
+		if err != nil {
+			p.release(ctx, *d)
+			break
+		}
+		if seen {
+			log.Printf("acp: %s for %s was handed over already; dropped as a repeat", d.DeliveryID, p.id)
+			p.remove(ctx, *d)
+			continue
+		}
+		frame, ok := p.plug.render(ctx, p.id, p.name, *d)
 		if !ok {
+			done(false)
+			p.remove(ctx, *d)
 			continue
 		}
 		str := func(k string) string { v, _ := frame[k].(string); return v }
-		return acpTurn{text: renderFrame(frame), messageID: str("message_id"), correlationID: str("correlation_id"), row: &d}, true
+		return acpTurn{text: renderFrame(frame), messageID: str("message_id"), correlationID: str("correlation_id"), row: d, done: done}, true
 	}
 	p.mu.Lock()
 	due := p.reminderDue
@@ -683,19 +718,39 @@ func (p *acpPeer) next(ctx context.Context) (acpTurn, bool) {
 	return acpTurn{}, false
 }
 
-// handedOver is the moment a row's prompt reached the agent: its delivery
-// (thread_input_accepted) and read receipt, or, when it never did, the row
-// back in the inbox as it was.
-func (p *acpPeer) handedOver(ctx context.Context, d *state.QueuedDelivery, written bool) {
+func (p *acpPeer) remove(ctx context.Context, d state.QueuedDelivery) {
+	if _, err := p.plug.store.DeleteDelivery(ctx, d.DeliveryID); err != nil {
+		log.Printf("acp: remove %s from %s's inbox: %v", d.DeliveryID, p.id, err)
+	}
+}
+
+func (p *acpPeer) release(ctx context.Context, d state.QueuedDelivery) {
+	if err := p.plug.store.ReleaseClaim(ctx, d.DeliveryID, p.token); err != nil {
+		log.Printf("acp: give back %s to %s's inbox: %v", d.DeliveryID, p.id, err)
+	}
+}
+
+// handedOver is the moment a row's prompt reached the agent, or could not.
+// Written: the ledger remembers it first, so a row whose delete fails is
+// never prompted again; then the row leaves the inbox, with its delivery
+// (thread_input_accepted) and read receipt. Not written: the row is given
+// back in its place, and the process, whose pipe is broken, takes no more
+// and is stopped, so a restart or the next daemon resumes the inbox.
+func (p *acpPeer) handedOver(ctx context.Context, t acpTurn, written bool) {
+	d := t.row
 	if d == nil {
 		return
 	}
+	t.done(written)
 	if !written {
-		if err := p.plug.store.RequeueDelivery(ctx, *d); err != nil {
-			log.Printf("acp: put back %s for %s: %v", d.DeliveryID, p.id, err)
+		p.release(ctx, *d)
+		if p.broken.CompareAndSwap(false, true) && !p.stopping.Load() {
+			log.Printf("acp: %s: a prompt could not be written; stopping the process (acp_transport_broken)", p.id)
+			go func() { _ = p.proc.Stop(acpStopGrace) }()
 		}
 		return
 	}
+	p.remove(ctx, *d)
 	p.trace(ctx, *d, "thread_input_accepted", map[string]any{"transport": "acp"})
 	if p.plug.taken != nil {
 		p.plug.taken(ctx, *d)
@@ -724,7 +779,7 @@ func (p *acpPeer) turn(t acpTurn, release func()) {
 	}
 	p.transcript.write(map[string]any{"type": "prompt", "turn_id": turnID, "kind": kind, "text": t.text, "message_id": t.messageID, "correlation_id": t.correlationID})
 	stop, err := p.proc.PromptWritten(ctx, p.session, t.text, func(written bool) {
-		p.handedOver(ctx, t.row, written)
+		p.handedOver(ctx, t, written)
 		release()
 	})
 	end := map[string]any{"type": "turn_end", "turn_id": turnID, "stop_reason": stop}

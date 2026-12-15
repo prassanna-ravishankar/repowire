@@ -1069,23 +1069,37 @@ func TestACPReminderIsReadWhenItRuns(t *testing.T) {
 	}
 }
 
+// queueRow puts a notify row in p's inbox directly, as the transport would.
+func (r *acpRig) queueRow(t *testing.T, p *acpPeer, text string) string {
+	t.Helper()
+	d, err := r.store.AppendDelivery(context.Background(), state.QueuedDelivery{PeerID: string(p.id), Kind: state.DeliveryNotify, FromPeerName: "tester", ToPeerName: "x", Text: text,
+		Metadata: map[string]any{queuedFrameKey: map[string]any{"type": "notify", "from_peer": "tester", "text": text}}}, 3600, 10, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return d.DeliveryID
+}
+
+// stopWorker ends p's process, so the test is the inbox's only taker.
+func stopWorker(t *testing.T, p *acpPeer) {
+	t.Helper()
+	if err := p.proc.Stop(time.Second); err != nil {
+		t.Logf("stop: %v", err)
+	}
+	<-p.proc.Exited()
+}
+
 // A row leaves the inbox only into the agent: a prompt that could not be
-// written (the agent's stdin gone) puts its row back as it was, first in
-// line, for the next process (#1433 review).
+// written (the agent's pipe gone) is given back in its place, first in
+// line, and the process takes no more, so it never loops on a broken pipe;
+// the next process runs it (#1433 review).
 func TestACPRowWhosePromptIsNeverWrittenGoesBack(t *testing.T) {
 	rig := newACPRig(t)
 	_, p := rig.mustSpawn(t)
 	ctx := context.Background()
-	if err := p.proc.Stop(time.Second); err != nil {
-		t.Logf("stop: %v", err)
-	}
-	<-p.proc.Exited() // the worker is gone; this test is the taker
-	for _, text := range []string{"first", "second"} {
-		if _, err := rig.store.AppendDelivery(ctx, state.QueuedDelivery{PeerID: string(p.id), Kind: state.DeliveryNotify, FromPeerName: "tester", ToPeerName: "x", Text: text,
-			Metadata: map[string]any{queuedFrameKey: map[string]any{"type": "notify", "from_peer": "tester", "text": text}}}, 3600, 10, time.Time{}); err != nil {
-			t.Fatal(err)
-		}
-	}
+	stopWorker(t, p)
+	rig.queueRow(t, p, "first")
+	rig.queueRow(t, p, "second")
 	p.takeMu.Lock()
 	turn, ok := p.next(ctx)
 	if !ok || turn.row == nil || turn.row.Text != "first" {
@@ -1093,14 +1107,97 @@ func TestACPRowWhosePromptIsNeverWrittenGoesBack(t *testing.T) {
 		t.Fatalf("took %+v %v", turn, ok)
 	}
 	p.turn(turn, p.takeMu.Unlock)
-	rows, _ := rig.store.ListDeliveries(ctx, string(p.id), 10, time.Time{})
-	if len(rows) != 2 || rows[0].Text != "first" || rows[1].Text != "second" {
-		t.Fatalf("inbox %+v, want first back ahead of second", rows)
+	p.takeMu.Lock()
+	again, retook := p.next(ctx)
+	p.takeMu.Unlock()
+	if retook {
+		t.Fatalf("a process whose pipe broke took %+v", again)
 	}
-	stages, _ := rig.store.StagesFor(ctx, rows[0].DeliveryID)
+	next, err := rig.store.ClaimDelivery(ctx, string(p.id), "acp-next", time.Time{})
+	if err != nil || next == nil || next.Text != "first" {
+		t.Fatalf("the next process took %+v %v, want first, given back", next, err)
+	}
+	stages, _ := rig.store.StagesFor(ctx, next.DeliveryID)
 	for _, st := range stages {
-		if st.Stage == "thread_input_accepted" {
+		if st.Stage == "thread_input_accepted" || st.Stage == "dequeued" {
 			t.Fatalf("a prompt never written traced as handed over: %+v", stages)
 		}
+	}
+}
+
+// A row whose prompt was written but whose removal never landed (a crash
+// or a store error in between) is not prompted again by the next process:
+// the plug's delivery ledger knows it, so it is dropped as a repeat, and
+// the inbox goes on (#1433 review).
+func TestACPRowHandedOverButNeverRemovedIsNotPromptedTwice(t *testing.T) {
+	rig := newACPRig(t)
+	_, p := rig.mustSpawn(t)
+	ctx := context.Background()
+	stopWorker(t, p)
+	rig.queueRow(t, p, "once")
+	d, err := rig.store.ClaimDelivery(ctx, string(p.id), p.token, time.Time{})
+	if err != nil || d == nil {
+		t.Fatalf("claim: %+v %v", d, err)
+	}
+	seen, done, err := rig.plug.delivered.Begin(ctx, d.DeliveryID)
+	if seen || err != nil {
+		t.Fatalf("begin: %v %v", seen, err)
+	}
+	done(true) // written; the process ends before the row is removed
+	if _, err := rig.plug.Adopt(ctx, ACPAdoption{PeerID: p.id, SessionID: p.session, Spawn: p.spec}); err != nil {
+		t.Fatalf("next process: %v", err)
+	}
+	next := rig.plug.get(p.id)
+	rig.queueRow(t, next, "after")
+	rig.plug.Wake(p.id)
+	acpWait(t, "after to run", func() bool {
+		rig.chat.mu.Lock()
+		defer rig.chat.mu.Unlock()
+		for _, turn := range rig.chat.turns {
+			if strings.Contains(turn, "after") {
+				return true
+			}
+		}
+		return false
+	})
+	rig.chat.mu.Lock()
+	defer rig.chat.mu.Unlock()
+	for _, turn := range rig.chat.turns {
+		if strings.Contains(turn, "once") {
+			t.Fatalf("a row handed over ran again: %q", rig.chat.turns)
+		}
+	}
+	if rows, _ := rig.store.ListDeliveries(ctx, string(p.id), 5, time.Time{}); len(rows) != 0 {
+		t.Fatalf("inbox %+v, want the repeat gone", rows)
+	}
+}
+
+// A row claimed by a process that is gone, and never handed over, runs
+// first in the next process, ahead of what came after it (#1433 review).
+func TestACPStaleClaimRunsFirstInTheNextProcess(t *testing.T) {
+	rig := newACPRig(t)
+	_, p := rig.mustSpawn(t)
+	ctx := context.Background()
+	stopWorker(t, p)
+	rig.queueRow(t, p, "claimed-then-lost")
+	if d, err := rig.store.ClaimDelivery(ctx, string(p.id), "acp-dead", time.Time{}); err != nil || d == nil {
+		t.Fatalf("claim: %+v %v", d, err)
+	}
+	rig.queueRow(t, p, "behind-it")
+	before := len(rig.chat.waitFor(t, 0))
+	if _, err := rig.plug.Adopt(ctx, ACPAdoption{PeerID: p.id, SessionID: p.session, Spawn: p.spec}); err != nil {
+		t.Fatalf("next process: %v", err)
+	}
+	turns := rig.chat.waitFor(t, before+4) // two prompts, two replies
+	var order []string
+	for _, turn := range turns[before:] {
+		for _, text := range []string{"claimed-then-lost", "behind-it"} {
+			if strings.HasPrefix(turn, "user: ") && strings.Contains(turn, text) {
+				order = append(order, text)
+			}
+		}
+	}
+	if len(order) != 2 || order[0] != "claimed-then-lost" {
+		t.Fatalf("ran %v, want the lost claim first", order)
 	}
 }

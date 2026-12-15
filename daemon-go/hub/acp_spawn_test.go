@@ -110,7 +110,7 @@ func TestSpawningAgyRunsItOverACPAndDeliversTheOpeningMessage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("spawn: %v", err)
 	}
-	if !resp.OK || resp.PeerID == nil || resp.RegistrationState != "registered" || resp.SeedState != "delivered" || resp.TmuxSession != "" {
+	if !resp.OK || resp.PeerID == nil || resp.RegistrationState != "registered" || resp.SeedState != "queued" || resp.TmuxSession != "" {
 		t.Fatalf("spawn answered %+v", resp)
 	}
 	id := proto.PeerID(*resp.PeerID)
@@ -169,9 +169,10 @@ func TestSpawningAgyOutsideTheAllowedPathsIsRefused(t *testing.T) {
 	}
 }
 
-// A seed the transport could not take is reported, not called delivered: an
-// ACP peer never connects a socket, so nothing would replay a queued one.
-func TestAnAgySeedThatCouldNotBeDeliveredIsReported(t *testing.T) {
+// A seed the live transport could not take still lands in the peer's
+// inbox, its queue, which its worker reads (#1433): reported queued, never
+// delivered, and waiting there.
+func TestAnAgySeedTheTransportMissedWaitsInItsInbox(t *testing.T) {
 	s := newACPStack(t)
 	// A plug the delivery path does not carry: the seed finds no transport.
 	stray := service.NewACPPeers(s.reg, s.store, s.h.ask.asks, s.h.BlockingQuestions(), s.h.RecordChatTurn, "/usr/bin/true")
@@ -182,8 +183,12 @@ func TestAnAgySeedThatCouldNotBeDeliveredIsReported(t *testing.T) {
 	if err != nil {
 		t.Fatalf("spawn: %v", err)
 	}
-	if resp.SeedState != "undeliverable" || len(resp.Warnings) != 1 || !strings.Contains(resp.Warnings[0], "queued") {
-		t.Fatalf("spawn answered %+v, want the seed reported undeliverable", resp)
+	if resp.SeedState != "queued" || len(resp.Warnings) != 0 {
+		t.Fatalf("spawn answered %+v, want the seed reported queued", resp)
+	}
+	rows, _ := s.store.ListDeliveries(context.Background(), string(*resp.PeerID), 5, time.Time{})
+	if len(rows) != 1 || rows[0].Text != message {
+		t.Fatalf("inbox %+v, want the seed waiting", rows)
 	}
 }
 
@@ -200,7 +205,8 @@ func (s *acpStack) spawnAgy(t *testing.T) proto.PeerID {
 func (s *acpStack) prompt(t *testing.T, id proto.PeerID, text string) {
 	t.Helper()
 	res, err := s.h.ask.delivery.Notify(context.Background(), service.NotifyParams{FromPeer: "orchestrator", ToPeer: string(id), Text: text, BypassCircle: true})
-	if err != nil || res.DeliveryState != "delivered" {
+	// Accepted into the agent's inbox: queued, not yet delivered (#1433).
+	if err != nil || res.Status != "queued" || res.DeliveryState != "queued" || res.Reason != "transport_queued" {
 		t.Fatalf("notify %s: %+v %v", id, res, err)
 	}
 }
@@ -577,4 +583,38 @@ func TestAgyInboxPolicyHoldsWhileItIsDown(t *testing.T) {
 	if len(rows) != 2 || rows[0].Text != "one" || len(woken) != 2 || woken[0] != id {
 		t.Fatalf("inbox %+v woken %v, want one and two kept and each one's wake", rows, woken)
 	}
+}
+
+// A full push to an agy peer is queued in its inbox, not delivered: its
+// message stays unread until its prompt is handed over, then reads
+// (#1433 review).
+func TestAgyPushIsReadOnlyWhenHandedOver(t *testing.T) {
+	s := newACPStack(t)
+	ctx := context.Background()
+	id := s.spawnAgy(t)
+	s.prompt(t, id, "hang")
+	eventually(t, func() bool { rows, _ := s.store.ListDeliveries(ctx, string(id), 5, time.Time{}); return len(rows) == 0 })
+	res, err := s.h.ask.delivery.Notify(ctx, service.NotifyParams{FromPeer: "orchestrator", ToPeer: string(id), Text: "the body", BypassCircle: true})
+	if err != nil || !res.Queued() || res.MessageID == "" {
+		t.Fatalf("notify: %+v %v", res, err)
+	}
+	if msg, _ := s.store.PeerMessage(ctx, res.MessageID); msg == nil || msg.ReadAt != "" {
+		t.Fatalf("queued behind a turn, read already: %+v", msg)
+	}
+	// A broadcast too: sent, and queued behind the same turn.
+	if sent, failed := s.h.ask.delivery.Broadcast(ctx, "orchestrator", "to all", nil, true); len(sent) != 1 || len(failed) != 0 {
+		t.Fatalf("broadcast: %v %v", sent, failed)
+	}
+	unread := func() int {
+		msgs, _ := s.store.ListPeerMessages(ctx, state.PeerMessageFilter{PeerID: string(id), UnreadOnly: true, Limit: 10})
+		return len(msgs)
+	}
+	if n := unread(); n != 2 {
+		t.Fatalf("%d unread, want the notify and the broadcast both waiting", n)
+	}
+	p, _ := s.reg.GetPeer(id)
+	if r := s.h.restartACP(ctx, p, RestartPeerRequest{}); r.Outcome != restartOutcomeRestarted {
+		t.Fatalf("restart: %+v", r)
+	}
+	eventually(t, func() bool { return unread() == 0 })
 }
