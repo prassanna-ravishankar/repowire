@@ -354,33 +354,21 @@ extension XCUIElement {
         } else if !rest.outcome.held {
             XCTFail("\(self)'s \(rest.last?.count ?? 0) frames did not come to rest", file: file, line: line)
         }
-        logSampled()  // TEMPORARY (#1376 review): what each list samples; dropped before merge.
         return self
     }
 
-    /// The frames waitForRowsToRest compares, from one snapshot.
+    /// The frames waitForRowsToRest compares, from one snapshot: everything
+    /// under the list, not only its own children. The thread's children are
+    /// one content container and its edges, which miss a row that moves
+    /// inside it (#1376).
     func rowFrames() throws -> [CGRect] {
-        try rowNodes().map(\.frame)
-    }
-
-    /// What a look samples: everything under the list, not only its own
-    /// children. Where the identifier sits on a wrapper, its one child is the
-    /// scroll view, whose frame holds still while the rows coast (#1376).
-    private func rowNodes() throws -> [XCUIElementSnapshot] {
-        var nodes: [XCUIElementSnapshot] = []
+        var frames: [CGRect] = []
         var stack = try snapshot().children
         while let node = stack.popLast() {
-            nodes.append(node)
+            frames.append(node.frame)
             stack += node.children
         }
-        return nodes
-    }
-
-    /// TEMPORARY (#1376 review): the sampled element types and counts.
-    private func logSampled() {
-        guard let root = try? snapshot(), let nodes = try? rowNodes() else { return print("ROWS \(self): unreadable") }
-        let types = Dictionary(grouping: nodes, by: \.elementType.rawValue).map { "type \($0.key) x\($0.value.count)" }.sorted()
-        print("ROWS '\(root.identifier)' type \(root.elementType.rawValue): \(nodes.count) sampled: \(types.joined(separator: ", "))")
+        return frames
     }
 
     func waitToDisappear(_ timeout: TimeInterval = 5, file: StaticString = #filePath, line: UInt = #line) {

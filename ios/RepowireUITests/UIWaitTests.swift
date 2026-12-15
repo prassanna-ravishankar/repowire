@@ -41,19 +41,27 @@ final class UIWaitTests: XCTestCase {
         XCTAssertEqual(looks, 2)
     }
 
-    /// A list's rows rest when the rows stop, not when the list does: after a
-    /// hard swipe the thread coasts, and the rows at rest are not where they
-    /// were as it began. Sampling only the list's own children once held at
-    /// once, the first-look bug one level down (#1367).
-    func testRowsRestOnlyOnceTheyStopCoasting() throws {
+    /// A look that cannot read the list fails the wait: an unreadable look
+    /// once agreed with the next as an empty list, and read as still (#1376).
+    /// Each look at a missing list retries for about 2 s, so the budget
+    /// leaves room for two: a short one would fail for want of a second look.
+    func testTheRowsOfAListThatIsNotThereNeverRest() {
         let app = XCUIApplication.fixtures()
         app.launch()
         app.textViews["composer.text"].waitToAppear()
-        let thread = app.list("thread").waitToAppear()
-        thread.swipeDown(velocity: .fast)
-        let coasting = try thread.rowFrames()
-        thread.waitForRowsToRest()
-        let rested = try thread.rowFrames()
-        XCTAssertNotEqual(coasting, rested, "The \(rested.count) frames under the thread did not move between the swipe and rest")
+        XCTExpectFailure("A list that is not there has no rows to come to rest") {
+            app.list("missing").waitForRowsToRest(10)
+        }
+    }
+
+    /// The rows themselves are watched, not only the list's own children: a
+    /// row that moves inside a still container moves what is compared (#1376).
+    func testWhatRestsIncludesEachRowInView() throws {
+        let app = XCUIApplication.fixtures()
+        app.launch()
+        app.textViews["composer.text"].waitToAppear()
+        let row = app.bubble("Slice 2 is the conversation view").waitToAppear()
+        let frames = try app.list("thread").rowFrames()
+        XCTAssertTrue(frames.contains(row.frame), "The row at \(row.frame) is not among the \(frames.count) frames compared")
     }
 }
