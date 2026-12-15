@@ -87,7 +87,7 @@ struct RootView: View {
                 if MeasureAudit.enabled { MeasureAudit().frame(width: 1, height: 1) }
             }
             .background {
-                if SpeechAudit.enabled { SpeechAudit(onCue: model.cueFixtures) }
+                if SpeechAudit.traced { SpeechAudit(onCue: model.cueFixtures) }
             }
         #endif
     }
