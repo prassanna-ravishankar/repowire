@@ -259,3 +259,40 @@ func TestACrossMachineAskAnsweredBeforeItsReceiptWasLostIsNotUncertain(t *testin
 		t.Fatal("the dispatch never settled")
 	}
 }
+
+// A human's forward of a held ask to another machine whose agent's
+// connection ended before it confirmed answers delegated, with the warning:
+// do not forward again (#1369 review).
+func TestAHumansForwardAcrossMachinesWhoseReceiptWasLostWarns(t *testing.T) {
+	_, alpha, beta := humanMesh(t)
+	carol := alpha.agent(t, "carol", "proj", nil)
+	bobID, _, frames := beta.silentAgent(t, "bob", "1")
+	bob, _ := beta.h.reg.GetPeer(bobID)
+	asked := decodeBody(t, postJSON(t, alpha.srv.URL+"/ask", map[string]any{"from_peer": string(carol.id), "to_peer": "prass", "text": "which port?"}))
+	cid := asked["correlation_id"].(string)
+	held := waitInbox(t, alpha, func(it state.InboxItem) bool { return it.CorrelationID == cid && it.Kind == "ask" })
+	type result struct {
+		code int
+		out  map[string]any
+	}
+	done := make(chan result, 1)
+	go func() {
+		code, out := alpha.post(t, "/conversation", map[string]any{"forward": held.ID, "to": string(bob.DisplayName) + "@beta", "text": "you own ports", "idempotency_key": "f-uncertain", "surface": "dashboard"})
+		done <- result{code, out}
+	}()
+	select {
+	case <-frames:
+	case <-time.After(3 * time.Second):
+		t.Fatal("bob never got the forwarded ask")
+	}
+	beta.agent(t, "bob", "1", &bobID)
+	select {
+	case r := <-done:
+		warning, _ := r.out["warning"].(string)
+		if r.code != 200 || r.out["forwarded"] != "delegated" || !strings.Contains(warning, "uncertain") || !strings.Contains(warning, "do not delegate again") {
+			t.Fatalf("forward = %d %+v", r.code, r.out)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the forward never returned")
+	}
+}

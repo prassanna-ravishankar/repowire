@@ -414,14 +414,16 @@ func (h *Hub) conversationForward(ctx context.Context, ix convIndex, human proto
 	held := h.heldAsk(ctx, req.Forward, human)
 	if item := held; item != nil && (!remote || h.delegableAcross(item.CorrelationID)) {
 		from := string(human)
-		if _, err := h.delegateAsk(ctx, item.CorrelationID, DelegateRequest{ToPeer: to, Note: strings.TrimSpace(req.Text), FromPeer: &from, asHuman: true}); err != nil {
+		delegated, err := h.delegateAsk(ctx, item.CorrelationID, DelegateRequest{ToPeer: to, Note: strings.TrimSpace(req.Text), FromPeer: &from, asHuman: true})
+		if err != nil {
 			return ConversationPostResponse{}, err
 		}
 		peer := ix.place[item.ID]
 		if peer == "" {
 			peer = item.FromPeerID
 		}
-		return ConversationPostResponse{OK: true, ID: item.ID, Peer: peer, Forwarded: "delegated", CorrelationID: item.CorrelationID}, nil
+		// An uncertain delivery to another machine stays delegated, and says so.
+		return ConversationPostResponse{OK: true, ID: item.ID, Peer: peer, Forwarded: "delegated", CorrelationID: item.CorrelationID, Warning: delegated.Warning}, nil
 	}
 	from, body, err := h.forwardedBody(ctx, req.Forward)
 	if err != nil {
