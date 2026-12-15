@@ -158,11 +158,12 @@ Three tunnel details differ as well:
 
 Native's path handling is deliberate: an escaped `/`, `?` or `#` in a client's path cannot change which daemon route it reaches, or split the path into a query or a fragment.
 
-Remote MCP sign-in uses Cloudflare's OAuth library (`workers-oauth-provider`) instead of a port of Go's, so OAuth grants do not carry over: each remote MCP client signs in again once after the switch. Scopes (`agents:read`, `agents:write`), the 15-minute access token, the 30-day grant, a reused refresh token revoking its whole grant, Go's client registration limits, its protected-resource metadata and its `/oauth/revoke` (`200` whatever the token) are kept. One detail differs:
+Remote MCP sign-in uses Cloudflare's OAuth library (`workers-oauth-provider`) instead of a port of Go's, so OAuth grants do not carry over: each remote MCP client signs in again once after the switch. Scopes (`agents:read`, `agents:write`), the 15-minute access token, the 30-day grant, a reused refresh token revoking its whole grant, Go's checks on a client registration, its protected-resource metadata and its `/oauth/revoke` (`200` whatever the token) are kept. Two details differ:
 
 | | Go relay | Native relay |
 |---|---|---|
 | Consent with a key in its rotation overlap | approved, until the overlap ends | refused: `409` and the consent page with "this key was rotated; use its successor". Denying still works. A rotation often answers a leak, and the overlap exists so daemons keep connecting, not so the old key can approve apps. |
+| Client registrations from one address | 5, then 1 a minute (`429`, `Retry-After: 60`) | 10, then 1 every 5 seconds (`429`, `Retry-After: 5`). Hosted connectors call out from a shared egress pool (claude.ai's documented connector ranges are shared by every customer), so one address can carry many users. The relay-wide limit (20, then 5 a second) is the same on both. |
 
 Frames to the daemon are the same bytes from either relay: keys sorted at every level, as Go writes its maps, and the 16 MiB frame limit counted in UTF-8 bytes. A test pins this against a golden captured from the Go relay (`relay-native/test/fixtures/frames.golden.json`).
 
