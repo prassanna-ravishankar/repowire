@@ -64,7 +64,9 @@ final class FlowTests: XCTestCase {
     /// a declined one says so and lets you try again, and an approved one
     /// waits on the computer, then connects.
     func testPairingWithACodeWaitsForApprovalThenConnects() {
-        let app = XCUIApplication.fixtures(onboarding: true)
+        // With the probe, the fixture's computer answers on the test's cue,
+        // not on a clock that a slow runner's first look could miss (#1383).
+        let app = XCUIApplication.fixtures(onboarding: true, extra: ["-speechAudit"])
         app.launch()
         app.buttons["onboarding.pair"].waitToAppear().tap()
 
@@ -82,19 +84,25 @@ final class FlowTests: XCTestCase {
 
         code.tap()
         code.typeText(XCUIKeyboardKey.delete.rawValue.repeated(11) + "denyd-00000\n")
-        app.element("pair.waiting").waitToAppear()
+        assertWaitsForTheComputer(app.element("pair.waiting"), app)
+        app.cueFixtures()
         XCTAssertTrue(app.element("pair.error").waitToAppear(10).label.contains("declined"), "A declined pairing says so")
 
         code.tap()
         code.typeText(XCUIKeyboardKey.delete.rawValue.repeated(11) + "abcde-l2345")
         app.buttons["pair.submit"].tap()
-        // One query for the waiting screen and its code: it shows for 1.5 s
-        // (FixturePairing), and on a slow runner a wait then a second read of
-        // its label straddled its end (#1249).
-        let waiting = app.descendants(matching: .any)
-            .matching(NSPredicate(format: "identifier == 'pair.waiting' AND label CONTAINS 'ABCDE-12345'")).firstMatch
-        XCTAssertTrue(waiting.appears(within: 5), "The code as the computer shows it, L read as 1")
+        assertWaitsForTheComputer(app.element("pair.waiting"), app)
+        XCTAssertTrue(app.element("pair.waiting").label.contains("ABCDE-12345"), "The code as the computer shows it, L read as 1")
+        app.cueFixtures()
         app.buttons["chat.switcher"].waitToAppear(15)
+    }
+
+    /// The waiting screen stays until the computer answers: the fixture's
+    /// answers on the test's cue, so the test always sees it (#1383).
+    private func assertWaitsForTheComputer(_ waiting: XCUIElement, _ app: XCUIApplication, line: UInt = #line) {
+        waiting.waitToAppear(line: line)
+        let left = UIWait.until(2, "the waiting screen to leave before the computer answers") { !waiting.exists }
+        XCTAssertFalse(left.held, "The waiting screen left before the computer answered; \(app.trace)", line: line)
     }
 
     func testDisconnectReturnsToOnboarding() {
