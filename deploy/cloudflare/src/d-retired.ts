@@ -5,7 +5,7 @@
 // Worker keeps nothing: every logging and observability option is off in
 // d-retired.wrangler.jsonc, and it reads neither the URL nor the request. It
 // answers every request alike, so nothing about the path can vary the answer.
-const BODY = "410 Gone: /d/ links are retired, because they carried your relay key in the URL.\nSign in at https://relay.repowire.io/dashboard instead, and update Repowire if an old version gave you this link.\nIf you shared that link, rotate the key: repowire setup rotate-key\n";
+const BODY = "410 Gone: /d/ links are retired, because they carried your relay key in the URL.\nSign in at https://relay.repowire.io/dashboard instead, and update Repowire if an old version gave you this link.\nIf you shared that link, rotate the key: repowire advanced relay rotate-key\n";
 
 export default {
 	async fetch(): Promise<Response> {

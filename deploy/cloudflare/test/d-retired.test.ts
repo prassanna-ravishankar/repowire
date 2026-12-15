@@ -15,6 +15,7 @@ describe("the retired /d/ path", () => {
 		expect(answers.map((a) => a.status)).toEqual([410, 410, 410, 410]);
 		expect(new Set(bodies).size).toBe(1);
 		expect(bodies[0]).toContain("https://relay.repowire.io/dashboard");
+		expect(bodies[0]).toContain("repowire advanced relay rotate-key"); // the real command (cli/relay_rotate.go)
 		expect(bodies[0]).not.toMatch(/rw_/);
 		expect(answers[0].headers.get("X-Repowire-Relay")).toBe("d-retired");
 		expect(answers[0].headers.get("Referrer-Policy")).toBe("no-referrer");
