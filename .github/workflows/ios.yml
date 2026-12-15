@@ -131,6 +131,10 @@ jobs:
       # build system recompile everything anyway, and the restore cost ~2 min.
       # The Xcode by name: an image without it fails here, loudly, rather
       # than testing another Xcode.
+      # Measurement branch only, never merged: the runner's memory every 30 s.
+      - name: Sample memory
+        run: nohup python3 ios/scripts/mem-sample.py > "$RUNNER_TEMP/mem.log" 2>&1 &
+
       - name: Select Xcode and boot the simulator
         run: |
           set -euo pipefail
@@ -171,6 +175,10 @@ jobs:
         run: |
           set -o pipefail
           cd ios && ./scripts/check.sh --full 2>&1 | tee "$RUNNER_TEMP/full.log"
+
+      - name: Memory samples
+        if: always()
+        run: cat "$RUNNER_TEMP/mem.log"
 
       # Cancelled too: a run stopped at its time limit still leaves its evidence.
       - name: Keep the test results on failure
