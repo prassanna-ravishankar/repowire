@@ -43,10 +43,14 @@ final class LayoutFeedbackTests: XCTestCase {
         app.element("question.ask-backend-1").waitToAppear(10)
         let probe = app.element("debug.measureAudit")
         func changes() -> Int { Int(probe.value as? String ?? "") ?? -1 }
-        // Settled: a rotation and a first layout take a few changes.
-        Thread.sleep(forTimeInterval: 2)
+        // Settled: a rotation and a first layout take a few changes, then the
+        // count holds. One that never holds is the loop this test looks for.
+        let settling = UIWait.steady(5, "the measure count to settle", poll: 0.5) { changes() }
+        XCTAssertTrue(
+            settling.outcome.held, "The measure count kept changing: \(settling.previous ?? -1) then \(settling.last ?? -1)", file: file,
+            line: line)
         let settled = changes()
-        Thread.sleep(forTimeInterval: 3)
+        Thread.sleep(forTimeInterval: 3)  // unscaled: the window the count is measured over
         let later = changes()
         XCTAssertGreaterThanOrEqual(settled, 0, "The audit's count is readable", file: file, line: line)
         XCTAssertLessThanOrEqual(

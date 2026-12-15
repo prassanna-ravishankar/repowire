@@ -383,7 +383,7 @@ final class FlowTests: XCTestCase {
         let needs = app.element("agent.needsYou").waitToAppear()
         let card = needs.descendants(matching: .any)["question.ask-backend-1"]
         XCTAssertTrue(card.appears(within: 5))
-        Thread.sleep(forTimeInterval: 1)
+        card.waitToRest()
         let allow = card.buttons["question.allow"]
         let field = app.visibleComposer()
         XCTAssertTrue(allow.isHittable && allow.frame.maxY <= field.frame.minY, "Allow in view above the composer: \(allow.frame)")
@@ -416,8 +416,8 @@ final class FlowTests: XCTestCase {
         let cards = app.descendants(matching: .any).matching(identifier: "question.ask-backend-1")
         let shown = NSPredicate { _, _ in cards.allElementsBoundByIndex.contains { $0.buttons["question.allow"].isHittable } }
         XCTAssertEqual(UIWait.wait(for: [XCTNSPredicateExpectation(predicate: shown, object: nil)], 10), .completed)
-        Thread.sleep(forTimeInterval: 1)
         guard let card = cards.allElementsBoundByIndex.first(where: { $0.buttons["question.allow"].isHittable }) else { return }
+        card.waitToRest()
         XCTAssertLessThanOrEqual(card.frame.height, app.frame.height / 3 + 40, "The card takes about a third: \(card.frame)")
         let allow = card.buttons["question.allow"]
         let deny = card.buttons["question.deny"]
@@ -522,23 +522,12 @@ final class FlowTests: XCTestCase {
         // The oldest of the 100 loaded, the first row under the control.
         let row = app.bubble("Earlier step 35").waitToAppear()
         XCTAssertFalse(app.bubble("Earlier step 34").exists, "Only the newest 100 load first")
-        var still = row.frame
-        for _ in 0..<10 {
-            Thread.sleep(forTimeInterval: 0.3)
-            if row.frame == still { break }
-            still = row.frame
-        }
-        let top = row.frame.minY
+        let top = row.waitToRest().frame.minY
         older.tap()
         // The last page: nothing older is left.
         older.waitToDisappear()
         // Let any settle finish before measuring.
-        var last = row.frame
-        for _ in 0..<10 {
-            Thread.sleep(forTimeInterval: 0.3)
-            if row.frame == last { break }
-            last = row.frame
-        }
+        row.waitToRest()
         XCTAssertEqual(row.frame.minY, top, accuracy: 2, "The row in view stays put when older work loads above it")
         app.swipeDown()
         app.bubble("Earlier step 34").waitToAppear()
@@ -674,13 +663,11 @@ final class FlowTests: XCTestCase {
         app.launch()
         app.textViews["composer.text"].waitToAppear()
         app.bubble("Slice 2 is the conversation view").waitToAppear()
-        // A deliberate window, as long as a slow runner takes to get here:
-        // the notes must still arrive after the scroll (#1352).
-        Thread.sleep(forTimeInterval: 10)
+        // The notes start on the cue, after the scroll (#1352).
         app.swipeDown()
         app.swipeDown()
         let jump = app.buttons["conversation.jump"].waitToAppear()
-        Thread.sleep(forTimeInterval: 1)
+        app.list("thread").waitForRowsToRest()
         let row = app.staticTexts.allElementsBoundByIndex.first { $0.isHittable && $0.frame.minY > 200 && $0.frame.height > 30 }
         guard let row else { return XCTFail("A row in view") }
         // Held by its words, not its place in the list: the jump button's
@@ -689,8 +676,12 @@ final class FlowTests: XCTestCase {
         let before = reading.frame
         app.cueFixtures()
         let counted = NSPredicate(format: "value CONTAINS 'new'")
-        XCTAssertEqual(UIWait.wait(for: [XCTNSPredicateExpectation(predicate: counted, object: jump)], 15), .completed)
-        Thread.sleep(forTimeInterval: 1)
+        // Once every note has landed and the rows have come to rest, the row
+        // being read is where it was, looked at once.
+        // Six notes a second and a half apart: about 9 s of the 20.
+        let all = NSPredicate(format: "value == '6 new'")
+        XCTAssertEqual(UIWait.wait(for: [XCTNSPredicateExpectation(predicate: all, object: jump)], 20, "all six notes"), .completed)
+        app.list("thread").waitForRowsToRest()
         XCTAssertEqual(reading.frame.minY, before.minY, accuracy: 1, "The row being read stays where it was")
     }
 
@@ -837,9 +828,7 @@ final class FlowTests: XCTestCase {
         app.launch()
         let field = app.textViews["composer.text"].waitToAppear()
         app.bubble("Slice 2 is the conversation view").waitToAppear()
-        // A deliberate window, as long as a slow runner takes to get here:
-        // the notes must still arrive after the scroll (#1352).
-        Thread.sleep(forTimeInterval: 10)
+        // The notes start on the cue, after the scroll (#1352).
         app.swipeDown()
         app.swipeDown()
         let jump = app.buttons["conversation.jump"].waitToAppear()
@@ -999,7 +988,7 @@ final class FlowTests: XCTestCase {
         app.element("tool.sheet").waitToAppear()
         // The turn it lands, out of sight under the sheet, pushes the row
         // out of the newest rows.
-        Thread.sleep(forTimeInterval: 3)
+        Thread.sleep(forTimeInterval: 3)  // unscaled: as on main until #1380
         XCTAssertTrue(app.element("tool.sheet").exists, "The sheet stays open as its row leaves the newest rows")
         app.closeSheet()
         XCTAssertTrue(app.buttons["call.tc-r1"].waitToAppear().exists, "The opened subagent is still open")
@@ -1127,7 +1116,7 @@ final class FlowTests: XCTestCase {
             func settled() -> CGFloat {
                 var last = gap()
                 for _ in 0..<10 {
-                    Thread.sleep(forTimeInterval: 0.3)
+                    Thread.sleep(forTimeInterval: 0.3)  // unscaled: as on main until #1380
                     if abs(gap() - last) < 0.5 { break }
                     last = gap()
                 }

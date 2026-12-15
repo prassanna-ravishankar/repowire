@@ -47,6 +47,23 @@ enum UIWait {
         return report(Outcome(held: held, elapsed: Date().timeIntervalSince(start), budget: budget), what())
     }
 
+    /// Samples `sample` a poll apart until two looks in a row agree, or the
+    /// scaled budget runs out. The first look is never compared with itself:
+    /// "steady" means unchanged across a poll (#1367). Returns the last two
+    /// samples, so a failure can say what kept changing.
+    static func steady<Value: Equatable>(
+        _ seconds: TimeInterval, _ what: @autoclosure () -> String = "", poll: TimeInterval = 0.3, _ sample: () -> Value
+    ) -> (outcome: Outcome, previous: Value?, last: Value?) {
+        var previous: Value?
+        var last: Value?
+        let outcome = until(seconds, what(), poll: poll) {
+            let now = sample()
+            defer { (previous, last) = (last, now) }
+            return now == last
+        }
+        return (outcome, previous, last)
+    }
+
     /// `XCTWaiter.wait` under the scaled budget.
     static func wait(for expectations: [XCTestExpectation], _ seconds: TimeInterval, _ what: @autoclosure () -> String = "")
         -> XCTWaiter.Result

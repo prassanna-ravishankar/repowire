@@ -269,11 +269,11 @@ extension XCUIApplication {
                 : box.midY >= band.lowerBound + 8 && box.midY <= band.upperBound - 8
         }
         // A drag that ends while the list coasts measures a frame still on
-        // the move, and the next drag overshoots back: wait until it is still.
-        // A row that never rests fails here, with its last two frames, rather
-        // than hanging the test or hiding a coast.
+        // the move, and the next drag overshoots back. Waiting until the row
+        // is still needs two looks, and one look can stall for tens of
+        // seconds on CI's runner: until #1380, one look, as before #1367.
         func settle() {
-            if element.exists { element.waitToRest(file: file, line: line) }
+            if element.exists { _ = element.frame }
         }
         var left = swipes
         // A drag that closes the list's sheet, or leaves its screen, says so
@@ -322,17 +322,53 @@ extension XCUIElement {
     /// fails loudly with the last two frames if it keeps moving.
     @discardableResult
     func waitToRest(_ timeout: TimeInterval = 3, file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
-        var last = frame
-        var previous = last
-        let rested = UIWait.until(timeout, "\(self) to come to rest", poll: 0.3) {
-            let now = frame
-            defer { (previous, last) = (last, now) }
-            return now == last
-        }
-        if !rested.held {
-            XCTFail("\(self) did not come to rest: \(previous) then \(last)", file: file, line: line)
+        let rest = UIWait.steady(timeout, "\(self) to come to rest") { frame }
+        if !rest.outcome.held {
+            XCTFail(
+                "\(self) did not come to rest: \(rest.previous.map { "\($0)" } ?? "none") then \(rest.last.map { "\($0)" } ?? "none")",
+                file: file, line: line)
         }
         return self
+    }
+
+    /// Waits until the rows inside this list hold still between two looks a
+    /// poll apart, each look one snapshot: after a swipe the list coasts, and
+    /// its own frame never moves while it does. A look that cannot read the
+    /// list, or finds nothing under it, fails the wait: an empty look agrees
+    /// with the next one and would read as still.
+    @discardableResult
+    func waitForRowsToRest(_ timeout: TimeInterval = 3, file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
+        var unreadable: String?
+        let rest = UIWait.steady(timeout, "\(self)'s rows to come to rest") { () -> [CGRect] in
+            do {
+                let frames = try rowFrames()
+                if frames.isEmpty { unreadable = "\(self) has nothing under it to watch" }
+                return frames
+            } catch {
+                unreadable = "\(self) could not be read: \(error)"
+                return []
+            }
+        }
+        if let unreadable {
+            XCTFail(unreadable, file: file, line: line)
+        } else if !rest.outcome.held {
+            XCTFail("\(self)'s \(rest.last?.count ?? 0) frames did not come to rest", file: file, line: line)
+        }
+        return self
+    }
+
+    /// The frames waitForRowsToRest compares, from one snapshot: everything
+    /// under the list, not only its own children. The thread's children are
+    /// one content container and its edges, which miss a row that moves
+    /// inside it (#1376).
+    func rowFrames() throws -> [CGRect] {
+        var frames: [CGRect] = []
+        var stack = try snapshot().children
+        while let node = stack.popLast() {
+            frames.append(node.frame)
+            stack += node.children
+        }
+        return frames
     }
 
     func waitToDisappear(_ timeout: TimeInterval = 5, file: StaticString = #filePath, line: UInt = #line) {
