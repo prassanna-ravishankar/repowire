@@ -46,5 +46,40 @@
   // No invocation logs: they record each request's URL, and a legacy
   // /d/{key}/... path holds a relay key. The Worker logs one line per request
   // itself, with the route's template only (src/reqlog.ts).
-  "observability": { "enabled": true, "logs": { "enabled": true, "invocation_logs": false } }
+  "observability": { "enabled": true, "logs": { "enabled": true, "invocation_logs": false } },
+  "env": {
+    // The production relay (deploy with --env production): its own Worker,
+    // so its own Durable Object namespace and container app, and its own
+    // replica bucket. No route here: relay.repowire.io is routed to it at
+    // cutover (clusterkit #17). vars, containers and bindings are not
+    // inherited from the top level, so each is repeated; exports and
+    // observability are repeated so production never depends on the shadow's.
+    // Secrets are per environment: wrangler secret put NAME --env production.
+    "production": {
+      "name": "repowire-relay",
+      "workers_dev": true,
+      "vars": {
+        "OAUTH_ISSUER": "https://relay.repowire.io",
+        "REPLICA_URL": "s3://repowire-relay/relay?endpoint=ACCOUNT_ID.r2.cloudflarestorage.com",
+        "RESTART_GENERATION": "1"
+      },
+      "containers": [
+        {
+          "class_name": "Relay",
+          "scheduling_policy": "durable_object",
+          "images": {
+            "relay": { "dockerfile": "./Dockerfile", "build_context": "../.." }
+          }
+        }
+      ],
+      "durable_objects": {
+        "bindings": [{ "name": "RELAY", "class_name": "Relay" }]
+      },
+      "exports": {
+        "Relay": { "type": "durable-object", "storage": "sqlite" }
+      },
+      "version_metadata": { "binding": "CF_VERSION_METADATA" },
+      "observability": { "enabled": true, "logs": { "enabled": true, "invocation_logs": false } }
+    }
+  }
 }
