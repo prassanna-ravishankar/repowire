@@ -55,6 +55,8 @@ public actor FixtureMesh: MeshService {
     /// True: both machines carry `remote_attachments` (#1134); false: a
     /// version before it, which home refuses files for.
     private let remoteAttachments: Bool
+    /// A send to the build box comes back accepted but uncertain (#1431).
+    private let uncertainAcross: Bool
     /// True: /conversation as a daemon before v0.22.0, excerpts only.
     private let excerptOnly: Bool
     private let jobDetailFixture: JobDetailFixture?
@@ -71,9 +73,10 @@ public actor FixtureMesh: MeshService {
         compactRecipients: Bool = false, jobDetailFixture: JobDetailFixture? = nil, agentsHomeFixture: AgentsHomeFixture? = nil,
         filesMetadataFixture: FilesMetadataFixture? = nil, recallFixture: RecallFixture? = nil, trickle: Bool = false,
         oldAsk: Bool = false, buriedAsk: Bool = false, longNewest: Bool = false, longWork: Bool = false, seamWork: Bool = false,
-        mail: Bool = true, manyAgents: Bool = false, remoteAttachments: Bool = false
+        mail: Bool = true, manyAgents: Bool = false, remoteAttachments: Bool = false, uncertainAcross: Bool = false
     ) {
         self.remoteAttachments = remoteAttachments
+        self.uncertainAcross = uncertainAcross
         self.keyRejected = keyRejected
         self.seamWork = seamWork
         self.trickle = trickle
@@ -789,7 +792,14 @@ public actor FixtureMesh: MeshService {
             try? await Task.sleep(for: .milliseconds(1500))
             self.chat(peer, "assistant", "Benchmarks done: relay p50 is 41 ms.")
         }
-        return ConversationSent(id: itemId, peer: remoteId, correlationId: cid)
+        // As home words it when the agent's connection ended unconfirmed,
+        // on the send's record first, then in the answer (#1435).
+        let warning = uncertainAcross ? "delivery to \(peer.name) is uncertain; do not resend" : nil
+        if let warning, let index = humanItems.firstIndex(where: { $0.id == itemId }) {
+            humanItems[index].delivery = "uncertain"
+            humanItems[index].deliveryWarning = warning
+        }
+        return ConversationSent(id: itemId, peer: remoteId, correlationId: cid, warning: warning)
     }
 
     /// A turn in a build-box agent's transcript, and its `chat_turn` on that

@@ -40,6 +40,9 @@ final class AppModel {
         var attachments: [PendingAttachment]
         var inReplyTo: String?
         var state: State = .sending(step: nil)
+        /// The daemon took it with a caveat: an uncertain delivery (#1431),
+        /// shown until its record, which carries the same, replaces the row.
+        var warning: String?
         var sentAt = Date.now
         /// Files already uploaded, so a retry sends only the rest.
         var uploaded: [UUID: AttachmentRef] = [:]
@@ -329,6 +332,7 @@ final class AppModel {
     /// `-noMachines`: fixtures as a relay without the machine registry.
     /// `-manyAgents`: 60 more agents, for measuring the agent list.
     /// `-remoteAttachments`: machines that take files across (#1134).
+    /// `-uncertainAcross`: a send to the build box is accepted but uncertain (#1431).
     /// `-keyRejected`: a relay that refuses the key, until it is replaced.
     /// `-rowSamples`: the same agents with long names, for text that must truncate.
     private static func fixtureMesh(keyRejected: Bool = ProcessInfo.processInfo.arguments.contains("-keyRejected")) -> FixtureMesh {
@@ -342,7 +346,7 @@ final class AppModel {
             longNewest: arguments.contains("-longNewest"), longWork: arguments.contains("-longWork"),
             seamWork: arguments.contains("-seamWork"),
             mail: !arguments.contains("-noMail"), manyAgents: arguments.contains("-manyAgents"),
-            remoteAttachments: arguments.contains("-remoteAttachments"))
+            remoteAttachments: arguments.contains("-remoteAttachments"), uncertainAcross: arguments.contains("-uncertainAcross"))
     }
 
     #if DEBUG
@@ -992,7 +996,10 @@ final class AppModel {
             update(id) { $0.state = .sending(step: nil) }
             let post = ConversationPost(text: text, to: to, inReplyTo: pending.inReplyTo, idempotencyKey: id, attachments: refs)
             let sent = try await Blip.ride { try await service.postConversation(post) }
-            update(id) { $0.state = .accepted(itemId: sent.id) }
+            update(id) {
+                $0.state = .accepted(itemId: sent.id)
+                $0.warning = sent.warning
+            }
             // The thread reads the daemon's record of it, then lets this go.
             conversationSignal += 1
             await reloadConversations()

@@ -238,8 +238,8 @@ private struct MessageRow: View {
     var body: some View {
         VStack(alignment: item.isFromHuman ? .trailing : .leading, spacing: Theme.Space.xxs) {
             Bubble(
-                text: feed.body(of: item), mine: item.isFromHuman, caption: caption, tag: tag, date: item.date,
-                quoted: quoted, item: item)
+                text: feed.body(of: item), mine: item.isFromHuman, caption: caption,
+                caveat: item.isFromHuman ? item.deliveryCaveat : nil, tag: tag, date: item.date, quoted: quoted, item: item)
             ShowAll(item: item, feed: feed)
             // Your answer folds under the ask it answers.
             if item.kind == .ask, let answer = item.answer?.text, !answer.isEmpty {
@@ -315,6 +315,8 @@ struct Bubble: View {
     let text: String
     let mine: Bool
     var caption: String?
+    /// A send the daemon took with a caveat: say it, and offer no retry.
+    var caveat: String?
     var tag: Tag?
     let date: Date?
     var quoted: String?
@@ -372,13 +374,19 @@ struct Bubble: View {
                     Text(caption).font(.caption).foregroundStyle(Theme.Palette.muted)
                         .dynamicTypeSize(...DynamicTypeSize.accessibility1)
                 }
+                if let caveat {
+                    Label(caveat, systemImage: "exclamationmark.triangle")
+                        .font(.caption).foregroundStyle(Theme.Palette.warning)
+                        .multilineTextAlignment(.trailing)
+                        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+                }
             }
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(mine ? "You" : "Agent")\(tag.map { ", \($0.text)" } ?? ""): \(text)")
         // Where your send stands (Sent, Read, Not delivered), then when.
         .accessibilityValue(
-            [caption, date.map { $0.formatted(.relative(presentation: .named)) }].compactMap(\.self).joined(separator: ", "))
+            [caption, caveat, date.map { $0.formatted(.relative(presentation: .named)) }].compactMap(\.self).joined(separator: ", "))
     }
 }
 
@@ -659,7 +667,7 @@ private struct OutgoingBubble: View {
 
     var body: some View {
         VStack(alignment: .trailing, spacing: Theme.Space.xxs) {
-            Bubble(text: outgoing.shown, mine: true, caption: caption, date: outgoing.sentAt)
+            Bubble(text: outgoing.shown, mine: true, caption: caption, caveat: outgoing.warning, date: outgoing.sentAt)
                 .opacity(failed == nil ? 0.75 : 1)
             if failed != nil {
                 HStack(spacing: Theme.Space.m) {
