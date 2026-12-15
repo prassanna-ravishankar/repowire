@@ -23,6 +23,13 @@ import (
 // ErrNotConnected is returned by Send when the target peer has no live socket.
 var ErrNotConnected = errors.New("hub: peer not connected")
 
+// ErrReceiptLost marks a frame written to a socket that ended before its
+// delivery_ack, with no replacement taking it: the peer may have taken it. It
+// is always wrapped together with ErrNotConnected, so a caller that queues on
+// that still does; one that promises at most one dispatch reads it as an
+// unknown outcome, not a refusal.
+var ErrReceiptLost = errors.New("hub: delivery receipt lost with its socket")
+
 // ErrTransportUnavailable means a socket existed but could not accept a write.
 // Delivery treats it as unreachable, never as an authorization failure.
 var ErrTransportUnavailable = errors.New("hub: transport unavailable")
@@ -59,23 +66,26 @@ type ConnectionInfo struct {
 	// its connected frame. Without it the socket is ready on Connect.
 	AwaitReady bool
 
-	// ended closes when this socket stops being the peer's connection
-	// (replaced, disconnected, or closed), so a frame waiting on it for a
-	// delivery_ack learns that it never will. ready closes once the socket
-	// may take frames. Both are set by Connect.
-	ended     chan struct{}
-	endOnce   sync.Once
+	// life is the socket's lifetime as the peer's connection: it ends when
+	// the socket is replaced, disconnected or closed, and every wait and
+	// every write on the socket ends with it (#1365). ready closes once the
+	// socket may take frames. Both are set by Connect.
+	life      context.Context
+	endLife   context.CancelFunc
 	ready     chan struct{}
 	readyOnce sync.Once
 }
+
+// ended closes when the socket stops being the peer's connection.
+func (c *ConnectionInfo) ended() <-chan struct{} { return c.life.Done() }
 
 func (c *ConnectionInfo) markReady() {
 	c.readyOnce.Do(func() { close(c.ready) })
 }
 
 func (c *ConnectionInfo) end() {
-	if c.ended != nil {
-		c.endOnce.Do(func() { close(c.ended) })
+	if c.endLife != nil {
+		c.endLife()
 	}
 }
 
@@ -92,7 +102,7 @@ type ackKey struct {
 type WebSocketTransport struct {
 	mu    sync.RWMutex
 	conns map[proto.PeerID]*ConnectionInfo
-	pongs map[proto.PeerID][]chan map[string]any // every Ping waiting on the peer
+	pongs map[proto.PeerID][]pongWaiter // every Ping waiting on the peer
 	acks  map[ackKey]chan map[string]any
 }
 
@@ -102,16 +112,20 @@ var _ peer.Transport = (*WebSocketTransport)(nil)
 func NewWebSocketTransport() *WebSocketTransport {
 	return &WebSocketTransport{
 		conns: make(map[proto.PeerID]*ConnectionInfo),
-		pongs: make(map[proto.PeerID][]chan map[string]any),
+		pongs: make(map[proto.PeerID][]pongWaiter),
 		acks:  make(map[ackKey]chan map[string]any),
 	}
 }
 
-// Connect stores a fresh connection. If a connection already exists for the id
-// it is closed first — a reconnect must not silently leak the old socket.
+// Connect stores a fresh connection. A connection it replaces ends at once,
+// abandoning any write on it, and is closed in the background, so the new
+// socket never waits on the old peer's close handshake (#1364) and the old
+// peer, if still there, gets its close frame. Until that close completes the
+// old socket can still send: what it reports about the peer is ignored
+// (hub dispatch), and its pongs answer only its own pings.
 func (t *WebSocketTransport) Connect(ctx context.Context, info *ConnectionInfo) {
-	if info.ended == nil {
-		info.ended = make(chan struct{})
+	if info.life == nil {
+		info.life, info.endLife = context.WithCancel(context.Background())
 	}
 	if info.ready == nil {
 		info.ready = make(chan struct{})
@@ -125,10 +139,9 @@ func (t *WebSocketTransport) Connect(ctx context.Context, info *ConnectionInfo) 
 	t.mu.Unlock()
 	if old != nil && old != info {
 		old.end()
-	}
-
-	if old != nil && old.WS != nil {
-		_ = old.WS.Close(websocket.StatusNormalClosure, "superseded by reconnect")
+		if old.WS != nil && old.WS != info.WS {
+			go func() { _ = old.WS.Close(websocket.StatusNormalClosure, "superseded by reconnect") }()
+		}
 	}
 }
 
@@ -193,7 +206,7 @@ func awaitReady(ctx context.Context, info *ConnectionInfo) error {
 	select {
 	case <-info.ready:
 		return nil
-	case <-info.ended:
+	case <-info.ended():
 		return fmt.Errorf("%w: %s: socket closed before its handshake", ErrNotConnected, info.SessionID)
 	case <-ctx.Done():
 		return ctx.Err()
@@ -204,10 +217,22 @@ func awaitReady(ctx context.Context, info *ConnectionInfo) error {
 // too large for any client to read (a *proto.FrameTooLargeError), happens
 // before any wait: the peer is fine, so callers must neither mark it
 // unreachable nor queue the frame.
+//
+// A write ends with its socket: one under way when the socket is replaced or
+// disconnected is abandoned at once and fails as ErrNotConnected, never as
+// ErrTransportUnavailable, since the peer did not refuse it.
 func write(ctx context.Context, info *ConnectionInfo, raw []byte) error {
+	if info.life.Err() != nil { // ended before the write began: nothing goes on it
+		return fmt.Errorf("%w: %s: socket ended before the write", ErrNotConnected, info.SessionID)
+	}
 	writeCtx, cancel := context.WithTimeout(ctx, writeTimeout)
 	defer cancel()
+	defer context.AfterFunc(info.life, cancel)()
 	if err := info.WS.Write(writeCtx, websocket.MessageText, raw); err != nil {
+		if info.life.Err() != nil {
+			// Some or all of the frame may have gone out: it may have landed.
+			return fmt.Errorf("%w: %w: %s: socket ended mid-write", ErrNotConnected, ErrReceiptLost, info.SessionID)
+		}
 		return fmt.Errorf("%w: %v", ErrTransportUnavailable, err)
 	}
 	return nil
@@ -223,6 +248,17 @@ func writeFor(ctx context.Context, info *ConnectionInfo, raw []byte) error {
 		return err
 	}
 	return nil
+}
+
+// WriteOn writes raw to ws, which must still be id's socket, bound to that
+// socket's life as every transport write is: a replay addressed to one socket
+// never lands on, or waits behind, another.
+func (t *WebSocketTransport) WriteOn(ctx context.Context, id proto.PeerID, ws *websocket.Conn, raw []byte) error {
+	info := t.current(id)
+	if info == nil || info.WS != ws {
+		return fmt.Errorf("%w: %s: not its current socket", ErrNotConnected, id)
+	}
+	return write(ctx, info, raw)
 }
 
 // CurrentConn is id's live socket, or nil.
@@ -269,10 +305,13 @@ func (t *WebSocketTransport) SendAndWaitDeliveryAck(ctx context.Context, id prot
 	}()
 
 	// Encoding comes first, so a size refusal is never decided by timing
-	// (#1362). The write is bounded by writeTimeout alone; the handshake before
-	// it, and the ack after it, each wait up to timeout, the ack window starting
-	// once the write returns. A failed write is reported: (nil, nil) means only
-	// that a handshake or an ack did not come in time.
+	// (#1362). Each send waits for its socket's handshake, writes (bounded by
+	// writeTimeout alone), then waits timeout for the ack, the window starting
+	// once the write returns. A socket that ends before its ack, during any of
+	// these, gets the frame sent once more on the socket that replaced it
+	// (#472, #1365); the re-send's handshake waits only as long as the window
+	// it cut short had left. (nil, nil) means only that the first handshake or
+	// an ack did not come in time; a failed write is reported.
 	raw, err := proto.EncodeFrame(v)
 	if err != nil {
 		return nil, err
@@ -281,25 +320,62 @@ func (t *WebSocketTransport) SendAndWaitDeliveryAck(ctx context.Context, id prot
 	if info == nil {
 		return nil, fmt.Errorf("%w: %s", ErrNotConnected, id)
 	}
-	readyCtx, cancelReady := context.WithTimeout(ctx, timeout)
-	err = awaitReady(readyCtx, info)
-	cancelReady()
-	if err != nil {
-		if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
-			return nil, nil // the handshake did not come in time: no ack in time
+	handshakeBy := time.Now().Add(timeout)
+	resent, written := false, false
+	// ended is the error for a frame whose socket ended before its ack and
+	// went no further: a lost receipt once any write of it went through.
+	ended := func(detail string) error {
+		if written {
+			return fmt.Errorf("%w: %w: %s: %s", ErrNotConnected, ErrReceiptLost, id, detail)
 		}
-		return nil, err
+		return fmt.Errorf("%w: %s: %s", ErrNotConnected, id, detail)
 	}
-	if err := writeFor(ctx, info, raw); err != nil {
-		return nil, err
+	// resend moves the frame to id's replacement socket, once; false when
+	// there is none (or the frame has already moved).
+	resend := func(by time.Time) bool {
+		next := t.current(id)
+		if resent || next == nil || next == info {
+			return false
+		}
+		resent, info, handshakeBy = true, next, by
+		return true
 	}
-	window := time.NewTimer(timeout)
-	defer func() { window.Stop() }()
-	windowEnd := time.Now().Add(timeout)
-	resent := false
 	for {
+		readyCtx, cancelReady := context.WithDeadline(ctx, handshakeBy)
+		err := awaitReady(readyCtx, info)
+		cancelReady()
+		by := handshakeBy // ended before its handshake: the replacement gets what is left
+		if err == nil {
+			err = writeFor(ctx, info, raw)
+			by = time.Now().Add(timeout) // ended mid-write: no window had started
+		}
+		switch {
+		case err == nil:
+			written = true
+		case ctx.Err() != nil:
+			return nil, ctx.Err()
+		case errors.Is(err, ErrNotConnected): // the socket ended before the frame was (wholly) on it
+			if errors.Is(err, ErrReceiptLost) { // mid-write: some of it may have gone out
+				written = true
+			}
+			if resend(by) {
+				continue
+			}
+			return nil, ended("socket closed before delivery_ack")
+		case errors.Is(err, context.DeadlineExceeded): // the handshake did not come in time
+			if !resent {
+				return nil, nil // no ack in time, as below
+			}
+			return nil, ended("socket closed before delivery_ack and its replacement was not ready")
+		default:
+			return nil, err
+		}
+
+		window := time.NewTimer(timeout) // a fresh timer each send: no stale tick, in any timer mode
+		windowEnd := time.Now().Add(timeout)
 		select {
 		case data := <-ch:
+			window.Stop()
 			return data, nil
 		case <-window.C:
 			if ctx.Err() != nil { // the caller gave up as the window closed
@@ -307,36 +383,19 @@ func (t *WebSocketTransport) SendAndWaitDeliveryAck(ctx context.Context, id prot
 			}
 			return nil, nil
 		case <-ctx.Done():
+			window.Stop()
 			return nil, ctx.Err()
-		case <-info.ended:
+		case <-info.ended():
+			window.Stop()
 			select {
 			case data := <-ch: // the ack beat the close
 				return data, nil
 			default:
 			}
-			if next := t.current(id); next != nil && next != info && !resent {
-				resent, info = true, next
-				readyCtx, cancelReady := context.WithDeadline(ctx, windowEnd)
-				err := awaitReady(readyCtx, info)
-				cancelReady()
-				if err != nil {
-					if ctx.Err() != nil {
-						return nil, ctx.Err()
-					}
-					if errors.Is(err, context.DeadlineExceeded) {
-						return nil, fmt.Errorf("%w: %s: socket closed before delivery_ack and its replacement was not ready", ErrNotConnected, id)
-					}
-					return nil, fmt.Errorf("%w: %s: socket closed before delivery_ack", ErrNotConnected, id)
-				}
-				if err := writeFor(ctx, info, raw); err != nil {
-					return nil, err
-				}
-				window.Stop() // a fresh window after the re-write: no stale tick, in any timer mode
-				window = time.NewTimer(timeout)
-				windowEnd = time.Now().Add(timeout)
+			if resend(windowEnd) {
 				continue
 			}
-			return nil, fmt.Errorf("%w: %s: socket closed before delivery_ack", ErrNotConnected, id)
+			return nil, ended("socket closed before delivery_ack")
 		}
 	}
 }
@@ -429,37 +488,57 @@ func (t *WebSocketTransport) ResolveDeliveryAck(id proto.PeerID, deliveryID stri
 	}
 }
 
-// Ping sends a ping frame and waits up to timeout for the matching pong.
+// pongWaiter is one Ping waiting for a pong from the socket it pinged.
+type pongWaiter struct {
+	ch chan map[string]any
+	ws *websocket.Conn
+}
+
+// Ping sends a ping frame on id's current socket and waits up to timeout for
+// that socket's pong. A pong from any other socket of the peer (one a
+// reconnect replaced, still closing) does not answer it, and the wait ends
+// with its socket.
 func (t *WebSocketTransport) Ping(ctx context.Context, id proto.PeerID, timeout time.Duration) (map[string]any, error) {
 	if timeout <= 0 {
 		timeout = pingTimeout
 	}
-	ch := make(chan map[string]any, 1)
+	w := pongWaiter{ch: make(chan map[string]any, 1)}
 	t.mu.Lock()
-	if _, exists := t.conns[id]; !exists {
+	info, exists := t.conns[id]
+	if !exists {
 		t.mu.Unlock()
 		return nil, fmt.Errorf("%w: %s", ErrNotConnected, id)
 	}
 	// Each Ping waits on its own channel: concurrent pings to one peer (the
 	// reconcile sweep, a spawn's readiness check) must not take each other's
 	// pong.
-	t.pongs[id] = append(t.pongs[id], ch)
+	w.ws = info.WS
+	t.pongs[id] = append(t.pongs[id], w)
 	t.mu.Unlock()
 	defer func() {
 		t.mu.Lock()
-		t.pongs[id] = slices.DeleteFunc(t.pongs[id], func(c chan map[string]any) bool { return c == ch })
+		t.pongs[id] = slices.DeleteFunc(t.pongs[id], func(o pongWaiter) bool { return o.ch == w.ch })
 		if len(t.pongs[id]) == 0 {
 			delete(t.pongs, id)
 		}
 		t.mu.Unlock()
 	}()
 
-	if err := t.Send(ctx, id, map[string]any{"type": string(proto.FramePing)}); err != nil {
+	raw, err := proto.EncodeFrame(map[string]any{"type": string(proto.FramePing)})
+	if err != nil {
+		return nil, err
+	}
+	if err := awaitReady(ctx, info); err != nil {
+		return nil, err
+	}
+	if err := write(ctx, info, raw); err != nil {
 		return nil, err
 	}
 	select {
-	case data := <-ch:
+	case data := <-w.ch:
 		return data, nil
+	case <-info.ended():
+		return nil, fmt.Errorf("%w: %s: socket ended before its pong", ErrNotConnected, id)
 	case <-time.After(timeout):
 		return nil, fmt.Errorf("hub: ping timeout for %s", id)
 	case <-ctx.Done():
@@ -467,19 +546,29 @@ func (t *WebSocketTransport) Ping(ctx context.Context, id proto.PeerID, timeout 
 	}
 }
 
-// ResolvePong hands a pong frame to every Ping waiting on the peer: a pong
-// answers whichever ping it follows, and proves the same liveness to all.
-// A pong may have been produced before a later ping was sent, so its payload
-// can be state from just before that ping. Of today's callers, the spawn
-// readiness check reads none of it; the reconcile sweep reads pane_alive, and
-// acts on a dead pane only after strikes across separate sweeps.
-func (t *WebSocketTransport) ResolvePong(id proto.PeerID, data map[string]any) {
+// ResolvePong hands a pong frame from ws to every Ping waiting on that
+// socket: a pong answers whichever ping it follows, and proves the same
+// liveness to all. A pong may have been produced before a later ping was
+// sent, so its payload can be state from just before that ping. Of today's
+// callers, the spawn readiness check reads none of it; the reconcile sweep
+// reads pane_alive, and acts on a dead pane only after strikes across
+// separate sweeps. Pings waiting on another socket of the peer keep waiting.
+func (t *WebSocketTransport) ResolvePong(id proto.PeerID, ws *websocket.Conn, data map[string]any) {
 	t.mu.Lock()
-	waiting := t.pongs[id]
-	delete(t.pongs, id)
+	var answered []pongWaiter
+	t.pongs[id] = slices.DeleteFunc(t.pongs[id], func(w pongWaiter) bool {
+		if w.ws == ws {
+			answered = append(answered, w)
+			return true
+		}
+		return false
+	})
+	if len(t.pongs[id]) == 0 {
+		delete(t.pongs, id)
+	}
 	t.mu.Unlock()
-	for _, ch := range waiting {
-		ch <- data // buffered 1, and removed from the map before the send
+	for _, w := range answered {
+		w.ch <- data // buffered 1, and removed from the map before the send
 	}
 }
 

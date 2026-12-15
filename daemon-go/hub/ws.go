@@ -427,11 +427,17 @@ func (h *Hub) reportStatus(ctx context.Context, id proto.PeerID, status *proto.P
 		}
 		wait.Stop()
 	}
-	_ = report(ctx, id, status, turn)
+	if err := report(ctx, id, status, turn); errors.Is(err, errSupersededSocket) {
+		return // nothing changed: no turn ended, so nothing to replay for it
+	}
 	if endsTurn {
 		h.requestReplay(id)
 	}
 }
+
+// errSupersededSocket is a status report dropped because the socket that sent
+// it was replaced while it waited.
+var errSupersededSocket = errors.New("status from a superseded socket")
 
 // defaultReplayWait bounds how long a turn-ending report waits for its
 // replay before the peer reads idle (Hub.replayWait overrides it).
@@ -617,7 +623,7 @@ func (h *Hub) flushQueuedDeliveries(ctx context.Context, conn *websocket.Conn, i
 			h.holding.Store(key, conn)
 		}
 		writeCtx, cancel := context.WithTimeout(ctx, flushWriteTimeout)
-		err = conn.Write(writeCtx, websocket.MessageText, raw)
+		err = h.transport.WriteOn(writeCtx, id, conn, raw)
 		cancel()
 		if err != nil {
 			cancelAck()
@@ -852,6 +858,14 @@ func (h *Hub) dispatchConnected(ctx context.Context, id proto.PeerID, conn *webs
 		log.Printf("ws: malformed frame from %s: %v", id, err)
 		return
 	}
+	// A socket a reconnect replaced can still be open, and send, while its
+	// close runs in the background (#1364): what it reports about the peer
+	// is stale. Its delivery_acks and pongs still count; an ack can beat the
+	// close. Activity has its own check (ingestCommand).
+	if conn != nil && (ftype == proto.FrameStatus || ftype == proto.FrameSurfaceRelease) && !h.transport.IsCurrentConnection(id, conn) {
+		log.Printf("ws: %s from %s's superseded socket ignored", ftype, id)
+		return
+	}
 	switch ftype {
 	case proto.FrameActivity:
 		h.ingestCommand(ctx, id, conn, raw, admission)
@@ -866,10 +880,18 @@ func (h *Hub) dispatchConnected(ctx context.Context, id proto.PeerID, conn *webs
 		if f.TurnState != nil && validTurnState(*f.TurnState) {
 			turn = f.TurnState
 		}
-		h.reportStatus(ctx, id, &status, turn, h.reg.ReportStatus)
+		h.reportStatus(ctx, id, &status, turn, func(ctx context.Context, id proto.PeerID, st *proto.PeerStatus, ts *proto.TurnState) error {
+			// Checked again where it applies: the report may have waited
+			// on its replay while a reconnect replaced its socket.
+			if conn != nil && !h.transport.IsCurrentConnection(id, conn) {
+				log.Printf("ws: status from %s's superseded socket ignored after its replay wait", id)
+				return errSupersededSocket
+			}
+			return h.reg.ReportStatus(ctx, id, st, ts)
+		})
 
 	case proto.FramePong:
-		h.transport.ResolvePong(id, decodeMap(raw))
+		h.transport.ResolvePong(id, conn, decodeMap(raw))
 
 	case proto.FrameDeliveryAck:
 		data := decodeMap(raw)

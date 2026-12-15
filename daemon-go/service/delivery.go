@@ -370,7 +370,9 @@ func (d *PeerDelivery) Notify(ctx context.Context, params NotifyParams) (_ Notif
 		Surface: d.humanSurface(from, params.FromPeer, params.Surface),
 	})
 	defer func() {
-		if err != nil {
+		// A receipt lost with its socket may have landed: a pull nudge in
+		// the agent's context still needs its message to read.
+		if err != nil && !errors.Is(err, ErrReceiptLost) {
 			d.messages.Discard(ctx, msg)
 		}
 	}()
@@ -414,7 +416,10 @@ func (d *PeerDelivery) Notify(ctx context.Context, params NotifyParams) (_ Notif
 		proto.DisplayName(params.ToPeer), params.Text, params.Attachments, params.DeliveryID, messageID(msg), recall.Text,
 	)
 	if err != nil {
-		if errors.Is(err, ErrNotConnected) || (!params.NoFallbackQueue && errors.Is(err, ErrTransportUnavailable)) {
+		// A frame that may have reached the peer (its receipt lost with its
+		// socket) is not queued for a caller promising at most one dispatch.
+		lost := params.NoFallbackQueue && errors.Is(err, ErrReceiptLost)
+		if !lost && (errors.Is(err, ErrNotConnected) || (!params.NoFallbackQueue && errors.Is(err, ErrTransportUnavailable))) {
 			return d.queueNotify(ctx, params, fromID, fromName, target, msg, err, false, pull)
 		}
 		return NotifyResult{}, err
@@ -712,7 +717,8 @@ func (d *PeerDelivery) DeliverAsk(ctx context.Context, params DeliverAskParams) 
 		InReplyTo: params.InReplyTo, Surface: d.humanSurface(from, params.FromPeer, params.Surface),
 	})
 	defer func() {
-		if err != nil {
+		// A receipt lost with its socket may have landed, as in Notify.
+		if err != nil && !errors.Is(err, ErrReceiptLost) {
 			d.messages.Discard(ctx, msg)
 		}
 	}()
