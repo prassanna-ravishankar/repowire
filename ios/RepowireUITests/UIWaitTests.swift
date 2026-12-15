@@ -41,6 +41,21 @@ final class UIWaitTests: XCTestCase {
         XCTAssertEqual(looks, 2)
     }
 
+    /// Two agreeing looks are a rest only a poll apart. A look that runs
+    /// past the whole budget, as one query on CI's runner sometimes does,
+    /// leaves them that far apart: the wait fails, and says a look stalled
+    /// rather than that something kept moving (#1380).
+    func testSteadyFailsWhenALookRunsPastItsBudgetAndSaysSo() {
+        var looks = 0
+        let result = UIWait.steady(0.5, "a stalled look", poll: 0.1) { () -> Int in
+            looks += 1
+            if looks == 2 { Thread.sleep(forTimeInterval: UIWait.budget(0.6)) }  // unscaled: the stall itself, past the budget
+            return 7
+        }
+        XCTAssertFalse(result.outcome.held, "Two looks \(UIWait.budget(0.6)) s apart read as a rest")
+        XCTAssertTrue("\(result.outcome)".contains("one look took"), "The failure doesn't name the stalled look: \(result.outcome)")
+    }
+
     /// A look that cannot read the list fails the wait: an unreadable look
     /// once agreed with the next as an empty list, and read as still (#1376).
     /// Each look at a missing list retries for about 2 s, so the budget
