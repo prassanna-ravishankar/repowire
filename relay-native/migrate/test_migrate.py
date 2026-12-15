@@ -162,12 +162,12 @@ class MigrateTest(unittest.TestCase):
         with mock.patch("builtins.print") as out:
             self.main("export", str(self.dir / "snap.db"), "--out", str(self.dir / "import.sql"))
         said = [str(c.args[0]) for c in out.call_args_list]
-        self.assertIn("oauth clients: 1 linked registrations to OAUTH_KV, 1 skipped (a callback native would not register)", said)
+        self.assertIn("oauth clients: 1 linked registrations to OAUTH_KV, 1 skipped (a callback native would not register), 1 dropped (unlinked, or expiring within a minute)", said)
         entries = json.loads((self.dir / "import.sql.oauth-clients.json").read_text())
         self.assertEqual([e["key"] for e in entries], ["client:rwc_linked"])
         self.assertEqual(entries[0]["expiration"], 4_000_000_000)
         manifest = json.loads((self.dir / "import.sql.manifest.json").read_text())
-        self.assertEqual(manifest["oauth_clients"], {"entries": 1, "skipped": 1})
+        self.assertEqual(manifest["oauth_clients"], {"entries": 1, "skipped": 1, "dropped": 1})  # adds up to the 3 client rows
         self.assertEqual(manifest["not_migrated"]["oauth_records"], 4)  # every row is still named; grants never go
 
     def test_export_refuses_a_file_that_is_not_a_go_relay_db(self):

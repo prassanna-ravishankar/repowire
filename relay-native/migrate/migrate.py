@@ -302,7 +302,7 @@ def export(a) -> None:
     out, manifest_path, clients_path = Path(a.out), Path(f"{a.out}.manifest.json"), Path(f"{a.out}.oauth-clients.json")
     fresh(out, manifest_path, clients_path)
     rows, left, caps = read_go(a.snapshot, a.bindings)
-    clients, skipped = oauth_clients.kv_entries(a.snapshot, time.time()) if "oauth_records" in left else ([], 0)
+    clients, skipped, dropped = oauth_clients.kv_entries(a.snapshot, time.time()) if "oauth_records" in left else ([], 0, 0)
     if not rows["relay_keys"] and not a.allow_no_keys:
         fail(f"{a.snapshot} has no relay keys; a production relay has some. Pass --allow-no-keys if this one really has none")
     with out.open("x") as f:
@@ -312,7 +312,7 @@ def export(a) -> None:
                 f.write(f"INSERT INTO {t.target} ({', '.join(t.columns)}) VALUES ({', '.join(row)});\n")
     manifest = {t.target: {"rows": len(rows[t.target]), "sha256": checksum(rows[t.target])} for t in TABLES}
     with manifest_path.open("x") as f:
-        f.write(json.dumps({"tables": manifest, "not_migrated": left, "share_caps": caps, "oauth_clients": {"entries": len(clients), "skipped": skipped}}, indent=2) + "\n")
+        f.write(json.dumps({"tables": manifest, "not_migrated": left, "share_caps": caps, "oauth_clients": {"entries": len(clients), "skipped": skipped, "dropped": dropped}}, indent=2) + "\n")
     with clients_path.open("x") as f:
         json.dump(clients, f)
     for t in TABLES:
@@ -321,7 +321,7 @@ def export(a) -> None:
         print(f"{name:22} {n:>7} rows NOT migrated: {NOT_MIGRATED[name]}")
     print(f"relay_shares with no expiry (expires_at IS NULL): {caps['no_expiry']}")
     print(f"accounts at or over {MAX_LIVE_SHARES} live shares (their next share is refused): {caps['accounts_at_cap']}")
-    print(oauth_clients.summary(len(clients), skipped))
+    print(oauth_clients.summary(len(clients), skipped, dropped))
     print(f"wrote {out}, {manifest_path.name} and {clients_path.name} (wrangler kv bulk put, OAUTH_KV)")
 
 
