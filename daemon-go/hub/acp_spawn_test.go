@@ -702,3 +702,22 @@ func TestAgyAskManyChildIsDeferredAndAFullInboxIs429(t *testing.T) {
 		t.Fatalf("full inbox answered %d %s", rec.Code, rec.Body.String())
 	}
 }
+
+// An agy peer with no process here but a binding still active (a restart
+// after a broken pipe that failed) is taken back by a restart by hand,
+// not refused as not running (#1433 review).
+func TestRestartTakesBackAnAgyWithNoProcess(t *testing.T) {
+	s := newACPStack(t)
+	ctx := context.Background()
+	id := s.spawnAgy(t)
+	next := service.NewACPPeers(s.reg, s.store, s.h.ask.asks, s.h.BlockingQuestions(), s.h.RecordChatTurn, "/usr/bin/true")
+	t.Cleanup(func() { next.Close(context.Background()) })
+	s.h.WithACPPeers(next) // this daemon's plug runs no process for it
+	p, _ := s.reg.GetPeer(id)
+	if r := s.h.restartACP(ctx, p, RestartPeerRequest{}); r.Outcome != restartOutcomeRestarted {
+		t.Fatalf("restart: %+v", r.Failed)
+	}
+	if !next.Owns(p) {
+		t.Fatal("the restart did not take the peer back")
+	}
+}

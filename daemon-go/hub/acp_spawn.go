@@ -161,6 +161,22 @@ func (h *Hub) restartACP(ctx context.Context, p *proto.Peer, req RestartPeerRequ
 		WouldRun:  RestartLaunch{Backend: p.Backend, CWD: p.Path, ResumeID: session},
 		Defaulted: []string{}, Warnings: []string{}, StartedAt: nowISO(),
 	}
+	if !h.acp.Owns(p) && !req.DryRun {
+		// No process here, but a binding still active (a restart after a
+		// broken pipe that failed): it is taken back as the next daemon
+		// would, through the same command and path checks (#1433 review).
+		if ad, ok := h.acpAdoptable(ctx, p.PeerID); ok {
+			spawned, err := h.adoptACP(ctx, ad)
+			result.FinishedAt = nowISO()
+			if err != nil {
+				result.Outcome, result.Stage = restartOutcomeFailed, restartStageLaunch
+				result.Failed = &RestartFailure{Stage: restartStageLaunch, Reason: "acp_start_failed", Hint: err.Error()}
+				h.recordFinishedRestart(p.PeerID, result)
+				return result
+			}
+			return h.acpRestarted(ctx, p, req, result, spawned)
+		}
+	}
 	if !h.acp.Owns(p) {
 		result.Outcome, result.FinishedAt = restartOutcomeFailed, nowISO()
 		result.Failed = &RestartFailure{Stage: restartStagePrepare, Reason: "not_running", Hint: "this daemon is not running " + string(p.DisplayName) + "; spawn it again"}
@@ -185,6 +201,11 @@ func (h *Hub) restartACP(ctx context.Context, p *proto.Peer, req RestartPeerRequ
 		h.recordFinishedRestart(p.PeerID, result)
 		return result
 	}
+	return h.acpRestarted(ctx, p, req, result, spawned)
+}
+
+// acpRestarted records a restart that brought p back as spawned.
+func (h *Hub) acpRestarted(ctx context.Context, p *proto.Peer, req RestartPeerRequest, result RestartResult, spawned service.ACPSpawned) RestartResult {
 	result.Outcome, result.Stage, result.NewPeerID = restartOutcomeRestarted, restartStageRegister, string(spawned.PeerID)
 	run := &restartRun{result: result, cancel: func() {}, done: make(chan struct{})}
 	close(run.done)
@@ -200,4 +221,21 @@ func (h *Hub) restartACP(ctx context.Context, p *proto.Peer, req RestartPeerRequ
 		}
 	}
 	return result
+}
+
+// acpAdoptable is id's binding that is still active, if any.
+func (h *Hub) acpAdoptable(ctx context.Context, id proto.PeerID) (service.ACPAdoption, bool) {
+	if h.spawn == nil {
+		return service.ACPAdoption{}, false
+	}
+	all, err := h.acp.Adoptable(ctx, h.spawn.selfMachine)
+	if err != nil {
+		return service.ACPAdoption{}, false
+	}
+	for _, ad := range all {
+		if ad.PeerID == id {
+			return ad, true
+		}
+	}
+	return service.ACPAdoption{}, false
 }

@@ -1269,6 +1269,12 @@ func TestACPBrokenPipeRestartsThePeerOnce(t *testing.T) {
 		}
 		return false
 	})
+	acpWait(t, "the handoff to make the restart budget whole", func() bool {
+		rig.plug.mu.Lock()
+		defer rig.plug.mu.Unlock()
+		_, held := rig.plug.brokeOn[p.id]
+		return !held
+	})
 }
 
 // A restart after a broken pipe that fails leaves the peer offline and
@@ -1373,4 +1379,88 @@ func TestACPInboxTakeoverIsRetried(t *testing.T) {
 		t.Fatalf("after the retry took %+v %v, want held", turn, ok)
 	}
 	turn.done(false)
+}
+
+// A replacement that breaks on the row its predecessor broke on is not
+// restarted again: the peer waits offline, binding and rows kept, so one
+// row never relaunches the agent in a loop (#1433 review).
+func TestACPBrokenPipeOnTheSameRowIsNotRestartedAgain(t *testing.T) {
+	rig := newACPRig(t)
+	_, p := rig.mustSpawn(t)
+	ctx := context.Background()
+	p.takeMu.Lock()
+	rig.queueRow(t, p, "poison")
+	d, err := rig.store.ClaimDelivery(ctx, string(p.id), p.token, time.Time{})
+	if err != nil || d == nil {
+		t.Fatalf("claim: %+v %v", d, err)
+	}
+	rig.plug.mu.Lock()
+	rig.plug.brokeOn = map[proto.PeerID]string{p.id: d.DeliveryID} // its predecessor broke on it
+	rig.plug.mu.Unlock()
+	p.handedOver(ctx, acpTurn{row: d, done: func(bool) {}}, false)
+	p.takeMu.Unlock()
+	<-p.proc.Exited()
+	if got := rig.restartOutcome(t, d.DeliveryID); got != "exhausted" {
+		t.Fatalf("restart outcome %q", got)
+	}
+	if rig.plug.get(p.id) != nil {
+		t.Fatal("restarted again on the same row")
+	}
+	if st := rig.bindingStatus(t, p.id); st == state.BindingLost {
+		t.Fatalf("binding %s", st)
+	}
+	if rows, _ := rig.store.ListDeliveries(ctx, string(p.id), 5, time.Time{}); len(rows) != 1 {
+		t.Fatalf("inbox %+v", rows)
+	}
+}
+
+// A process that ends while its prompt is being written is judged after
+// the write resolves: a broken pipe, restarted, never a plain exit that
+// marks the binding lost (#1433 review).
+func TestACPExitDuringAPromptWriteIsABrokenPipe(t *testing.T) {
+	rig := newACPRig(t)
+	_, p := rig.mustSpawn(t)
+	ctx := context.Background()
+	p.takeMu.Lock() // a write in flight
+	rig.queueRow(t, p, "mid-write")
+	d, err := rig.store.ClaimDelivery(ctx, string(p.id), p.token, time.Time{})
+	if err != nil || d == nil {
+		t.Fatalf("claim: %+v %v", d, err)
+	}
+	if err := p.proc.Stop(time.Second); err != nil {
+		t.Fatal(err)
+	}
+	<-p.proc.Exited()
+	time.Sleep(50 * time.Millisecond) // watch has seen the exit
+	p.handedOver(ctx, acpTurn{row: d, done: func(bool) {}}, false)
+	p.takeMu.Unlock()
+	if got := rig.restartOutcome(t, d.DeliveryID); got != "restarted" {
+		t.Fatalf("restart outcome %q", got)
+	}
+	if st := rig.bindingStatus(t, p.id); st == state.BindingLost {
+		t.Fatalf("binding %s after an exit mid-write", st)
+	}
+}
+
+// A turn's updates wait until its prompt is recorded, so the history
+// never shows an answer before its request (#1433 review).
+func TestACPUpdatesWaitForTheirPrompt(t *testing.T) {
+	rig := newACPRig(t)
+	_, p := rig.mustSpawn(t)
+	gate := make(chan struct{})
+	p.mu.Lock()
+	p.recorded = gate
+	p.mu.Unlock()
+	done := make(chan struct{})
+	go func() {
+		p.update(acp.Update{Kind: "agent_message_chunk", Text: "early"})
+		close(done)
+	}()
+	select {
+	case <-done:
+		t.Fatal("an update ran before its prompt was recorded")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(gate)
+	<-done
 }

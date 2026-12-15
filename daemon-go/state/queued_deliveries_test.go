@@ -555,3 +555,22 @@ func TestTheExpirySweepSparesAFreshClaim(t *testing.T) {
 		t.Fatal("a claim past its grace kept its expired row")
 	}
 }
+
+// A claim takes the inbox's head in insertion order: a send whose
+// timestamp was taken before another's commit never jumps it (#1433
+// review).
+func TestAClaimTakesTheHeadInInsertionOrder(t *testing.T) {
+	s := newQDStore(t)
+	ctx := context.Background()
+	now := time.Now()
+	if _, err := s.AppendDelivery(ctx, QueuedDelivery{PeerID: "p1", Kind: DeliveryNotify, FromPeerName: "x", ToPeerName: "p1", Text: "committed first"}, 60, 10, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AppendDelivery(ctx, QueuedDelivery{PeerID: "p1", Kind: DeliveryNotify, FromPeerName: "x", ToPeerName: "p1", Text: "stamped earlier"}, 60, 10, now.Add(-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	d, err := s.ClaimDelivery(ctx, "p1", "t1", now)
+	if err != nil || d == nil || d.Text != "committed first" {
+		t.Fatalf("claimed %+v %v", d, err)
+	}
+}

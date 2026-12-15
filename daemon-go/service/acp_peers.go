@@ -49,6 +49,10 @@ type ACPPeers struct {
 	// replaced process) is dropped as a repeat, never prompted twice
 	// (#1414's ledger, as the ws-hook and the Codex bridge keep).
 	delivered *hooks.DeliveryLedger
+	// brokeOn is the row each peer's last broken pipe gave back: a second
+	// process that breaks on the same row is not restarted again, so one
+	// row never relaunches the agent in a loop. A handoff clears it.
+	brokeOn map[proto.PeerID]string
 
 	mu     sync.Mutex
 	peers  map[proto.PeerID]*acpPeer
@@ -246,6 +250,10 @@ type acpPeer struct {
 	broken atomic.Bool
 	// tookOver says the stale claims were released (next, under takeMu).
 	tookOver bool
+	// recorded closes once the turn's prompt is recorded (or never written):
+	// the reader holds the turn's updates until then, so an answer never
+	// lands in the history before its request (#1433 review). Under mu.
+	recorded chan struct{}
 	// givenBack is the row a broken pipe gave back, for its restart's trace.
 	givenBack *state.QueuedDelivery
 	// loading is set while session/load replays the session's history:
@@ -511,6 +519,11 @@ func (a *ACPPeers) forget(p *acpPeer) {
 // own.
 func (p *acpPeer) watch() {
 	<-p.proc.Exited()
+	// A prompt write in flight when it ended resolves first (takeMu is held
+	// from the take to the handoff), so a broken pipe is never read as a
+	// plain exit (#1433 review).
+	p.takeMu.Lock()
+	p.takeMu.Unlock() //nolint:staticcheck // a barrier, not a critical section
 	p.plug.forget(p)
 	if p.broken.Load() && !p.stopping.Load() {
 		p.transcript.close()
@@ -534,6 +547,25 @@ func (p *acpPeer) watch() {
 // takes it back, and its rows wait.
 func (p *acpPeer) restartBroken() {
 	ctx := context.Background()
+	row := ""
+	if p.givenBack != nil {
+		row = p.givenBack.DeliveryID
+	}
+	p.plug.mu.Lock()
+	if p.plug.brokeOn == nil {
+		p.plug.brokeOn = map[proto.PeerID]string{}
+	}
+	again := row != "" && p.plug.brokeOn[p.id] == row
+	p.plug.brokeOn[p.id] = row
+	p.plug.mu.Unlock()
+	if again {
+		// The replacement broke on the same row: out of tries. The peer
+		// waits offline, its binding and rows kept, for a restart by hand.
+		log.Printf("acp: %s broke again on %s; not restarting it (restart it by hand)", p.id, row)
+		_, _ = p.plug.reg.MarkOfflineWithReason(ctx, p.id, false, "acp_transport_broken")
+		p.trace(ctx, *p.givenBack, "acp_restart", map[string]any{"reason": "acp_transport_broken", "outcome": "exhausted"})
+		return
+	}
 	log.Printf("acp: %s stopped after a broken prompt pipe (%v); starting it again", p.id, p.proc.ExitErr())
 	// start, not Adopt: a failure leaves the binding for the next daemon.
 	ad := ACPAdoption{PeerID: p.id, SessionID: p.session, Spawn: p.spec}
@@ -800,15 +832,21 @@ func (p *acpPeer) handedOver(ctx context.Context, t acpTurn, written bool) {
 	}
 	t.done(written)
 	if !written {
-		p.release(ctx, *d)
+		// Broken before the row is back, so watch, which waits for this
+		// handoff, sees why the process ended.
+		first := p.broken.CompareAndSwap(false, true)
 		p.givenBack = d
-		if p.broken.CompareAndSwap(false, true) && !p.stopping.Load() {
+		p.release(ctx, *d)
+		if first && !p.stopping.Load() {
 			log.Printf("acp: %s: a prompt could not be written; stopping the process (acp_transport_broken)", p.id)
 			go func() { _ = p.proc.Stop(acpStopGrace) }()
 		}
 		return
 	}
 	_ = p.remove(ctx, *d) // a failed one is a repeat the ledger drops
+	p.plug.mu.Lock()
+	delete(p.plug.brokeOn, p.id) // a handoff landed: the restart budget is whole again
+	p.plug.mu.Unlock()
 	p.trace(ctx, *d, "thread_input_accepted", map[string]any{"transport": "acp"})
 	if p.plug.taken != nil {
 		p.plug.taken(ctx, *d)
@@ -827,8 +865,11 @@ func (p *acpPeer) turn(t acpTurn, release func()) {
 	busy, working, online, idle := proto.StatusBusy, proto.TurnWorking, proto.StatusOnline, proto.TurnIdle
 	_ = p.plug.reg.ReportStatus(ctx, p.id, &busy, &working)
 	turnID := "acp-turn-" + uuid.NewString()
+	recorded := make(chan struct{})
+	settle := sync.OnceFunc(func() { close(recorded) })
+	defer settle()
 	p.mu.Lock()
-	p.turnID = turnID
+	p.turnID, p.recorded = turnID, recorded
 	p.mu.Unlock()
 	kind := "delivery"
 	if t.reminder {
@@ -840,6 +881,7 @@ func (p *acpPeer) turn(t acpTurn, release func()) {
 			p.record(ctx, "user", t.text, nil)
 			p.transcript.write(map[string]any{"type": "prompt", "turn_id": turnID, "kind": kind, "text": t.text, "message_id": t.messageID, "correlation_id": t.correlationID})
 		}
+		settle()
 		p.handedOver(ctx, t, written)
 		release()
 	})
@@ -902,6 +944,12 @@ func (p *acpPeer) openAsksReminder(ctx context.Context) string {
 func (p *acpPeer) update(u acp.Update) {
 	if p.loading.Load() {
 		return
+	}
+	p.mu.Lock()
+	recorded := p.recorded
+	p.mu.Unlock()
+	if recorded != nil {
+		<-recorded // the prompt is in the history first
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()

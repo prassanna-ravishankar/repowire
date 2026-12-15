@@ -83,7 +83,10 @@ func (s *Store) ClaimDelivery(ctx context.Context, peerID, token string, now tim
 	if err := deleteExpiredTx(ctx, tx, cutoff); err != nil {
 		return nil, err
 	}
-	rows, err := selectForPeerTx(ctx, tx, peerID, cutoff, 1)
+	// The head in insertion order (rowid), not by created_at: a send whose
+	// timestamp was taken before another's commit never jumps it (#1433
+	// review).
+	rows, err := selectForPeerTx(ctx, tx, peerID, cutoff, 1, "rowid ASC")
 	if err != nil {
 		return nil, err
 	}
@@ -598,7 +601,11 @@ func enforceCapTx(ctx context.Context, tx *sql.Tx, peerID string, maxPerPeer int
 	return nil
 }
 
-func selectForPeerTx(ctx context.Context, tx *sql.Tx, peerID, cutoffISO string, limit int) ([]QueuedDelivery, error) {
+func selectForPeerTx(ctx context.Context, tx *sql.Tx, peerID, cutoffISO string, limit int, order ...string) ([]QueuedDelivery, error) {
+	orderBy := "created_at ASC, rowid ASC"
+	if len(order) > 0 {
+		orderBy = order[0]
+	}
 	rows, err := tx.QueryContext(ctx, `
 		SELECT delivery_id, peer_id, repowire_session_id, kind, from_peer_id,
 			from_peer_name, to_peer_name, correlation_id, text,
@@ -606,7 +613,7 @@ func selectForPeerTx(ctx context.Context, tx *sql.Tx, peerID, cutoffISO string, 
 		FROM queued_deliveries
 		WHERE peer_id = ? AND expires_at > ?
 		  AND `+notParked+`
-		ORDER BY created_at ASC, rowid ASC
+		ORDER BY `+orderBy+`
 		LIMIT ?
 	`, peerID, cutoffISO, limit)
 	if err != nil {
