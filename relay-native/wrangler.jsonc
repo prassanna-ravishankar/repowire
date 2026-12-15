@@ -51,5 +51,53 @@
   // grants, tokens). Created by clusterkit Terraform; set its id before the
   // first remote deploy. `wrangler dev` and the tests use a local namespace.
   "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "00000000000000000000000000000000" }],
-  "observability": { "enabled": true }
+  "observability": { "enabled": true },
+  "env": {
+    // The production native relay (deploy with --env production): its own
+    // Worker, so its own Durable Object namespaces, on the D1 database and
+    // OAuth KV namespace clusterkit #33 created (c18745d8). vars, bindings,
+    // Durable Object migrations and D1/KV are not inherited from the top
+    // level, so each is repeated. Secrets are per Worker: wrangler secret put
+    // NAME --env production (OAUTH_KEY, and the APNS_* set). MCP_TEST_AUTH is
+    // never set here.
+    "production": {
+      "name": "repowire-relay-native",
+      // On until the native runbook's step 9: T0's canaries run on the
+      // workers.dev URL, and after the 2 h watch a deploy turns it off, so
+      // relay.repowire.io is the Worker's only hostname.
+      "workers_dev": true,
+      // No preview URLs: on by default, they give every version a hostname
+      // of its own (another host reaching production's data).
+      "preview_urls": false,
+      "vars": {
+        "OAUTH_ISSUER": "https://relay.repowire.io"
+      },
+      "durable_objects": {
+        "bindings": [
+          { "name": "TENANT", "class_name": "Tenant" },
+          { "name": "LIMITER", "class_name": "Limiter" },
+          { "name": "BELL", "class_name": "Bell" }
+        ]
+      },
+      "migrations": [
+        { "tag": "v1", "new_sqlite_classes": ["Tenant"] },
+        { "tag": "v2", "new_sqlite_classes": ["Limiter"] },
+        { "tag": "v3", "new_sqlite_classes": ["Bell"] }
+      ],
+      "d1_databases": [
+        {
+          "binding": "RELAY_DB",
+          "database_name": "repowire-relay-native",
+          "database_id": "658caa0b-9f0e-421d-834d-9e8b0d1e4485",
+          "migrations_dir": "migrations"
+        }
+      ],
+      "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "e2b5d2696a2447e6826b8a555fbb96f2" }],
+      // No invocation logs: they record each request's URL, and some carry a
+      // secret (a legacy daemon dial's ?api_key=, a share link's /s/{id}), as
+      // on the stage-1 Worker (deploy/cloudflare). The Worker's own console
+      // lines still reach Workers Logs.
+      "observability": { "enabled": true, "logs": { "enabled": true, "invocation_logs": false } }
+    }
+  }
 }
