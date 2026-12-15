@@ -3,6 +3,7 @@ apps depend on, checked from outside. Run the same checks against a local Go
 relay, `wrangler dev` and the Cloudflare shadow; the results must match.
 
     uv run --with websockets --with httpx python scripts/relay-conformance.py URL [--idle SECONDS] [--expect FILE] [--held]
+    uv run --with websockets --with httpx python scripts/relay-conformance.py URL --smoke [--issuer URL] [--relay cloudflare]
 
 A section that cannot run (an endpoint missing, say) records one failure and
 the next section still runs. With --expect, only the listed checks must pass:
@@ -16,7 +17,9 @@ A run mints 3 relay keys; the relay allows 3 new keys a minute per client, so
 leave a few minutes between runs against one relay.
 
 Uses throwaway rw_conformance-* keys only. Never point it at relay.repowire.io
-or give it a real key: it rotates the keys it makes.
+or give it a real key: it rotates the keys it makes. The one exception is
+--smoke: read-only requests an anonymous client may send, for the cutover's
+checks on production.
 """
 
 import argparse
@@ -1594,11 +1597,42 @@ async def run_held(base: str) -> None:
         check("held: a daemon's dial is 503", await dial_status(base, new_key(), "desk") == 503)
 
 
+async def run_smoke(base: str, issuer: str, relay: str | None) -> None:
+    # Read-only checks a production relay can take: no key is minted, nothing
+    # is registered, and every request is one an anonymous client may send.
+    # The cutover's before/after check (relay.repowire.io on GKE, then on
+    # Cloudflare) and the production Worker's workers.dev URL before T0.
+    async with httpx.AsyncClient(base_url=base, timeout=30, follow_redirects=False) as http:
+        r = await http.get("/health")
+        check("smoke: health is 200", r.status_code == 200, str(r.status_code))
+        served = r.headers.get("x-repowire-relay", "")
+        print(f"INFO  X-Repowire-Relay: {served or '(none)'}", flush=True)
+        if relay is not None:
+            check(f"smoke: X-Repowire-Relay is {relay}", served == relay, served or "(none)")
+        check("smoke: a daemon's dial without a key is 401", await dial_status(base, None, "smoke") == 401)
+        r = await http.get("/")
+        check("smoke: / serves the page", r.status_code == 200 and "<html" in r.text.lower(), str(r.status_code))
+        r = await http.get("/dashboard")
+        check("smoke: dashboard without cookie redirects to /", r.status_code == 302 and r.headers.get("location") == "/", str(r.status_code))
+        r = await http.get("/favicon.ico")
+        check("smoke: favicon served", r.status_code == 200, str(r.status_code))
+        r = await http.get("/.well-known/oauth-authorization-server")
+        meta = r.json() if r.status_code == 200 else {}
+        check(f"smoke: oauth metadata names issuer {issuer}", meta.get("issuer") == issuer and "registration_endpoint" in meta, f"{r.status_code} {meta.get('issuer')}")
+        r = await http.get("/.well-known/oauth-protected-resource/mcp")
+        check("smoke: mcp resource metadata is 200", r.status_code == 200, str(r.status_code))
+        r = await http.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, headers={"Accept": "application/json, text/event-stream"})
+        check("smoke: mcp with no bearer is 401 naming its resource metadata", r.status_code == 401 and "oauth-protected-resource/mcp" in r.headers.get("www-authenticate", ""), str(r.status_code))
+
+
 def main() -> None:
     p = argparse.ArgumentParser()
     p.add_argument("url")
     p.add_argument("--idle", type=float, default=5, help="idle gap in the event stream; 110 proves the 100 s edge limit")
     p.add_argument("--held", action="store_true", help="the relay is held (RELAY_HOLD=1): run only the hold checks")
+    p.add_argument("--smoke", action="store_true", help="read-only checks only (no key minted, nothing written): the one mode allowed against relay.repowire.io")
+    p.add_argument("--issuer", help="with --smoke: the OAuth issuer to expect (default: the URL); the production Worker on workers.dev expects https://relay.repowire.io")
+    p.add_argument("--relay", help="with --smoke: the X-Repowire-Relay value to expect (cloudflare after the cutover; GKE sends none)")
     p.add_argument("--expect", help="file, or directory of *.expected files, of check names that must pass (one per line, # comments); the rest are reported, not failed")
     p.add_argument("--apns-stub", type=int, metavar="PORT", help="run a stub APNs on this port (the relay's APNS_ENDPOINT must point at it) for the push checks")
     p.add_argument("--apns-key", metavar="PEM", help="the relay's throwaway APNs key, to verify its ES256 signature (needs --with cryptography)")
@@ -1608,10 +1642,12 @@ def main() -> None:
     a = p.parse_args()
     global ACCESS_DUMP
     ACCESS_DUMP = a.access_dump
-    if "relay.repowire.io" in a.url:
-        sys.exit("refusing: never run against the production relay")
+    if "relay.repowire.io" in a.url and not a.smoke:
+        sys.exit("refusing: only --smoke may run against the production relay")
+    if (a.issuer or a.relay) and not a.smoke:
+        sys.exit("--issuer and --relay go with --smoke")
     url = a.url.rstrip("/")
-    asyncio.run(run_held(url) if a.held else run(url, a.idle, a.apns_stub, Path(a.apns_key).read_text() if a.apns_key else None, a.mcp_test_auth, set(a.only.split(",")) if a.only else None))
+    asyncio.run(run_smoke(url, a.issuer or url, a.relay) if a.smoke else run_held(url) if a.held else run(url, a.idle, a.apns_stub, Path(a.apns_key).read_text() if a.apns_key else None, a.mcp_test_auth, set(a.only.split(",")) if a.only else None))
     failed = [n for n, ok, _ in RESULTS if not ok]
     print(f"\n{len(RESULTS) - len(failed)}/{len(RESULTS)} passed")
     if not a.expect:
