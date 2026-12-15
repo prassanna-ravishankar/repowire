@@ -384,7 +384,7 @@ func (h *Hub) humanMail(ctx context.Context, human proto.PeerID, to, text string
 		// answered from this result, never sent again.
 		resp.Warning = "delivery to " + string(peer.DisplayName) + " is uncertain; do not resend"
 	}
-	if item, p := h.sentItem(ctx, id); item != "" {
+	if item, p := h.sentItem(context.WithoutCancel(ctx), id); item != "" { // found even if the caller left
 		resp.ID, resp.Peer = item, p
 	}
 	h.markUncertain(ctx, resp)

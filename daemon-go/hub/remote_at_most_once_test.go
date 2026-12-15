@@ -312,6 +312,19 @@ func TestAHumansForwardAcrossMachinesWhoseReceiptWasLostWarns(t *testing.T) {
 		if item["delivery"] != "uncertain" || item["delivery_warning"] != warning {
 			t.Fatalf("GET /inbox/%s = %+v, want delivery uncertain with the warning", id, item)
 		}
+		// Pulled back to an agent here, the doubted hop is settled: the
+		// item stops warning, though it is still open (#1435 review).
+		erin := alpha.agent(t, "erin", "proj", nil)
+		if _, err := alpha.h.reassignAsk(context.Background(), cid, erin.name, "erin owns it"); err != nil {
+			t.Fatalf("reassign: %v", err)
+		}
+		resp, err = http.Get(alpha.srv.URL + "/inbox/" + id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if item := decodeBody(t, resp); item["delivery"] != nil {
+			t.Fatalf("after the pullback GET /inbox/%s = %+v, want no caveat", id, item)
+		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("the forward never returned")
 	}

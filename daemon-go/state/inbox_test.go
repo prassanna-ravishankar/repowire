@@ -312,6 +312,33 @@ func TestAnInboxItemReadsItsDeliveryCaveatFromItsTrace(t *testing.T) {
 	if got, err := store.InboxItem(ctx, sibling.ID); err != nil || got.Delivery != "" {
 		t.Fatalf("sibling on a doubted trace: %+v %v", got, err)
 	}
+	// A later delivery_settled ends it; a later doubt brings it back.
+	if err := store.SettleUncertain(ctx, "notif-8", "notify"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := store.InboxItem(ctx, ids[8]); got.Delivery != "" {
+		t.Fatalf("settled: %+v", got)
+	}
+	if err := store.RecordTrace(ctx, "notif-8", "notify", StageDeliveryUncertain, "uncertain", "notif-8", "", "", map[string]any{"item_id": ids[8], "warning": "again"}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := store.InboxItem(ctx, ids[8]); got.DeliveryWarning != "again" {
+		t.Fatalf("doubted again: %+v", got)
+	}
+	// An unreadable detail on the trace never makes the item unreadable.
+	// (a matched stage, so its detail is read).
+	if err := store.RecordTrace(ctx, "notif-10", "notify", StageDeliverySettled, "ok", "notif-10", "", "", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.db.ExecContext(ctx, `UPDATE delivery_traces SET detail_json = '{bad' WHERE trace_id = 'notif-10' AND stage = ?`, StageDeliverySettled); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := store.InboxItem(ctx, ids[10]); err != nil || got == nil || got.DeliveryWarning != "uncertain notif-10" {
+		t.Fatalf("beside a malformed detail: %+v %v", got, err)
+	}
+	if _, err := store.ListInbox(ctx, InboxFilter{}); err != nil {
+		t.Fatalf("list beside a malformed detail: %v", err)
+	}
 	// A trace pruned under the item: no caveat, no error.
 	if _, err := store.db.ExecContext(ctx, `DELETE FROM delivery_traces WHERE trace_id = 'notif-0'`); err != nil {
 		t.Fatal(err)

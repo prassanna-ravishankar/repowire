@@ -136,13 +136,51 @@ const inboxColumns = `id, direction, kind, trace_id, trace_kind, from_peer_id, f
 // detail's "warning" is the text a surface shows beside the item.
 const StageDeliveryUncertain = "delivery_uncertain"
 
+// StageDeliverySettled ends an item's delivery_uncertain: the hop it
+// doubted was settled another way (pulled back from the other machine).
+const StageDeliverySettled = "delivery_settled"
+
+// SettleUncertain records delivery_settled for each item on traceID whose
+// delivery is doubted, so it no longer carries the caveat (#1435 review).
+func (s *Store) SettleUncertain(ctx context.Context, traceID, kind string) error {
+	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT json_extract(detail_json, '$.item_id') FROM delivery_traces
+		WHERE trace_id = ? AND stage = ? AND json_valid(detail_json)`, traceID, StageDeliveryUncertain)
+	if err != nil {
+		return err
+	}
+	var items []string
+	for rows.Next() {
+		var id sql.NullString
+		if err := rows.Scan(&id); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		if id.Valid {
+			items = append(items, id.String)
+		}
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	for _, id := range items {
+		if err := s.RecordTrace(ctx, traceID, kind, StageDeliverySettled, "ok", traceID, "", "", map[string]any{"item_id": id}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // inboxSelect is inboxColumns plus what an item's delivery trace says of
-// it: the latest delivery_uncertain warning, read in the same query (one
-// indexed lookup per row, no query per item). A trace pruned or never
-// written reads as NULL: no caveat.
+// it: its own latest delivery_uncertain warning, unless a later
+// delivery_settled settled it, read in the same query (one indexed lookup
+// per row, no query per item). A trace pruned or never written, or a stage
+// with an unreadable detail, reads as NULL: no caveat.
 const inboxSelect = inboxColumns + `,
-	(SELECT json_extract(t.detail_json, '$.warning') FROM delivery_traces t
-		WHERE t.trace_id = inbox_items.trace_id AND json_extract(t.detail_json, '$.item_id') = inbox_items.id AND t.stage = '` + StageDeliveryUncertain + `'
+	(SELECT CASE WHEN t.stage = '` + StageDeliveryUncertain + `' THEN json_extract(t.detail_json, '$.warning') END
+		FROM delivery_traces t
+		WHERE t.trace_id = inbox_items.trace_id
+		  AND t.stage IN ('` + StageDeliveryUncertain + `', '` + StageDeliverySettled + `')
+		  AND CASE WHEN json_valid(t.detail_json) THEN json_extract(t.detail_json, '$.item_id') END = inbox_items.id
 		ORDER BY t.seq DESC LIMIT 1)`
 
 // NewInboxItemID mints an inbox item id ("inb-" + 8 hex).
