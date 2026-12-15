@@ -470,3 +470,26 @@ func cloneRow(in map[string]any) map[string]any {
 	}
 	return out
 }
+
+// An id of "." or ".." is a path segment, not an id: the daemon's ServeMux
+// would clean /asks/../wait to another route (#1300). Every tool that takes
+// an id refuses both before anything reaches the machine.
+func TestRelayMCPRefusesDotIDs(t *testing.T) {
+	r := newMCPRig(t)
+	for _, id := range []string{".", ".."} {
+		for name, args := range map[string]map[string]any{
+			"wait":  {"machine": "real-machine", "message_id": id, "timeout_seconds": 0},
+			"reply": {"machine": "real-machine", "message_id": id, "message": "hi"},
+			"send":  {"machine": "real-machine", "to": id, "message": "hi"},
+		} {
+			if msg := r.refused(t, r.access, name, args); !strings.Contains(msg, "required") {
+				t.Fatalf("%s with %q: %q", name, id, msg)
+			}
+		}
+	}
+	select {
+	case frame := <-r.frames:
+		t.Fatalf("the agent received %v", frame)
+	default:
+	}
+}

@@ -386,7 +386,9 @@ func (s *Server) validateMessage(ctx context.Context, g oauthGrant, conn *daemon
 
 // validID is a peer or message id fit to put in a daemon path.
 func validID(id string) bool {
-	return id != "" && len(id) <= 256 && !strings.ContainsAny(id, "/?#%\\")
+	// "." and ".." are path segments: the daemon's ServeMux cleans
+	// /asks/../wait to another route and redirects there (#1300).
+	return id != "" && id != "." && id != ".." && len(id) <= 256 && !strings.ContainsAny(id, "/?#%\\")
 }
 
 // needCapability refuses, saying why, when conn's daemon lacks capability.
