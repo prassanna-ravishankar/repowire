@@ -2,6 +2,7 @@ package hub
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"net/http"
 	"net/http/httptest"
@@ -300,7 +301,7 @@ func TestEnforcedRefusalLeavesThePeerOfflineWithAReason(t *testing.T) {
 // build before the fix) connects without a socket. The peer keeps its socket.
 func TestAfterARehookThePeerKeepsItsSocket(t *testing.T) {
 	s := newPaneConnectHub(t, paneProcs{alive: map[int]bool{901: true}, root: map[int]int{901: 900}})
-	resp, conn := s.connect(t, "%40", 901, "", map[string]any{"tmux_socket": "/srv/live"})
+	resp, conn := s.connect(t, "%40", 901, "", map[string]any{"tmux_socket": service.TestDaemonSocket})
 	id, _ := resp["session_id"].(string)
 	if resp["type"] != "connected" || id == "" {
 		t.Fatalf("connect = %v", resp)
@@ -310,7 +311,22 @@ func TestAfterARehookThePeerKeepsItsSocket(t *testing.T) {
 		t.Fatalf("rehooked connect = %v", again)
 	}
 	p, ok := s.h.reg.GetPeer(proto.PeerID(id))
-	if !ok || p.TmuxSocket == nil || *p.TmuxSocket != proto.CanonicalSocket("/srv/live") {
+	if !ok || p.TmuxSocket == nil || *p.TmuxSocket != proto.CanonicalSocket(service.TestDaemonSocket) {
 		t.Fatalf("after the rehook the peer's socket is %v", p.TmuxSocket)
+	}
+}
+
+// A pane on another tmux server is not verified against the daemon's pane
+// with the same id: that pane is someone else's (#1399). The connect is
+// refused by name, and no peer is registered for it.
+func TestAPaneOnAnotherServerIsNotVerifiedAgainstTheDaemonsPane(t *testing.T) {
+	s := newPaneConnectHub(t, paneProcs{alive: map[int]bool{901: true}, root: map[int]int{901: 900}})
+	resp, _ := s.connect(t, "%40", 901, "", map[string]any{"tmux_socket": "/srv/other"})
+	if resp["type"] != "error" || resp["code"] != codeForeignTmuxServer || resp["final"] != true ||
+		!strings.Contains(fmt.Sprint(resp["error"]), "run the agent in the daemon's tmux server") {
+		t.Fatalf("connect from another server = %v, want foreign_tmux_server", resp)
+	}
+	if peers := s.h.reg.GetAllPeers(); len(peers) != 0 {
+		t.Fatalf("registered %d peers for another server's pane", len(peers))
 	}
 }

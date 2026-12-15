@@ -577,7 +577,7 @@ func (s *SpawnService) Launch(cfg SpawnConfig) (SpawnResult, error) {
 	}
 
 	if result.PaneID != "" {
-		s.own.MarkSpawned(result.PaneID)
+		s.own.MarkSpawned(LocalPane(result.PaneID))
 		var peerID *string
 		if cfg.PeerID != nil {
 			id := string(*cfg.PeerID)

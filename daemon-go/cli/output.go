@@ -23,10 +23,10 @@ func printPeers(result map[string]any) {
 func renderPeers(w io.Writer, result map[string]any, width int) {
 	peers := anySlice(result["peers"])
 	if width <= 0 {
-		fmt.Fprintln(w, "peer_id\tname\tproject\tcircle\trole\tstatus\tpath\tbackend\tturn_state\tmodel\tsource\tinitiator\taddressable\tparent_peer_id")
+		fmt.Fprintln(w, "peer_id\tname\tproject\tcircle\trole\tstatus\tpath\tbackend\tturn_state\tmodel\tsource\tinitiator\taddressable\tparent_peer_id\thandover_pending_since")
 		for _, raw := range peers {
 			p, _ := raw.(map[string]any)
-			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%t\t%s\n", peerField(p, "peer_id"), peerName(p), peerProject(p), peerField(p, "circle"), peerField(p, "role"), peerField(p, "status"), peerField(p, "path"), peerField(p, "backend"), peerField(p, "turn_state"), peerField(p, "model"), peerField(p, "source"), peerField(p, "initiator"), peerAddressable(p), peerField(p, "parent_peer_id"))
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%t\t%s\t%s\n", peerField(p, "peer_id"), peerName(p), peerProject(p), peerField(p, "circle"), peerField(p, "role"), peerField(p, "status"), peerField(p, "path"), peerField(p, "backend"), peerField(p, "turn_state"), peerField(p, "model"), peerField(p, "source"), peerField(p, "initiator"), peerAddressable(p), peerField(p, "parent_peer_id"), peerField(p, "handover_pending_since"))
 		}
 		return
 	}
@@ -82,9 +82,13 @@ func peerAddressable(p map[string]any) bool {
 
 // peerOriginTag marks rows a reader would otherwise mistake for a normal
 // agent: a thread that cannot take input, a runtime-internal thread, or a
-// sub-agent, with its nickname when the runtime gave it one.
+// sub-agent, with its nickname when the runtime gave it one; and a peer whose
+// new ws-hook has not taken over from the old one (#1399).
 func peerOriginTag(p map[string]any) string {
 	var parts []string
+	if peerField(p, "handover_pending_since") != "" {
+		parts = append(parts, "hook-handover-stalled")
+	}
 	if !peerAddressable(p) {
 		parts = append(parts, "no-input")
 	}

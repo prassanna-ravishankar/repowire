@@ -15,6 +15,7 @@ package service
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -54,6 +55,11 @@ type OwnershipRecord struct {
 	TmuxSession string  `json:"tmux_session"`
 	Machine     string  `json:"machine"`
 	PeerID      *string `json:"peer_id"`
+	// TmuxSocket is the tmux server the pane was spawned on: the daemon's own
+	// (#1399). A record without one predates it and was written for the
+	// daemon's own server too; a record naming another server is not this
+	// daemon's to prove, probe or kill.
+	TmuxSocket string `json:"tmux_socket,omitempty"`
 	// Profile is the spawn profile the pane was launched with, so restart can
 	// rebuild the same launch line.
 	Profile   string  `json:"profile,omitempty"`
@@ -78,12 +84,14 @@ type TmuxPaneEvidence struct {
 // PeerAgentPIDs returns the agent pids known for p on paneID: its registered
 // agent_pid, and the one the pane's ws-hook metadata records for p's peer_id
 // (rejected or not: a recycled pid is still evidence the pane's proof is stale).
-func PeerAgentPIDs(paneID string, p *proto.Peer) []int {
+//
+// pane is the daemon's pane the agent was proven in (on its own server).
+func PeerAgentPIDs(pane proto.Pane, p *proto.Peer) []int {
 	var pids []int
 	if p.AgentPID != nil && *p.AgentPID > 0 {
 		pids = append(pids, *p.AgentPID)
 	}
-	meta := hooks.ReadPaneRuntimeMetadata(paneID)
+	meta := hooks.ReadPaneRuntimeMetadata(pane)
 	if id, _ := meta["peer_id"].(string); id != "" && id == string(p.PeerID) {
 		if pid, _ := meta["agent_pid"].(float64); pid > 0 {
 			pids = append(pids, int(pid))
@@ -120,8 +128,9 @@ func PaneRunsPeer(proc ProcessControl, ev *TmuxPaneEvidence, p *proto.Peer) bool
 	if p.AgentPID != nil && *p.AgentPID > 0 && proc.Alive(*p.AgentPID) {
 		return proc.InTree(*p.AgentPID, root)
 	}
-	meta := hooks.ReadPaneRuntimeMetadata(ev.PaneID)
-	for _, pid := range PeerAgentPIDs(ev.PaneID, p) {
+	pane := LocalPane(ev.PaneID) // ev is the daemon's own server's evidence
+	meta := hooks.ReadPaneRuntimeMetadata(pane)
+	for _, pid := range PeerAgentPIDs(pane, p) {
 		if proc.Alive(pid) && proc.InTree(pid, root) && sameProcess(pid, meta) {
 			return true
 		}
@@ -152,13 +161,17 @@ type OwnershipValidation struct {
 // set. Backed by ~/.repowire/spawn_ownership.json (atomic temp+rename) and an
 // in-process set of pane ids spawned this daemon life. Mirrors the module-level
 // functions + _SPAWNED_PANE_IDS in Python.
+//
+// Every pane is a proto.Pane, never a bare id (#1399): the store records,
+// probes and kills panes on the daemon's own tmux server only, so a pane on
+// any other server is never found, matched or proved here, whatever its id.
 type PaneOwnership interface {
 	Record(rec OwnershipRecord)
-	Forget(paneID string)
-	UpdatePlacement(paneID, tmuxSession, circle string)
-	MarkSpawned(paneID string)
-	IsSpawned(paneID string) bool
-	ValidateBootstrap(paneID string) OwnershipValidation
+	Forget(pane proto.Pane)
+	UpdatePlacement(pane proto.Pane, tmuxSession, circle string)
+	MarkSpawned(pane proto.Pane)
+	IsSpawned(pane proto.Pane) bool
+	ValidateBootstrap(pane proto.Pane) OwnershipValidation
 	ValidateForPeer(p *proto.Peer) OwnershipValidation
 	BackfillPeerID(p *proto.Peer, v OwnershipValidation)
 	SetRoleForPeer(p *proto.Peer, role proto.PeerRole) int
@@ -175,6 +188,30 @@ type fileOwnership struct {
 	probe       func(paneID string) *TmuxPaneEvidence
 	proc        ProcessControl
 	spawned     map[string]struct{}
+	// local is a pane id on the daemon's own tmux server (LocalPane; tests
+	// replace it).
+	local func(id string) proto.Pane
+}
+
+// ownServer reports whether pane is on the daemon's own tmux server, the only
+// one whose panes this store probes (bare tmux) and proves (#1399). A pane
+// whose server is unknown is not.
+func (o *fileOwnership) ownServer(pane proto.Pane) bool { return pane.Same(o.local(pane.ID)) }
+
+// recordOwn reports whether rec was written for the daemon's own server.
+func (o *fileOwnership) recordOwn(rec OwnershipRecord) bool {
+	return rec.TmuxSocket == "" || o.ownServer(proto.Pane{Socket: rec.TmuxSocket, ID: rec.PaneID})
+}
+
+// foreignPane is the refusal for a peer pane this daemon cannot prove: on
+// another tmux server, or on one it does not know (#1399).
+func foreignPane(pane proto.Pane, local proto.Pane) OwnershipValidation {
+	if pane.Socket == "" {
+		return OwnershipValidation{Error: "rehook_first",
+			Hint: "The peer's tmux server is not known (it registered from an older hook or plugin); run `repowire peers rehook` for it, or restart the agent, then retry."}
+	}
+	return OwnershipValidation{Error: "foreign_tmux_server",
+		Hint: fmt.Sprintf("The peer's pane is on tmux server %s; the daemon controls panes only on its own server (%s). Stop or restart the agent from its own tmux session; see #1400.", pane.Socket, firstNonEmpty(local.Socket, "none running"))}
 }
 
 // NewFileOwnership constructs the file-backed ownership store. selfMachine is the
@@ -191,28 +228,30 @@ func NewFileOwnership(selfMachine string, probe func(paneID string) *TmuxPaneEvi
 		probe:       probe,
 		proc:        NewProcessControl(),
 		spawned:     make(map[string]struct{}),
+		local:       LocalPane,
 	}
 }
 
 // MarkSpawned adds a pane id to the in-process spawned set (the strongest, but
 // daemon-lifetime-only, destructive proof). Idempotent.
-func (o *fileOwnership) MarkSpawned(paneID string) {
-	if paneID == "" {
+func (o *fileOwnership) MarkSpawned(pane proto.Pane) {
+	if !o.ownServer(pane) {
 		return
 	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	o.spawned[paneID] = struct{}{}
+	o.spawned[pane.ID] = struct{}{}
 }
 
-// IsSpawned reports whether the pane is in the in-process spawned set.
-func (o *fileOwnership) IsSpawned(paneID string) bool {
-	if paneID == "" {
+// IsSpawned reports whether pane, on the daemon's own server, is in the
+// in-process spawned set. A pane on another server never is, whatever its id.
+func (o *fileOwnership) IsSpawned(pane proto.Pane) bool {
+	if !o.ownServer(pane) {
 		return false
 	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	_, ok := o.spawned[paneID]
+	_, ok := o.spawned[pane.ID]
 	return ok
 }
 
@@ -230,6 +269,9 @@ func (o *fileOwnership) Record(rec OwnershipRecord) {
 	if rec.Machine == "" {
 		rec.Machine = o.selfMachine
 	}
+	if rec.TmuxSocket == "" {
+		rec.TmuxSocket = o.local(rec.PaneID).Socket // spawned on the daemon's own server
+	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	records := o.loadLocked()
@@ -240,10 +282,11 @@ func (o *fileOwnership) Record(rec OwnershipRecord) {
 // Forget removes any durable proof for paneID AND discards it from the spawned
 // set (mirrors forget_spawn_ownership + the _SPAWNED_PANE_IDS.discard in
 // forget_spawned_pane). Idempotent.
-func (o *fileOwnership) Forget(paneID string) {
-	if paneID == "" {
+func (o *fileOwnership) Forget(pane proto.Pane) {
+	if !o.ownServer(pane) {
 		return
 	}
+	paneID := pane.ID
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	delete(o.spawned, paneID)
@@ -255,15 +298,16 @@ func (o *fileOwnership) Forget(paneID string) {
 }
 
 // UpdatePlacement keeps durable proof aligned with tmux renames.
-func (o *fileOwnership) UpdatePlacement(paneID, tmuxSession, circle string) {
-	if paneID == "" || tmuxSession == "" {
+func (o *fileOwnership) UpdatePlacement(pane proto.Pane, tmuxSession, circle string) {
+	if !o.ownServer(pane) || tmuxSession == "" {
 		return
 	}
+	paneID := pane.ID
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	records := o.loadLocked()
 	record, ok := records[paneID]
-	if !ok || (record.TmuxSession == tmuxSession && (circle == "" || record.Circle == circle)) {
+	if !ok || !o.recordOwn(record) || (record.TmuxSession == tmuxSession && (circle == "" || record.Circle == circle)) {
 		return
 	}
 	record.TmuxSession = tmuxSession
@@ -276,10 +320,23 @@ func (o *fileOwnership) UpdatePlacement(paneID, tmuxSession, circle string) {
 
 // ValidateBootstrap returns live tmux evidence for initial registration. A
 // durable ownership record, when present, additionally proves the spawn role.
-func (o *fileOwnership) ValidateBootstrap(paneID string) OwnershipValidation {
-	if paneID == "" {
+//
+// The pane is probed on the daemon's own tmux server, so a pane that names
+// another server is refused rather than judged by the evidence of the
+// daemon's same-numbered pane (#1399). One whose server is unknown (a client
+// that predates tmux_socket) is taken to be on the daemon's own, as before:
+// registration is not destructive, and those clients have no other server.
+func (o *fileOwnership) ValidateBootstrap(pane proto.Pane) OwnershipValidation {
+	if pane.ID == "" {
 		return OwnershipValidation{Error: "missing_ownership", Hint: "Pane-backed registration requires a pane id."}
 	}
+	if pane.Socket != "" && !o.ownServer(pane) {
+		refusal := foreignPane(pane, o.local(pane.ID))
+		refusal.Hint = fmt.Sprintf("The agent's pane is on tmux server %s, and this daemon registers panes only on its own server (%s): run the agent in the daemon's tmux server, or see #1400.",
+			pane.Socket, firstNonEmpty(o.local(pane.ID).Socket, "none running"))
+		return refusal
+	}
+	paneID := pane.ID
 	ev := o.probe(paneID)
 	if ev == nil {
 		return OwnershipValidation{Error: "pane_not_live", Hint: "The pane is not visible in tmux."}
@@ -287,7 +344,7 @@ func (o *fileOwnership) ValidateBootstrap(paneID string) OwnershipValidation {
 	o.mu.Lock()
 	rec, ok := o.loadLocked()[paneID]
 	o.mu.Unlock()
-	if !ok {
+	if !ok || !o.recordOwn(rec) {
 		return OwnershipValidation{OK: true, Evidence: ev}
 	}
 	if rec.Machine != "" && rec.Machine != o.selfMachine {
@@ -302,7 +359,7 @@ func (o *fileOwnership) ValidateBootstrap(paneID string) OwnershipValidation {
 	// session. A window rename within the same session on the same server
 	// remains a fail-loud mismatch until UpdatePlacement has reconciled the proof.
 	if recordPredatesServer(rec, ev) || (tmuxSessionName(rec.TmuxSession) != "" && ev.SessionName != "" && tmuxSessionName(rec.TmuxSession) != ev.SessionName) {
-		o.Forget(paneID)
+		o.Forget(o.local(paneID))
 		return OwnershipValidation{OK: true, Evidence: ev}
 	}
 	if ev.TmuxSession != rec.TmuxSession || NormPath(ev.CurrentPath) != NormPath(rec.Path) {
@@ -320,8 +377,14 @@ func tmuxSessionName(target string) string {
 // proof wins; a failed direct validation falls back to the unique
 // identity-correlated proof (find_spawn_ownership_for_peer). This is the seam the
 // routes call.
+//
+// A peer whose pane is on another tmux server, or on one not known, proves
+// nothing here (#1399): the records and the probe are the daemon's server's.
 func (o *fileOwnership) ValidateForPeer(p *proto.Peer) OwnershipValidation {
 	var direct *OwnershipValidation
+	if pane := proto.PeerPane(p); pane.ID != "" && !o.ownServer(pane) {
+		return foreignPane(pane, o.local(pane.ID))
+	}
 	if p.PaneID != nil && *p.PaneID != "" {
 		v := o.validateDirect(p)
 		if v.OK {
@@ -355,7 +418,7 @@ func (o *fileOwnership) validateDirect(p *proto.Peer) OwnershipValidation {
 	o.mu.Lock()
 	rec, ok := o.loadLocked()[paneID]
 	o.mu.Unlock()
-	if !ok {
+	if !ok || !o.recordOwn(rec) {
 		return OwnershipValidation{Error: "missing_ownership",
 			Hint: "No durable Repowire spawn ownership proof exists for this pane."}
 	}
@@ -399,7 +462,7 @@ func (o *fileOwnership) findForPeer(p *proto.Peer) OwnershipValidation {
 	var matches []OwnershipValidation
 	sawIdentity, sawDead, sawMismatch, sawUnbound := false, false, false, false
 	for _, rec := range records {
-		if rec.Machine != "" && rec.Machine != o.selfMachine {
+		if (rec.Machine != "" && rec.Machine != o.selfMachine) || !o.recordOwn(rec) {
 			continue
 		}
 		if rec.PeerID != nil && *rec.PeerID != string(p.PeerID) {
@@ -487,7 +550,7 @@ func (o *fileOwnership) SetRoleForPeer(p *proto.Peer, role proto.PeerRole) int {
 		o.mu.Lock()
 		rec, ok := o.loadLocked()[*p.PaneID]
 		o.mu.Unlock()
-		if ok && rec.PeerID == nil {
+		if ok && rec.PeerID == nil && o.recordOwn(rec) && o.ownServer(proto.PeerPane(p)) {
 			asRecorded := *p
 			asRecorded.Role = proto.PeerRole(rec.Role)
 			if v := o.validateDirect(&asRecorded); v.OK {
@@ -521,7 +584,7 @@ func (o *fileOwnership) PruneDead() int {
 	records := o.loadLocked()
 	var dead []string
 	for paneID, rec := range records {
-		if o.probe(rec.PaneID) == nil {
+		if o.recordOwn(rec) && o.probe(rec.PaneID) == nil {
 			dead = append(dead, paneID)
 		}
 	}
@@ -619,11 +682,11 @@ func NormPath(path string) string {
 // long-lived ws-hook can outlive several identities of its session; the
 // metadata it rewrites on every confirmed connect is the latest, while the
 // claim in its connect frame may be the one it was started with.
-func PaneConfirmedPeer(paneID string, pid int) (proto.PeerID, bool) {
-	if paneID == "" || pid <= 0 {
+func PaneConfirmedPeer(pane proto.Pane, pid int) (proto.PeerID, bool) {
+	if pane.ID == "" || pid <= 0 {
 		return "", false
 	}
-	meta := hooks.ReadPaneRuntimeMetadata(paneID)
+	meta := hooks.ReadPaneRuntimeMetadata(pane)
 	id, _ := meta["peer_id"].(string)
 	metaPID, _ := meta["agent_pid"].(float64)
 	if id == "" || int(metaPID) != pid || !sameProcess(pid, meta) {
@@ -632,7 +695,7 @@ func PaneConfirmedPeer(paneID string, pid int) (proto.PeerID, bool) {
 	// Metadata from hooks that predate agent_started names its process by pid
 	// alone. Pane ids restart when the tmux server does and pids are reused, so
 	// such a file must at least have been written while this process ran.
-	if recorded, _ := meta["agent_started"].(string); recorded == "" && !writtenSinceStart(hooks.WSHookMetaPath(paneID), pid) {
+	if recorded, _ := meta["agent_started"].(string); recorded == "" && !writtenSinceStart(hooks.WSHookMetaPath(pane), pid) {
 		return "", false
 	}
 	return proto.PeerID(id), true

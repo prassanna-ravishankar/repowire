@@ -109,6 +109,8 @@ export interface TmuxPlacement {
   circle: string;
   circleSource: "tmux" | "tmux_window" | "fallback";
   pane?: string;
+  // The tmux server the pane is on: a pane id is unique only within it (#1399).
+  tmuxSocket?: string;
   tmuxSession?: string;
 }
 
@@ -144,6 +146,7 @@ async function tmuxPlacement(): Promise<TmuxPlacement> {
     const [session, window, windowId] = output.split("\t");
     const id = /^@(\d+)$/.exec(windowId ?? "");
     placement.pane = pane;
+    placement.tmuxSocket = process.env.TMUX.split(",")[0];
     if (session && window) placement.tmuxSession = `${session}:${window}`;
     if (!explicitCircle) {
       placement.circle = boundary === "window" ? (id ? `window-${id[1]}` : "") : session;
@@ -167,7 +170,7 @@ async function tmuxPlacement(): Promise<TmuxPlacement> {
 export function connectFrame(
   placement: TmuxPlacement,
   claimedPeerId: string | null,
-  opts: { proposedName?: string; projectPath?: string; authToken?: string } = {},
+  opts: { proposedName?: string; projectPath?: string; authToken?: string; hookEpoch?: string } = {},
 ): Record<string, unknown> {
   const authToken = opts.authToken ?? daemonAuthToken();
   return {
@@ -178,20 +181,29 @@ export function connectFrame(
     backend: "claude-code",
     path: opts.projectPath ?? PROJECT_PATH,
     ...(claimedPeerId ? { peer_id: claimedPeerId } : {}),
+    // A pane id is unique only within its tmux server, so the server's socket
+    // goes with it; the daemon canonicalizes it (#1399).
     ...(placement.pane ? { pane_id: placement.pane } : {}),
+    ...(placement.pane && placement.tmuxSocket ? { tmux_socket: placement.tmuxSocket } : {}),
     ...(placement.tmuxSession ? { tmux_session: placement.tmuxSession } : {}),
     ...(authToken ? { auth_token: authToken } : {}),
+    // The epoch this connection holds for its peer and pane, "" before the
+    // daemon gave one: a newer holder makes the daemon refuse this one (#1399).
+    hook_epoch: opts.hookEpoch ?? "",
   };
 }
 
 /**
- * What a refused connect means for the next one: a final refusal (an operator
- * closed the peer) stops reconnecting, as running ws-hooks do; a soft
- * retirement drops the claim, so the next connect registers afresh.
+ * What a refused connect means for the next one: an operator's close stops
+ * reconnecting, as running ws-hooks do; any other final refusal (a newer
+ * connection holds the session's pane, or the pane is on another tmux server
+ * than the daemon's, #1399) stops too, and the session is told the daemon's
+ * reason; a soft retirement drops the claim, so the next connect registers
+ * afresh.
  */
-export function afterRefusal(msg: { code?: string; final?: boolean }): "stop" | "forget" | null {
-  if (msg.code !== "peer_retired") return null;
-  return msg.final ? "stop" : "forget";
+export function afterRefusal(msg: { code?: string; final?: boolean }): "stop" | "forget" | "refused" | null {
+  if (msg.code === "peer_retired") return msg.final ? "stop" : "forget";
+  return msg.final ? "refused" : null;
 }
 
 export interface InboundMessage {
@@ -250,6 +262,7 @@ export function attachmentText(attachments: unknown): string {
 export class DaemonSession {
   private ws: WebSocket | null = null;
   private sessionId: string | null = null;
+  private hookEpoch = "";
   private displayName: string = PROPOSED_NAME;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private stopped = false;
@@ -291,7 +304,7 @@ export class DaemonSession {
     this.ws = new WebSocket(url);
 
     this.ws.on("open", () => {
-      this.ws!.send(JSON.stringify(connectFrame(placement, this.sessionId)));
+      this.ws!.send(JSON.stringify(connectFrame(placement, this.sessionId, { hookEpoch: this.hookEpoch })));
     });
 
     this.ws.on("message", async (data: WebSocket.Data) => {
@@ -305,7 +318,16 @@ export class DaemonSession {
 
       if (msg.type === "error") {
         const next = afterRefusal(msg);
-        if (next === "stop") {
+        if (next === "refused") {
+          this.stopped = true;
+          const reason = String(msg.error || msg.code);
+          console.error(`repowire: the daemon refused this session for good (${msg.code}): ${reason}; not reconnecting`);
+          try {
+            await this.onStop(`Repowire refused this session's connection and it will not reconnect: ${reason}`);
+          } catch (err) {
+            console.error(`repowire: could not tell the session it left the mesh: ${err instanceof Error ? err.message : String(err)}`);
+          }
+        } else if (next === "stop") {
           this.stopped = true;
           console.error(`repowire: peer ${this.sessionId} was closed by the operator; not reconnecting`);
           const notice =
@@ -322,12 +344,14 @@ export class DaemonSession {
         } else if (next === "forget") {
           console.error(`repowire: peer ${this.sessionId} is retired; registering afresh`);
           this.sessionId = null;
+          this.hookEpoch = "";
         }
         return;
       }
 
       if (msg.type === "connected") {
         this.sessionId = msg.session_id;
+        if (typeof msg.hook_epoch === "string" && msg.hook_epoch) this.hookEpoch = msg.hook_epoch;
         if (msg.display_name) this.displayName = msg.display_name;
         console.error(`repowire: connected as ${this.displayName} (${this.sessionId})`);
         return;

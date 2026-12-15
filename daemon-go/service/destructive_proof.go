@@ -27,7 +27,7 @@ type DestructiveProof struct {
 // must be running in the pane (#529).
 func (s *SpawnService) DestructivePaneProof(proc ProcessControl, p *proto.Peer) DestructiveProof {
 	proof := s.paneProof(proc, p)
-	if !proof.OK || len(PeerAgentPIDs(proof.PaneID, p)) == 0 {
+	if !proof.OK || len(PeerAgentPIDs(LocalPane(proof.PaneID), p)) == 0 {
 		return proof
 	}
 	// A known agent outside a visible pane vetoes every Mode: the pane's proof
@@ -47,7 +47,15 @@ func (s *SpawnService) DestructivePaneProof(proc ProcessControl, p *proto.Peer) 
 func (s *SpawnService) paneProof(proc ProcessControl, p *proto.Peer) DestructiveProof {
 	own := s.Ownership()
 
-	if p.PaneID != nil && *p.PaneID != "" && own.IsSpawned(*p.PaneID) {
+	// Every proof below probes and kills on the daemon's own tmux server, so a
+	// peer pane on another server, or on one not known, is refused first
+	// (#1399). The ownership store refuses it again by its own keying.
+	pane := proto.PeerPane(p)
+	if local := LocalPane(pane.ID); pane.ID != "" && !pane.Same(local) {
+		refusal := foreignPane(pane, local)
+		return DestructiveProof{PaneID: pane.ID, TmuxSession: derefStr(p.TmuxSession), ErrCode: refusal.Error, Hint: refusal.Hint}
+	}
+	if pane.ID != "" && own.IsSpawned(pane) {
 		return DestructiveProof{OK: true, PaneID: *p.PaneID, Mode: "repowire_spawned_pane",
 			TmuxSession: derefStr(p.TmuxSession)}
 	}
@@ -86,7 +94,7 @@ func (s *SpawnService) paneProof(proc ProcessControl, p *proto.Peer) Destructive
 	// owning peer_id into ws-hook-<pane>.meta.json; a match proves this peer really
 	// occupies the live pane (not merely shares its path). Parity with
 	// spawn.py destructive proof mode 3. Path match alone is still NOT proof.
-	if meta := hooks.ReadPaneRuntimeMetadata(*p.PaneID); meta != nil {
+	if meta := hooks.ReadPaneRuntimeMetadata(pane); meta != nil {
 		if mpid, _ := meta["peer_id"].(string); mpid != "" {
 			if mpid == string(p.PeerID) {
 				if !PaneRunsPeer(proc, ev, p) {
@@ -140,7 +148,7 @@ func (s *SpawnService) StopProven(proc ProcessControl, p *proto.Peer, want strin
 	if !proof.OK || proof.PaneID == "" || !s.Container().Stop(proof.PaneID) {
 		return StopOutcome{Proof: proof}
 	}
-	s.Ownership().Forget(proof.PaneID)
-	hooks.ClearPaneRuntimeState(proof.PaneID)
+	s.Ownership().Forget(LocalPane(proof.PaneID))
+	hooks.ClearPaneRuntimeState(LocalPane(proof.PaneID))
 	return StopOutcome{Proof: proof, Stopped: true}
 }

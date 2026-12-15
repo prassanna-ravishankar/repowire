@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterRefusal, attachmentText, connectFrame, daemonAuthToken, daemonUrl, formatInboundContent, permissionQuestion, permissionVerdict, type InboundMessage } from "./daemon-session";
 
-const placement = { circle: "1", circleSource: "tmux" as const, pane: "%3" };
+const placement = { circle: "1", circleSource: "tmux" as const, pane: "%3", tmuxSocket: "/tmp/tmux-501/default" };
 const opts = { proposedName: "channel", projectPath: "/work/app", authToken: "" };
 
 describe("connectFrame", () => {
@@ -18,6 +18,18 @@ describe("connectFrame", () => {
     const frame = connectFrame(placement, "repow-1-abcd1234", opts);
     expect(frame).toMatchObject({ type: "connect", backend: "claude-code", path: "/work/app", peer_id: "repow-1-abcd1234", pane_id: "%3" });
   });
+
+  // #1399: a pane id names a pane only within one tmux server.
+  test("a pane goes with its tmux server", () => {
+    expect(connectFrame(placement, null, opts)).toMatchObject({ pane_id: "%3", tmux_socket: "/tmp/tmux-501/default" });
+    const { pane: _, ...paneless } = placement;
+    expect(connectFrame(paneless, null, opts)).not.toHaveProperty("tmux_socket");
+  });
+
+  test("a connect presents the hook epoch it holds, empty before it has one", () => {
+    expect(connectFrame(placement, null, opts)).toMatchObject({ hook_epoch: "" });
+    expect(connectFrame(placement, "repow-1-abcd1234", { ...opts, hookEpoch: "e1" })).toMatchObject({ hook_epoch: "e1" });
+  });
 });
 
 describe("afterRefusal", () => {
@@ -26,6 +38,11 @@ describe("afterRefusal", () => {
   });
   test("a soft retirement drops the claim", () => {
     expect(afterRefusal({ code: "peer_retired", final: false })).toBe("forget");
+  });
+  // #1399: a newer connection holds the session's pane, or it is on another tmux server.
+  test("any other final refusal stops, with the daemon's reason", () => {
+    expect(afterRefusal({ code: "unproven_takeover", final: true })).toBe("refused");
+    expect(afterRefusal({ code: "foreign_tmux_server", final: true })).toBe("refused");
   });
   test("other errors change nothing", () => {
     expect(afterRefusal({ code: "something_else" })).toBeNull();

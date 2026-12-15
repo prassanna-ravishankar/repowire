@@ -228,13 +228,13 @@ func newRestartFixture(t *testing.T, commands map[proto.AgentType]string) *resta
 	}
 	svc := service.NewSpawnService(rt, own, commands, []string{t.TempDir()}).
 		WithRuntimeConfig(nil, map[string]string{"PATH": bin, "SECRET_TOKEN": "s3cr3t"})
-	own.MarkSpawned(restartOldPane)
+	own.MarkSpawned(service.LocalPane(restartOldPane))
 
 	pane, pid := restartOldPane, 101
 	p := &proto.Peer{
 		PeerID: "repow-mesh-old", DisplayName: "proj", Path: project, Machine: "test-host",
 		Backend: proto.AgentClaudeCode, Circle: "mesh", Status: proto.StatusOnline, Role: proto.RoleAgent,
-		PaneID: &pane, AgentPID: &pid, Metadata: map[string]any{"hook_session_id": "5e1f0c2a-0000-4000-8000-000000000001", "hook_version": float64(proto.CurrentHookVersion)},
+		PaneID: &pane, TmuxSocket: daemonSocket(), AgentPID: &pid, Metadata: map[string]any{"hook_session_id": "5e1f0c2a-0000-4000-8000-000000000001", "hook_version": float64(proto.CurrentHookVersion)},
 	}
 	reg := &restartRegistry{fakeSpawnRegistry: fakeSpawnRegistry{peers: []*proto.Peer{p}}}
 	f := &restartFixture{rt: rt, reg: reg, peer: p, project: project, home: home, bin: bin, notes: make(chan service.NotifyParams, 4)}
@@ -243,7 +243,7 @@ func newRestartFixture(t *testing.T, commands map[proto.AgentType]string) *resta
 		newPane := cfg.Reserved.PaneID
 		reg.register(&proto.Peer{
 			PeerID: *cfg.PeerID, DisplayName: "proj", Path: cfg.Path, Backend: cfg.Backend, Circle: cfg.Circle,
-			Status: proto.StatusOnline, Role: proto.RoleAgent, PaneID: &newPane, Metadata: map[string]any{"hook_session_id": "5e1f0c2a-0000-4000-8000-000000000001"},
+			Status: proto.StatusOnline, Role: proto.RoleAgent, PaneID: &newPane, TmuxSocket: daemonSocket(), Metadata: map[string]any{"hook_session_id": "5e1f0c2a-0000-4000-8000-000000000001"},
 		})
 	}
 	h := &Hub{}
@@ -453,7 +453,7 @@ func TestRestartRegisterTimeoutIsNotAManualRelaunch(t *testing.T) {
 
 func TestRestartRefusesUnprovenLivePane(t *testing.T) {
 	f := newRestartFixture(t, map[proto.AgentType]string{proto.AgentClaudeCode: "claude"})
-	f.h.spawn.svc.Ownership().Forget(restartOldPane)
+	f.h.spawn.svc.Ownership().Forget(service.LocalPane(restartOldPane))
 
 	out := f.restart(t, RestartPeerRequest{})
 

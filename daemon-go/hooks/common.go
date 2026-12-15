@@ -173,53 +173,59 @@ func WriteRuntimeIdentity(backend, sessionID string, update map[string]any) erro
 	return err
 }
 
-func paneToken(paneID string) string {
-	value := strings.NewReplacer("%", "", "/", "", "\\", "").Replace(paneID)
-	if value == "" {
-		return "unknown"
-	}
-	return value
-}
-
 func paneLogsDir() string { return birthcert.Dir() }
 
-func wsHookPath(paneID, suffix string) string {
-	return filepath.Join(paneLogsDir(), "ws-hook-"+paneToken(paneID)+suffix)
+// wsHookPath is where pane keeps its local hook state, by proto.PaneToken: a
+// pane on another tmux server, even one with the same number, has its own
+// files (#1399). "" for a pane with no token (its server or id unknown),
+// which has no pane-scoped state. Files named by a bare pane number, from
+// hooks before #1399, are never read, written or removed.
+func wsHookPath(pane proto.Pane, suffix string) string {
+	token := proto.PaneToken(pane)
+	if token == "" {
+		return ""
+	}
+	return filepath.Join(paneLogsDir(), "ws-hook-"+token+suffix)
 }
 
-func WSHookMetaPath(paneID string) string { return wsHookPath(paneID, ".meta.json") }
+// WSHookMetaPath is pane's metadata file, or "" (see wsHookPath).
+func WSHookMetaPath(pane proto.Pane) string { return wsHookPath(pane, ".meta.json") }
 
-// ReadPaneRuntimeMetadata reads hook-owned pane metadata, falling back to the
-// legacy cwd file when an older hook has not written metadata yet.
-func ReadPaneRuntimeMetadata(paneID string) map[string]any {
-	if paneID == "" {
+// ReadPaneRuntimeMetadata reads pane's hook-owned metadata: empty when there
+// is none, or when the file does not name pane itself (its tmux server and
+// id), so a copied file or a token collision is never taken as pane's.
+func ReadPaneRuntimeMetadata(pane proto.Pane) map[string]any {
+	path := WSHookMetaPath(pane)
+	if path == "" {
+		return map[string]any{}
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
 		return map[string]any{}
 	}
 	var out map[string]any
-	raw, err := os.ReadFile(WSHookMetaPath(paneID))
-	if err != nil {
-		legacy, _ := os.ReadFile(wsHookPath(paneID, ".cwd"))
-		if cwd := strings.TrimSpace(string(legacy)); cwd != "" {
-			return map[string]any{"cwd": cwd}
-		}
+	if json.Unmarshal(raw, &out) != nil || out == nil {
 		return map[string]any{}
 	}
-	if json.Unmarshal(raw, &out) != nil || out == nil {
+	recorded := proto.Pane{Socket: stringValue(out, "tmux_socket"), ID: stringValue(out, "pane_id")}
+	if !recorded.Same(pane) {
 		return map[string]any{}
 	}
 	return out
 }
 
-func writeMetadata(paneID string, data map[string]any) error {
-	if paneID == "" {
+func writeMetadata(pane proto.Pane, data map[string]any) error {
+	path := WSHookMetaPath(pane)
+	if path == "" {
 		return nil
 	}
+	data["tmux_socket"], data["pane_id"] = proto.CanonicalSocket(pane.Socket), pane.ID
 	// A pid alone is not an identity: record when the agent started, so a
 	// reader can tell a recycled pid apart (#536). The time is taken once, when
 	// a pid is first written; rewriting the same pid keeps it, so a reconnect
 	// that still names a since-recycled pid cannot re-stamp it as current.
 	if pid := intFromAny(data["agent_pid"]); pid > 0 {
-		prior := ReadPaneRuntimeMetadata(paneID)
+		prior := ReadPaneRuntimeMetadata(pane)
 		if kept, _ := prior["agent_started"].(string); kept != "" && intFromAny(prior["agent_pid"]) == pid {
 			data["agent_started"] = kept
 		} else if started, ok := ProcessStartTime(pid); ok {
@@ -232,7 +238,6 @@ func writeMetadata(paneID string, data map[string]any) error {
 	if err != nil {
 		return err
 	}
-	path := WSHookMetaPath(paneID)
 	tmp := path + ".tmp"
 	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
 		return err
@@ -240,27 +245,28 @@ func writeMetadata(paneID string, data map[string]any) error {
 	if err := os.Rename(tmp, path); err != nil {
 		return err
 	}
-	if cwd := stringValue(data, "cwd"); cwd != "" {
-		_ = os.WriteFile(wsHookPath(paneID, ".cwd"), []byte(cwd), 0o600)
-	}
 	cert, certOK := data["birth_certificate"].(map[string]any)
 	backend, agentPID := stringValue(data, "backend"), intFromAny(data["agent_pid"])
 	if certOK && backend != "" && agentPID > 0 {
-		writeBirthCertificate(backend, agentPID, paneID, cert)
+		writeBirthCertificate(backend, agentPID, pane, cert)
 	}
 	return nil
 }
 
-func writeBirthCertificate(backend string, agentPID int, paneID string, cert map[string]any) {
-	_ = birthcert.Write(backend, agentPID, paneToken(paneID), cert) // best effort, as every hook write
+func writeBirthCertificate(backend string, agentPID int, pane proto.Pane, cert map[string]any) {
+	if token := proto.PaneToken(pane); token != "" {
+		_ = birthcert.Write(backend, agentPID, token, cert) // best effort, as every hook write
+	}
 }
 
-func ClearPaneRuntimeState(paneID string) {
-	if paneID == "" {
+// ClearPaneRuntimeState removes pane's hook state (pid and metadata). It
+// never touches another server's pane, nor bare-numbered legacy files.
+func ClearPaneRuntimeState(pane proto.Pane) {
+	if wsHookPath(pane, "") == "" {
 		return
 	}
-	for _, suffix := range []string{".pid", ".meta.json", ".cwd"} {
-		_ = os.Remove(wsHookPath(paneID, suffix))
+	for _, suffix := range []string{".pid", ".meta.json"} {
+		_ = os.Remove(wsHookPath(pane, suffix))
 	}
 }
 
@@ -368,6 +374,28 @@ func updateStatus(identifier, status, turnState, model string, byPane bool, nati
 
 type tmuxInfo struct {
 	PaneID, SessionName, WindowName, WindowID string
+	// Pane is PaneID on the tmux server this hook runs in (#1399).
+	Pane proto.Pane
+}
+
+// tmuxCmd is tmux on socket's server: -S names it in the call itself, so no
+// inherited or scrubbed $TMUX can send the call to another server (#1399).
+// An unknown socket leaves the choice to tmux ($TMUX, else the default).
+func tmuxCmd(socket string, args ...string) *exec.Cmd {
+	if socket != "" {
+		args = append([]string{"-S", socket}, args...)
+	}
+	return exec.Command("tmux", args...)
+}
+
+// ownPane is the pane this hook runs in, on its own tmux server, or the zero
+// Pane outside tmux.
+func ownPane() proto.Pane {
+	id := getPaneID()
+	if id == "" {
+		return proto.Pane{}
+	}
+	return proto.Pane{Socket: tmuxSocket(), ID: id}
 }
 
 func tmuxPlacement(info tmuxInfo) (proto.CircleBoundary, string, string, error) {
@@ -392,7 +420,7 @@ func getPaneID() string {
 		return pane
 	}
 	parents := processParents(os.Getppid())
-	out, err := exec.Command("tmux", "list-panes", "-a", "-F", "#{pane_id} #{pane_pid}").Output()
+	out, err := tmuxCmd(proto.EnvTmuxSocket(), "list-panes", "-a", "-F", "#{pane_id} #{pane_pid}").Output()
 	if err == nil {
 		for _, line := range strings.Split(string(out), "\n") {
 			fields := strings.Fields(line)
@@ -412,16 +440,16 @@ func getPaneID() string {
 }
 
 func getTmuxInfo() tmuxInfo {
-	pane := getPaneID()
-	if pane == "" {
+	pane := ownPane()
+	if pane.ID == "" {
 		return tmuxInfo{}
 	}
-	out, err := exec.Command("tmux", "display-message", "-t", pane, "-p", "#{session_name}\t#{window_name}\t#{window_id}").Output()
+	info := tmuxInfo{PaneID: pane.ID, Pane: pane}
+	out, err := tmuxCmd(pane.Socket, "display-message", "-t", pane.ID, "-p", "#{session_name}\t#{window_name}\t#{window_id}").Output()
 	if err != nil {
-		return tmuxInfo{PaneID: pane}
+		return info
 	}
 	parts := strings.Split(strings.TrimSpace(string(out)), "\t")
-	info := tmuxInfo{PaneID: pane}
 	if len(parts) == 3 {
 		info.SessionName, info.WindowName, info.WindowID = parts[0], parts[1], parts[2]
 	}
@@ -469,8 +497,8 @@ func processParents(start int) map[int]bool {
 	return out
 }
 
-func tmuxValue(paneID, format string) (string, bool) {
-	out, err := exec.Command("tmux", "display-message", "-t", paneID, "-p", format).Output()
+func tmuxValue(pane proto.Pane, format string) (string, bool) {
+	out, err := tmuxCmd(pane.Socket, "display-message", "-t", pane.ID, "-p", format).Output()
 	if err != nil {
 		var exit *exec.ExitError
 		if errors.As(err, &exit) {
@@ -486,14 +514,14 @@ func tmuxValue(paneID, format string) (string, bool) {
 // pane echoes its own id: tmux 3.5 answers a missing target with empty formats
 // and exit 0 from inside a client, which must read as gone, not inconclusive,
 // or the pane's ws-hook never exits.
-func panePID(paneID string) (int, bool) {
-	out, err := exec.Command("tmux", "display-message", "-t", paneID, "-p", "#{pane_id} #{pane_pid}").Output()
+func panePID(pane proto.Pane) (int, bool) {
+	out, err := tmuxCmd(pane.Socket, "display-message", "-t", pane.ID, "-p", "#{pane_id} #{pane_pid}").Output()
 	if err != nil {
 		var exit *exec.ExitError
 		return 0, errors.As(err, &exit) // tmux answered: no server, or no such pane
 	}
 	fields := strings.Fields(string(out))
-	if len(fields) != 2 || fields[0] != paneID {
+	if len(fields) != 2 || fields[0] != pane.ID {
 		return 0, true
 	}
 	pid, err := strconv.Atoi(fields[1])
@@ -506,10 +534,10 @@ func panePID(paneID string) (int, bool) {
 // would-block socket, a socket path too long) exits 1 too, but says nothing
 // about the pane, so it is never "gone": unlike panePID, which counts every
 // exit error as an answer and is only read behind a strike limit.
-func paneGone(paneID string) bool {
-	out, err := exec.Command("tmux", "display-message", "-t", paneID, "-p", "#{pane_id}").Output()
+func paneGone(pane proto.Pane) bool {
+	out, err := tmuxCmd(pane.Socket, "display-message", "-t", pane.ID, "-p", "#{pane_id}").Output()
 	if err == nil {
-		return strings.TrimSpace(string(out)) != paneID
+		return strings.TrimSpace(string(out)) != pane.ID
 	}
 	var exit *exec.ExitError
 	return errors.As(err, &exit) && strings.Contains(string(exit.Stderr), "can't find pane")
@@ -548,13 +576,13 @@ func ProcessStartedAt(pid int) (time.Time, bool) {
 	return at, err == nil
 }
 
-func findAgentPID(paneID string) int {
-	_, pid := capturePaneBaseline(paneID)
+func findAgentPID(pane proto.Pane) int {
+	_, pid := capturePaneBaseline(pane)
 	return pid
 }
 
-func capturePaneBaseline(paneID string) (string, int) {
-	root, ok := panePID(paneID)
+func capturePaneBaseline(pane proto.Pane) (string, int) {
+	root, ok := panePID(pane)
 	if !ok {
 		return "", 0
 	}
@@ -586,8 +614,8 @@ func paneTreeFind(root int, children map[int][]int, commands map[int]string, mat
 }
 
 // paneSafe returns nil when the probe itself was inconclusive.
-func paneSafe(paneID, expectedCommand string) *bool {
-	root, ok := panePID(paneID)
+func paneSafe(pane proto.Pane, expectedCommand string) *bool {
+	root, ok := panePID(pane)
 	if !ok {
 		return nil
 	}
@@ -600,7 +628,7 @@ func paneSafe(paneID, expectedCommand string) *bool {
 		return nil
 	}
 	if expectedCommand == "" {
-		command, conclusive := tmuxValue(paneID, "#{pane_current_command}")
+		command, conclusive := tmuxValue(pane, "#{pane_current_command}")
 		if !conclusive {
 			return nil
 		}
@@ -613,11 +641,11 @@ func paneSafe(paneID, expectedCommand string) *bool {
 	return &v
 }
 
-func findExpectedAgentPID(paneID, expectedCommand string) int {
+func findExpectedAgentPID(pane proto.Pane, expectedCommand string) int {
 	if expectedCommand == "" {
-		return findAgentPID(paneID)
+		return findAgentPID(pane)
 	}
-	root, ok := panePID(paneID)
+	root, ok := panePID(pane)
 	if !ok {
 		return 0
 	}
@@ -693,13 +721,19 @@ func consumeSpawnHint(path, backend string) map[string]any { return ConsumeSpawn
 // markOffline retires peerID terminally on behalf of the execution in paneID
 // (agentPID when known); the daemon ignores it if a restart replaced that
 // execution.
-func markOffline(peerID, reason, source, detail, paneID string, agentPID int) {
+// markOffline reports peerID offline. epoch is the reporting ws-hook's: the
+// daemon ignores the report from a hook a newer one replaced (#1399). Other
+// reporters (SessionEnd, a takeover) pass "".
+func markOffline(peerID, reason, source, detail, paneID string, agentPID int, epoch string) {
 	if peerID == "" {
 		return
 	}
 	body := map[string]any{"reason": reason, "source": source, "detail": detail, "terminal": true, "pane_id": paneID}
 	if agentPID > 0 {
 		body["agent_pid"] = agentPID
+	}
+	if epoch != "" {
+		body["hook_epoch"] = epoch
 	}
 	daemonPost("/peers/"+url.PathEscape(peerID)+"/offline", body)
 }
@@ -810,7 +844,7 @@ func tmuxSocket() string {
 	}
 	// tmux renders the format even for a pane it does not have (with an
 	// empty pane id), so the answer counts only when it names this pane.
-	out, _ := tmuxValue(pane, "#{pane_id}|#{socket_path}")
+	out, _ := tmuxValue(proto.Pane{ID: pane}, "#{pane_id}|#{socket_path}") // which server: tmux's own answer
 	id, path, _ := strings.Cut(out, "|")
 	socket := ""
 	if id == pane {

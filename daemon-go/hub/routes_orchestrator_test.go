@@ -159,7 +159,7 @@ func TestClaimRoleSurvivesPaneReRegistration(t *testing.T) {
 	if claim.Code != http.StatusOK {
 		t.Fatalf("claim-role: want 200, got %d (%s)", claim.Code, claim.Body.String())
 	}
-	if v := ownership.ValidateBootstrap(pane); v.Record == nil || v.Record.Role != string(proto.RoleOrchestrator) {
+	if v := ownership.ValidateBootstrap(service.LocalPane(pane)); v.Record == nil || v.Record.Role != string(proto.RoleOrchestrator) {
 		t.Fatalf("ownership record after claim = %+v, want role orchestrator", v.Record)
 	}
 	if role := register(); role != proto.RoleOrchestrator {

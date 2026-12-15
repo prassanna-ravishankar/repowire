@@ -96,6 +96,10 @@ type PeerInfo struct {
 	OldestPendingAgeSeconds   *float64 `json:"oldest_pending_age_seconds"`
 	PaneSafe                  *bool    `json:"pane_safe"`
 	InboundStatus             string   `json:"inbound_status"`
+	// HandoverPendingSince is when a new hook was started for this peer
+	// that has not connected for more than 30 s (#1399): the older hook
+	// still holds the socket. Absent otherwise.
+	HandoverPendingSince *string `json:"handover_pending_since,omitempty"`
 	// Restart is set only on single-peer describe (GET /peers/{name}).
 	Restart *PeerRestartInfo `json:"restart,omitempty"`
 }
@@ -174,19 +178,30 @@ func (h *Hub) getPeerDoctor(w http.ResponseWriter, r *http.Request) {
 		contradictions = append(contradictions, contradiction("HOOK_REFUSED", "error", fmt.Sprintf(
 			"the daemon refused this peer's ws-hook at %s (%s) and the hook exited; restart the agent in its pane, or run `repowire peers rehook`", refusal.At.Format(time.RFC3339), refusal.Code)))
 	}
+	if since, stalled := h.epochs.stalledSince(peer.PeerID, time.Now()); stalled {
+		contradictions = append(contradictions, contradiction("HOOK_HANDOVER_STALLED", "warning", fmt.Sprintf(
+			"a new ws-hook was started for this peer at %s and has not connected; the older hook still holds its socket. See the hook log under ~/.cache/repowire/logs, then run `repowire peers rehook`", since.UTC().Format(time.RFC3339))))
+	}
 	if local && !h.transport.IsConnected(peer.PeerID) && h.codexOffAppServer(peer) {
 		contradictions = append(contradictions, contradiction("CODEX_NOT_ON_APP_SERVER", "error", codexNotOnAppServerDetail))
 	}
 	if local && peer.PaneID != nil && *peer.PaneID != "" {
 		exists := false
-		if h.spawn != nil && h.spawn.svc != nil {
+		pane := proto.PeerPane(peer)
+		// The probe reaches the daemon's own tmux server only (#1399): a pane on
+		// another server is reported as such, not by its same-numbered pane here.
+		ownServer := pane.Same(service.LocalPane(pane.ID))
+		if !ownServer {
+			report["tmux_server"] = "other"
+		}
+		if ownServer && h.spawn != nil && h.spawn.svc != nil {
 			exists = h.spawn.svc.Container().Probe(*peer.PaneID) != nil
 		}
 		report["tmux_pane_exists"] = exists
-		if !exists {
+		if ownServer && !exists {
 			contradictions = append(contradictions, contradiction("PANE_MISSING", "error", "registry pane "+*peer.PaneID+" is not present in tmux"))
 		}
-		meta := clienthooks.ReadPaneRuntimeMetadata(*peer.PaneID)
+		meta := clienthooks.ReadPaneRuntimeMetadata(pane)
 		report["hook_meta_available"] = len(meta) > 0
 		report["hook_meta_peer_id"] = meta["peer_id"]
 		report["hook_meta_display_name"] = meta["display_name"]
@@ -463,6 +478,10 @@ func (h *Hub) peerToInfoWithHealth(ctx context.Context, p *proto.Peer, injection
 	info.PendingAskCount = pendingCount
 	info.OldestPendingAgeSeconds = oldestAge
 	info.PaneSafe = nil // unprobed in read views
+	if since, stalled := h.epochs.stalledSince(p.PeerID, time.Now()); stalled {
+		at := since.UTC().Format(time.RFC3339)
+		info.HandoverPendingSince = &at
+	}
 	info.InboundStatus = computeInboundStatus(inboundStatusInputs{
 		isOffline:            p.Status == proto.StatusOffline,
 		wsConnected:          wsConnected,

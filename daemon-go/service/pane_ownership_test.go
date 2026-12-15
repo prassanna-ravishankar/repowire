@@ -21,7 +21,7 @@ func TestValidateBootstrapForgetsRecordFromReusedPaneID(t *testing.T) {
 		TmuxSession: "old:repowire", Machine: "host",
 	})
 
-	got := ownership.ValidateBootstrap("%26")
+	got := ownership.ValidateBootstrap(LocalPane("%26"))
 	if !got.OK || got.Record != nil || got.Evidence == nil {
 		t.Fatalf("reused-pane bootstrap = %#v, want live evidence without stale ownership", got)
 	}
@@ -42,7 +42,7 @@ func TestValidateBootstrapRejectsMismatchWithinSameSession(t *testing.T) {
 		TmuxSession: "mesh:original", Machine: "host",
 	})
 
-	got := ownership.ValidateBootstrap("%26")
+	got := ownership.ValidateBootstrap(LocalPane("%26"))
 	if got.OK || got.Error != "pane_identity_mismatch" {
 		t.Fatalf("same-session mismatch = %#v, want pane_identity_mismatch", got)
 	}
@@ -68,7 +68,7 @@ func TestValidateBootstrapForgetsRecordOlderThanTmuxServer(t *testing.T) {
 		TmuxSession: "1:gen-ui-databook", Machine: "host", CreatedAt: serverStart - 8*24*3600,
 	})
 
-	got := ownership.ValidateBootstrap("%76")
+	got := ownership.ValidateBootstrap(LocalPane("%76"))
 	if !got.OK || got.Record != nil || got.Evidence == nil {
 		t.Fatalf("pre-server record bootstrap = %#v, want live evidence without stale ownership", got)
 	}
@@ -82,7 +82,7 @@ func TestValidateBootstrapForgetsRecordOlderThanTmuxServer(t *testing.T) {
 		PaneID: "%76", Path: "/work/gen-ui-databook", Backend: "claude-code", Circle: "1", Role: "agent",
 		TmuxSession: "1:gen-ui-databook", Machine: "host", CreatedAt: serverStart + 60,
 	})
-	if got := ownership.ValidateBootstrap("%76"); got.OK || got.Error != "pane_identity_mismatch" {
+	if got := ownership.ValidateBootstrap(LocalPane("%76")); got.OK || got.Error != "pane_identity_mismatch" {
 		t.Fatalf("post-server mismatch = %#v, want pane_identity_mismatch", got)
 	}
 }
@@ -100,7 +100,7 @@ func TestValidateBootstrapDoesNotCompareForeignMachineTimestamps(t *testing.T) {
 		Machine: "remote", CreatedAt: 100,
 	})
 
-	got := ownership.ValidateBootstrap("%76")
+	got := ownership.ValidateBootstrap(LocalPane("%76"))
 	if got.Error != "ownership_machine_mismatch" {
 		t.Fatalf("foreign record bootstrap = %#v, want ownership_machine_mismatch", got)
 	}
@@ -124,13 +124,13 @@ func TestValidateForPeerSurvivesARoleChange(t *testing.T) {
 		TmuxSession: "1:orchestrator", Machine: "host", PeerID: &pid,
 	})
 	pane := "%14"
-	peer := &proto.Peer{PeerID: proto.PeerID(pid), PaneID: &pane, Path: path, Backend: "claude-code", Circle: "1", Role: proto.RoleOrchestrator}
+	peer := &proto.Peer{PeerID: proto.PeerID(pid), PaneID: &pane, TmuxSocket: localSocket(), Path: path, Backend: "claude-code", Circle: "1", Role: proto.RoleOrchestrator}
 	if got := ownership.ValidateForPeer(peer); !got.OK {
 		t.Fatalf("a bound record after claim-role = %#v, want OK", got)
 	}
 
 	other := proto.PeerID("repow-1-other")
-	if got := ownership.validateDirect(&proto.Peer{PeerID: other, PaneID: &pane, Path: path, Backend: "claude-code", Circle: "1", Role: proto.RoleOrchestrator}); got.OK {
+	if got := ownership.validateDirect(&proto.Peer{PeerID: other, PaneID: &pane, TmuxSocket: localSocket(), Path: path, Backend: "claude-code", Circle: "1", Role: proto.RoleOrchestrator}); got.OK {
 		t.Fatalf("another peer id = %#v, want refused", got)
 	}
 
@@ -176,7 +176,7 @@ func TestSetRoleForPeerRewritesOnlyBoundRecords(t *testing.T) {
 	}
 	want := map[string]string{"%1": "orchestrator", "%2": "agent", "%3": "agent"}
 	for pane, role := range want {
-		if v := own.ValidateBootstrap(pane); v.Record == nil || v.Record.Role != role {
+		if v := own.ValidateBootstrap(LocalPane(pane)); v.Record == nil || v.Record.Role != role {
 			t.Fatalf("%s record = %+v, want role %s", pane, v.Record, role)
 		}
 	}
@@ -194,12 +194,12 @@ func TestSetRoleForPeerAdoptsUnboundRecordAtItsPane(t *testing.T) {
 	own.Record(OwnershipRecord{PaneID: "%5", Path: "/p", Backend: "claude-code", Circle: "c", Role: "agent", TmuxSession: "s:w"})
 	own.Record(OwnershipRecord{PaneID: "%6", Path: "/elsewhere", Backend: "claude-code", Circle: "c", Role: "agent", TmuxSession: "s:w"})
 	pane5, pane6 := "%5", "%6"
-	peer := &proto.Peer{PeerID: "repow-1-cccc", Backend: proto.AgentClaudeCode, Circle: "c", Path: "/p", Role: proto.RoleOrchestrator, PaneID: &pane5, AgentPID: &self}
+	peer := &proto.Peer{PeerID: "repow-1-cccc", Backend: proto.AgentClaudeCode, Circle: "c", Path: "/p", Role: proto.RoleOrchestrator, PaneID: &pane5, TmuxSocket: localSocket(), AgentPID: &self}
 
 	if n := own.SetRoleForPeer(peer, proto.RoleOrchestrator); n != 1 {
 		t.Fatalf("changed %d records, want 1", n)
 	}
-	v := own.ValidateBootstrap(pane5)
+	v := own.ValidateBootstrap(LocalPane(pane5))
 	if v.Record == nil || v.Record.Role != "orchestrator" || v.Record.PeerID == nil || *v.Record.PeerID != "repow-1-cccc" {
 		t.Fatalf("%%5 record = %+v, want bound to the peer with role orchestrator", v.Record)
 	}
@@ -215,7 +215,7 @@ func TestSetRoleForPeerAdoptsUnboundRecordAtItsPane(t *testing.T) {
 	if n := own.SetRoleForPeer(&stranger, proto.RoleOrchestrator); n != 0 {
 		t.Fatalf("a pane not running the peer's agent changed %d records", n)
 	}
-	if v := own.ValidateBootstrap(pane7); v.Record == nil || v.Record.PeerID != nil || v.Record.Role != "agent" {
+	if v := own.ValidateBootstrap(LocalPane(pane7)); v.Record == nil || v.Record.PeerID != nil || v.Record.Role != "agent" {
 		t.Fatalf("%%7 record = %+v, want untouched", v.Record)
 	}
 
@@ -224,7 +224,7 @@ func TestSetRoleForPeerAdoptsUnboundRecordAtItsPane(t *testing.T) {
 	if n := own.SetRoleForPeer(&other, proto.RoleOrchestrator); n != 0 {
 		t.Fatalf("a record for another path changed %d records", n)
 	}
-	if v := own.ValidateBootstrap(pane6); v.Record == nil || v.Record.PeerID != nil || v.Record.Role != "agent" {
+	if v := own.ValidateBootstrap(LocalPane(pane6)); v.Record == nil || v.Record.PeerID != nil || v.Record.Role != "agent" {
 		t.Fatalf("%%6 record = %+v, want untouched", v.Record)
 	}
 }

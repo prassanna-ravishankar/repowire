@@ -80,3 +80,48 @@ func TestSocketFromTMUX(t *testing.T) {
 		t.Errorf("PaneLookupPath outside tmux = %q", got)
 	}
 }
+
+func TestPaneSameIsStrict(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		a, b Pane
+		same bool
+	}{
+		{"same server", Pane{"/s/a", "%3"}, Pane{"/s/a", "%3"}, true},
+		{"other server", Pane{"/s/a", "%3"}, Pane{"/s/b", "%3"}, false},
+		{"other id", Pane{"/s/a", "%3"}, Pane{"/s/a", "%4"}, false},
+		{"one socket unknown", Pane{"", "%3"}, Pane{"/s/b", "%3"}, false},
+		{"both unknown", Pane{"", "%3"}, Pane{"", "%3"}, false},
+		{"no id", Pane{"/s/a", ""}, Pane{"/s/a", ""}, false},
+	} {
+		if got := c.a.Same(c.b); got != c.same {
+			t.Errorf("%s: Same = %v, want %v", c.name, got, c.same)
+		}
+	}
+}
+
+// Two servers' %0 never share a token, one server spelt two ways (/tmp and
+// /private/tmp on macOS) always does, and a pane without a known server or a
+// %N id has none (#1399).
+func TestPaneTokenNamesTheServer(t *testing.T) {
+	real := t.TempDir()
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	a, b := filepath.Join(real, "a"), filepath.Join(real, "b")
+	if PaneToken(Pane{a, "%0"}) == PaneToken(Pane{b, "%0"}) {
+		t.Error("two servers' %0 share a token")
+	}
+	if got, want := PaneToken(Pane{filepath.Join(link, "a"), "%0"}), PaneToken(Pane{a, "%0"}); got != want || got == "" {
+		t.Errorf("one server spelt two ways: %q vs %q", got, want)
+	}
+	if PaneToken(Pane{a, "%0"}) == PaneToken(Pane{a, "%1"}) {
+		t.Error("two panes of one server share a token")
+	}
+	for _, p := range []Pane{{"", "%0"}, {a, ""}, {a, "0"}, {a, "%"}, {a, "%0/../x"}, {a, "%a"}} {
+		if tok := PaneToken(p); tok != "" {
+			t.Errorf("PaneToken(%+v) = %q, want none", p, tok)
+		}
+	}
+}

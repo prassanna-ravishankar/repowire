@@ -198,7 +198,8 @@ func (h *Hub) handleLinkPane(w http.ResponseWriter, r *http.Request) {
 		}
 		displayName = proto.DisplayName(*request.Name)
 	}
-	spawned, spawnErr := clienthooks.ReconcileWSHook(paneID, string(id), string(displayName), string(request.Backend), cwd, pid)
+	hookPane := service.LocalPane(paneID)
+	spawned, spawnErr := clienthooks.ReconcileWSHook(hookPane, string(id), string(displayName), string(request.Backend), cwd, pid, h.epochs.mint(id, hookPane, time.Now()))
 	connected := false
 	if spawnErr == nil && spawned {
 		connected = awaitTransport(r.Context(), h.transport, id, 8*time.Second)
@@ -207,7 +208,7 @@ func (h *Hub) handleLinkPane(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"linked": true, "pane_id": paneID, "peer_id": id, "display_name": displayName, "transport_connected": true, "reason": "linked"})
 		return
 	}
-	clienthooks.ClearPaneRuntimeState(paneID)
+	clienthooks.ClearPaneRuntimeState(service.LocalPane(paneID))
 	rolledBack, _ := h.reg.UnregisterPeer(r.Context(), string(id), nil)
 	reason := "transport_unestablished"
 	if spawnErr != nil || !spawned {

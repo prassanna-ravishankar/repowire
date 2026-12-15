@@ -36,6 +36,10 @@ type Hub struct {
 	wsHandlers sync.WaitGroup
 	// paneProof is the agent-in-pane check on pane-backed connects (#1200).
 	paneProof paneProof
+	// epochs is which hook holds each pane-backed peer's socket (#1399).
+	epochs hookEpochs
+	// paneGoneProbe replaces paneGone's tmux query in tests.
+	paneGoneProbe func(proto.Pane) bool
 
 	reg *peer.Registry
 	// grants: a human's "Allow <Tool> for this session" (approval_grants.go).

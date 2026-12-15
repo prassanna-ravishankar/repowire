@@ -16,16 +16,25 @@ import (
 	"github.com/repowire/repowire/daemon-go/proto"
 )
 
-func streamerPIDPath(paneID string) string {
-	return filepath.Join(paneLogsDir(), "chat-delta-streamer-"+paneToken(paneID)+".pid")
+// streamerPIDPath and streamerLockPath name pane's chat streamer files by
+// proto.PaneToken, as the ws-hook's are (#1399); "" for a pane without one.
+func streamerPIDPath(pane proto.Pane) string { return streamerPath(pane, ".pid") }
+
+func streamerLockPath(pane proto.Pane) string { return streamerPath(pane, ".lock") }
+
+func streamerPath(pane proto.Pane, suffix string) string {
+	token := proto.PaneToken(pane)
+	if token == "" {
+		return ""
+	}
+	return filepath.Join(paneLogsDir(), "chat-delta-streamer-"+token+suffix)
 }
 
-func streamerLockPath(paneID string) string {
-	return filepath.Join(paneLogsDir(), "chat-delta-streamer-"+paneToken(paneID)+".lock")
-}
-
-func startChatStreamer(transcript, peer, paneID, sessionID string) {
-	path := streamerPIDPath(paneID)
+func startChatStreamer(transcript, peer string, pane proto.Pane, sessionID string) {
+	path := streamerPIDPath(pane)
+	if path == "" {
+		return
+	}
 	if raw, err := os.ReadFile(path); err == nil {
 		if pid, err := strconv.Atoi(strings.TrimSpace(string(raw))); err == nil && pidAlive(pid) {
 			_ = os.Remove(path)
@@ -39,7 +48,7 @@ func startChatStreamer(transcript, peer, paneID, sessionID string) {
 	if err != nil {
 		return
 	}
-	args := []string{"chat-stream", "--transcript", transcript, "--peer", peer, "--pane-id", paneID}
+	args := []string{"chat-stream", "--transcript", transcript, "--peer", peer, "--pane-id", pane.ID, "--tmux-socket", pane.Socket}
 	if sessionID != "" {
 		args = append(args, "--session-id", sessionID)
 	}
@@ -54,11 +63,16 @@ func RunChatStream(args []string) int {
 	transcript := flags.String("transcript", "", "transcript JSONL")
 	peer := flags.String("peer", "", "peer display name")
 	paneID := flags.String("pane-id", "", "tmux pane id")
+	socket := flags.String("tmux-socket", "", "the pane's tmux server socket")
 	sessionID := flags.String("session-id", "", "runtime session id")
 	if flags.Parse(args) != nil || *transcript == "" || *peer == "" || *paneID == "" {
 		return 2
 	}
-	lock, err := os.OpenFile(streamerLockPath(*paneID), os.O_CREATE|os.O_RDWR, 0o600)
+	pane := proto.Pane{Socket: proto.CanonicalSocket(*socket), ID: *paneID}
+	if streamerLockPath(pane) == "" {
+		return 2
+	}
+	lock, err := os.OpenFile(streamerLockPath(pane), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return 1
 	}
@@ -67,7 +81,7 @@ func RunChatStream(args []string) int {
 		return 0
 	}
 	defer syscall.Flock(int(lock.Fd()), syscall.LOCK_UN) //nolint:errcheck
-	pidPath := streamerPIDPath(*paneID)
+	pidPath := streamerPIDPath(pane)
 	if err := os.WriteFile(pidPath, []byte(strconv.Itoa(os.Getpid())), 0o600); err != nil {
 		return 1
 	}

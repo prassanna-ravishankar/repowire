@@ -186,13 +186,19 @@ func (h *Hub) HandleWS(w http.ResponseWriter, r *http.Request) {
 	}
 	circleSource := derefString(cf.CircleSource)
 	if cf.PaneID != nil && *cf.PaneID != "" {
-		verifiedCircle, verifiedRole, code, detail := h.verifiedPaneIdentity(*cf.PaneID, backend, derefString(path), circle, requestedRole)
-		if code != http.StatusOK {
-			_ = wsjson.Write(ctx, conn, proto.ErrorFrame{Type: proto.FrameError, Error: detail})
+		v := h.verifiedPaneIdentity(proto.PaneOf(derefString(cf.TmuxSocket), *cf.PaneID), backend, derefString(path), circle, requestedRole)
+		if v.status != http.StatusOK {
+			// A pane on another tmux server stays refused however often the
+			// client retries: final, so it stops and says so (#1399).
+			frame := proto.ErrorFrame{Type: proto.FrameError, Error: v.detail}
+			if v.code == codeForeignTmuxServer {
+				frame.Code, frame.Final = v.code, true
+			}
+			_ = wsjson.Write(ctx, conn, frame)
 			_ = conn.Close(4003, "Unverified pane identity")
 			return
 		}
-		circle, role = verifiedCircle, verifiedRole
+		circle, role = v.circle, v.role
 		circleSource = "tmux"
 		if h.spawn.boundary == proto.CircleBoundaryWindow {
 			circleSource = "tmux_window"
@@ -257,7 +263,19 @@ func (h *Hub) HandleWS(w http.ResponseWriter, r *http.Request) {
 		params.Metadata = md
 	}
 
-	params.ClaimedPeerID = paneConfirmedClaim(cf.PaneID, cf.AgentPID, cf.PeerID)
+	params.ClaimedPeerID = paneConfirmedClaim(cf.PaneID, cf.TmuxSocket, cf.AgentPID, cf.PeerID)
+	var epoch epochVerdict
+	framePane := proto.PaneOf(derefString(cf.TmuxSocket), derefString(cf.PaneID))
+	if framePane.ID != "" {
+		claimed := proto.PeerID("")
+		if params.ClaimedPeerID != nil {
+			claimed = *params.ClaimedPeerID
+		}
+		if epoch = h.epochs.judge(epochConnect{peer: claimed, pane: framePane, epoch: cf.HookEpoch}, h.epochLapse); epoch.refuse {
+			h.refuseStaleHook(ctx, conn, framePane, cf.AgentPID, claimed, derefString(cf.HookBuild))
+			return
+		}
+	}
 	if cf.PaneID != nil && *cf.PaneID != "" {
 		if code := h.paneConnectRefusal(ctx, *cf.PaneID, cf.AgentPID, params.ClaimedPeerID, derefString(cf.HookBuild), slices.Contains(cf.Capabilities, proto.CapThreadSteering)); code != "" {
 			h.refusePaneConnect(ctx, conn, code, params.ClaimedPeerID)
@@ -282,6 +300,11 @@ func (h *Hub) HandleWS(w http.ResponseWriter, r *http.Request) {
 	}
 	sessionID = peerID
 	registered = true
+	if framePane.ID != "" && cf.HookEpoch != nil && (params.ClaimedPeerID == nil || *params.ClaimedPeerID != peerID) {
+		// The registry assigned another identity than the one claimed: the
+		// epoch goes with the identity this connection holds.
+		epoch = h.epochs.judge(epochConnect{peer: peerID, pane: framePane, epoch: cf.HookEpoch}, h.epochLapse)
+	}
 	if cf.NativeName != nil {
 		assignedName, _ = h.reg.ApplyNativeName(ctx, peerID, *cf.NativeName)
 	}
@@ -310,6 +333,9 @@ func (h *Hub) HandleWS(w http.ResponseWriter, r *http.Request) {
 		AwaitReady:  true,
 	})
 	h.reg.SocketAttached(peerID) // registered attaching, so lazy repair could not demote it meanwhile
+	if epoch.handover {
+		h.endOtherHooksOnPane(peerID, framePane)
+	}
 
 	// Every frame to this socket waits for Ready, so the handshake is
 	// bounded: a client that does not take its connected frame in time ends
@@ -319,6 +345,7 @@ func (h *Hub) HandleWS(w http.ResponseWriter, r *http.Request) {
 		Type:        proto.FrameConnected,
 		SessionID:   peerID,
 		DisplayName: assignedName,
+		HookEpoch:   epoch.current,
 	})
 	cancelConnected()
 	if err != nil {
@@ -913,11 +940,11 @@ func decodeMap(raw []byte) map[string]any {
 // contradicts it, and the registry's name reclaim then picks whichever mapping
 // holds the folder name, so the session came back under an identity it once
 // held. The registry's claim checks still apply to the result.
-func paneConfirmedClaim(paneID *string, agentPID *int, claim *proto.PeerID) *proto.PeerID {
+func paneConfirmedClaim(paneID, socket *string, agentPID *int, claim *proto.PeerID) *proto.PeerID {
 	if paneID == nil || agentPID == nil {
 		return claim
 	}
-	confirmed, ok := service.PaneConfirmedPeer(*paneID, *agentPID)
+	confirmed, ok := service.PaneConfirmedPeer(proto.PaneOf(derefString(socket), *paneID), *agentPID)
 	if !ok || (claim != nil && *claim == confirmed) {
 		return claim
 	}

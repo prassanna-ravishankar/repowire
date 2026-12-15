@@ -12,5 +12,9 @@ import (
 // Re-executed as acptest's fake agent, the binary is that agent instead.
 func TestMain(m *testing.M) {
 	acptest.RunIfAgent()
+	// The daemon's own tmux server, for code that asks which panes are its
+	// own (#1399). No server runs there: tests that need one start a tmuxtest
+	// server and point LocalServerSocket at it.
+	LocalServerSocket = func() string { return TestDaemonSocket }
 	os.Exit(tmuxtest.Main(m))
 }

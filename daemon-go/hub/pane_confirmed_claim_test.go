@@ -34,8 +34,8 @@ func ownedPane29MetadataPath(t *testing.T) string {
 	if err != nil || resolved != home {
 		t.Fatalf("owned HOME not resolved: %q %v", resolved, err)
 	}
-	want := filepath.Join(home, ".cache", "repowire", "logs", "ws-hook-29.meta.json")
-	path := hooks.WSHookMetaPath("%29")
+	want := filepath.Join(home, ".cache", "repowire", "logs", "ws-hook-"+proto.PaneToken(service.LocalPane("%29"))+".meta.json")
+	path := hooks.WSHookMetaPath(service.LocalPane("%29"))
 	rel, err := filepath.Rel(home, path)
 	if err != nil || path != want || filepath.IsAbs(rel) || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		t.Fatalf("pane metadata escaped owned HOME: path=%q relative=%q err=%v", path, rel, err)
@@ -50,23 +50,23 @@ func ownedPane29MetadataPath(t *testing.T) string {
 func TestPaneBackedConnectClaimsTheConfirmedIdentity(t *testing.T) {
 	metaPath := ownedPane29MetadataPath(t)
 	pid := os.Getpid()
-	raw, _ := json.Marshal(map[string]any{"peer_id": "repow-1-05ee4cfe", "agent_pid": pid})
+	raw, _ := json.Marshal(map[string]any{"peer_id": "repow-1-05ee4cfe", "agent_pid": pid, "tmux_socket": service.TestDaemonSocket, "pane_id": "%29"})
 	if err := os.WriteFile(metaPath, raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	pane, stale := "%29", proto.PeerID("repow-1-e9cb2c1d")
+	pane, socket, stale := "%29", service.TestDaemonSocket, proto.PeerID("repow-1-e9cb2c1d")
 	other := pid + 1
 
-	if got := paneConfirmedClaim(&pane, &pid, &stale); got == nil || *got != "repow-1-05ee4cfe" {
+	if got := paneConfirmedClaim(&pane, &socket, &pid, &stale); got == nil || *got != "repow-1-05ee4cfe" {
 		t.Fatalf("claim = %v; want the pane's confirmed identity", got)
 	}
-	if got := paneConfirmedClaim(&pane, &pid, nil); got == nil || *got != "repow-1-05ee4cfe" {
+	if got := paneConfirmedClaim(&pane, &socket, &pid, nil); got == nil || *got != "repow-1-05ee4cfe" {
 		t.Fatalf("claimless connect = %v; want the pane's confirmed identity", got)
 	}
-	if got := paneConfirmedClaim(&pane, &other, &stale); got != &stale {
+	if got := paneConfirmedClaim(&pane, &socket, &other, &stale); got != &stale {
 		t.Fatalf("another process = %v; want the frame's own claim", got)
 	}
-	if got := paneConfirmedClaim(nil, &pid, &stale); got != &stale {
+	if got := paneConfirmedClaim(nil, &socket, &pid, &stale); got != &stale {
 		t.Fatalf("pane-less = %v; want the frame's own claim", got)
 	}
 }
@@ -108,7 +108,7 @@ func TestRestartedDaemonReconnectsAPaneUnderItsLatestIdentity(t *testing.T) {
 		meta map[string]any
 		want proto.PeerID
 	}{
-		{"metadata names the latest identity", map[string]any{"peer_id": "repow-1-05ee4cfe", "agent_pid": pid}, "repow-1-05ee4cfe"},
+		{"metadata names the latest identity", map[string]any{"peer_id": "repow-1-05ee4cfe", "agent_pid": pid, "tmux_socket": service.TestDaemonSocket, "pane_id": pane}, "repow-1-05ee4cfe"},
 		{"without metadata the stale claim falls to name reclaim", nil, "repow-1-01abdd10"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -139,7 +139,7 @@ func TestRestartedDaemonReconnectsAPaneUnderItsLatestIdentity(t *testing.T) {
 			}
 			defer conn.CloseNow()
 			if err := wsjson.Write(ctx, conn, map[string]any{"type": "connect", "display_name": "repowire-4-claude-code", "circle": "1",
-				"backend": "claude-code", "path": path, "pane_id": pane, "peer_id": "repow-1-e9cb2c1d", "agent_pid": pid}); err != nil {
+				"backend": "claude-code", "path": path, "pane_id": pane, "tmux_socket": service.TestDaemonSocket, "peer_id": "repow-1-e9cb2c1d", "agent_pid": pid}); err != nil {
 				t.Fatal(err)
 			}
 			var resp map[string]any

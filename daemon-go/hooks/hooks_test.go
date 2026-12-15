@@ -109,10 +109,10 @@ func TestFailedSessionRegistrationDoesNotPersistEmptyPeer(t *testing.T) {
 	handleSession(map[string]any{
 		"hook_event_name": "SessionStart", "session_id": "session-1", "cwd": homeDir,
 	}, "claude-code", false)
-	if meta := ReadPaneRuntimeMetadata("%26"); len(meta) != 0 {
+	if meta := ReadPaneRuntimeMetadata(testPane("%26")); len(meta) != 0 {
 		t.Fatalf("failed registration persisted pane metadata: %v", meta)
 	}
-	if _, err := os.Stat(wsHookPath("%26", ".pid")); !os.IsNotExist(err) {
+	if _, err := os.Stat(wsHookPath(testPane("%26"), ".pid")); !os.IsNotExist(err) {
 		t.Fatalf("failed registration started ws-hook: %v", err)
 	}
 }
@@ -120,7 +120,7 @@ func TestFailedSessionRegistrationDoesNotPersistEmptyPeer(t *testing.T) {
 func TestSessionStartKeepsFreshTmuxCircleWhenRestoringIdentity(t *testing.T) {
 	homeDir, binDir := hookTestEnvironment(t)
 	t.Setenv("PATH", binDir+":/usr/bin:/bin")
-	if err := writeMetadata("%26", map[string]any{
+	if err := writeMetadata(testPane("%26"), map[string]any{
 		"birth_certificate": map[string]any{"nonce": "proof", "peer_id": "repow-stable"},
 	}); err != nil {
 		t.Fatal(err)
@@ -147,9 +147,9 @@ func TestSessionStartKeepsFreshTmuxCircleWhenRestoringIdentity(t *testing.T) {
 	defer server.Close()
 	configureHookTestDaemon(t, server.URL)
 
-	previous := startSessionWSHook
-	startSessionWSHook = func(_, _, _, _, _ string, _ int, _ *os.File) error { return nil }
-	t.Cleanup(func() { startSessionWSHook = previous })
+	previous := startHook
+	startHook = func(_ proto.Pane, _, _, _, _ string, _ int, _ string, _ *os.File) error { return nil }
+	t.Cleanup(func() { startHook = previous })
 
 	handleSession(map[string]any{
 		"hook_event_name": "SessionStart", "session_id": "session-1", "cwd": homeDir,
@@ -189,19 +189,19 @@ func TestPromptRepairsMissingClaudePaneRegistration(t *testing.T) {
 	t.Setenv(claudeMessagingSocketEnv, "uds:/tmp/current-claude.sock")
 	t.Setenv(claudeMessagingTokenEnv, "current-token")
 	startedPeer := ""
-	previous := startSessionWSHook
-	startSessionWSHook = func(_ string, peerID, _, _, _ string, _ int, _ *os.File) error {
+	previous := startHook
+	startHook = func(_ proto.Pane, peerID, _, _, _ string, _ int, _ string, _ *os.File) error {
 		startedPeer = peerID
 		return nil
 	}
-	t.Cleanup(func() { startSessionWSHook = previous })
+	t.Cleanup(func() { startHook = previous })
 	handlePrompt(map[string]any{
 		"hook_event_name": "UserPromptSubmit", "session_id": "session-2", "cwd": homeDir, "prompt": "hello",
 	}, "claude-code")
 	if !registered || startedPeer != "repow-26" {
 		t.Fatalf("prompt repair registered=%v startedPeer=%q", registered, startedPeer)
 	}
-	meta := ReadPaneRuntimeMetadata("%26")
+	meta := ReadPaneRuntimeMetadata(testPane("%26"))
 	if stringValue(meta, "claude_messaging_socket") != "uds:/tmp/current-claude.sock" || stringValue(meta, "claude_messaging_token") != "current-token" {
 		t.Fatalf("prompt repair did not capture current inbox environment: %v", meta)
 	}
@@ -226,7 +226,7 @@ func TestPromptRefreshesStaleClaudeInboxForRegisteredPane(t *testing.T) {
 	t.Setenv("PATH", binDir+":/usr/bin:/bin")
 	t.Setenv(claudeMessagingSocketEnv, "uds:/tmp/current-claude.sock")
 	t.Setenv(claudeMessagingTokenEnv, "current-token")
-	if err := writeMetadata("%26", map[string]any{
+	if err := writeMetadata(testPane("%26"), map[string]any{
 		"peer_id": "repow-26", "display_name": "project-claude-code", "backend": "claude-code",
 		"cwd": homeDir, "hook_session_id": "session-2", "claude_messaging_socket": "/tmp/old-claude.sock",
 	}); err != nil {
@@ -264,6 +264,9 @@ func hookTestEnvironment(t *testing.T) (string, string) {
 	}
 	t.Setenv("HOME", homeDir)
 	t.Setenv("TMUX_PANE", "%26")
+	// The pane's server: a socket that does not exist, so nothing reaches a
+	// live tmux; the shim above answers every call.
+	t.Setenv("TMUX", testSocket+",1,0")
 	return homeDir, binDir
 }
 
@@ -341,13 +344,13 @@ func TestStopTurnKeepsHookResponseWhenTranscriptHasNoAssistant(t *testing.T) {
 
 func TestReadPaneRuntimeMetadata(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	if got := ReadPaneRuntimeMetadata("%9"); len(got) != 0 {
+	if got := ReadPaneRuntimeMetadata(testPane("%9")); len(got) != 0 {
 		t.Fatalf("absent meta should be empty, got %v", got)
 	}
-	if err := writeMetadata("%9", map[string]any{"peer_id": "repow-x-1"}); err != nil {
+	if err := writeMetadata(testPane("%9"), map[string]any{"peer_id": "repow-x-1"}); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := ReadPaneRuntimeMetadata("%9")["peer_id"].(string); got != "repow-x-1" {
+	if got, _ := ReadPaneRuntimeMetadata(testPane("%9"))["peer_id"].(string); got != "repow-x-1" {
 		t.Fatalf("peer_id = %q, want repow-x-1", got)
 	}
 }
@@ -356,6 +359,7 @@ func TestMCPIdentityRenewsExpiredCertificateWithoutSplittingPaneIdentity(t *test
 	homeDir := t.TempDir()
 	t.Setenv("HOME", homeDir)
 	t.Setenv("TMUX_PANE", "%999")
+	t.Setenv("TMUX", testSocket+",1,0") // the pane's server (#1399)
 	t.Setenv("REPOWIRE_BACKEND", "codex")
 	t.Setenv("CODEX_THREAD_ID", "")
 	t.Setenv("REPOWIRE_PEER_ID", "repow-stale-env")
@@ -372,7 +376,7 @@ func TestMCPIdentityRenewsExpiredCertificateWithoutSplittingPaneIdentity(t *test
 	}
 
 	oldCert := map[string]any{"nonce": "expired", "peer_id": "repow-old"}
-	if err := writeMetadata("%999", map[string]any{
+	if err := writeMetadata(testPane("%999"), map[string]any{
 		"backend": "codex", "cwd": mustGetwd(), "peer_id": "repow-old",
 		"agent_pid": os.Getppid(), "birth_certificate": oldCert,
 	}); err != nil {
@@ -424,7 +428,7 @@ func TestMCPIdentityRenewsExpiredCertificateWithoutSplittingPaneIdentity(t *test
 	if identity != "repow-old" || proof != "fresh" || registrations != 1 || validations != 1 {
 		t.Fatalf("identity=%q proof=%q registrations=%d validations=%d", identity, proof, registrations, validations)
 	}
-	cert, _ := ReadPaneRuntimeMetadata("%999")["birth_certificate"].(map[string]any)
+	cert, _ := ReadPaneRuntimeMetadata(testPane("%999"))["birth_certificate"].(map[string]any)
 	if stringValue(cert, "nonce") != "fresh" {
 		t.Fatalf("pane metadata certificate was not refreshed: %v", cert)
 	}
@@ -468,6 +472,7 @@ func TestMCPIdentityDoesNotBorrowAnotherCodexThreadCertificate(t *testing.T) {
 	homeDir := t.TempDir()
 	t.Setenv("HOME", homeDir)
 	t.Setenv("TMUX_PANE", "%999")
+	t.Setenv("TMUX", testSocket+",1,0") // the pane's server (#1399)
 	t.Setenv("REPOWIRE_BACKEND", "codex")
 	t.Setenv("CODEX_THREAD_ID", "")
 	t.Setenv("REPOWIRE_CONFIG", filepath.Join(homeDir, "missing-config.yaml"))
@@ -475,7 +480,7 @@ func TestMCPIdentityDoesNotBorrowAnotherCodexThreadCertificate(t *testing.T) {
 		"nonce": "parent-proof", "peer_id": "repow-parent", "backend": "codex",
 		"project_path": mustGetwd(), "runtime_session_id": "thread-parent",
 	}
-	if err := writeMetadata("%999", map[string]any{
+	if err := writeMetadata(testPane("%999"), map[string]any{
 		"backend": "codex", "cwd": mustGetwd(), "agent_pid": os.Getppid(), "birth_certificate": parentCert,
 	}); err != nil {
 		t.Fatal(err)

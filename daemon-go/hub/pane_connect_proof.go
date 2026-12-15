@@ -17,9 +17,10 @@ import (
 
 // Refusal codes a ws-hook stops on, leaving its peer offline with the reason.
 const (
-	codeAgentNotInPane   = "agent_not_in_pane"
-	codeUnprovenTakeover = "unproven_takeover"
-	paneProofLogInterval = 10 * time.Minute
+	codeAgentNotInPane    = "agent_not_in_pane"
+	codeUnprovenTakeover  = "unproven_takeover"
+	codeForeignTmuxServer = "foreign_tmux_server"
+	paneProofLogInterval  = 10 * time.Minute
 )
 
 // paneProof is the hub's agent-in-pane check for pane-backed connects (#1200)

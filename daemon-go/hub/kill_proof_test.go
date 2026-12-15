@@ -83,7 +83,7 @@ func (f *killProofFixture) assertPaneSpared(t *testing.T, out KillResponse) {
 	if len(f.tmux.killed) != 0 || out.TmuxKilled != nil {
 		t.Fatalf("killed %v (tmux_killed=%v); the pane runs another agent and must be spared", f.tmux.killed, out.TmuxKilled)
 	}
-	if v := f.svc.Ownership().ValidateBootstrap(f.pane); v.Record == nil || v.Record.PeerID != nil {
+	if v := f.svc.Ownership().ValidateBootstrap(service.LocalPane(f.pane)); v.Record == nil || v.Record.PeerID != nil {
 		t.Fatalf("ownership record = %+v; an unproven adoption must not backfill a peer_id", v.Record)
 	}
 }
@@ -115,8 +115,8 @@ func TestKillPeerKillsUnboundOwnedPaneThatRunsThePeer(t *testing.T) {
 // a meta file naming the peer is not proof unless its agent still runs there.
 func TestDestructivePaneProofRejectsStalePaneMetadata(t *testing.T) {
 	f := newKillProofFixture(t, nil)
-	f.svc.Ownership().Forget(f.pane)
-	f.peer.PaneID = &f.pane
+	f.svc.Ownership().Forget(service.LocalPane(f.pane))
+	f.peer.PaneID, f.peer.TmuxSocket = &f.pane, daemonSocket()
 	h := &Hub{}
 	h.WithSpawn(f.svc, f.reg, service.NewAskTracker(0), "test-host", proto.CircleBoundarySession)
 
@@ -133,9 +133,9 @@ func TestDestructivePaneProofRejectsStalePaneMetadata(t *testing.T) {
 // A known agent that is not in the pane vetoes even the spawned-set proof.
 func TestDestructivePaneProofVetoesPaneWithoutThePeersAgent(t *testing.T) {
 	f := newKillProofFixture(t, nil)
-	f.svc.Ownership().Forget(f.pane)
-	f.svc.Ownership().MarkSpawned(f.pane)
-	f.peer.PaneID = &f.pane
+	f.svc.Ownership().Forget(service.LocalPane(f.pane))
+	f.svc.Ownership().MarkSpawned(service.LocalPane(f.pane))
+	f.peer.PaneID, f.peer.TmuxSocket = &f.pane, daemonSocket()
 	elsewhere := startOccupant(t)
 	f.peer.AgentPID = &elsewhere
 	h := &Hub{}
@@ -224,9 +224,9 @@ func TestPaneRunsPeerRejectsARecycledMetadataPID(t *testing.T) {
 // rather than vanishing and leaving the proof unchecked (#536 review).
 func TestDestructivePaneProofVetoesARecycledMetadataPID(t *testing.T) {
 	f := newKillProofFixture(t, nil)
-	f.svc.Ownership().Forget(f.pane)
-	f.svc.Ownership().MarkSpawned(f.pane)
-	f.peer.PaneID = &f.pane
+	f.svc.Ownership().Forget(service.LocalPane(f.pane))
+	f.svc.Ownership().MarkSpawned(service.LocalPane(f.pane))
+	f.peer.PaneID, f.peer.TmuxSocket = &f.pane, daemonSocket()
 	h := &Hub{}
 	h.WithSpawn(f.svc, f.reg, service.NewAskTracker(0), "test-host", proto.CircleBoundarySession)
 	writeSpawnTestPaneMeta(t, f.pane, map[string]any{"peer_id": string(f.peer.PeerID), "agent_pid": f.occupant, "agent_started": "Mon Jan  1 00:00:00 2001"})

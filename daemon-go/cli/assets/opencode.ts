@@ -66,6 +66,9 @@ interface PeerConn {
   reconnectTimeout: ReturnType<typeof setTimeout> | null
   reconnectAttempts: number
   closed: boolean
+  // hookEpoch is what this connection presents for its peer and pane: the
+  // registration's, then the one the daemon confirms (#1399).
+  hookEpoch: string
 }
 
 // Configuration
@@ -110,6 +113,10 @@ let circleSource = "tmux"
 let circleBoundary: "session" | "window" = "session"
 let tmuxSession: string | undefined = undefined
 let tmuxPane: string | undefined = undefined
+// tmuxSocket is the tmux server this pane lives on: $TMUX's first field.
+function tmuxSocket(): string {
+  return (process.env.TMUX ?? "").split(",")[0]
+}
 
 // Per-session registries.
 const peerBySession = new Map<string, PeerConn>()
@@ -201,7 +208,8 @@ async function registerPeer(conn: PeerConn): Promise<void> {
     metadata: { runtime_session_id: conn.sessionId },
     provenance: { source: "hook", addressable: true },
   }
-  if (tmuxPane) body.pane_id = tmuxPane
+  // A pane id is unique only within its tmux server, so its socket goes with it (#1399).
+  if (tmuxPane) { body.pane_id = tmuxPane; body.tmux_socket = tmuxSocket() }
   if (tmuxSession) body.tmux_session = tmuxSession
   if (conn.peerId) body.peer_id = conn.peerId
   const sentTitle = conn.sessionTitle
@@ -216,6 +224,7 @@ async function registerPeer(conn: PeerConn): Promise<void> {
   }
   conn.peerId = typeof registered.peer_id === "string" ? registered.peer_id : conn.peerId
   conn.peerName = typeof registered.display_name === "string" ? registered.display_name : conn.peerName
+  if (typeof registered.hook_epoch === "string" && registered.hook_epoch) conn.hookEpoch = registered.hook_epoch
   conn.birthCertificate = registered.birth_certificate && typeof registered.birth_certificate === "object"
     ? registered.birth_certificate as Record<string, unknown>
     : conn.birthCertificate
@@ -333,7 +342,8 @@ function connectPeerWebSocket(conn: PeerConn) {
     if (conn.sessionTitle) connectMsg.native_name = conn.sessionTitle
     conn.publishedName = conn.sessionTitle
     if (tmuxSession) connectMsg.tmux_session = tmuxSession
-    if (tmuxPane) connectMsg.pane_id = tmuxPane
+    if (tmuxPane) { connectMsg.pane_id = tmuxPane; connectMsg.tmux_socket = tmuxSocket() }
+    connectMsg.hook_epoch = conn.hookEpoch
     if (activeModel) {
       connectMsg.model = activeModel.modelID
       connectMsg.model_details = activeModelMetadata()?.model_details
@@ -401,6 +411,7 @@ async function handleDaemonMessage(conn: PeerConn, data: Record<string, unknown>
 
   if (msgType === "connected") {
     if (typeof data.display_name === "string") conn.peerName = data.display_name
+    if (typeof data.hook_epoch === "string" && data.hook_epoch) conn.hookEpoch = data.hook_epoch
     if (data.session_id) {
       conn.peerId = data.session_id as string
       dbg(`[repowire] ${conn.peerName} connected with peer_id: ${conn.peerId}`)
@@ -410,8 +421,10 @@ async function handleDaemonMessage(conn: PeerConn, data: Record<string, unknown>
     sendStatus(conn, conn.busy ? "busy" : "idle")
   } else if (msgType === "error") {
     console.error(`[repowire] Daemon rejected ${conn.peerName}: ${String(data.error || "unknown error")}`)
-    if (data.code === "peer_retired" && data.final === true) {
-      // An operator closed this peer (kill_peer): stay off the mesh, don't retry.
+    if (data.final === true) {
+      // A final refusal holds however often we retry: an operator closed this
+      // peer (kill_peer), a newer instance holds its pane, or the pane is on
+      // another tmux server than the daemon's (#1399). Stay off the mesh.
       conn.closed = true
       if (conn.reconnectTimeout) clearTimeout(conn.reconnectTimeout)
       conn.reconnectTimeout = null
@@ -506,6 +519,7 @@ function ensurePeer(session: { id: string; title?: string | null }) {
     reconnectTimeout: null,
     reconnectAttempts: 0,
     closed: false,
+    hookEpoch: "",
   }
   peerBySession.set(session.id, conn)
   void registerPeer(conn).then(() => connectPeerWebSocket(conn)).catch((e) => {
