@@ -37,15 +37,38 @@ describe("the Tenant's entries", () => {
 		expect(desk.ws.readyState).toBe(WebSocket.OPEN);
 	});
 
-	it("has no pane stream (#665): the old pane path is an ordinary buffered tunnel request, by header key too", async () => {
+	it("never tunnels a pane path (#665), for any credential or spelling: older daemons still serve the view", async () => {
 		const o = await owner();
 		const desk = await dial(o, "desk", "i1");
-		const pending = call(o, "/peers/x/pane/stream");
-		const request = await waitFor(desk, proto.RelayHTTPRequest);
-		expect(request.path).toBe("/peers/x/pane/stream");
-		expect(desk.frames.some((f) => f.type === proto.RelayStreamRequest)).toBe(false);
-		answer(desk, request, 200, "snapshot");
-		expect(await (await pending).text()).toBe("snapshot");
+		const before = desk.frames.length;
+		const paths = ["/peers/x/pane", "/peers/x/pane/", "/peers/x/pane/stream", "/peers/a%20b/pane/stream?rows=5", "/peers/x/%70ane/stream", "/peers/x/pane/anything/else"];
+		const creds: RequestInit[] = [
+			{ headers: { "X-API-Key": o.key } },
+			{ headers: { Authorization: `Bearer ${o.key}` } },
+			{ headers: { Cookie: `rw_token=${o.key}` } },
+			{ headers: { "X-API-Key": "rw_" + "z".repeat(40) } },
+			{},
+		];
+		for (const path of paths) {
+			for (const init of creds) {
+				for (const method of ["GET", "HEAD", "POST"]) {
+					const r = await front(path, { ...init, method });
+					expect([path, method, r.status]).toEqual([path, method, 404]);
+				}
+			}
+		}
+		expect(await front("/peers/x/pane/stream", { headers: { "X-API-Key": o.key } }).then((r) => r.text())).toBe("404 page not found\n");
+		// The controls: a peer named "pane", a segment that only starts with
+		// it, and an escaped "/" (one segment at the daemon too) still tunnel.
+		for (const path of ["/peers/pane", "/peers/x/panes", "/peers/x/pane%2Fstream"]) {
+			const pending = call(o, path);
+			const f = await waitFor(desk, proto.RelayHTTPRequest, desk.frames.length);
+			expect(f.path).toBe(path);
+			answer(desk, f, 200, "ok");
+			expect((await pending).status).toBe(200);
+		}
+		const reached = desk.frames.slice(before).filter((f) => f.type === proto.RelayHTTPRequest || f.type === proto.RelayStreamRequest).map((f) => f.path);
+		expect(reached).toEqual(["/peers/pane", "/peers/x/panes", "/peers/x/pane%2Fstream"]);
 	});
 
 	it("dials only at its operation URL: a client's /ws/relay sent to fetch is 404 and replaces no one", async () => {

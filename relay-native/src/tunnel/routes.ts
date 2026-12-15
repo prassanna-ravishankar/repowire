@@ -20,7 +20,8 @@ export const tunnelRoutes: Route[] = [
 ];
 
 // tunnelRoots are the daemon paths a client request may reach; any other
-// path is not the relay's, and not found (relayserver tunnelRoots).
+// path is not the relay's, and not found (relayserver tunnelRoots). A pane
+// path is not found either, whatever its root (isPanePath).
 const tunnelRoots = [
 	"/ack", "/answer", "/ask", "/ask-many", "/asks", "/attachments",
 	"/broadcast", "/circles", "/conversation", "/conversations", "/deliveries", "/events", "/health", "/hooks", "/inbox",
@@ -30,7 +31,24 @@ const tunnelRoots = [
 ];
 
 function isTunnelPath(path: string): boolean {
-	return tunnelRoots.some((root) => path === root || path.startsWith(root + "/"));
+	return tunnelRoots.some((root) => path === root || path.startsWith(root + "/")) && !isPanePath(path);
+}
+
+// isPanePath is a peer's pane view, /peers/{peer}/pane and anything under it,
+// which is never tunnelled. The daemon no longer has it (#665), but daemons
+// from before still serve it, and the Go relay let only the owner's cookie
+// reach its stream: through the plain tunnel it would be open to header and
+// device keys. Each segment is read decoded, as the daemon's mux matches it
+// (%70ane is "pane"); an escaped "/" stays inside its segment there too.
+function isPanePath(path: string): boolean {
+	const segments = path.split("/").map((s) => {
+		try {
+			return decodeURIComponent(s);
+		} catch {
+			return s;
+		}
+	});
+	return segments[1] === "peers" && segments[3] === "pane";
 }
 
 // tunnel is the fallback: a daemon dialing, or a client request tunnelled to
