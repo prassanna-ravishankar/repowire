@@ -292,6 +292,12 @@ func (a *ACPPeers) start(ctx context.Context, s ACPSpawn, from *ACPAdoption) (AC
 			return ACPSpawned{}, err
 		}
 		defer release()
+		// A lost peer comes back under its own path: the registry matches
+		// paths as written, and another spelling of the same directory (a
+		// case difference) would make a new peer and strand its mail.
+		if was := a.lostPath(ctx, s.Backend, s.SessionID); was != "" && sameDir(was, s.Path) {
+			s.Path = was
+		}
 	}
 	argv, err := acpArgv(s.Command)
 	if err != nil {
@@ -468,6 +474,19 @@ func (a *ACPPeers) claimSession(ctx context.Context, backend proto.AgentType, se
 	return release, nil
 }
 
+// lostPath is the directory a lost binding of session recorded, or "".
+func (a *ACPPeers) lostPath(ctx context.Context, backend proto.AgentType, session string) string {
+	if a.store == nil {
+		return ""
+	}
+	bk := string(backend)
+	b, err := a.store.GetByRuntimeSession(ctx, session, &bk, nil)
+	if err != nil || b == nil || b.Status != state.BindingLost {
+		return ""
+	}
+	return b.ProjectPath
+}
+
 // sameDir reports whether two paths name one directory: by its identity
 // when both exist (a case-insensitive volume, /tmp and /private/tmp), else
 // by their resolved spelling.
@@ -548,7 +567,7 @@ func (a *ACPPeers) StopPeer(ctx context.Context, p *proto.Peer) error {
 		return fmt.Errorf("%s is not an ACP peer of this daemon", p.PeerID)
 	}
 	err := ap.stop(ctx)
-	a.bind(ctx, ap.id, ap.spec, ap.session, state.BindingArchived, "stopped")
+	a.endBinding(ctx, ap.id, ap.spec, ap.session, state.BindingArchived, "stopped")
 	return err
 }
 
@@ -648,6 +667,14 @@ func (p *acpPeer) watch() {
 // close (Retire archived it) is final, and a binding a later adopt took over
 // (another peer's) is not id's to change.
 func (a *ACPPeers) markLost(ctx context.Context, id proto.PeerID, s ACPSpawn, session, reason string) {
+	a.endBinding(ctx, id, s, session, state.BindingLost, reason)
+}
+
+// endBinding writes status (lost or archived) to session's binding while it
+// is still id's: a binding a later adopt took over (another peer's) is not
+// id's to change, and an archive (an operator close) is never made lost
+// again. It is ordered with publish and Retire on bindMu.
+func (a *ACPPeers) endBinding(ctx context.Context, id proto.PeerID, s ACPSpawn, session string, status state.BindingStatus, reason string) {
 	a.bindMu.Lock()
 	defer a.bindMu.Unlock()
 	if a.store != nil {
@@ -657,11 +684,14 @@ func (a *ACPPeers) markLost(ctx context.Context, id proto.PeerID, s ACPSpawn, se
 			log.Printf("acp: binding of %s: %v", id, err)
 			return
 		}
-		if b != nil && (b.Status == state.BindingArchived || b.PeerID == nil || proto.PeerID(*b.PeerID) != id) {
+		if b != nil && (b.PeerID == nil || proto.PeerID(*b.PeerID) != id) {
+			return
+		}
+		if b != nil && status == state.BindingLost && b.Status == state.BindingArchived {
 			return
 		}
 	}
-	a.bind(ctx, id, s, session, state.BindingLost, reason)
+	a.bind(ctx, id, s, session, status, reason)
 }
 
 // --- PeerTransport ----------------------------------------------------------
@@ -799,10 +829,9 @@ func (p *acpPeer) turn(t acpTurn) {
 	}
 	_ = p.plug.reg.ReportStatus(ctx, p.id, &online, &idle)
 	if err != nil {
+		// The agent is still there: the next queued mail can still go.
 		log.Printf("acp: %s turn: %v", p.id, err)
-		return
-	}
-	if stop == "end_turn" && !t.reminder {
+	} else if stop == "end_turn" && !t.reminder {
 		if reminder := p.openAsksReminder(ctx); reminder != "" {
 			p.enqueue(acpTurn{text: reminder, reminder: true})
 		}

@@ -628,15 +628,20 @@ func TestAReAdoptedPeerTakesAllItsQueuedMail(t *testing.T) {
 		b, _ := s.store.GetByRuntimeSession(ctx, "s-backlog", nil, nil)
 		return b != nil && b.Status == state.BindingLost
 	})
-	const backlog = 80 // over a replay page (50) and the prompt queue (64)
+	const backlog = 70 // over a replay page (50) and the prompt queue (64)
 	for i := 0; i < backlog; i++ {
 		res, err := s.h.ask.delivery.Notify(ctx, service.NotifyParams{FromPeer: "orchestrator", ToPeer: string(id), Text: fmt.Sprintf("away %d", i), BypassCircle: true})
 		if err != nil || !res.Queued() {
 			t.Fatalf("notify %d: %+v %v", i, res, err)
 		}
 	}
-	if again, err := s.h.spawnPeer(ctx, SpawnRequest{Path: s.root, Backend: &backend, Circle: "dev", SessionID: "s-backlog"}); err != nil || again.PeerID == nil || proto.PeerID(*again.PeerID) != id {
+	opening := "OPENING-4471"
+	again, err := s.h.spawnPeer(ctx, SpawnRequest{Path: s.root, Backend: &backend, Circle: "dev", SessionID: "s-backlog", Message: &opening})
+	if err != nil || again.PeerID == nil || proto.PeerID(*again.PeerID) != id {
 		t.Fatalf("re-adopt: %+v %v", again, err)
+	}
+	if again.SeedState != "queued" {
+		t.Fatalf("seed_state = %q, want queued behind the backlog", again.SeedState)
 	}
 	deadline := time.Now().Add(20 * time.Second)
 	for {
@@ -648,5 +653,69 @@ func TestAReAdoptedPeerTakesAllItsQueuedMail(t *testing.T) {
 			t.Fatalf("%d of %d queued messages never reached the re-adopted peer", len(queued), backlog)
 		}
 		time.Sleep(50 * time.Millisecond)
+	}
+	// The opening message is the last prompt: every queued one came first.
+	deadline = time.Now().Add(10 * time.Second)
+	for {
+		var away, at int
+		order := -1
+		for _, e := range s.reg.GetEvents() {
+			if e["type"] != "chat_turn" || e["peer_id"] != string(id) || e["role"] != "user" {
+				continue
+			}
+			text := fmt.Sprint(e["text"])
+			switch {
+			case strings.Contains(text, opening):
+				order = at
+			case strings.Contains(text, "away "):
+				away++
+			}
+			at++
+		}
+		if order >= 0 {
+			if order < at-1 || away != backlog {
+				t.Fatalf("the opening message was prompt %d of %d, with %d of %d queued before it", order+1, at, away, backlog)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the opening message never reached the re-adopted peer")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// On a case-insensitive volume, re-adopting a lost conversation with another
+// spelling of its directory takes the lost peer back, not a new one, so its
+// mail is not stranded (#1298 review).
+func TestReAdoptingWithAnotherSpellingOfTheDirectoryKeepsThePeer(t *testing.T) {
+	s := newACPStack(t)
+	ctx := context.Background()
+	dir := filepath.Join(s.root, "App")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(s.root, "app")
+	if _, err := os.Stat(other); err != nil {
+		t.Skip("a case-sensitive volume: App and app are two directories")
+	}
+	backend := proto.AgentAntigravity
+	t.Setenv(acptest.SessionsEnv, "s-case="+dir)
+	first, err := s.h.spawnPeer(ctx, SpawnRequest{Path: dir, Backend: &backend, Circle: "dev", SessionID: "s-case"})
+	if err != nil || first.PeerID == nil {
+		t.Fatalf("adopt: %+v %v", first, err)
+	}
+	id := proto.PeerID(*first.PeerID)
+	s.prompt(t, id, "exit")
+	eventually(t, func() bool {
+		b, _ := s.store.GetByRuntimeSession(ctx, "s-case", nil, nil)
+		return b != nil && b.Status == state.BindingLost
+	})
+	again, err := s.h.spawnPeer(ctx, SpawnRequest{Path: other, Backend: &backend, Circle: "dev", SessionID: "s-case"})
+	if err != nil || again.PeerID == nil {
+		t.Fatalf("re-adopt as %s: %+v %v", other, again, err)
+	}
+	if proto.PeerID(*again.PeerID) != id {
+		t.Fatalf("re-adopt as %s made %s, want the lost peer %s back", other, *again.PeerID, id)
 	}
 }

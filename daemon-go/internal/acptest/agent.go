@@ -221,6 +221,9 @@ func Agent(r io.Reader, w io.Writer) {
 					chunk(session, "edited")
 				case "exit":
 					os.Exit(3)
+				case "fail": // the prompt fails; the agent stays up
+					send(map[string]any{"id": id, "error": map[string]any{"code": -32603, "message": "Internal error"}})
+					return
 				case "fs":
 					chunk(session, string(ask("fs-1", "fs/read_text_file", map[string]any{"sessionId": session, "path": "/etc/hosts"})))
 				case "recall":

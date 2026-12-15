@@ -89,7 +89,19 @@ func (h *Hub) spawnACP(ctx context.Context, req SpawnRequest, backend proto.Agen
 	if from == "" {
 		from = mcpDefaultIdentity
 	}
-	res, err := h.ask.delivery.Notify(ctx, service.NotifyParams{FromPeer: from, ToPeer: id, Text: *req.Message, BypassCircle: true, SkipSeedGate: true})
+	// Mail the replay could not hand over yet (more than the agent's prompt
+	// queue holds) still comes first: the opening message queues behind it.
+	behind := false
+	if h.store != nil {
+		left, err := h.store.ListDeliveries(ctx, id, 1, time.Time{})
+		behind = err == nil && len(left) > 0
+	}
+	res, err := h.ask.delivery.Notify(ctx, service.NotifyParams{FromPeer: from, ToPeer: id, Text: *req.Message, BypassCircle: true, SkipSeedGate: true, QueueBehind: behind})
+	if err == nil && behind && res.DeliveryState == "queued" {
+		resp.SeedState = "queued"
+		h.reg.SeedDescription(ctx, spawned.PeerID, taskLine(*req.Message))
+		return resp, nil
+	}
 	if err != nil || res.DeliveryState != "delivered" {
 		detail := res.DeliveryState
 		if err != nil {

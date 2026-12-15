@@ -236,6 +236,9 @@ type NotifyParams struct {
 	// pending_first_turn peer must not wait behind the gate meant to hold other
 	// traffic until that seed has landed.
 	SkipSeedGate bool
+	// QueueBehind puts the message in the recipient's durable queue, behind
+	// older mail queued there, instead of sending it live past that mail.
+	QueueBehind bool
 	// CorrelationID marks this notify as a reply on an ask thread. Only the
 	// human inbox uses it (to thread the item); it never reaches a WS frame and
 	// never opens or closes an ask.
@@ -406,7 +409,7 @@ func (d *PeerDelivery) Notify(ctx context.Context, params NotifyParams) (_ Notif
 	fromSessionID := d.sessionIDForPeer(ctx, fromID)
 	toSessionID := d.sessionIDForPeer(ctx, &target.PeerID)
 
-	if wsRecipientWaits(target) {
+	if params.QueueBehind || wsRecipientWaits(target) {
 		return d.queueNotify(ctx, params, fromID, fromName, target, msg,
 			fmt.Errorf("peer %s is busy and durable queue is unavailable", target.DisplayName), true, pull)
 	}

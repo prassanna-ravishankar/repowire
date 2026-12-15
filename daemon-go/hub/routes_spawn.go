@@ -236,7 +236,9 @@ type SpawnResponse struct {
 	Warnings          []string `json:"warnings"`
 	// SeedState reports what happened to the opening message: "" when none was
 	// given, "awaiting_registration" while the daemon waits for the new peer to
-	// register before notifying it, "undeliverable" when it cannot be sent.
+	// register before notifying it, "delivered", "queued" when a re-adopted
+	// ACP peer still has older mail queued (it follows that mail), or
+	// "undeliverable" when it cannot be sent.
 	SeedState string `json:"seed_state,omitempty"`
 }
 

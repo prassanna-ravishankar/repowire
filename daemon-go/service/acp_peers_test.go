@@ -1120,3 +1120,38 @@ func TestSameDirComparesTheDirectoryNotItsSpelling(t *testing.T) {
 		}
 	}
 }
+
+// A turn that fails while the agent stays up still tells the hub its prompt
+// queue is empty, so mail waiting in the store goes next (#1298 review).
+func TestAFailedTurnStillReportsADrainedQueue(t *testing.T) {
+	r := newACPRig(t)
+	drained := make(chan proto.PeerID, 4)
+	r.plug.OnDrained(func(id proto.PeerID) { drained <- id })
+	spawned, ap := r.mustSpawn(t)
+	if !ap.enqueue(acpTurn{text: "fail"}) {
+		t.Fatal("enqueue")
+	}
+	select {
+	case id := <-drained:
+		if id != spawned.PeerID {
+			t.Fatalf("drained %s, want %s", id, spawned.PeerID)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("a failed turn never reported its drained queue")
+	}
+}
+
+// A stop that finishes after the conversation was taken over by another
+// peer leaves that peer's binding alone (#1298 review).
+func TestALateStopNeverArchivesAReplacementsBinding(t *testing.T) {
+	r := newACPRig(t)
+	ctx := context.Background()
+	spawned, ap := r.mustSpawn(t)
+	r.plug.bind(ctx, "p-new", ap.spec, ap.session, state.BindingActive, "") // the re-adopt
+	if err := r.plug.StopPeer(ctx, &proto.Peer{PeerID: spawned.PeerID}); err != nil {
+		t.Logf("stop: %v", err)
+	}
+	if got := r.bindingStatus(t, "p-new"); got != state.BindingActive {
+		t.Fatalf("the replacement's binding = %s, want active", got)
+	}
+}
