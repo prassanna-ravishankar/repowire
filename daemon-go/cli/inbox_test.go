@@ -121,3 +121,31 @@ func TestInboxLineSaysHowAnItemClosed(t *testing.T) {
 		}
 	}
 }
+
+// The peer CLI's forward and delegate print a handoff's uncertain-delivery
+// warning, as inbox forward does (#1369 review).
+func TestPeerForwardAndDelegatePrintTheirWarning(t *testing.T) {
+	const warning = "delivery to bob@beta is uncertain; do not delegate again"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/delegate") {
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "delegated_to": "bob@beta", "warning": warning})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"outcome": "delegated", "delegated": map[string]any{"ok": true, "warning": warning}})
+	}))
+	defer server.Close()
+	c := &client{base: server.URL, http: server.Client()}
+	for name, run := range map[string]func() int{
+		"forward":  func() int { return runPeerForward(c, parse([]string{"msg-1", "bob@beta", "--from-peer", "alpha"})) },
+		"delegate": func() int { return runPeerDelegate(c, parse([]string{"ask-1", "bob@beta", "--from-peer", "alpha"})) },
+	} {
+		out := captureStdout(t, func() {
+			if code := run(); code != 0 {
+				t.Fatalf("%s: exit %d", name, code)
+			}
+		})
+		if !strings.Contains(out, "warning: "+warning) {
+			t.Fatalf("%s printed %q", name, out)
+		}
+	}
+}

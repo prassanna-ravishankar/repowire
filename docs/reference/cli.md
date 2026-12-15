@@ -293,7 +293,7 @@ repowire send --forward MESSAGE_ID TO [--note TEXT]
 
 `send`, `reply`, `send --forward` and `inbox wait` are the [mail verbs](mcp-tools.md#mail). The sender is this agent's peer unless `--from-peer` names one: in a shell a Codex thread runs (`CODEX_THREAD_ID`), that thread's peer, else the tmux pane's; outside both it is the `repowire-cli` admin identity. The thread comes first because a Codex App Server thread has no pane, and a pane it inherited may be another agent's. Commands that need a sender resolve `$TMUX_PANE` to its registered `peer_id` and fail with a registration hint rather than create another identity.
 
-`--expect-reply` opens a thread to wait on; `--wait` expects a reply and blocks until it arrives. `--forward MESSAGE_ID` hands a message you received to a better-placed peer instead of sending a new one: an open ask moves, and its reply still reaches the original asker (see [hand-off](../concepts/message-types.md#hand-off-forward)).
+`--expect-reply` opens a thread to wait on; `--wait` expects a reply and blocks until it arrives. `--forward MESSAGE_ID` hands a message you received to a better-placed peer instead of sending a new one: an open ask moves, and its reply still reaches the original asker (see [hand-off](../concepts/message-types.md#hand-off-forward)). When it moves to another machine and that agent's connection ends before it confirms, the command prints `warning: delivery to … is uncertain; do not delegate again`: the ask is not sent again, so do not forward it again.
 
 ## `repowire reply`
 

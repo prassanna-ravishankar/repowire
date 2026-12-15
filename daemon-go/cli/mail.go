@@ -124,6 +124,11 @@ func runPeerForward(c *client, a args) int {
 		return 0
 	}
 	fmt.Printf("%s %s to @%s\n", stringValue(result, "outcome"), a.pos[0], a.pos[1])
+	if delegated, ok := result["delegated"].(map[string]any); ok {
+		if w := stringValue(delegated, "warning"); w != "" {
+			fmt.Printf("warning: %s\n", w) // uncertain delivery: do not forward again
+		}
+	}
 	return 0
 }
 
