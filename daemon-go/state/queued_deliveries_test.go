@@ -3,7 +3,10 @@ package state
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"fmt"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -358,5 +361,72 @@ func TestQueueRecordsEachTracedNotifyOutcome(t *testing.T) {
 	}
 	if stage, _, _ := last("n-untraced"); stage != "" {
 		t.Errorf("an untraced row got stage %q", stage)
+	}
+}
+
+// Two workers taking one peer's head row at once (DrainDeliveries with one)
+// never share a row and never skip one: every row is taken exactly once, and
+// each worker sees its own rows in queue order (#1433). Rows queued within
+// one timestamp keep insertion order.
+func TestTwoTakersShareOnePeersInboxExactlyOnce(t *testing.T) {
+	s := newQDStore(t)
+	ctx := context.Background()
+	now := time.Now()
+	const n = 60
+	for i := 0; i < n; i++ {
+		if _, err := s.AppendDelivery(ctx, QueuedDelivery{PeerID: "p1", Kind: DeliveryNotify, FromPeerName: "a", ToPeerName: "p1", Text: fmt.Sprintf("%03d", i)}, 3600, n, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var mu sync.Mutex
+	seen := map[string]int{}
+	var wg sync.WaitGroup
+	for w := 0; w < 2; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			last := ""
+			for {
+				rows, err := s.DrainDeliveries(ctx, "p1", 1, now)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				if len(rows) == 0 {
+					return
+				}
+				if rows[0].Text <= last {
+					t.Errorf("took %s after %s", rows[0].Text, last)
+				}
+				last = rows[0].Text
+				mu.Lock()
+				seen[last]++
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+	for i := 0; i < n; i++ {
+		if k := fmt.Sprintf("%03d", i); seen[k] != 1 {
+			t.Fatalf("row %s taken %d times", k, seen[k])
+		}
+	}
+}
+
+// AppendDelivery refuses a row past the cap rather than drop the oldest.
+func TestAppendDeliveryRefusesAtTheCap(t *testing.T) {
+	s := newQDStore(t)
+	ctx := context.Background()
+	for i := 0; i < 2; i++ {
+		if _, err := s.AppendDelivery(ctx, QueuedDelivery{PeerID: "p1", Kind: DeliveryNotify, FromPeerName: "a", ToPeerName: "p1", Text: fmt.Sprint(i)}, 3600, 2, time.Time{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.AppendDelivery(ctx, QueuedDelivery{PeerID: "p1", Kind: DeliveryNotify, FromPeerName: "a", ToPeerName: "p1", Text: "2"}, 3600, 2, time.Time{}); !errors.Is(err, ErrInboxFull) {
+		t.Fatalf("past the cap: %v", err)
+	}
+	rows, _ := s.ListDeliveries(ctx, "p1", 10, time.Time{})
+	if len(rows) != 2 || rows[0].Text != "0" {
+		t.Fatalf("rows %+v, want the first two kept", rows)
 	}
 }

@@ -395,3 +395,94 @@ func TestAnAgySessionWithAProfileIsTakenBack(t *testing.T) {
 		t.Fatalf("profiled peer %+v not taken back", p)
 	}
 }
+
+// An agy peer's inbox is its durable queue, one order for everything
+// (#1433). A stop leaves every row for the next process, in order; mail
+// queued while it was away joins behind them; an ask settled while it
+// waited is dropped when its turn comes, never raised; and a restart's
+// opening message runs after the backlog.
+func TestAgyInboxKeepsOneOrderAcrossStopsAndRestarts(t *testing.T) {
+	s := newACPStack(t)
+	ctx := context.Background()
+	id := s.spawnAgy(t)
+	send := func(frame map[string]any) {
+		t.Helper()
+		if ack, err := s.plug.Transport().SendAndWaitDeliveryAck(ctx, id, frame, time.Second); err != nil || ack["detail"] != "queued in the agent's inbox" {
+			t.Fatalf("send %v: %v %v", frame, ack, err)
+		}
+	}
+	send(map[string]any{"type": "notify", "from_peer": "orchestrator", "text": "hang"}) // holds the worker
+	inbox := func() []string {
+		rows, _ := s.store.ListDeliveries(ctx, string(id), 20, time.Time{})
+		var texts []string
+		for _, r := range rows {
+			texts = append(texts, r.Text)
+		}
+		return texts
+	}
+	eventually(t, func() bool { return len(inbox()) == 0 })
+	send(map[string]any{"type": "notify", "from_peer": "orchestrator", "text": "first"})
+	cid, err := s.h.ask.asks.Register(ctx, service.RegisterAskParams{FromPeerName: "orchestrator", ToPeerID: id, Text: "settled"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	send(map[string]any{"type": "ask", "from_peer": "orchestrator", "text": "settled", "correlation_id": cid})
+	send(map[string]any{"type": "notify", "from_peer": "orchestrator", "text": "second"})
+	if _, ok := s.h.ask.asks.Close(ctx, cid, "cancelled"); !ok {
+		t.Fatal("close the ask")
+	}
+
+	s.plug.Close(ctx) // the daemon stops mid-turn
+	if got := inbox(); strings.Join(got, ",") != "first,settled,second" {
+		t.Fatalf("inbox after the stop %q, want every row kept in order", got)
+	}
+	if res, err := s.h.ask.delivery.Notify(ctx, service.NotifyParams{FromPeer: "orchestrator", ToPeer: string(id), Text: "while away", BypassCircle: true}); err != nil || res.DeliveryState != "queued" {
+		t.Fatalf("notify while away: %+v %v", res, err)
+	}
+	next := service.NewACPPeers(s.reg, s.store, s.h.ask.asks, s.h.BlockingQuestions(), s.h.RecordChatTurn, "/usr/bin/true")
+	s.h.WithACPPeers(next)
+	t.Cleanup(func() { next.Close(context.Background()) })
+	s.h.AdoptACPPeers(ctx)
+	turns := s.userTurns(t, id, 4)
+	for i, want := range []string{"hang", "first", "second", "while away"} {
+		if !strings.Contains(turns[i], want) || strings.Contains(turns[i], "settled") {
+			t.Fatalf("prompts %q: want hang, first, second, while away, and never the settled ask", turns)
+		}
+	}
+
+	// A restart's opening message joins behind the backlog.
+	s.plug = next
+	s.prompt(t, id, "hang")
+	eventually(t, func() bool { return len(inbox()) == 0 })
+	send(map[string]any{"type": "notify", "from_peer": "orchestrator", "text": "backlog"})
+	p, _ := s.reg.GetPeer(id)
+	opening := "opening"
+	if res := s.h.restartACP(ctx, p, RestartPeerRequest{Message: &opening}); res.Outcome != restartOutcomeRestarted {
+		t.Fatalf("restart: %+v", res)
+	}
+	turns = s.userTurns(t, id, 7)
+	if !strings.Contains(turns[5], "backlog") || !strings.Contains(turns[6], "opening") {
+		t.Fatalf("prompts %q: the backlog, then the opening message", turns)
+	}
+}
+
+// userTurns is the prompts a peer's chat recorded, once there are n.
+func (s *acpStack) userTurns(t *testing.T, id proto.PeerID, n int) []string {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		var turns []string
+		for _, e := range s.reg.GetEvents() {
+			if e["type"] == "chat_turn" && e["peer_id"] == string(id) && e["role"] == "user" {
+				turns = append(turns, fmt.Sprint(e["text"]))
+			}
+		}
+		if len(turns) >= n {
+			return turns
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("prompts %q, want %d", turns, n)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}

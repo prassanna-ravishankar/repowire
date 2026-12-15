@@ -980,8 +980,24 @@ func paneConfirmedClaim(paneID, socket *string, agentPID *int, claim *proto.Peer
 // notify frame, ask rows an ask frame, the same wire shapes
 // router.SendNotification / router.SendAsk put on the wire. An ask that
 // closed or moved while the peer was away is settled: its row is dropped and
-// there is no frame.
+// there is no frame. A row an ACP peer's inbox queued from a live frame is
+// sent as that frame (service.QueuedFrame).
 func (h *Hub) queuedFrame(ctx context.Context, id proto.PeerID, toName proto.DisplayName, d state.QueuedDelivery) (map[string]any, bool) {
+	// Only an ask still open with this peer goes out: one that closed or
+	// moved while the peer was away is settled, and its copy is dropped
+	// here rather than raised as an open ask.
+	if d.Kind == state.DeliveryAsk && d.CorrelationID != nil && h.ask != nil && h.ask.asks != nil {
+		ask, ok := h.ask.asks.Get(*d.CorrelationID)
+		if !ok || ask.Closed || ask.ToPeerID != id {
+			if _, err := h.store.DeleteDelivery(ctx, d.DeliveryID); err != nil {
+				log.Printf("ws: drop settled ask copy %s for %s failed: %v", d.DeliveryID, id, err)
+			}
+			return nil, false
+		}
+	}
+	if frame, ok := service.QueuedFrame(d); ok {
+		return frame, true
+	}
 	var frame map[string]any
 	switch d.Kind {
 	case state.DeliveryNotify:
@@ -993,18 +1009,6 @@ func (h *Hub) queuedFrame(ctx context.Context, id proto.PeerID, toName proto.Dis
 			"text":        d.Text,
 		}
 	case state.DeliveryAsk:
-		// Only an ask still open with this peer goes out: one that closed
-		// or moved while the peer was away is settled, and its copy is
-		// dropped here rather than raised as an open ask.
-		if d.CorrelationID != nil && h.ask != nil && h.ask.asks != nil {
-			ask, ok := h.ask.asks.Get(*d.CorrelationID)
-			if !ok || ask.Closed || ask.ToPeerID != id {
-				if _, err := h.store.DeleteDelivery(ctx, d.DeliveryID); err != nil {
-					log.Printf("ws: drop settled ask copy %s for %s failed: %v", d.DeliveryID, id, err)
-				}
-				return nil, false
-			}
-		}
 		question := h.queuedQuestion(d)
 		// The reply hint the live frame carries (router.SendAsk) and the
 		// Stop drain adds, naming the recipient's message.

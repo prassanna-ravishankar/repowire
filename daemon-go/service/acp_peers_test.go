@@ -282,26 +282,37 @@ func TestACPControlFramesAreNotPrompts(t *testing.T) {
 	rig := newACPRig(t)
 	spawned, p := rig.mustSpawn(t)
 	ack, err := rig.plug.Transport().SendAndWaitDeliveryAck(context.Background(), spawned.PeerID, map[string]any{"type": "ping"}, time.Second)
-	if ack != nil || err != nil || len(p.queue) != 0 {
-		t.Fatalf("a ping became %v, %v, queue %d", ack, err, len(p.queue))
+	rows, _ := rig.store.ListDeliveries(context.Background(), string(p.id), 10, time.Time{})
+	if ack != nil || err != nil || len(rows) != 0 {
+		t.Fatalf("a ping became %v, %v, inbox %d", ack, err, len(rows))
 	}
 	if _, err := rig.plug.Transport().SendAndWaitDeliveryAck(context.Background(), "nobody", map[string]any{"type": "notify"}, time.Second); !errors.Is(err, ErrNotConnected) {
 		t.Fatalf("an unknown peer: %v", err)
 	}
 }
 
-func TestACPAFullQueueRejectsLoudly(t *testing.T) {
+// A full inbox refuses the next delivery loudly and keeps every row it
+// already accepted: nothing is dropped to make room (#1433).
+func TestACPAFullInboxRejectsLoudly(t *testing.T) {
 	rig := newACPRig(t)
-	spawned, p := rig.mustSpawn(t)
-	p.enqueue(acpTurn{text: "hang"}) // holds the worker
-	acpWait(t, "the worker to take the turn", func() bool { return len(p.queue) == 0 })
-	for i := 0; i < acpQueueSize; i++ {
-		p.enqueue(acpTurn{text: "x"})
+	rig.plug.WithQueueConfig(0, 3)
+	_, p := rig.mustSpawn(t)
+	acpSend(t, p, "hang") // holds the worker
+	acpWait(t, "the worker to take the turn", func() bool {
+		rows, _ := rig.store.ListDeliveries(context.Background(), string(p.id), 10, time.Time{})
+		return len(rows) == 0
+	})
+	for i := 0; i < 3; i++ {
+		acpSend(t, p, fmt.Sprintf("x%d", i))
 	}
-	_, err := rig.plug.Transport().SendAndWaitDeliveryAck(context.Background(), spawned.PeerID, map[string]any{"type": "notify", "text": "one more"}, time.Second)
+	_, err := rig.plug.Transport().SendAndWaitDeliveryAck(context.Background(), p.id, map[string]any{"type": "notify", "text": "one more"}, time.Second)
 	var rejected *DeliveryInjectionError
-	if !errors.As(err, &rejected) || rejected.Status != "rejected" {
-		t.Fatalf("a full queue answered %v", err)
+	if !errors.As(err, &rejected) || rejected.Status != "rejected" || rejected.Detail != "the agent's inbox is full" {
+		t.Fatalf("a full inbox answered %v", err)
+	}
+	rows, _ := rig.store.ListDeliveries(context.Background(), string(p.id), 10, time.Time{})
+	if len(rows) != 3 || rows[0].Text != "x0" || rows[2].Text != "x2" {
+		t.Fatalf("inbox %+v, want x0..x2 kept in order", rows)
 	}
 }
 
@@ -319,7 +330,7 @@ func TestACPPermissionIsTheHumansChoice(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newACPRig(t)
 			spawned, p := rig.mustSpawn(t)
-			p.enqueue(acpTurn{text: "permission"})
+			acpSend(t, p, "permission")
 			cid := rig.events.question(t)
 			ask, ok := rig.asks.Get(cid)
 			if !ok || ask.Question["scope"] != "tool_permission" || ask.Text != "Run: go test ./...?" || ask.Question["metadata"].(map[string]any)["tool_name"] != "run_command" {
@@ -351,13 +362,13 @@ func TestACPPermissionIsTheHumansChoice(t *testing.T) {
 func TestACPAHumansSessionGrantAnswersTheToolsNextRequest(t *testing.T) {
 	rig := newACPRig(t)
 	spawned, p := rig.mustSpawn(t)
-	p.enqueue(acpTurn{text: "permission"})
+	acpSend(t, p, "permission")
 	cid := rig.events.question(t)
 	rig.grants.Intend(cid, "dashboard") // as the answer route does for the human
 	if _, err := rig.asks.Answer(context.Background(), cid, Answer{Outcome: "answered", OptionID: optionID(AllowSessionOption)}); err != nil {
 		t.Fatal(err)
 	}
-	p.enqueue(acpTurn{text: "permission"})
+	acpSend(t, p, "permission")
 	turns := rig.chat.waitFor(t, 4)
 	if !strings.Contains(turns[1], `"optionId":"yes"`) || !strings.Contains(turns[3], `"optionId":"yes"`) {
 		t.Fatalf("turns %q: both requests allowed", turns)
@@ -376,7 +387,7 @@ func TestACPAHumansSessionGrantAnswersTheToolsNextRequest(t *testing.T) {
 func TestACPACancelledTurnWithdrawsItsQuestion(t *testing.T) {
 	rig := newACPRig(t)
 	_, p := rig.mustSpawn(t)
-	p.enqueue(acpTurn{text: "permission"})
+	acpSend(t, p, "permission")
 	cid := rig.events.question(t)
 	if err := p.proc.Cancel(p.session); err != nil {
 		t.Fatal(err)
@@ -391,7 +402,7 @@ func TestACPACancelledTurnWithdrawsItsQuestion(t *testing.T) {
 func TestACPToolCallsAreRecordedWithTheTurn(t *testing.T) {
 	rig := newACPRig(t)
 	_, p := rig.mustSpawn(t)
-	p.enqueue(acpTurn{text: "tool"})
+	acpSend(t, p, "tool")
 	turns := rig.chat.waitFor(t, 2)
 	rig.chat.mu.Lock()
 	defer rig.chat.mu.Unlock()
@@ -409,7 +420,7 @@ func TestACPOpenAsksAreRemindedOnceWhenATurnEnds(t *testing.T) {
 	if _, err := rig.asks.Register(context.Background(), RegisterAskParams{FromPeerID: "alpha", FromPeerName: "alpha", ToPeerID: spawned.PeerID, ToPeerName: spawned.DisplayName, Text: "what changed?", CorrelationID: "ask-open1"}); err != nil {
 		t.Fatal(err)
 	}
-	p.enqueue(acpTurn{text: "hi"})
+	acpSend(t, p, "hi")
 	turns := rig.chat.waitFor(t, 4)
 	if !strings.HasPrefix(turns[2], "user: You still have open asks") || !strings.Contains(turns[2], "ask-open1") || !strings.Contains(turns[2], "what changed?") {
 		t.Fatalf("reminder turn %q", turns[2])
@@ -423,7 +434,7 @@ func TestACPOpenAsksAreRemindedOnceWhenATurnEnds(t *testing.T) {
 func TestACPAgentThatExitsGoesOfflineReclaimable(t *testing.T) {
 	rig := newACPRig(t)
 	spawned, p := rig.mustSpawn(t)
-	p.enqueue(acpTurn{text: "exit"})
+	acpSend(t, p, "exit")
 	acpWait(t, "the peer to go offline", func() bool { _, off := rig.reg.seen(); return off != "" })
 	time.Sleep(100 * time.Millisecond) // room for a late status report
 	if status, off := rig.reg.seen(); off != string(spawned.PeerID)+":false:acp_exited" || status != "busy/working" {
@@ -505,7 +516,7 @@ func TestACPTurnRenewsAnAgingCertificate(t *testing.T) {
 	old := p.cert["nonce"]
 	p.cert["issued_at"] = "2000-01-01T00:00:00.000Z"
 	p.mu.Unlock()
-	p.enqueue(acpTurn{text: "hi"})
+	acpSend(t, p, "hi")
 	rig.chat.waitFor(t, 2)
 	p.mu.Lock()
 	renewed := p.cert["nonce"]
@@ -690,7 +701,7 @@ func TestACPDaemonRestartTakesTheSessionBack(t *testing.T) {
 	rig := newACPRig(t)
 	spawned, p := rig.mustSpawn(t)
 	oldPID := p.proc.PID()
-	p.enqueue(acpTurn{text: "PELICAN-7319"})
+	acpSend(t, p, "PELICAN-7319")
 	rig.chat.waitFor(t, 2)
 	rig.restartDaemon(t)
 	if got := rig.bindingStatus(t, spawned.PeerID); got != state.BindingActive {
@@ -705,7 +716,7 @@ func TestACPDaemonRestartTakesTheSessionBack(t *testing.T) {
 	if q == nil || q.proc.PID() == oldPID || q.spec.Command != p.spec.Command || q.spec.Circle != "dev" || q.spec.Role != proto.RoleAgent {
 		t.Fatalf("adopted peer %+v: a new process with the same command, circle and role", q)
 	}
-	q.enqueue(acpTurn{text: "recall"})
+	acpSend(t, q, "recall")
 	turns := rig.chat.waitFor(t, 4)
 	if !strings.Contains(turns[3], "PELICAN-7319") {
 		t.Fatalf("turns %q: the loaded session remembers the conversation", turns)
@@ -729,7 +740,7 @@ func TestACPOnlyRunningSessionsAreTakenBack(t *testing.T) {
 	if err := rig.plug.StopPeer(context.Background(), &proto.Peer{PeerID: killed.PeerID}); err != nil {
 		t.Fatal(err)
 	}
-	p.enqueue(acpTurn{text: "exit"})
+	acpSend(t, p, "exit")
 	acpWait(t, "the agent to exit", func() bool { return rig.plug.get(exited.PeerID) == nil })
 	acpWait(t, "its binding to be lost", func() bool { return rig.bindingStatus(t, exited.PeerID) == state.BindingLost })
 	if got := rig.bindingStatus(t, killed.PeerID); got != state.BindingArchived {
@@ -790,7 +801,7 @@ func TestACPAdoptionThatCannotComeBackFailsLoud(t *testing.T) {
 func TestACPRestartLoadsTheSessionInANewProcess(t *testing.T) {
 	rig := newACPRig(t)
 	spawned, p := rig.mustSpawn(t)
-	p.enqueue(acpTurn{text: "PELICAN-7319"})
+	acpSend(t, p, "PELICAN-7319")
 	rig.chat.waitFor(t, 2)
 	restarted, err := rig.plug.Restart(context.Background(), spawned.PeerID)
 	if err != nil || restarted.PeerID != spawned.PeerID || restarted.SessionID != spawned.SessionID {
@@ -800,7 +811,7 @@ func TestACPRestartLoadsTheSessionInANewProcess(t *testing.T) {
 	if q == nil || q.proc.PID() == p.proc.PID() {
 		t.Fatal("restart kept the old process")
 	}
-	q.enqueue(acpTurn{text: "recall"})
+	acpSend(t, q, "recall")
 	if turns := rig.chat.waitFor(t, 4); !strings.Contains(turns[3], "PELICAN-7319") {
 		t.Fatalf("turns %q", turns)
 	}
@@ -976,3 +987,53 @@ func TestAKilledACPPeersTranscriptGoesAfterTheGrace(t *testing.T) {
 }
 
 func exists(path string) bool { _, err := os.Stat(path); return err == nil }
+
+// acpSend delivers text to p as a notify through its transport, as the
+// router does: appended to its inbox, run in order.
+func acpSend(t *testing.T, p *acpPeer, text string) {
+	t.Helper()
+	ack, err := acpTransport{p.plug}.SendAndWaitDeliveryAck(context.Background(), p.id, map[string]any{"type": "notify", "from_peer": "tester", "text": text}, time.Second)
+	if err != nil || ack["status"] != "accepted" {
+		t.Fatalf("send %q: %v %v", text, ack, err)
+	}
+}
+
+// Each inbox row's trace says it was queued in the agent's inbox when
+// accepted and when its turn started; a row that expires while it waits is
+// reported expired, as the queue reports it, and never runs (#1433).
+func TestACPInboxTracesAcceptanceTurnStartAndExpiry(t *testing.T) {
+	rig := newACPRig(t)
+	rig.plug.WithQueueConfig(0.5, 10)
+	_, p := rig.mustSpawn(t)
+	ctx := context.Background()
+	send := func(text string) string {
+		t.Helper()
+		ack, err := rig.plug.Transport().SendAndWaitDeliveryAck(ctx, p.id, map[string]any{"type": "notify", "from_peer": "tester", "text": text}, time.Second)
+		if err != nil || ack["status"] != "accepted" || ack["detail"] != "queued in the agent's inbox" {
+			t.Fatalf("send %q: %v %v", text, ack, err)
+		}
+		return ack["delivery_id"].(string)
+	}
+	stages := func(id string) map[string]string {
+		rows, _ := rig.store.StagesFor(ctx, id)
+		out := map[string]string{}
+		for _, r := range rows {
+			note, _ := r.Detail["note"].(string)
+			out[r.Stage] = note
+		}
+		return out
+	}
+	hang := send("hang")
+	acpWait(t, "hang's turn to start", func() bool { _, ok := stages(hang)["acp_turn_started"]; return ok })
+	if note := stages(hang)["acp_queued"]; note != "queued in the agent's inbox" {
+		t.Fatalf("hang's stages %v", stages(hang))
+	}
+	late := send("late")
+	time.Sleep(700 * time.Millisecond) // past its ttl, still behind hang
+	rig.restartDaemon(t)
+	rig.adoptAll(t)
+	acpWait(t, "the late row to be reported expired", func() bool { _, ok := stages(late)["expired"]; return ok })
+	if _, ran := stages(late)["acp_turn_started"]; ran {
+		t.Fatalf("an expired row ran: %v", stages(late))
+	}
+}

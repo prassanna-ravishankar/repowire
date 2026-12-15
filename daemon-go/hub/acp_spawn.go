@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log"
 	"net/http"
-	"time"
 
 	"github.com/repowire/repowire/daemon-go/proto"
 	"github.com/repowire/repowire/daemon-go/service"
@@ -16,7 +15,7 @@ import (
 // spawn through acp, receive deliveries through it, and stop through it. Call
 // after WithSpawn and WithAskLifecycle, before Routes.
 func (h *Hub) WithACPPeers(plug *service.ACPPeers) *Hub {
-	h.acp = plug
+	h.acp = plug.WithInbox(h.queuedFrame, h.queuedDelivered)
 	h.delivering.Plug(plug.Transport())
 	if h.spawn != nil && h.spawn.svc != nil {
 		h.spawn.svc.WithPeerContainers(plug)
@@ -113,7 +112,6 @@ func (h *Hub) adoptACP(ctx context.Context, ad service.ACPAdoption) (service.ACP
 		return fail(err)
 	}
 	h.reg.AddEvent(ctx, "acp_peer_adopted", map[string]any{"peer_id": string(spawned.PeerID), "runtime_session_id": spawned.SessionID})
-	h.replayToACP(ctx, spawned.PeerID, spawned.DisplayName)
 	return spawned, nil
 }
 
@@ -134,46 +132,6 @@ func (h *Hub) acpCommandCurrent(s service.ACPSpawn) error {
 		return fmt.Errorf("spawn_command_changed: it ran %q, and daemon.spawn.commands now says %q; spawn it again", s.Command, today)
 	}
 	return nil
-}
-
-// replayToACP hands an ACP peer that is back the mail queued for it while it
-// was away, as a WebSocket connect does (flushQueuedDeliveries). The plug
-// takes a frame by queueing it as a prompt, so a row is deleted once taken;
-// one refused (a full prompt queue) stays, with the rest, for the next time.
-func (h *Hub) replayToACP(ctx context.Context, id proto.PeerID, name proto.DisplayName) {
-	if h.store == nil {
-		return
-	}
-	unlock := h.lockQueue(id)
-	defer unlock()
-	if h.replayGate(ctx, id, "acp_replay") {
-		return
-	}
-	pending, err := h.store.ListDeliveries(ctx, string(id), defaultQueueMax, time.Time{})
-	if err != nil {
-		log.Printf("acp: replay list for %s: %v", id, err)
-		return
-	}
-	transport := h.acp.Transport()
-	for _, d := range pending {
-		frame, ok := h.queuedFrame(ctx, id, name, d)
-		if !ok {
-			continue
-		}
-		if h.replayGate(ctx, id, "acp_replay") {
-			return
-		}
-		ack, err := transport.SendAndWaitDeliveryAck(ctx, id, frame, 0)
-		if err != nil || service.ReceiptFailed(ack) {
-			log.Printf("acp: replay of %s %s to %s stopped: %v %v", d.Kind, d.DeliveryID, id, err, ack)
-			return
-		}
-		recordDeliveryOutcome(ctx, h.deliveryTraces, d.DeliveryID, string(d.Kind), string(id), derefString(d.FromPeerID), "acp_replay", ack)
-		if _, err := h.store.DeleteDelivery(ctx, d.DeliveryID); err != nil {
-			log.Printf("acp: delete replayed %s for %s: %v", d.DeliveryID, id, err)
-		}
-		h.queuedDelivered(ctx, d)
-	}
 }
 
 // restartACP restarts an ACP peer in place: its agent process ends and a new
@@ -221,7 +179,6 @@ func (h *Hub) restartACP(ctx context.Context, p *proto.Peer, req RestartPeerRequ
 	close(run.done)
 	h.spawn.restarts.start(p.PeerID, run) // what lastRestart shows
 	h.restartEvent(ctx, "peer_restart_restarted", result, nil)
-	h.replayToACP(ctx, spawned.PeerID, spawned.DisplayName)
 	if req.Message != nil && *req.Message != "" && h.ask != nil && h.ask.delivery != nil {
 		from := restartSender
 		if req.FromPeer != nil && *req.FromPeer != "" {

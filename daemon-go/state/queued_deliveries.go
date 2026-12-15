@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 )
@@ -59,6 +60,21 @@ func (s *Store) EnqueueDelivery(
 	maxPerPeer int,
 	now time.Time,
 ) (*QueuedDelivery, error) {
+	return s.enqueue(ctx, d, ttlSeconds, maxPerPeer, now, false)
+}
+
+// ErrInboxFull is AppendDelivery's refusal at the peer's cap.
+var ErrInboxFull = errors.New("the agent's inbox is full")
+
+// AppendDelivery is EnqueueDelivery for a peer whose queue is its only
+// inbox (an ACP peer, #1433): at the cap it refuses the new row with
+// ErrInboxFull instead of dropping the oldest, so a delivery once accepted
+// is never dropped for a later one.
+func (s *Store) AppendDelivery(ctx context.Context, d QueuedDelivery, ttlSeconds float64, maxPerPeer int, now time.Time) (*QueuedDelivery, error) {
+	return s.enqueue(ctx, d, ttlSeconds, maxPerPeer, now, true)
+}
+
+func (s *Store) enqueue(ctx context.Context, d QueuedDelivery, ttlSeconds float64, maxPerPeer int, now time.Time, refuseFull bool) (*QueuedDelivery, error) {
 	if maxPerPeer <= 0 || ttlSeconds <= 0 {
 		return nil, nil
 	}
@@ -105,6 +121,15 @@ func (s *Store) EnqueueDelivery(
 
 	if err := deleteExpiredTx(ctx, tx, out.CreatedAt); err != nil {
 		return nil, err
+	}
+	if refuseFull {
+		var n int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM queued_deliveries WHERE peer_id = ?`, out.PeerID).Scan(&n); err != nil {
+			return nil, fmt.Errorf("count queued deliveries: %w", err)
+		}
+		if n >= maxPerPeer {
+			return nil, ErrInboxFull
+		}
 	}
 
 	const insert = `INSERT INTO queued_deliveries(
@@ -480,7 +505,7 @@ func selectForPeerTx(ctx context.Context, tx *sql.Tx, peerID, cutoffISO string, 
 		FROM queued_deliveries
 		WHERE peer_id = ? AND expires_at > ?
 		  AND `+notParked+`
-		ORDER BY created_at ASC, delivery_id ASC
+		ORDER BY created_at ASC, rowid ASC
 		LIMIT ?
 	`, peerID, cutoffISO, limit)
 	if err != nil {
