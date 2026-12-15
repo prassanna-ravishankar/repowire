@@ -7,7 +7,7 @@
 import { DurableObject } from "cloudflare:workers";
 // The request-log shape both Cloudflare relays write; it lives with the
 // native relay, which outlives this one.
-import { requestLog } from "../../../relay-native/src/reqlog";
+import { classify, logRequest } from "../../../relay-native/src/reqlog";
 
 interface Env {
 	RELAY: DurableObjectNamespace<Relay>;
@@ -32,6 +32,13 @@ const PORT = 8000;
 // changing it is a deploy that rolls the relay. Custom sizes need at least 1 vCPU.
 const INSTANCE = "basic";
 const EDGE_SECRET_HEADER = "X-Repowire-Edge-Secret";
+// The request's real path and query, from the Worker to the Relay object,
+// which restores them for the container alone. The object's own request has
+// the route's template as its URL: Workers Logs attaches an invocation's URL
+// to every console event (a drain, a start, a hold), and a raw path or query
+// can hold a share id or a relay key. Request headers are not attached to
+// those events (checked 2026-12-15; the leak drill re-checks every run).
+const REAL_PATH_HEADER = "X-Repowire-Edge-Path";
 // How long the container outlives the last request or open socket; the
 // longest Cloudflare allows. A stopped relay restarts on the next request,
 // restoring its state from the replica.
@@ -136,10 +143,10 @@ export default {
 			response = await route(request, env);
 		} catch (error) {
 			// The error itself is not logged: it may quote the request.
-			console.error(JSON.stringify(requestLog(request, 500, "exception", startedAt, version)));
+			logRequest(request, 500, "exception", startedAt, version);
 			throw error;
 		}
-		console.log(JSON.stringify(requestLog(request, response.status, "ok", startedAt, version)));
+		logRequest(request, response.status, "ok", startedAt, version);
 		if (response.webSocket) {
 			return response; // a 101 keeps its own headers
 		}
@@ -158,7 +165,12 @@ async function route(request: Request, env: Env): Promise<Response> {
 	// Set, never appended: a caller's own copy of the header is replaced,
 	// and the relay drops it at its door either way.
 	headers.set(EDGE_SECRET_HEADER, env.EDGE_SECRET);
-	return env.RELAY.getByName("relay").fetch(new Request(request, { headers }));
+	// Set, never appended, for the same reason: a client cannot choose the
+	// path the container sees.
+	const url = new URL(request.url);
+	headers.set(REAL_PATH_HEADER, url.pathname + url.search);
+	const templated = new URL(classify(url.pathname).template, url);
+	return env.RELAY.getByName("relay").fetch(new Request(templated, new Request(request, { headers })));
 }
 
 // Relay owns the one relay container, and is the only thing that starts or
@@ -229,10 +241,18 @@ export class Relay extends DurableObject<Env> {
 			}
 			throw error;
 		}
-		const url = new URL(request.url);
-		url.protocol = "http:";
-		url.host = "relay";
+		// The container gets the real path and query back (route, above);
+		// the header goes no further.
+		// Assigned onto a fixed origin, never parsed as a URL: a path such as
+		// //host/x stays a path.
+		const received = new URL(request.url);
+		const real = request.headers.get(REAL_PATH_HEADER) ?? received.pathname + received.search;
+		const query = real.indexOf("?");
+		const url = new URL("http://relay");
+		url.pathname = query < 0 ? real : real.slice(0, query);
+		url.search = query < 0 ? "" : real.slice(query);
 		const forwarded = new Request(url, request);
+		forwarded.headers.delete(REAL_PATH_HEADER);
 		forwarded.headers.delete("Host");
 		return this.ctx.container!.getTcpPort(PORT).fetch(forwarded);
 	}

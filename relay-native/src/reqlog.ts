@@ -90,3 +90,24 @@ export function requestLog(request: Request, status: number, outcome: "ok" | "ex
 	}
 	return line;
 }
+
+// holdsCapability says whether a request's URL carries a secret: a share
+// link's id (/s/{id}, /api/v1/share/{id}), a legacy /d/{key}/ path, or a
+// relay key in the query (?api_key=, a legacy dial). Workers Logs attaches
+// the request's URL to every console event of the invocation, invocation
+// logs or not, so a console call while handling such a request stores the
+// secret whatever the line says (2026-12-15, a share id found by --find).
+export function holdsCapability(url: URL): boolean {
+	if (url.searchParams.has("api_key")) return true;
+	const { class: cls } = classify(url.pathname);
+	return cls === "share" || cls === "legacy_d" || /^\/api\/v1\/share\/[^/]+$/.test(url.pathname);
+}
+
+// logRequest writes the request's line, unless its URL holds a capability:
+// then nothing, since the line would carry the URL with it.
+export function logRequest(request: Request, status: number, outcome: "ok" | "exception", startedAt: number, version: string): void {
+	if (holdsCapability(new URL(request.url))) return;
+	const line = JSON.stringify(requestLog(request, status, outcome, startedAt, version));
+	if (outcome === "ok") console.log(line);
+	else console.error(line);
+}

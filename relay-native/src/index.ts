@@ -17,7 +17,7 @@ import { RELAY, goError } from "./wire";
 // One request-log line per request: the route by its template only, never a
 // raw path or query (invocation logs are off in production because those
 // carry keys and share ids). Stage 1 (deploy/cloudflare) logs the same shape.
-import { requestLog } from "./reqlog";
+import { holdsCapability, logRequest } from "./reqlog";
 
 // Only handlers and Durable Object classes may be exported from here: workerd
 // takes every export as an entrypoint.
@@ -42,10 +42,10 @@ export default {
 			response = await serve(request, env);
 		} catch (error) {
 			// The error itself is not logged: it may quote the request.
-			console.error(JSON.stringify(requestLog(request, 500, "exception", startedAt, version)));
+			logRequest(request, 500, "exception", startedAt, version);
 			throw error;
 		}
-		console.log(JSON.stringify(requestLog(request, response.status, "ok", startedAt, version)));
+		logRequest(request, response.status, "ok", startedAt, version);
 		return response;
 	},
 } satisfies ExportedHandler<Env>;
@@ -65,7 +65,7 @@ async function serve(request: Request, env: Env): Promise<Response> {
 		// A key-registry outage is 503 on every route, never 401 (a client
 		// must not drop a good key) and never an unexplained 500.
 		if (!(e instanceof RegistryUnavailable)) throw e;
-		console.error(`relay: ${e.message}`);
+		if (!holdsCapability(url)) console.error(`relay: ${e.message}`); // the event would carry the URL
 		return mark(goError(503, "key registry unavailable"));
 	}
 }

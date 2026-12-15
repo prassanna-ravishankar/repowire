@@ -15,6 +15,7 @@ class FakeContainer {
 	failStarts = 0; // the next this many starts exit before they are ready (a failed restore)
 	failing = false;
 	launches: Record<string, string>[] = []; // the env each start got
+	forwarded: Request[] = []; // requests passed on to the relay
 	private exited: (() => void) | undefined;
 	private exit = Promise.resolve();
 	start(options?: { env?: Record<string, string> }) {
@@ -52,6 +53,7 @@ class FakeContainer {
 		return {
 			fetch: async (input: string | Request) => {
 				if (typeof input === "string") this.probes++;
+				else this.forwarded.push(input);
 				const ok = this.healthy && !this.failing;
 				return new Response(ok ? "ok" : "no", { status: ok ? 200 : 503 });
 			},
@@ -272,5 +274,30 @@ describe("the relay's lifecycle", () => {
 		container.running = false;
 		const later = relay(container, {}, first.storage);
 		expect((await later.object.fetch(request())).status).toBe(200);
+	});
+
+	it("gives the relay the real path and query from the internal header, and drops the header", async () => {
+		const container = new FakeContainer();
+		const { object } = relay(container);
+		const asked = (path: string, real?: string) =>
+			object.fetch(new Request("https://relay.test" + path, { headers: real === undefined ? {} : { "X-Repowire-Edge-Path": real } }));
+		await asked("/s/:share_id/ask", "/s/sh_guestcapability/ask?x=1");
+		await asked("/:tunneled", "//elsewhere.test/peers?a=b");
+		await asked("/health?probe=1"); // no header: the object's own URL
+		expect(container.forwarded.map((r) => r.url)).toEqual(["http://relay/s/sh_guestcapability/ask?x=1", "http://relay//elsewhere.test/peers?a=b", "http://relay/health?probe=1"]);
+		expect(container.forwarded.every((r) => !r.headers.has("X-Repowire-Edge-Path"))).toBe(true);
+	});
+
+	it("writes no console line holding a request's real path, through a launch change and a start", async () => {
+		const lines: string[] = [];
+		for (const level of ["log", "error"] as const) {
+			vi.mocked(console[level]).mockImplementation((...args: unknown[]) => void lines.push(args.map(String).join(" ")));
+		}
+		const container = new FakeContainer();
+		container.running = true; // an earlier deploy's relay: this request drains it, then starts one
+		const { object } = relay(container);
+		await object.fetch(new Request("https://relay.test/s/:share_id", { headers: { "X-Repowire-Edge-Path": "/s/sh_guestcapability" } }));
+		expect(lines.length).toBeGreaterThan(0);
+		expect(lines.join("\n")).not.toContain("sh_guestcapability");
 	});
 });

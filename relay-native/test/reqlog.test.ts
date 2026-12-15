@@ -23,36 +23,65 @@ function capture() {
 const front = (path: string, init: RequestInit = {}) => worker.fetch(new Request("https://relay.test" + path, init), env as unknown as Env);
 
 describe("the native relay's request log", () => {
-	it("names each request's route by its template, and never logs a key, a share id or a tunnelled path", async () => {
+	it("names each request's route by its template, and never logs a tunnelled path", async () => {
 		const o = await owner();
 		const log = capture();
-		await front(`/d/${o.key}/peers?api_key=${o.key}`);
-		await front("/s/sh_secretshareid/ask", { method: "POST", body: "{}" });
 		await front("/peers/my-peer/messages", { headers: { Authorization: `Bearer ${o.key}` } });
 		await front("/api/v1/devices", { headers: { "X-API-Key": o.key } });
 		await front("/health");
 		// Last: with a daemon connected, a tunnelled request above would wait for its answer.
-		await front(`/ws/relay?daemon_id=desk&install=i1&api_key=${o.key}`, { headers: { Upgrade: "websocket", Connection: "Upgrade" } });
+		await front("/ws/relay?daemon_id=desk&install=i1", { headers: { Upgrade: "websocket", Connection: "Upgrade", "X-API-Key": o.key } });
 		expect(log.text()).not.toContain(o.key);
-		expect(log.text()).not.toContain("sh_secretshareid");
 		expect(log.text()).not.toContain("my-peer");
 		expect(log.lines().map((l) => [l.class, l.route, l.method])).toEqual([
-			["legacy_d", "/d/:redacted/...", "GET"],
-			["share", "/s/:share_id/ask", "POST"],
 			["tunnel", "/:tunneled", "GET"],
 			["api", "/api/v1/devices", "GET"],
 			["health", "/health", "GET"],
 			["ws", "/ws/relay", "GET"],
 		]);
-		const dial = log.lines()[5];
+		const dial = log.lines()[3];
 		expect(dial.daemon_id).toBe("desk");
-		expect(Object.keys(dial).sort()).toEqual(["class", "daemon_id", "duration_ms", "message", "method", "outcome", "route", "status", "version"]);
 		expect(dial.status).toBe(101);
+		expect(Object.keys(dial).sort()).toEqual(["class", "daemon_id", "duration_ms", "message", "method", "outcome", "route", "status", "version"]);
 		expect(log.lines().every((l) => l.outcome === "ok" && typeof l.status === "number" && typeof l.duration_ms === "number" && typeof l.version === "string")).toBe(true);
 	});
 
-	it("logs a held relay's 503 too", async () => {
+	it("makes no console call at all for a URL holding a capability: a share id, a /d/ key, an ?api_key=", async () => {
+		const o = await owner();
 		const log = capture();
+		const answers = [
+			await front("/s/sh_guestcapability"),
+			await front("/s/sh_guestcapability/stream"),
+			await front("/s/sh_guestcapability/ask", { method: "POST", body: "{}" }),
+			await front("/api/v1/share/sh_guestcapability", { method: "DELETE", headers: { "X-API-Key": o.key } }),
+			await front(`/d/${o.key}/peers`),
+			await front(`/peers?api_key=${o.key}`),
+		];
+		expect(answers.every((a) => typeof a.status === "number")).toBe(true);
+		expect(log.count()).toBe(0);
+	});
+
+	it("logs nothing for a share link while the share store is down, and still answers 503", async () => {
+		const log = capture();
+		const down = { ...(env as unknown as Env), RELAY_DB: { prepare: () => { throw new Error("D1 down sh_guestcapability"); } } as never };
+		const r = await worker.fetch(new Request("https://relay.test/s/sh_guestcapability"), down);
+		expect(r.status).toBe(503);
+		expect(log.count()).toBe(0);
+	});
+
+	it("keeps a key-registry outage out of the logs on a share id's URL, and logs it elsewhere", async () => {
+		const log = capture();
+		const down = { ...(env as unknown as Env), RELAY_DB: undefined as never };
+		const key = { "X-API-Key": "rw_" + "k".repeat(40) };
+		const revoke = await worker.fetch(new Request("https://relay.test/api/v1/share/sh_guestcapability", { method: "DELETE", headers: key }), down);
+		expect(revoke.status).toBe(503);
+		expect(log.count()).toBe(0);
+		const devices = await worker.fetch(new Request("https://relay.test/api/v1/devices", { headers: key }), down);
+		expect(devices.status).toBe(503);
+		expect(log.text()).toContain("relay: key registry unavailable"); // the control: elsewhere it is logged
+	});
+
+	it("logs a held relay's 503 too", async () => {		const log = capture();
 		const held = { ...(env as unknown as Env), RELAY_HOLD: "1" };
 		const r = await worker.fetch(new Request("https://relay.test/api/v1/daemons"), held);
 		expect(r.status).toBe(503);

@@ -203,6 +203,16 @@ query never appears, since some carry a relay key or a share id; a path
 tunnelled to a daemon is `/:tunneled`. Production keeps no invocation logs,
 so these lines are the per-request record.
 
+Workers Logs attaches the request's URL to every console event, whatever the
+line says, so a request whose URL holds a capability (a share link `/s/{id}`
+or `/api/v1/share/{id}`, a legacy `/d/{key}/` path, or `?api_key=`) gets no
+line at all, and the Workers write nothing else to the console while handling
+one. The container relay's Worker hands its Relay object the route's template
+as the URL, and the real path and query in an internal header that the object
+restores only for the relay itself, so the object's own lines (a drain, a
+start, a hold) never carry one either. Request headers are not attached to
+those events today; the leak drill checks that on every run.
+
 ## Self-hosted relay
 
 Self-hosting runs the same relay server under your own deployment and points the daemon at your relay URL.
