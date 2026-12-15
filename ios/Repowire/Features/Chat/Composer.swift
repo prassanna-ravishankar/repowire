@@ -212,6 +212,9 @@ struct Composer: View {
         .padding(.leading, Theme.Space.m)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("composer.replyTo")
+        #if DEBUG
+            .onAppear { SpeechAudit.note("Reply chip shown") }
+        #endif
     }
 
     private var sendButton: some View {

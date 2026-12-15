@@ -595,9 +595,16 @@ struct AskCard: View {
             .accessibilityIdentifier("question.more")
         }
         if !item.isApproval {
-            Button("Reply") { chat?.reply(to: item) }
-                .buttonStyle(ChipStyle(tint: Theme.Palette.muted))
-                .accessibilityIdentifier("question.reply")
+            Button("Reply") {
+                // A tap that once showed no effect on CI (#1384): whether this
+                // ran, and whether it had the chat to attach the question to.
+                #if DEBUG
+                    SpeechAudit.note("Reply tapped, chat \(chat == nil ? "missing" : "there")")
+                #endif
+                chat?.reply(to: item)
+            }
+            .buttonStyle(ChipStyle(tint: Theme.Palette.muted))
+            .accessibilityIdentifier("question.reply")
         }
     }
 
