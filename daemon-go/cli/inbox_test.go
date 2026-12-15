@@ -2,8 +2,10 @@ package cli
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 )
@@ -165,5 +167,42 @@ func TestPeerForwardOfAQuotedCopyPrintsItsUncertainty(t *testing.T) {
 	})
 	if !strings.Contains(out, "warning: delivery to bob@beta is uncertain (its connection ended before it confirmed); do not forward it again") {
 		t.Fatalf("printed %q", out)
+	}
+}
+
+// send says an uncertain delivery's note: on its line with --expect-reply,
+// and before the wait with --wait, so a wait that times out still leaves the
+// sender knowing not to resend (#1369 review).
+func TestSendSaysAnUncertainDeliveryBeforeItWaits(t *testing.T) {
+	const note = "delivery to bob@beta is uncertain (its connection ended before it confirmed); do not resend; wait on the thread"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/wait" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"message": "still pending"})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"thread_id": "ask-1", "recipients": []any{map[string]any{"to": "bob@beta", "delivery_id": "ask-1", "state": "uncertain", "note": note}}})
+	}))
+	defer server.Close()
+	c := &client{base: server.URL, http: server.Client()}
+	out := captureStdout(t, func() {
+		runPeerSend(c, parse([]string{"bob@beta", "hi", "--expect-reply", "--from-peer", "alpha"}, "expect-reply", "wait", "json"))
+	})
+	if !strings.Contains(out, "(uncertain): "+note) {
+		t.Fatalf("--expect-reply printed %q", out)
+	}
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := os.Stderr
+	os.Stderr = w
+	_ = captureStdout(t, func() {
+		runPeerSend(c, parse([]string{"bob@beta", "hi", "--wait", "--from-peer", "alpha"}, "expect-reply", "wait", "json"))
+	})
+	_ = w.Close()
+	os.Stderr = old
+	errOut, _ := io.ReadAll(r)
+	if !strings.Contains(string(errOut), "warning: "+note) {
+		t.Fatalf("--wait warned %q", errOut)
 	}
 }

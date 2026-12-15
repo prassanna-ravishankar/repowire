@@ -3,6 +3,7 @@ package cli
 import (
 	"fmt"
 	"net/http"
+	"os"
 	"strings"
 )
 
@@ -46,6 +47,13 @@ func runPeerSend(c *client, a args) int {
 	}
 	thread := stringValue(result, "thread_id")
 	if a.bool("wait") && thread != "" {
+		// An uncertain delivery is said before the wait: if the wait times
+		// out, the sender still knows to wait on the thread, not resend.
+		for _, raw := range anySlice(result["recipients"]) {
+			if d, _ := raw.(map[string]any); stringValue(d, "state") == "uncertain" {
+				fmt.Fprintf(os.Stderr, "warning: %s\n", first(stringValue(d, "note"), "delivery to "+stringValue(d, "to")+" is uncertain; do not resend"))
+			}
+		}
 		return waitAndPrint(c, from, thread, a.integer("timeout", 60))
 	}
 	if a.bool("json") {
@@ -63,6 +71,9 @@ func runPeerSend(c *client, a args) int {
 			line += " failed: " + e
 		} else if s := stringValue(d, "state"); s != "" {
 			line += " (" + s + ")"
+			if note := stringValue(d, "note"); note != "" {
+				line += ": " + note // why it waits, or that it is uncertain: do not resend
+			}
 		}
 		fmt.Println(line)
 	}
