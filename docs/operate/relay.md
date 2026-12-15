@@ -76,6 +76,15 @@ backoff of 5 seconds, doubling to at most 5 minutes, with 503 and
 attempt N, next in S s`, and the recovery logs `relay started after N failed
 start attempts`.
 
+`deploy/cloudflare/d-retired.wrangler.jsonc` is a third Worker,
+`repowire-relay-d-retired`: it answers every request with `410` and a pointer
+to the dashboard, and keeps nothing (observability, Logpush, tail consumers and
+its workers.dev host are off). The zone route `relay.repowire.io/d/*`, more
+specific than the relay's own, sends the retired `/d/{key}/...` links there,
+so a URL carrying a relay key never reaches a relay Worker or its logs. Deploy
+it with `wrangler deploy -c d-retired.wrangler.jsonc`; the route is applied in
+clusterkit at the native relay switch.
+
 **A restart is short.** On shutdown the relay stops taking daemons (`/health`
 answers 503), fails the requests waiting on them, and closes each daemon's
 tunnel with status 1012 (service restart). It then exits within about 8
@@ -169,6 +178,7 @@ The hosted relay is being moved to a Cloudflare-native build (`relay-native/`), 
 |---|---|---|
 | Live share links per account | no limit | 100. One more is refused with `429 too many live share links (100); revoke some first`. Expired links don't count. |
 | Share link lifetime (`ttl_secs`, `repowire advanced share --ttl`) | any positive number of seconds | at most 2592000 (30 days), the default. More is refused with `400 ttl_secs must be at most 2592000 (30 days)`. |
+| Legacy `/d/{key}/...` links (the relay key in the URL) | tunnelled to the key's daemon | retired. `relay.repowire.io/d/*` is answered `410` by `repowire-relay-d-retired`, a Worker that keeps no logs; on any other hostname the native relay answers `404`. No current client makes these links; sign in at `/dashboard` instead. |
 
 Three tunnel details differ as well:
 

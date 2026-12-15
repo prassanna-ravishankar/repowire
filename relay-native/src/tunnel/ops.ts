@@ -1,7 +1,7 @@
 // The Tenant's entries (../tenant.ts) and the only ways to them. A route
 // picks one after the checks its kind needs (routes.ts); a client's path and
 // query are data to an entry, never what picks it, so no caller that
-// forwards a client request (lane B's /d/ tunnel, shares, MCP) can reach a
+// forwards a client request (shares, MCP) can reach a
 // dial or a live stream.
 import type { Env } from "../env";
 import type { APIKey } from "../keys";
