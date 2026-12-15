@@ -45,6 +45,19 @@ const DRAIN_MS = 30_000;
 const WEDGED_AFTER = 25;
 const SIGTERM = 15;
 const LAUNCH_KEY = "launch"; // DO storage: fingerprint of the running launch
+// DO storage: the start backoff (StartBackoff). Kept in storage, not only in
+// the instance, because an evicted object comes back empty: in memory alone
+// the backoff reset on every eviction (15 starts from 19 requests in 5 min,
+// stage-1 prereq 3).
+const BACKOFF_KEY = "start_backoff";
+
+// StartBackoff is the run of failed starts of one launch. A stored one whose
+// fingerprint is not this launch's is ignored: a new version starts fresh.
+interface StartBackoff {
+	failures: number; // starts in a row whose relay exited before it was ready
+	retryAt: number; // no start before this time (ms)
+	fingerprint: string; // the launch they failed
+}
 // The placeholder wrangler.jsonc commits in REPLICA_URL; the real value comes
 // from --var at deploy. A deploy that forgot it holds rather than start a
 // relay whose Litestream cannot reach its replica.
@@ -166,8 +179,11 @@ export class Relay extends DurableObject<Env> {
 	private transition: { want: Want; done: Promise<void> } | undefined;
 	private monitoring: Promise<void> | undefined;
 	private running: string | undefined; // fingerprint of the launch now running
-	private startFailures = 0; // starts in a row whose relay exited before it was ready
-	private retryAt = 0; // no start before this time (ms), after a failed one
+	// The stored backoff for this launch, read on the instance's first
+	// request. This object is its only writer, so after that the instance's
+	// copy is the stored one.
+	private backoff: StartBackoff | undefined;
+	private backoffRead = false;
 	private placeholderLogged = false;
 
 	constructor(ctx: DurableObjectState, env: Env) {
@@ -198,7 +214,8 @@ export class Relay extends DurableObject<Env> {
 			await this.settle("held");
 			return new Response("relay held: no replica configured\n", { status: 503, headers: { "Retry-After": "30" } });
 		}
-		const wait = this.retryAt - Date.now();
+		await this.readBackoff();
+		const wait = (this.backoff?.retryAt ?? 0) - Date.now();
 		if (wait > 0) {
 			return startFailedResponse(wait);
 		}
@@ -206,7 +223,7 @@ export class Relay extends DurableObject<Env> {
 			await this.settle("running");
 		} catch (error) {
 			if (error instanceof StartFailed) {
-				return startFailedResponse(this.retryAt - Date.now());
+				return startFailedResponse((this.backoff?.retryAt ?? 0) - Date.now());
 			}
 			throw error;
 		}
@@ -264,11 +281,12 @@ export class Relay extends DurableObject<Env> {
 			}
 			if (started && !container.running) {
 				// The relay this call started exited before it was ready.
-				this.startFailures++;
-				const backoff = Math.min(START_BACKOFF_MS * 2 ** (this.startFailures - 1), START_BACKOFF_MAX_MS);
-				this.retryAt = Date.now() + backoff;
+				const failures = (this.backoff?.failures ?? 0) + 1;
+				const backoff = Math.min(START_BACKOFF_MS * 2 ** (failures - 1), START_BACKOFF_MAX_MS);
+				this.backoff = { failures, retryAt: Date.now() + backoff, fingerprint: launch.fingerprint };
+				await this.ctx.storage.put(BACKOFF_KEY, this.backoff);
 				const replica = this.env.REQUIRE_REPLICA && this.env.REQUIRE_REPLICA !== "0" ? " (REQUIRE_REPLICA is set: a replica that cannot be restored stops it)" : "";
-				console.error(`relay start failed: the relay exited before it was ready${replica}; start attempt ${this.startFailures}, next in ${Math.round(backoff / 1000)} s`);
+				console.error(`relay start failed: the relay exited before it was ready${replica}; start attempt ${failures}, next in ${Math.round(backoff / 1000)} s`);
 				throw new StartFailed("relay exited before it was ready");
 			}
 			if (!container.running) {
@@ -283,11 +301,13 @@ export class Relay extends DurableObject<Env> {
 				const response = await container.getTcpPort(PORT).fetch("http://relay/health", { signal: AbortSignal.timeout(1000) });
 				await response.body?.cancel();
 				if (response.ok) {
-					if (started && this.startFailures > 0) {
-						console.log(`relay started after ${this.startFailures} failed start attempts`);
+					if (this.backoff) {
+						if (started) {
+							console.log(`relay started after ${this.backoff.failures} failed start attempts`);
+						}
+						this.backoff = undefined;
+						await this.ctx.storage.delete(BACKOFF_KEY);
 					}
-					this.startFailures = 0;
-					this.retryAt = 0;
 					return;
 				}
 				lastError = new Error(`relay /health answered ${response.status}`);
@@ -298,6 +318,24 @@ export class Relay extends DurableObject<Env> {
 			await scheduler.wait(200);
 		}
 		throw new Error("relay did not become ready on port 8000", { cause: lastError });
+	}
+
+	// readBackoff reads the stored start backoff once per instance, keeping it
+	// only when it is this launch's.
+	private async readBackoff(): Promise<void> {
+		if (this.backoffRead) {
+			return;
+		}
+		const stored = await this.ctx.storage.get<StartBackoff>(BACKOFF_KEY);
+		if (stored) {
+			const { fingerprint } = await this.launch();
+			if (stored.fingerprint === fingerprint) {
+				this.backoff = stored;
+			} else {
+				await this.ctx.storage.delete(BACKOFF_KEY); // another launch's: this one starts fresh
+			}
+		}
+		this.backoffRead = true;
 	}
 
 	// launch is the relay this deploy wants: the image and env it starts

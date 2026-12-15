@@ -72,7 +72,9 @@ restored, rather than start on an empty database; the first boot on an empty
 replica passes `--var REQUIRE_REPLICA:0` once. A relay that stops before it is
 ready, for that or any reason, is started again on a later request after a
 backoff of 5 seconds, doubling to at most 5 minutes, with 503 and
-`Retry-After` meanwhile. Each failure logs `relay start failed: … start
+`Retry-After` meanwhile. The backoff is kept in the Relay object's storage, so it
+holds across an eviction; a new launch (another version or env) starts fresh.
+Each failure logs `relay start failed: … start
 attempt N, next in S s`, and the recovery logs `relay started after N failed
 start attempts`.
 

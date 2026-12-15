@@ -59,16 +59,21 @@ class FakeContainer {
 	}
 }
 
-function relay(container: FakeContainer, env: Record<string, string> = {}) {
-	const storage = new Map<string, unknown>();
+// relay makes a Relay object; pass one storage to two calls for an object
+// evicted and woken again (same Durable Object storage, a new instance).
+function relay(container: FakeContainer, env: Record<string, string> = {}, storage = new Map<string, unknown>()) {
 	const ctx = {
 		container,
-		storage: { get: async (k: string) => storage.get(k), put: async (k: string, v: unknown) => void storage.set(k, v) },
+		storage: {
+			get: async (k: string) => storage.get(k),
+			put: async (k: string, v: unknown) => void storage.set(k, v),
+			delete: async (k: string) => storage.delete(k),
+		},
 		blockConcurrencyWhile: async (f: () => Promise<void>) => f(),
 		waitUntil: () => undefined,
 	};
 	const e = { REPLICA_URL: "file:///r", OAUTH_ISSUER: "https://x", RESTART_GENERATION: "1", EDGE_SECRET: "s".repeat(32), ...env };
-	return { object: new Relay(ctx as never, e as never), env: e };
+	return { object: new Relay(ctx as never, e as never), env: e, storage };
 }
 
 const request = () => new Request("https://relay.test/health");
@@ -203,5 +208,69 @@ describe("the relay's lifecycle", () => {
 		const production = new FakeContainer();
 		await relay(production, { REQUIRE_REPLICA: "1" }).object.fetch(request());
 		expect(production.launches[0].REQUIRE_REPLICA).toBe("1");
+	});
+
+	it("keeps the backoff across an eviction: a new instance over the same storage waits it out and counts on", async () => {
+		let now = 1_000_000;
+		vi.spyOn(Date, "now").mockImplementation(() => now);
+		const container = new FakeContainer();
+		container.failStarts = 3;
+		const first = relay(container, { REQUIRE_REPLICA: "1" });
+		expect((await first.object.fetch(request())).headers.get("Retry-After")).toBe("5");
+		// Evicted: a new instance, the same storage and container.
+		const second = relay(container, { REQUIRE_REPLICA: "1" }, first.storage);
+		const waiting = await second.object.fetch(request());
+		expect([waiting.status, waiting.headers.get("Retry-After"), container.starts]).toEqual([503, "5", 1]);
+		now += 5_000;
+		const again = await second.object.fetch(request());
+		expect([again.status, again.headers.get("Retry-After"), container.starts]).toEqual([503, "10", 2]);
+		// And once more, evicted again mid-backoff.
+		now += 1_000;
+		const third = relay(container, { REQUIRE_REPLICA: "1" }, first.storage);
+		expect([(await third.object.fetch(request())).headers.get("Retry-After"), container.starts]).toEqual(["9", 2]);
+	});
+
+	it("starts a new launch fresh, whatever backoff another launch left", async () => {
+		let now = 1_000_000;
+		vi.spyOn(Date, "now").mockImplementation(() => now);
+		const container = new FakeContainer();
+		container.failStarts = 3;
+		const old = relay(container);
+		await old.object.fetch(request());
+		now += 5_000;
+		await old.object.fetch(request()); // attempt 2: 10 s
+		expect(container.starts).toBe(2);
+		// A new version (another launch), the same storage: no wait, and its first failure is attempt 1.
+		const next = relay(container, { RESTART_GENERATION: "2" }, old.storage);
+		const r = await next.object.fetch(request());
+		expect([r.status, r.headers.get("Retry-After"), container.starts]).toEqual([503, "5", 3]);
+		expect((old.storage.get("start_backoff") as { failures: number }).failures).toBe(1);
+	});
+
+	it("drops another launch's stored backoff when this launch starts cleanly", async () => {
+		const container = new FakeContainer();
+		container.failStarts = 1;
+		const old = relay(container);
+		await old.object.fetch(request());
+		const next = relay(container, { RESTART_GENERATION: "2" }, old.storage);
+		expect((await next.object.fetch(request())).status).toBe(200);
+		expect(old.storage.has("start_backoff")).toBe(false);
+	});
+
+	it("clears the stored backoff when the relay starts", async () => {
+		let now = 1_000_000;
+		vi.spyOn(Date, "now").mockImplementation(() => now);
+		const container = new FakeContainer();
+		container.failStarts = 1;
+		const first = relay(container);
+		await first.object.fetch(request());
+		expect(first.storage.has("start_backoff")).toBe(true);
+		now += 5_000;
+		expect((await first.object.fetch(request())).status).toBe(200);
+		expect(first.storage.has("start_backoff")).toBe(false);
+		// A later instance starts with no wait.
+		container.running = false;
+		const later = relay(container, {}, first.storage);
+		expect((await later.object.fetch(request())).status).toBe(200);
 	});
 });
