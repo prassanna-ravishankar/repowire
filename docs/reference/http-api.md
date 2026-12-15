@@ -454,7 +454,7 @@ clients use it to drop a registration before reconnecting the same session.
 
 `GET /peers/{name-or-id}/pane` (a snapshot of the peer's tmux pane) and
 `GET /peers/{name-or-id}/pane/stream` (its live stream) were removed (#665).
-A daemon from this release answers both with a plain `404`, not a peer error.
+A daemon from this release answers both with `404`, not a peer error. Check the status only: the body and its content type vary (a daemon serving the dashboard answers with its HTML not-found page).
 Nothing replaces screen capture: a client should stop offering a pane view for
 an upgraded daemon and show the peer's chat turns (its transcript) instead.
 
