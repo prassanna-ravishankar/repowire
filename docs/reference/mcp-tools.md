@@ -253,7 +253,9 @@ the message it forwards; it does not join that message's thread. An open thread
 someone else holds is theirs to forward (403). A thread forwarded to another
 machine whose delivery is unknown (the relay lost the answer, or the agent's
 connection ended before it confirmed) stays forwarded, and the result says
-`delivery to … is uncertain; do not delegate again`.
+`delivery to … is uncertain; do not delegate again`. A quoted copy whose
+delivery is uncertain reads `(uncertain); do not forward it again`: each
+forward of it is new mail, so a retry could land a second copy.
 
 ### `wait`
 

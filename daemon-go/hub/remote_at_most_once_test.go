@@ -220,6 +220,12 @@ func TestTheForwardToolShowsADelegationsWarning(t *testing.T) {
 	if got := forwardToolResult(r); !strings.Contains(got, "forwarded thread ask-1 to @bob@beta") || !strings.Contains(got, "; delivery to bob@beta is uncertain; do not delegate again") {
 		t.Fatalf("forward tool text = %q", got)
 	}
+	// A quoted copy whose delivery is uncertain says not to forward again:
+	// each forward of it is new mail (#1369 review).
+	quoted := ForwardResult{Outcome: "sent", Sent: &MailDelivery{To: "bob@beta", DeliveryID: "d-1", State: "uncertain"}}
+	if got := forwardToolResult(quoted); !strings.Contains(got, "(uncertain); do not forward it again") {
+		t.Fatalf("quoted forward tool text = %q", got)
+	}
 }
 
 // An ask its agent answered before its connection ended unconfirmed is

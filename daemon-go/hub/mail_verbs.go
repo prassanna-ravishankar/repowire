@@ -821,7 +821,13 @@ func mailLine(d MailDelivery) string {
 // do not forward again).
 func forwardToolResult(r ForwardResult) string {
 	if r.Delegated == nil {
-		return "forwarded " + mailLine(*r.Sent)
+		text := "forwarded " + mailLine(*r.Sent)
+		if r.Sent.State == "uncertain" {
+			// A quoted copy is new mail each time: forwarding it again could
+			// land a second copy.
+			text += "; do not forward it again"
+		}
+		return text
 	}
 	text := fmt.Sprintf("forwarded thread %s to @%s; the reply goes to the original sender", r.ThreadID, r.Delegated.DelegatedTo)
 	if w := r.Delegated.Warning; w != "" {
