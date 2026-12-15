@@ -24,7 +24,10 @@ const { positionals, values: a } = parseArgs({
 });
 const cmd = positionals[0];
 const base = (a.base ?? "").replace(/\/$/, "");
-if (!base || base.includes("relay.repowire.io")) die("--base is required, and never the production relay");
+// Only a loopback relay or the native shadow: never production, in code.
+const host = URL.canParse(base) ? new URL(base).hostname : "";
+const allowed = ["127.0.0.1", "localhost", "[::1]"].includes(host) || /^repowire-relay-native-shadow\.[a-z0-9-]+\.workers\.dev$/.test(host);
+if (!allowed) die("--base must be a loopback relay or repowire-relay-native-shadow.<account>.workers.dev");
 if (!a.key?.startsWith("rw_resignin-")) die("--key must be a throwaway rw_resignin-* key");
 
 function die(msg) { console.error(msg); process.exit(2); }
