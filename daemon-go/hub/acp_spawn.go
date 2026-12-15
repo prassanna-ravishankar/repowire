@@ -45,6 +45,7 @@ func (h *Hub) spawnACP(ctx context.Context, req SpawnRequest, backend proto.Agen
 	})
 	var owned *service.ACPSessionOwnedError
 	var elsewhere *service.ACPSessionCWDError
+	var otherCircle *service.ACPSessionCircleError
 	switch {
 	case errors.Is(err, service.ErrACPSessionNotFound):
 		return SpawnResponse{}, &service.SpawnError{Status: http.StatusNotFound, Detail: map[string]any{"error": "session_not_found", "backend": string(backend), "session_id": req.SessionID, "hint": err.Error()}}
@@ -54,6 +55,8 @@ func (h *Hub) spawnACP(ctx context.Context, req SpawnRequest, backend proto.Agen
 			detail["peer_id"] = string(owned.Peer)
 		}
 		return SpawnResponse{}, &service.SpawnError{Status: http.StatusConflict, Detail: detail}
+	case errors.As(err, &otherCircle):
+		return SpawnResponse{}, &service.SpawnError{Status: http.StatusConflict, Detail: map[string]any{"error": "session_circle_mismatch", "backend": string(backend), "session_id": req.SessionID, "peer_id": string(otherCircle.Peer), "circle": otherCircle.Circle, "hint": err.Error()}}
 	case errors.As(err, &elsewhere):
 		return SpawnResponse{}, &service.SpawnError{Status: http.StatusUnprocessableEntity, Detail: map[string]any{"error": "session_cwd_mismatch", "backend": string(backend), "session_id": req.SessionID, "cwd": elsewhere.CWD, "hint": err.Error()}}
 	}
@@ -63,6 +66,9 @@ func (h *Hub) spawnACP(ctx context.Context, req SpawnRequest, backend proto.Agen
 	if err != nil {
 		return SpawnResponse{}, &service.SpawnError{Status: http.StatusBadGateway, Detail: map[string]any{"error": "acp_start_failed", "backend": string(backend), "hint": err.Error()}}
 	}
+	// A re-adopted conversation is its lost peer back: mail queued for it
+	// while it was away comes first, as on a restart (empty for a new peer).
+	h.replayToACP(ctx, spawned.PeerID, spawned.DisplayName)
 	id := string(spawned.PeerID)
 	resp := SpawnResponse{OK: true, DisplayName: string(spawned.DisplayName), PeerID: &id, RegistrationState: "registered", Warnings: []string{}}
 	if req.SessionID != "" {

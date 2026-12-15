@@ -461,10 +461,10 @@ func TestAdoptingAnOutsideAgyConversation(t *testing.T) {
 }
 
 // A conversation whose peer ended on its own (its binding lost) can be
-// adopted again. The adopt may take that peer's id back, one conversation
-// being one identity, but the peer lands in the circle the adopt asked for,
-// never silently in its old one.
-func TestReAdoptingAConversationLandsInTheAskedCircle(t *testing.T) {
+// adopted again, and takes that peer back (one conversation, one identity):
+// only in the peer's own circle, since an adopt never moves a peer across
+// circles, and with the mail queued for it while it was away.
+func TestReAdoptingAConversationTakesItsPeerBackInItsCircle(t *testing.T) {
 	s := newACPStack(t)
 	ctx := context.Background()
 	backend := proto.AgentAntigravity
@@ -475,16 +475,28 @@ func TestReAdoptingAConversationLandsInTheAskedCircle(t *testing.T) {
 	}
 	id := proto.PeerID(*first.PeerID)
 	s.prompt(t, id, "exit")
-	eventually(t, func() bool { _, _, running := s.plug.Spec(id); return !running })
-	again, err := s.h.spawnPeer(ctx, SpawnRequest{Path: s.root, Backend: &backend, Circle: "ops", SessionID: "s-again"})
-	if err != nil || again.PeerID == nil {
-		t.Fatalf("adopt again: %+v %v", again, err)
+	eventually(t, func() bool {
+		b, _ := s.store.GetByRuntimeSession(ctx, "s-again", nil, nil)
+		return b != nil && b.Status == state.BindingLost
+	})
+	away, err := s.h.ask.delivery.Notify(ctx, service.NotifyParams{FromPeer: "orchestrator", ToPeer: string(id), Text: "said-while-away", BypassCircle: true})
+	if err != nil || !away.Queued() {
+		t.Fatalf("notify while away: %+v %v", away, err)
 	}
-	p, ok := s.reg.GetPeer(proto.PeerID(*again.PeerID))
-	if proto.PeerID(*again.PeerID) != id {
-		t.Fatalf("re-adopted as %s, want %s back", *again.PeerID, id)
+	_, err = s.h.spawnPeer(ctx, SpawnRequest{Path: s.root, Backend: &backend, Circle: "ops", SessionID: "s-again"})
+	var se *service.SpawnError
+	if !errors.As(err, &se) || se.Status != 409 || se.Detail.(map[string]any)["error"] != "session_circle_mismatch" {
+		t.Fatalf("re-adopt in another circle: %v", err)
 	}
-	if !ok || p.Circle != "ops" {
-		t.Fatalf("re-adopted peer %+v, want circle ops", p)
+	again, err := s.h.spawnPeer(ctx, SpawnRequest{Path: s.root, Backend: &backend, Circle: "dev", SessionID: "s-again"})
+	if err != nil || again.PeerID == nil || proto.PeerID(*again.PeerID) != id {
+		t.Fatalf("re-adopt in its circle: %+v %v, want %s back", again, err, id)
 	}
+	if p, ok := s.reg.GetPeer(id); !ok || p.Circle != "dev" {
+		t.Fatalf("re-adopted peer %+v", p)
+	}
+	eventually(t, func() bool {
+		queued, _ := s.store.ListDeliveries(ctx, string(id), 100, time.Time{})
+		return len(queued) == 0
+	})
 }

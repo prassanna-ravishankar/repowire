@@ -51,13 +51,14 @@ A conversation you started in agy itself (its terminal or app) can become a mesh
 repowire spawn ~/work/app --backend antigravity --session <agy session id>
 ```
 
-The same is `session_id` on `POST /spawn` and on the MCP `spawn` tool. The daemon starts `agy acp`, checks the id against agy's own `session/list` before loading anything, and loads the conversation under a new peer_id. A conversation whose peer was lost (agy exited on its own) can be adopted again: it takes that peer_id back, in the circle the adopt names. The peer then knows what was said before; its transcript starts at the adopt. The adopted peer restarts, stops and comes back after a daemon restart like any agy peer.
+The same is `session_id` on `POST /spawn` and on the MCP `spawn` tool. The daemon starts `agy acp`, checks the id against agy's own `session/list` before loading anything, and loads the conversation under a new peer_id. A conversation whose peer was lost (agy exited on its own) can be adopted again: it takes that peer_id back, in that peer's circle, and mail queued for the peer while it was away is its first prompts. The peer then knows what was said before; its transcript starts at the adopt. The adopted peer restarts, stops and comes back after a daemon restart like any agy peer.
 
 It is refused, and nothing is started or registered, when:
 
 - agy does not list the id: 404 `session_not_found`. A list agy does not finish (it repeats a page cursor, or runs past 100 pages) is an error, not a 404, since the id's absence is not established;
 - the conversation's directory is not PATH: 422 `session_cwd_mismatch`, naming the conversation's directory to spawn with;
 - a peer already runs it (whatever its binding says), or will when the daemon starts (an active binding), or another spawn is adopting it now: 409 `session_owned`, naming the peer; restart or kill that peer instead;
+- the conversation's lost peer is in another circle: 409 `session_circle_mismatch`, naming the peer and its circle (an adopt never moves a peer across circles);
 - the backend is not antigravity: 422 `session_id_unsupported`.
 
 Close the conversation in agy before adopting it. The daemon cannot see another agy client, so it only warns: two clients writing one conversation conflict.

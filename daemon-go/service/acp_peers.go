@@ -124,6 +124,18 @@ func (e *ACPSessionOwnedError) Error() string {
 	return "this conversation is " + string(e.Peer) + "'s; restart or kill that peer instead"
 }
 
+// ACPSessionCircleError refuses re-adopting a lost conversation in another
+// circle than its peer's: the adopt takes that peer back (one conversation,
+// one identity), and an adopt never moves a peer across circles.
+type ACPSessionCircleError struct {
+	Peer   proto.PeerID
+	Circle string
+}
+
+func (e *ACPSessionCircleError) Error() string {
+	return "this conversation is peer " + string(e.Peer) + "'s, in circle " + e.Circle + "; adopt it in that circle"
+}
+
 // ACPSessionCWDError refuses adopting a conversation in another directory
 // than the spawn's path: it names the conversation's, never guessing one.
 type ACPSessionCWDError struct{ CWD string }
@@ -260,7 +272,7 @@ func (a *ACPPeers) start(ctx context.Context, s ACPSpawn, from *ACPAdoption) (AC
 		return ACPSpawned{}, ErrACPStopping
 	}
 	if from == nil && s.SessionID != "" {
-		release, err := a.claimSession(ctx, s.Backend, s.SessionID)
+		release, err := a.claimSession(ctx, s.Backend, s.SessionID, s.Circle)
 		if err != nil {
 			return ACPSpawned{}, err
 		}
@@ -307,12 +319,6 @@ func (a *ACPPeers) start(ctx context.Context, s ACPSpawn, from *ACPAdoption) (AC
 		}
 		if canonicalDir(info.CWD) != canonicalDir(s.Path) {
 			return fail(&ACPSessionCWDError{CWD: info.CWD})
-		}
-		if s.Circle != "" {
-			// An adopted conversation may reclaim the peer its old binding
-			// names (one conversation, one identity), but lands in the circle
-			// the adopt asked for, not that peer's old one.
-			params.CircleSource = "spawn_hint"
 		}
 		p.session = s.SessionID
 		p.loading.Store(true)
@@ -374,11 +380,13 @@ func (a *ACPPeers) start(ctx context.Context, s ACPSpawn, from *ACPAdoption) (AC
 	return ACPSpawned{PeerID: id, DisplayName: name, SessionID: p.session}, nil
 }
 
-// claimSession reserves a conversation for one adopt. It is refused while an
-// active binding names it (a peer of this plug runs it, or comes back with it
-// when the daemon starts) or another adopt holds it. release ends the claim;
+// claimSession reserves a conversation for one adopt. It is refused while a
+// live peer of this plug runs it, an active binding names it (a peer comes
+// back with it when the daemon starts) or another adopt holds it, and when a
+// lost binding names a peer in another circle than circle (the adopt would
+// take that peer back). release ends the claim;
 // by then a started peer's own binding is active, which keeps refusing it.
-func (a *ACPPeers) claimSession(ctx context.Context, backend proto.AgentType, session string) (release func(), err error) {
+func (a *ACPPeers) claimSession(ctx context.Context, backend proto.AgentType, session, circle string) (release func(), err error) {
 	a.mu.Lock()
 	if a.claimed[session] {
 		a.mu.Unlock()
@@ -410,6 +418,19 @@ func (a *ACPPeers) claimSession(ctx context.Context, backend proto.AgentType, se
 		if b != nil && b.Status == state.BindingActive && b.PeerID != nil {
 			release()
 			return nil, &ACPSessionOwnedError{Peer: proto.PeerID(*b.PeerID)}
+		}
+		// A killed peer (archived) is retired for good and never taken back;
+		// a lost one is, so the adopt stays in its circle.
+		if b != nil && b.Status == state.BindingLost && b.PeerID != nil {
+			id := proto.PeerID(*b.PeerID)
+			was, _ := b.Metadata["circle"].(string)
+			if p, ok := a.getPeer(id); ok {
+				was = p.Circle
+			}
+			if was != "" && was != circle {
+				release()
+				return nil, &ACPSessionCircleError{Peer: id, Circle: was}
+			}
 		}
 	}
 	return release, nil
@@ -444,6 +465,15 @@ func (a *ACPPeers) bind(ctx context.Context, id proto.PeerID, s ACPSpawn, sessio
 	}); err != nil {
 		log.Printf("acp: binding for %s: %v", id, err)
 	}
+}
+
+// getPeer is the registry's peer id, if there is a registry.
+func (a *ACPPeers) getPeer(id proto.PeerID) (*proto.Peer, bool) {
+	if a.reg == nil {
+		return nil, false
+	}
+	p, ok := a.reg.GetPeer(id)
+	return p, ok && p != nil
 }
 
 func (a *ACPPeers) get(id proto.PeerID) *acpPeer {

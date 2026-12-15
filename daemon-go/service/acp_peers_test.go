@@ -994,32 +994,32 @@ func TestAnAdoptClaimsItsConversation(t *testing.T) {
 	observe("p-lost", "lost", state.BindingLost)
 	observe("p-kill", "killed", state.BindingArchived)
 	a := NewACPPeers(nil, store, nil, nil, nil, "/usr/bin/true")
-	release, err := a.claimSession(ctx, proto.AgentAntigravity, "outside")
+	release, err := a.claimSession(ctx, proto.AgentAntigravity, "outside", "")
 	if err != nil {
 		t.Fatalf("first claim: %v", err)
 	}
 	var owned *ACPSessionOwnedError
-	if _, err := a.claimSession(ctx, proto.AgentAntigravity, "outside"); !errors.As(err, &owned) || owned.Peer != "" {
+	if _, err := a.claimSession(ctx, proto.AgentAntigravity, "outside", ""); !errors.As(err, &owned) || owned.Peer != "" {
 		t.Fatalf("a second adopt while the first runs: %v", err)
 	}
 	release()
-	if again, err := a.claimSession(ctx, proto.AgentAntigravity, "outside"); err != nil {
+	if again, err := a.claimSession(ctx, proto.AgentAntigravity, "outside", ""); err != nil {
 		t.Fatalf("after the first ended: %v", err)
 	} else {
 		again()
 	}
-	if _, err := a.claimSession(ctx, proto.AgentAntigravity, "running"); !errors.As(err, &owned) || owned.Peer != "p-run" {
+	if _, err := a.claimSession(ctx, proto.AgentAntigravity, "running", ""); !errors.As(err, &owned) || owned.Peer != "p-run" {
 		t.Fatalf("an active binding's conversation: %v", err)
 	}
 	// A conversation a live peer of the plug runs is its own, even when its
 	// binding row was never written (the write failed or was cut short).
 	a.peers["p-live"] = &acpPeer{backend: proto.AgentAntigravity, session: "live-unbound"}
-	if _, err := a.claimSession(ctx, proto.AgentAntigravity, "live-unbound"); !errors.As(err, &owned) || owned.Peer != "p-live" {
+	if _, err := a.claimSession(ctx, proto.AgentAntigravity, "live-unbound", ""); !errors.As(err, &owned) || owned.Peer != "p-live" {
 		t.Fatalf("a live peer's conversation: %v", err)
 	}
 	delete(a.peers, "p-live")
 	for _, session := range []string{"lost", "killed"} {
-		if r, err := a.claimSession(ctx, proto.AgentAntigravity, session); err != nil {
+		if r, err := a.claimSession(ctx, proto.AgentAntigravity, session, ""); err != nil {
 			t.Fatalf("%s: %v", session, err)
 		} else {
 			r()
