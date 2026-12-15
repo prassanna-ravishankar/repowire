@@ -26,6 +26,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -311,8 +312,14 @@ func runDaemon() {
 	if err != nil {
 		log.Printf("machine name: could not read the recorded name: %v", err)
 	}
-	selfMachine := config.ResolveMachineName(cfg.Daemon, recordedMachine)
-	h.WithMachine(selfMachine).WithConfigWarnings(cfg.Warnings)
+	identity := config.ResolveMachineName(cfg.Daemon, recordedMachine, err == nil)
+	selfMachine := identity.Name
+	configWarnings := slices.Clone(cfg.Warnings)
+	if identity.Warning != "" {
+		log.Print(identity.Warning)
+		configWarnings = append(configWarnings, identity.Warning)
+	}
+	h.WithMachine(selfMachine).WithConfigWarnings(configWarnings)
 
 	// (6) Application services. AskTracker is the in-memory open-ask store;
 	// PeerDelivery composes registry-access + transport-choice + ask/notify
@@ -375,7 +382,7 @@ func runDaemon() {
 	// later consult.
 	container := service.NewTmuxContainer()
 	ownership := service.NewFileOwnership(selfMachine, container.Probe)
-	if store != nil {
+	if store != nil && identity.Settle {
 		hostname, _ := os.Hostname()
 		// A rename that cannot finish is not fatal (a KeepAlive service would
 		// crash-loop): records left under the old name fail closed (kill and
