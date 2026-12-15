@@ -899,7 +899,17 @@ func (c *Client) handleHTTPRequest(ctx context.Context, session *relaySession, m
 		return
 	}
 	defer resp.Body.Close()
-	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, readBodyLimit))
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, readBodyLimit))
+	if err != nil {
+		// A body cut short is never passed off as the daemon's answer: the
+		// caller could not tell it from a whole one (#1429).
+		status := http.StatusBadGateway
+		if errors.Is(reqCtx.Err(), context.DeadlineExceeded) {
+			status = http.StatusGatewayTimeout
+		}
+		c.sendHTTPResponse(ctx, session, reqID, status, nil, []byte("reading the daemon's response: "+err.Error()))
+		return
+	}
 	c.sendHTTPResponse(ctx, session, reqID, resp.StatusCode, responseHeaders(resp.Header), respBody)
 }
 
