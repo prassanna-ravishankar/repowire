@@ -107,7 +107,7 @@
                     let point = touch.location(in: view)
                     // The view's type to its first "<": SwiftUI's generic
                     // hosting types run to hundreds of characters.
-                    let hit = touch.view.map { "\(type(of: $0))".prefix { $0 != "<" } } ?? "nothing"
+                    let hit = touch.view.map { String("\(type(of: $0))".prefix { $0 != "<" }) } ?? "nothing"
                     SpeechAudit.note(String(format: "Touch %@ at (%.0f, %.0f) on %@", phase, point.x, point.y, hit))
                 }
             }
