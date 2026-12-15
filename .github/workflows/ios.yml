@@ -4,20 +4,24 @@ name: iOS
 # that compiles the app and RepowireKit once and runs the package tests and one
 # UI smoke test (launch, Chat, Agents) on an iPhone
 # pinned to iOS 26.5, the newest release of the deployment target's line and
-# what scripts/check.sh uses locally. The deep suite (every UI flow, the
-# accessibility audit and the screenshot tour) runs with `check.sh --full`
-# locally before a merge, and here on each merge to main that touches ios/: a
-# change that passed its PR check but breaks the deep suite (a hung audit got
-# through once, #1233) opens an issue naming the merge and the failing tests.
+# what scripts/check.sh uses locally. Each merge to main that touches ios/
+# runs the same smoke check. The deep suite (every UI flow, the accessibility
+# audit and the screenshot tour) runs with `check.sh --full` locally before a
+# merge, here nightly on main at 03:00 UTC when ios/ changed since the last
+# full run, and by hand (a dispatch) on a branch. A change that passed its PR
+# check but breaks the deep suite (a hung audit got through once, #1233) opens
+# an issue naming the merges since the last green full run, each with its PR,
+# and the failing tests. Nightly, not per merge: the hosted runner's minutes
+# are shared, and about forty 90-minute full runs a week ran into each other.
 # A full run is named for what it is, so the issue step can find the last
-# green one among older push runs of this workflow, which ran the smoke check.
+# green one among the smoke runs on main.
 #
 # The shipping toolchain (Xcode 27.2, iOS 27.2) runs only by hand, before each
 # iOS release: `gh workflow run ios.yml -f toolchain=xcode-27`. Nothing that
 # blocks a merge waits on the xcode-27 runner: twice in a row no runner took
 # a job (runs 49334109467 and 49340721992, #1244). Locally, check.sh defaults
 # to it.
-run-name: ${{ github.event_name == 'pull_request' && github.event.pull_request.title || inputs.toolchain == 'xcode-27' && 'iOS full check, Xcode 27' || 'iOS full check' }}
+run-name: ${{ github.event_name == 'pull_request' && github.event.pull_request.title || github.event_name == 'push' && 'iOS smoke check' || inputs.toolchain == 'xcode-27' && 'iOS full check, Xcode 27' || 'iOS full check' }}
 
 on:
   pull_request:
@@ -25,6 +29,9 @@ on:
   push:
     branches: [main]
     paths: ["ios/**", ".github/workflows/ios.yml"]
+  # The full run on main. `changed` below skips a night with nothing new.
+  schedule:
+    - cron: "0 3 * * *"
   workflow_dispatch:
     inputs:
       toolchain:
@@ -43,17 +50,51 @@ concurrency:
 permissions:
   contents: read
 
-# Whether this run reports to the issues: only main's full runs on the floor
-# toolchain do. A PR's check, an xcode-27 run and a run dispatched on a branch
-# are read by whoever started them; a branch's commits are not merges
-# (#1377, #1379). Every reporting step reads this one flag.
+# Whether this run reports to the issues: only main's runs on the floor
+# toolchain do, the smoke check of a merge and the full run. A PR's check, an
+# xcode-27 run and a run dispatched on a branch are read by whoever started
+# them; a branch's commits are not merges (#1377, #1379). Every reporting step
+# reads this one flag. SMOKE: a PR's check and a merge's run the smoke check;
+# the nightly run and a dispatch run the full suite.
 env:
   REPORTS_TO_ISSUES: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && inputs.toolchain != 'xcode-27' }}
+  SMOKE: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
 
 jobs:
+  # The nightly run only: whether ios/ changed since main's last full run that
+  # ran (green or red; one no runner took, or one cut off, tested nothing), so
+  # a quiet night spends no macOS minutes. Every other event runs.
+  changed:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      run: ${{ steps.since.outputs.run }}
+    steps:
+      - id: since
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" != schedule ]; then echo run=true >> "$GITHUB_OUTPUT"; exit 0; fi
+          last=$(gh run list -R "$GITHUB_REPOSITORY" --workflow ios.yml --branch main --limit 100 \
+            --json headSha,displayTitle,conclusion \
+            -q 'first(.[] | select(.displayTitle == "iOS full check" and (.conclusion == "success" or .conclusion == "failure"))) | .headSha')
+          if [ -z "$last" ]; then echo run=true >> "$GITHUB_OUTPUT"; exit 0; fi
+          changed=$(gh api "repos/$GITHUB_REPOSITORY/compare/$last...$GITHUB_SHA" \
+            -q '[.files[]?.filename | select(startswith("ios/") or . == ".github/workflows/ios.yml")] | length')
+          echo "Files under ios/ changed since ${last:0:8}: $changed"
+          echo run=$([ "$changed" -gt 0 ] && echo true || echo false) >> "$GITHUB_OUTPUT"
+
   pr:
-    # "pr" is the check safe-merge reads on a PR; on main it is the full run.
-    name: ${{ github.event_name == 'pull_request' && 'pr' || 'full' }}
+    needs: changed
+    if: needs.changed.outputs.run == 'true'
+    # "pr" is the check safe-merge reads on a PR; a merge's run is the smoke
+    # check, and the nightly run or a dispatch is the full run.
+    name: ${{ github.event_name == 'pull_request' && 'pr' || github.event_name == 'push' && 'smoke' || 'full' }}
     # A standard runner: free on this public repo. A larger macOS runner is
     # billed even on a public repo (xcode-27-xlarge among them), so never
     # swap a label for one.
@@ -61,11 +102,11 @@ jobs:
     # The smoke check takes ~6 min on a fast hosted runner and ~12 on a slow
     # one; the full run ~50 min locally, up to twice that here. Each test has
     # its own 300 s allowance (scripts/check.sh), so a stall still fails early.
-    timeout-minutes: ${{ github.event_name == 'pull_request' && 20 || 180 }}
+    timeout-minutes: ${{ (github.event_name == 'pull_request' || github.event_name == 'push') && 20 || 180 }}
     permissions:
       contents: read
-      # Only the full run on main uses these: the last green full run, and the
-      # issue for a red one.
+      # Only main's runs use these: the last green full run, and the issue for
+      # a red one.
       actions: read
       issues: write
     env:
@@ -112,14 +153,17 @@ jobs:
           xcrun simctl bootstatus "$udid" -b
 
 
+      # Kept as full.log too, for the issue a red smoke check on main opens.
       - name: Package tests, lint, build and UI smoke test
-        if: github.event_name == 'pull_request'
-        run: cd ios && ./scripts/check.sh --smoke
+        if: env.SMOKE == 'true'
+        run: |
+          set -o pipefail
+          cd ios && ./scripts/check.sh --smoke 2>&1 | tee "$RUNNER_TEMP/full.log"
 
       # Every UI flow, the accessibility audit and the screenshot tour. Its log
       # is kept for the issue: the FAILED and UNACCOUNTED lines name the tests.
       - name: The full suite
-        if: github.event_name != 'pull_request'
+        if: env.SMOKE != 'true'
         # pipefail: without it the step takes tee's exit, and a red run reads green.
         run: |
           set -o pipefail
@@ -135,15 +179,16 @@ jobs:
           if-no-files-found: ignore
 
       - name: Keep the contact sheet
-        if: always() && github.event_name != 'pull_request'
+        if: always() && env.SMOKE != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: ios-design-review
           path: ios/build/design-review
           if-no-files-found: ignore
 
-      # One open issue holds every red full run: a new one comments on it, so a
-      # red run on main never sits unread and never multiplies.
+      # One open issue holds every red full run, another every red smoke check
+      # of a merge: a new one comments on it, so a red run on main never sits
+      # unread and never multiplies. Each merge in the range links its PR.
       - name: Open or update the issue for a red full run
         if: (failure() || cancelled()) && env.REPORTS_TO_ISSUES == 'true'
         env:
@@ -152,9 +197,10 @@ jobs:
         run: |
           set -euo pipefail
           title="iOS full check fails on main"
+          [ "$SMOKE" != true ] || title="iOS smoke check fails on main"
           failed=$(grep -E "^(FAILED|UNACCOUNTED|[0-9]+ passed, )" "$RUNNER_TEMP/full.log" 2>/dev/null || true)
-          # A burst of merges collapses to its newest run, so a red run answers
-          # for every merge since the last green full run.
+          # A nightly run answers for every merge since the last green full
+          # run; a smoke check, for the merges since that too, the newest its own.
           green=$(gh run list --workflow ios.yml --branch main --status success --limit 50 \
             --json headSha,displayTitle -q 'first(.[] | select(.displayTitle == "iOS full check")) | .headSha')
           {
@@ -162,8 +208,12 @@ jobs:
             echo
             if [ -n "$green" ]; then
               echo "Merges since the last green full run (${green:0:8}):"
-              gh api "repos/$GITHUB_REPOSITORY/compare/$green...$GITHUB_SHA" \
-                -q '.commits | reverse | .[] | "- \(.sha[0:8]) \(.commit.message | split("\n")[0])"'
+              gh api "repos/$GITHUB_REPOSITORY/compare/$green...$GITHUB_SHA" -q '.commits | reverse | .[].sha' |
+                while read -r sha; do
+                  subject=$(gh api "repos/$GITHUB_REPOSITORY/commits/$sha" -q '.commit.message | split("\n")[0]')
+                  pr=$(gh api "repos/$GITHUB_REPOSITORY/commits/$sha/pulls" -q '.[0].html_url // empty')
+                  echo "- ${sha:0:8} $subject${pr:+ ($pr)}"
+                done
             else
               echo "No earlier green full run. This merge:"
               echo "- ${GITHUB_SHA:0:8} $(git log -1 --format=%s "$GITHUB_SHA")"
@@ -208,14 +258,14 @@ jobs:
           # A run cancelled after it started (its time limit) has its steps,
           # and the issue step above reported it.
           steps=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs" \
-            -q '[.jobs[] | select(.name == "full") | .steps | length] | first')
+            -q '[.jobs[] | select(.name == "full" or .name == "smoke") | .steps | length] | first')
           [ "$steps" = 0 ] || exit 0
           title="iOS full check not run on main"
           {
             echo "Run: $RUN_URL"
             echo
-            echo "No runner took this full run, so ${GITHUB_SHA:0:8} is untested: a capacity miss, not a test result."
-            echo "The next merge's full run covers it. To test it now: \`gh workflow run ios.yml --ref main\`."
+            echo "No runner took this run, so ${GITHUB_SHA:0:8} is untested: a capacity miss, not a test result."
+            echo "The next night's full run covers it. To test it now: \`gh workflow run ios.yml --ref main\`."
           } > "$RUNNER_TEMP/issue.md"
           open=$(gh issue list -R "$GITHUB_REPOSITORY" --state open --search "in:title \"$title\"" --json number,title \
             -q ".[] | select(.title == \"$title\") | .number" | head -1)
