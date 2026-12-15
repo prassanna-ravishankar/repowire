@@ -322,16 +322,22 @@ extension XCUIElement {
     /// fails loudly with the last two frames if it keeps moving.
     @discardableResult
     func waitToRest(_ timeout: TimeInterval = 3, file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
-        var last = frame
-        var previous = last
-        let rested = UIWait.until(timeout, "\(self) to come to rest", poll: 0.3) {
-            let now = frame
-            defer { (previous, last) = (last, now) }
-            return now == last
+        let rest = UIWait.steady(timeout, "\(self) to come to rest") { frame }
+        if !rest.outcome.held {
+            XCTFail(
+                "\(self) did not come to rest: \(rest.previous.map { "\($0)" } ?? "none") then \(rest.last.map { "\($0)" } ?? "none")",
+                file: file, line: line)
         }
-        if !rested.held {
-            XCTFail("\(self) did not come to rest: \(previous) then \(last)", file: file, line: line)
-        }
+        return self
+    }
+
+    /// Waits until the rows inside this list hold still between two looks a
+    /// poll apart, each look one snapshot: after a swipe the list coasts, and
+    /// its own frame never moves while it does.
+    @discardableResult
+    func waitForRowsToRest(_ timeout: TimeInterval = 3, file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
+        let rest = UIWait.steady(timeout, "\(self)'s rows to come to rest") { (try? snapshot())?.children.map(\.frame) ?? [] }
+        if !rest.outcome.held { XCTFail("\(self)'s rows did not come to rest", file: file, line: line) }
         return self
     }
 
