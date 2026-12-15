@@ -346,9 +346,14 @@ final class AppModel {
     }
 
     #if DEBUG
+        /// What the fixtures hold until a UI test's cue: the pairing
+        /// computer's answer.
+        let fixtureCue = FixtureCue()
+
         /// A UI test's cue to the fixtures, through the debug probe
-        /// (`-trickle`'s notes start on it).
+        /// (`-trickle`'s notes start on it; a pairing's answer comes on it).
         func cueFixtures() {
+            Task { await fixtureCue.fire() }
             guard let fixture = service as? FixtureMesh else { return }
             Task { await fixture.cue() }
         }
@@ -371,7 +376,16 @@ final class AppModel {
     }
 
     /// Pairing with a code (#1143): the relay's, or the fixture's.
-    var pairing: any Pairing { fixtures ? FixturePairing() : RelayPairing() }
+    /// With the debug probe, a test can cue, so the fixture's computer
+    /// answers on the cue.
+    var pairing: any Pairing {
+        guard fixtures else { return RelayPairing() }
+        #if DEBUG
+            return FixturePairing(cue: SpeechAudit.enabled ? fixtureCue : nil)
+        #else
+            return FixturePairing()
+        #endif
+    }
 
     /// A new key for the same relay, after a rotation or a leak: validated
     /// first, then kept in the same Keychain item. The relay, the

@@ -17,6 +17,9 @@
     /// (#1352). XCUITest on iOS has no accessibility actions, only touches,
     /// and a 1-point view never got the tap: it is a 44-point target at the
     /// leading edge, mid-screen, clear of the bars and of the rows' margin.
+    /// It sits in a window of its own above the app's, which passes every
+    /// other touch through, so a tap reaches it over a sheet too (the
+    /// pairing sheet's cue, #1383).
     struct SpeechAudit: UIViewRepresentable {
         var onCue: () -> Void = {}
 
@@ -34,12 +37,48 @@
             trace = Array((trace + [String(format: "%@ at %.2f s", step, seconds)]).suffix(20))
         }
 
-        func makeUIView(context: Context) -> Probe {
-            let probe = Probe()
-            probe.onCue = onCue
-            return probe
+        func makeUIView(context: Context) -> Anchor {
+            let anchor = Anchor()
+            anchor.probe.onCue = onCue
+            return anchor
         }
-        func updateUIView(_ view: Probe, context: Context) { view.onCue = onCue }
+        func updateUIView(_ view: Anchor, context: Context) { view.probe.onCue = onCue }
+        static func dismantleUIView(_ view: Anchor, coordinator: ()) { view.overlay?.isHidden = true }
+
+        /// Fills the app's root, and keeps the probe's window over the same
+        /// screen as it turns.
+        final class Anchor: UIView {
+            let probe = Probe()
+            private(set) var overlay: Overlay?
+
+            override func didMoveToWindow() {
+                super.didMoveToWindow()
+                guard overlay == nil, let scene = window?.windowScene else { return }
+                let overlay = Overlay(windowScene: scene)
+                overlay.windowLevel = .normal + 1
+                overlay.addSubview(probe)
+                overlay.isHidden = false
+                self.overlay = overlay
+                setNeedsLayout()
+            }
+
+            override func layoutSubviews() {
+                super.layoutSubviews()
+                guard let window, let overlay else { return }
+                overlay.frame = window.frame
+                let inset = window.safeAreaInsets
+                let middle = inset.top + (window.bounds.height - inset.top - inset.bottom) / 2
+                probe.frame = CGRect(x: inset.left, y: middle - 22, width: 44, height: 44)
+            }
+        }
+
+        /// The probe's window: only the probe takes a touch.
+        final class Overlay: UIWindow {
+            override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+                let hit = super.hitTest(point, with: event)
+                return hit === self ? nil : hit
+            }
+        }
 
         final class Probe: UIView {
             var onCue: () -> Void = {}
