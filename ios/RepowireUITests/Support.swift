@@ -200,11 +200,13 @@ extension XCUIApplication {
     /// list's frame less what lies over its middle from outside it (the bars,
     /// a pinned approval, the composer), all from one snapshot, as the longest
     /// stretch left. Containers that span the whole list, and empty layout
-    /// nodes, are not chrome.
+    /// nodes, are not chrome. The screen's top and bottom edge strips are
+    /// never in it: the system's own gestures start there, and a drag from
+    /// the home indicator's strip once closed a sheet it meant to scroll (#1373).
     /// Nil when that stretch is too short to drag in.
     func band(of list: XCUIElement) -> ClosedRange<CGFloat>? {
         guard let root = try? snapshot(), let listNode = try? list.snapshot() else { return nil }
-        let area = listNode.frame.intersection(frame)
+        let area = listNode.frame.intersection(frame.insetBy(dx: 0, dy: 44))
         var covers: [ClosedRange<CGFloat>] = []
         func walk(_ node: XCUIElementSnapshot) {
             if node.identifier == listNode.identifier, node.frame == listNode.frame, node.elementType == listNode.elementType {
@@ -274,6 +276,13 @@ extension XCUIApplication {
             if element.exists { element.waitToRest(file: file, line: line) }
         }
         var left = swipes
+        // A drag that closes the list's sheet, or leaves its screen, says so
+        // at once: the drags after it would move whatever lay beneath.
+        func listStays() -> Bool {
+            if list.exists { return true }
+            XCTFail("\(list) went away after drag \(swipes - left) of \(swipes)", file: file, line: line)
+            return false
+        }
         // After each drag a short look, not a wait: if the row isn't there
         // yet, the next drag is the remedy, so the look isn't scaled.
         while left > 0, !(element.waitForExistence(timeout: 1) && element.isHittable && clear()) {  // unscaled: a look, not a wait
@@ -287,10 +296,15 @@ extension XCUIApplication {
                 thenHoldForDuration: 0.1)
             settle()
             left -= 1
+            guard listStays() else { return element }
         }
         // A tap while the list still coasts only stops it.
         settle()
         if swipes > 0 {
+            guard element.exists else {
+                XCTFail("\(element) not found in \(list) after \(swipes) drags", file: file, line: line)
+                return element
+            }
             XCTAssertTrue(clear(), "\(element) \(element.frame) is not in \(list)'s clear stretch \(band)", file: file, line: line)
         }
         return element

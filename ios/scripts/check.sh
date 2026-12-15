@@ -25,6 +25,26 @@ RESULT=build/TestResults.xcresult
 
 step() { printf '\n== %s\n' "$1"; }
 
+# A Mac that sleeps mid-run stalls the simulator, and every wait across the
+# sleep overruns its budget. A closed lid sleeps whatever holds it awake, so
+# rather than guard, say so: one line beside the summary, only for sleeps
+# inside this run (pmset's own stamps, compared as text). Silent elsewhere.
+slept_since() {
+  command -v pmset >/dev/null || return 0
+  pmset -g log | awk -v from="$1" -F '\t' '
+    { stamp = substr($1, 1, 25); kind = substr($1, 27); sub(/ +$/, "", kind) }
+    kind == "Sleep" && stamp >= from {
+      n++
+      reason = $2; sub(/^[^'\'']*'\''/, "", reason); sub(/'\''.*/, "", reason)
+      seen[reason]++
+    }
+    END {
+      if (!n) exit
+      for (r in seen) list = list (list ? ", " : "") r (seen[r] > 1 ? " x" seen[r] : "")
+      printf "The Mac slept %d time%s during this run (%s): the waits across them overran.\n", n, (n > 1 ? "s" : ""), list
+    }' || true
+}
+
 step "swift-format lint"
 swift format lint --strict -r Repowire RepowireKit/Sources RepowireKit/Tests RepowireUITests
 echo "swift-format: clean"
@@ -67,6 +87,7 @@ echo "UI wait scale: $TEST_RUNNER_UITEST_TIME_SCALE"
 # A stall shows within minutes: each test is killed past its allowance (the
 # tour asks for more itself), and every start, finish and build phase prints
 # as it happens. A run once sat silent for 54 minutes until the job was killed.
+started=$(date '+%Y-%m-%d %H:%M:%S %z')
 xcodebuild test -project Repowire.xcodeproj -scheme Repowire \
   -destination "platform=iOS Simulator,name=$DEVICE$OS_SPEC" \
   -derivedDataPath build/DerivedData -resultBundlePath "$RESULT" \
@@ -94,6 +115,7 @@ if named != s["failedTests"] or (s["result"] != "Passed" and not named):
     sys.exit(2)
 sys.exit(1 if s["failedTests"] or s["result"] != "Passed" else 0)
 PY
+slept_since "$started"
 
 [[ "${1:-}" == "--full" ]] || exit $tests_ok
 
