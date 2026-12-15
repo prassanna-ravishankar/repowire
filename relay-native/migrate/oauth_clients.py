@@ -1,6 +1,7 @@
 """Go relay OAuth client registrations to native's OAUTH_KV (stage-2 re-sign-in).
 
     uv run python relay-native/migrate/oauth_clients.py SNAPSHOT --out clients.json
+    (migrate.py export writes the same file beside import.sql)
     npx wrangler kv bulk put clients.json --binding OAUTH_KV [--local --persist-to DIR | --remote]
 
 Grants and tokens stay behind (decision 1: every client signs in once). Only
@@ -87,6 +88,10 @@ def kv_entries(snapshot: str, now: float) -> tuple[list[dict], int]:
     return entries, skipped
 
 
+def summary(entries: int, skipped: int) -> str:
+    return f"oauth clients: {entries} linked registrations to OAUTH_KV, {skipped} skipped (a callback native would not register)"
+
+
 def main() -> None:
     p = argparse.ArgumentParser()
     p.add_argument("snapshot")
@@ -98,7 +103,7 @@ def main() -> None:
     os.umask(0o077)
     with open(a.out, "x") as f:
         json.dump(entries, f)
-    print(f"oauth clients: {len(entries)} linked registrations to OAUTH_KV, {skipped} skipped (a callback native would not register)")
+    print(summary(len(entries), skipped))
 
 
 if __name__ == "__main__":
