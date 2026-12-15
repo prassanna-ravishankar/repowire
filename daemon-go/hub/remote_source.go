@@ -205,7 +205,7 @@ func (h *Hub) openRemoteAsk(ctx context.Context, req AskRequest, name, machine s
 		if receipt.DeliveryUncertain {
 			// Open there, but its agent may not have seen it, and it is not
 			// sent again (#1369): the sender waits, it does not resend.
-			detail := fmt.Sprintf("delivery to %s is uncertain (its connection was replaced before it confirmed); do not resend; wait on the thread", toName)
+			detail := fmt.Sprintf("delivery to %s is uncertain (its connection ended before it confirmed); do not resend; wait on the thread", toName)
 			return AskResponse{CorrelationID: row.ID, Error: &detail}, nil
 		}
 		return AskResponse{CorrelationID: row.ID}, nil

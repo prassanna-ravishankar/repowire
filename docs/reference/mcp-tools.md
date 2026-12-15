@@ -185,8 +185,8 @@ that sends no confirmation (an older plugin) counts as delivered.
 
 An `expect_reply` send to another machine whose outcome is unknown reads
 `uncertain`: the relay lost the answer, or the ask reached the other machine
-but the recipient's connection was replaced before it confirmed (it is not
-sent again there). The thread is live: do not resend, `wait` on it.
+but the recipient's connection ended before it confirmed (it is not sent
+again there). The thread is live: do not resend, `wait` on it.
 
 ```text
 # ask-1796950150-990d... to @bob@beta uncertain: delivery to bob@beta is uncertain (relay connection lost); do not resend; wait on the thread, or the next check settles it
@@ -250,7 +250,10 @@ hold open keeps its thread, and the reply still reaches the original sender.
 Other mail is sent on, quoted under
 `[forwarded by @you, from @sender: note]`, as new mail with `in_reply_to` set to
 the message it forwards; it does not join that message's thread. An open thread
-someone else holds is theirs to forward (403).
+someone else holds is theirs to forward (403). A thread forwarded to another
+machine whose delivery is unknown (the relay lost the answer, or the agent's
+connection ended before it confirmed) stays forwarded, and the result says
+`delivery to … is uncertain; do not delegate again`.
 
 ### `wait`
 

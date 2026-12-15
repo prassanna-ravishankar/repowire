@@ -170,3 +170,92 @@ func TestASenderHearsACrossMachineAskWhoseReceiptWasLostIsUncertain(t *testing.T
 	}
 	back.quiet(t, 300*time.Millisecond)
 }
+
+// A forward to another machine whose agent's connection ended before it
+// confirmed stays delegated, is not sent again, and tells the forwarder
+// the delivery is uncertain: do not forward again (#1369 review).
+func TestAForwardAcrossMachinesWhoseReceiptWasLostWarns(t *testing.T) {
+	_, alpha, beta := twoMachines(t)
+	carol := alpha.agent(t, "carol", "team", nil)
+	dave := alpha.agent(t, "dave", "team", nil)
+	bobID, _, frames := beta.silentAgent(t, "bob", "team")
+	bob, _ := beta.h.reg.GetPeer(bobID)
+	_, asked := alpha.post(t, "/ask", map[string]any{"from_peer": string(carol.id), "to_peer": dave.name, "text": "which port?"})
+	cid := asked["correlation_id"].(string)
+	dave.next(t, "which port?")
+	type result struct {
+		code int
+		out  map[string]any
+	}
+	done := make(chan result, 1)
+	go func() {
+		code, out := alpha.post(t, "/forward", map[string]any{"from_peer": string(dave.id), "message_id": cid, "to": string(bob.DisplayName) + "@beta"})
+		done <- result{code, out}
+	}()
+	select {
+	case <-frames:
+	case <-time.After(3 * time.Second):
+		t.Fatal("bob never got the forwarded ask")
+	}
+	back := beta.agent(t, "bob", "team", &bobID)
+	select {
+	case r := <-done:
+		delegated, _ := r.out["delegated"].(map[string]any)
+		warning, _ := delegated["warning"].(string)
+		if r.code != 200 || r.out["outcome"] != "delegated" || !strings.Contains(warning, "uncertain") || !strings.Contains(warning, "do not delegate again") {
+			t.Fatalf("forward = %d %+v", r.code, r.out)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the forward never returned")
+	}
+	back.quiet(t, 300*time.Millisecond)
+}
+
+// The forward tool shows a delegation's warning.
+func TestTheForwardToolShowsADelegationsWarning(t *testing.T) {
+	r := ForwardResult{Outcome: "delegated", ThreadID: "ask-1", Delegated: &DelegateResponse{DelegatedTo: "bob@beta", Warning: "delivery to bob@beta is uncertain; do not delegate again"}}
+	if got := forwardToolResult(r); !strings.Contains(got, "forwarded thread ask-1 to @bob@beta") || !strings.Contains(got, "; delivery to bob@beta is uncertain; do not delegate again") {
+		t.Fatalf("forward tool text = %q", got)
+	}
+}
+
+// An ask its agent answered before its connection ended unconfirmed is
+// answered, not uncertain: the receipt carries the reply alone (#1369 review).
+func TestACrossMachineAskAnsweredBeforeItsReceiptWasLostIsNotUncertain(t *testing.T) {
+	_, alpha, beta := twoMachines(t)
+	asker := alpha.agent(t, "asker", "proj", nil)
+	bobID, _, frames := beta.silentAgent(t, "bob", "proj")
+	ctx := context.Background()
+	target, _ := beta.h.reg.GetPeer(bobID)
+	record, _, err := beta.store.CreateInbound(ctx, state.RemoteInbound{ID: newRemoteID("ask"), Kind: "ask", FromMachine: "alpha", From: state.RemotePrincipal{PeerID: string(asker.id), DisplayName: asker.name, Circle: "proj"}, ToPeerID: string(bobID), Text: "quick one", CreatedAt: time.Now().Unix()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	type dispatched struct {
+		got state.RemoteInbound
+		out dispatchOutcome
+		err error
+	}
+	done := make(chan dispatched, 1)
+	go func() {
+		got, out, err := beta.h.dispatchRemote(ctx, record, target, "", "", nil)
+		done <- dispatched{got, out, err}
+	}()
+	select {
+	case <-frames:
+	case <-time.After(3 * time.Second):
+		t.Fatal("bob never got the ask")
+	}
+	if code, out := beta.post(t, "/ack", map[string]any{"correlation_id": record.ID, "from_peer": string(bobID), "message": "done"}); code != 200 {
+		t.Fatalf("bob's answer = %d %+v", code, out)
+	}
+	beta.agent(t, "bob", "proj", &bobID)
+	select {
+	case d := <-done:
+		if d.err != nil || d.got.State == state.RemoteOpen || d.out.uncertain {
+			t.Fatalf("dispatch = %+v %+v %v, want answered and not uncertain", d.got, d.out, d.err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the dispatch never settled")
+	}
+}

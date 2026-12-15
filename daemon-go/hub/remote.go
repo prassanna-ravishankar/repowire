@@ -464,9 +464,10 @@ func (h *Hub) dispatchRemote(ctx context.Context, record state.RemoteInbound, ta
 		return record, dispatchOutcome{}, err
 	}
 	// Open either way; a send that may have landed is not sent again, and
-	// the source is told its delivery is unknown.
+	// the source is told its delivery is unknown, unless the agent has
+	// already answered (the reply settled it during the send).
 	got, err := h.store.GetInbound(ctx, record.ID)
-	return got, dispatchOutcome{uncertain: sendErr != nil}, err
+	return got, dispatchOutcome{uncertain: sendErr != nil && got.State == state.RemoteOpen}, err
 }
 
 // messageRead reports whether the agent message id was read.

@@ -106,6 +106,11 @@ func (h *Hub) delegateRemote(ctx context.Context, ask *service.Ask, by proto.Pee
 		// A settled receipt closes the ask once this Claim is released
 		// (settleDelegated runs under the next one).
 		h.applyReceipt(ctx, row, receipt, true)
+		if receipt.DeliveryUncertain {
+			// Delegated there, but its agent may not have seen it, and it is
+			// not sent again (#1369).
+			resp.Warning = fmt.Sprintf("delivery to %s is uncertain (its connection ended before it confirmed); do not delegate again", toName)
+		}
 	case errors.Is(err, relay.ErrRelayDown) || (status >= 400 && status < 500):
 		// Definite: nothing was created there. The ask goes back to its
 		// holder, and the row is settled with nothing owed to anyone.
