@@ -750,6 +750,12 @@ func (d *PeerDelivery) DeliverAsk(ctx context.Context, params DeliverAskParams) 
 		if _, ok := AsDeliveryInjection(err); ok {
 			return AskResult{}, err
 		}
+		// A frame that may have reached the peer (its receipt lost with its
+		// socket) is neither queued nor taken as unreachable when the send is
+		// at most once: the caller reports it uncertain (#1369).
+		if atMostOnce(ctx) && errors.Is(err, ErrReceiptLost) {
+			return AskResult{}, err
+		}
 		if errors.Is(err, ErrNotConnected) || errors.Is(err, ErrTransportUnavailable) {
 			d.markTransportUnreachable(ctx, target, "ask", err)
 			if params.DeferUnreachable {
