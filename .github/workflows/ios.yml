@@ -43,6 +43,13 @@ concurrency:
 permissions:
   contents: read
 
+# Whether this run reports to the issues: only main's full runs on the floor
+# toolchain do. A PR's check, an xcode-27 run and a run dispatched on a branch
+# are read by whoever started them; a branch's commits are not merges
+# (#1377, #1379). Every reporting step reads this one flag.
+env:
+  REPORTS_TO_ISSUES: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && inputs.toolchain != 'xcode-27' }}
+
 jobs:
   pr:
     # "pr" is the check safe-merge reads on a PR; on main it is the full run.
@@ -134,11 +141,9 @@ jobs:
           if-no-files-found: ignore
 
       # One open issue holds every red full run: a new one comments on it, so a
-      # red run on main never sits unread and never multiplies. A red xcode-27
-      # run is read by whoever started it, for the release notes, and so is a
-      # run dispatched on a branch: its commits are not merges (#1377).
+      # red run on main never sits unread and never multiplies.
       - name: Open or update the issue for a red full run
-        if: (failure() || cancelled()) && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && inputs.toolchain != 'xcode-27'
+        if: (failure() || cancelled()) && env.REPORTS_TO_ISSUES == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
@@ -180,9 +185,11 @@ jobs:
   # the issue step above cannot speak for it. Said apart from a red run, so a
   # capacity miss is never read as a test result (#1359): the next merge's
   # full run covers the merge, or one started by hand does.
+  # A job's own `if` cannot read the workflow's env, so the flag gates the
+  # step: on a run that does not report, the job starts and does nothing.
   not-acquired:
     needs: pr
-    if: always() && github.event_name != 'pull_request' && inputs.toolchain != 'xcode-27' && needs.pr.result == 'cancelled'
+    if: always() && needs.pr.result == 'cancelled'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -190,6 +197,7 @@ jobs:
       issues: write
     steps:
       - name: Say a full run was not acquired
+        if: env.REPORTS_TO_ISSUES == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
