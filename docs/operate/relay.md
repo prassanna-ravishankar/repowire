@@ -158,6 +158,8 @@ Three tunnel details differ as well:
 
 Native's path handling is deliberate: an escaped `/`, `?` or `#` in a client's path cannot change which daemon route it reaches, or split the path into a query or a fragment.
 
+When a relay-wide limit refuses a request (OAuth client registrations, new keys, pairing claims), native logs `limit <name>: relay-wide ceiling reached` in its Workers logs, at most once a minute per limit and isolate. The line names only the limit. Go logs nothing for this.
+
 Remote MCP sign-in uses Cloudflare's OAuth library (`workers-oauth-provider`) instead of a port of Go's, so OAuth grants do not carry over: each remote MCP client signs in again once after the switch. Scopes (`agents:read`, `agents:write`), the 15-minute access token, the 30-day grant, a reused refresh token revoking its whole grant, Go's checks on a client registration, its protected-resource metadata and its `/oauth/revoke` (`200` whatever the token) are kept. Two details differ:
 
 | | Go relay | Native relay |
