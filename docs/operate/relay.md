@@ -163,7 +163,7 @@ Remote MCP sign-in uses Cloudflare's OAuth library (`workers-oauth-provider`) in
 | | Go relay | Native relay |
 |---|---|---|
 | Consent with a key in its rotation overlap | approved, until the overlap ends | refused: `409` and the consent page with "this key was rotated; use its successor". Denying still works. A rotation often answers a leak, and the overlap exists so daemons keep connecting, not so the old key can approve apps. |
-| Client registrations from one address | 5, then 1 a minute (`429`, `Retry-After: 60`) | 10, then 1 every 5 seconds (`429`, `Retry-After: 5`). Hosted connectors register from a shared egress pool (claude.ai's is two published ranges for every customer), so one address carries many users. The relay-wide limit (20, then 5 a second) is the same on both. |
+| Client registrations from one address | 5, then 1 a minute (`429`, `Retry-After: 60`) | 10, then 1 every 5 seconds (`429`, `Retry-After: 5`). Hosted connectors call out from a shared egress pool (claude.ai's documented connector ranges are shared by every customer), so one address can carry many users. The relay-wide limit (20, then 5 a second) is the same on both. |
 
 Frames to the daemon are the same bytes from either relay: keys sorted at every level, as Go writes its maps, and the 16 MiB frame limit counted in UTF-8 bytes. A test pins this against a golden captured from the Go relay (`relay-native/test/fixtures/frames.golden.json`).
 
