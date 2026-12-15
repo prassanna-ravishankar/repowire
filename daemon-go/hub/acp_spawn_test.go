@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -718,4 +719,85 @@ func TestReAdoptingWithAnotherSpellingOfTheDirectoryKeepsThePeer(t *testing.T) {
 	if proto.PeerID(*again.PeerID) != id {
 		t.Fatalf("re-adopt as %s made %s, want the lost peer %s back", other, *again.PeerID, id)
 	}
+}
+
+// loseAgyPeer adopts session for a fresh peer and lets its agent exit, so
+// mail to the peer queues until it is adopted again.
+func (s *acpStack) loseAgyPeer(t *testing.T, session string) proto.PeerID {
+	t.Helper()
+	ctx := context.Background()
+	backend := proto.AgentAntigravity
+	t.Setenv(acptest.SessionsEnv, session+"="+s.root)
+	first, err := s.h.spawnPeer(ctx, SpawnRequest{Path: s.root, Backend: &backend, Circle: "dev", SessionID: session})
+	if err != nil || first.PeerID == nil {
+		t.Fatalf("adopt: %+v %v", first, err)
+	}
+	id := proto.PeerID(*first.PeerID)
+	s.prompt(t, id, "exit")
+	eventually(t, func() bool {
+		b, _ := s.store.GetByRuntimeSession(ctx, session, nil, nil)
+		return b != nil && b.Status == state.BindingLost
+	})
+	return id
+}
+
+// userTurnWith waits for a user turn of id containing text.
+func (s *acpStack) userTurnWith(t *testing.T, id proto.PeerID, text string) {
+	t.Helper()
+	eventually(t, func() bool {
+		for _, e := range s.reg.GetEvents() {
+			if e["type"] == "chat_turn" && e["peer_id"] == string(id) && e["role"] == "user" && strings.Contains(fmt.Sprint(e["text"]), text) {
+				return true
+			}
+		}
+		return false
+	})
+}
+
+// A page of queued copies of asks that settled meanwhile hands the agent
+// nothing, so no turn calls back: the replay goes on to the next page
+// itself (#1298 review).
+func TestAReplayGoesPastAPageOfSettledAsks(t *testing.T) {
+	s := newACPStack(t)
+	ctx := context.Background()
+	s.h.ask.delivery.WithQueueConfig(86400, 100)
+	id := s.loseAgyPeer(t, "s-settled")
+	for i := 0; i < 55; i++ { // over a page: asks the tracker no longer holds
+		cid := fmt.Sprintf("ask-gone-%d", i)
+		if _, err := s.store.EnqueueDelivery(ctx, state.QueuedDelivery{PeerID: string(id), Kind: state.DeliveryAsk, FromPeerName: "orchestrator", ToPeerName: "agy", CorrelationID: &cid, Text: "settled", Attachments: []map[string]any{}}, 86400, 100, time.Time{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if res, err := s.h.ask.delivery.Notify(ctx, service.NotifyParams{FromPeer: "orchestrator", ToPeer: string(id), Text: "LIVE-AFTER-SETTLED", BypassCircle: true}); err != nil || !res.Queued() {
+		t.Fatalf("notify: %+v %v", res, err)
+	}
+	backend := proto.AgentAntigravity
+	if again, err := s.h.spawnPeer(ctx, SpawnRequest{Path: s.root, Backend: &backend, Circle: "dev", SessionID: "s-settled"}); err != nil || again.PeerID == nil || proto.PeerID(*again.PeerID) != id {
+		t.Fatalf("re-adopt: %+v %v", again, err)
+	}
+	s.userTurnWith(t, id, "LIVE-AFTER-SETTLED")
+}
+
+// An opening message queued behind mail the first replay could not hand
+// over is not left waiting for an unrelated turn: queueing it replays
+// (#1298 review).
+func TestAQueuedOpeningMessageIsReplayedAtOnce(t *testing.T) {
+	s := newACPStack(t)
+	ctx := context.Background()
+	id := s.loseAgyPeer(t, "s-kick")
+	if res, err := s.h.ask.delivery.Notify(ctx, service.NotifyParams{FromPeer: "orchestrator", ToPeer: string(id), Text: "WAITING-MAIL", BypassCircle: true}); err != nil || !res.Queued() {
+		t.Fatalf("notify: %+v %v", res, err)
+	}
+	var calls atomic.Int32
+	s.h.replayGateOverride = func(context.Context, proto.PeerID, string) bool {
+		return calls.Add(1) == 1 // the adopt's own replay stops at once
+	}
+	backend := proto.AgentAntigravity
+	opening := "OPENING-KICK"
+	again, err := s.h.spawnPeer(ctx, SpawnRequest{Path: s.root, Backend: &backend, Circle: "dev", SessionID: "s-kick", Message: &opening})
+	if err != nil || again.SeedState != "queued" {
+		t.Fatalf("re-adopt: %+v %v", again, err)
+	}
+	s.userTurnWith(t, id, "WAITING-MAIL")
+	s.userTurnWith(t, id, opening)
 }

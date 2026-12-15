@@ -1063,7 +1063,8 @@ func TestAnExitAfterACloseLeavesTheConversationArchived(t *testing.T) {
 
 // An operator close that lands around a spawn's publish stands: a peer
 // published just before it is stopped by Retire, and one still starting
-// under a closed id is never published (#1298 review).
+// when it lands is never published. The marker lives only while a start
+// runs, so closes never accumulate (#1298 review).
 func TestAnOperatorCloseStandsAgainstAStartingSpawn(t *testing.T) {
 	r := newACPRig(t)
 	ctx := context.Background()
@@ -1080,14 +1081,25 @@ func TestAnOperatorCloseStandsAgainstAStartingSpawn(t *testing.T) {
 	if got := r.bindingStatus(t, spawned.PeerID); got != state.BindingArchived {
 		t.Fatalf("binding = %s, want archived", got)
 	}
-	// A take-back under the closed id (it was starting when the close
-	// landed) is not published, and the binding stays archived.
-	_, err := r.plug.Adopt(ctx, ACPAdoption{PeerID: spawned.PeerID, SessionID: spawned.SessionID, Spawn: ap.spec})
-	if err == nil || !strings.Contains(err.Error(), "closed while it was starting") {
-		t.Fatalf("adopt under the closed id: %v", err)
+
+	// The close lands while the next spawn is starting.
+	var closed proto.PeerID
+	r.plug.beforePublish = func(id proto.PeerID) {
+		closed = id
+		r.plug.Retire(ctx, id)
 	}
-	if r.plug.get(spawned.PeerID) != nil || r.bindingStatus(t, spawned.PeerID) != state.BindingArchived {
-		t.Fatal("a closed id was published again")
+	if _, err := r.spawn(t, r.dir); err == nil || !strings.Contains(err.Error(), "closed while it was starting") {
+		t.Fatalf("a spawn closed while starting: %v", err)
+	}
+	r.plug.beforePublish = nil
+	if closed == "" || r.plug.get(closed) != nil {
+		t.Fatalf("%s was published after its close", closed)
+	}
+	r.plug.mu.Lock()
+	left := len(r.plug.starting)
+	r.plug.mu.Unlock()
+	if left != 0 {
+		t.Fatalf("%d start markers outlived their starts", left)
 	}
 }
 

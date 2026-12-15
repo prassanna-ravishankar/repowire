@@ -45,9 +45,12 @@ type ACPPeers struct {
 	mu     sync.Mutex
 	peers  map[proto.PeerID]*acpPeer
 	closed bool
-	// retired are the peer ids an operator closed: a spawn still starting
-	// under one is not published (Retire, start).
-	retired map[proto.PeerID]bool
+	// starting are the peer ids whose start has registered but not yet
+	// published; true once an operator closed one (Retire), so that start
+	// is not published. An entry lives only while its start runs.
+	starting map[proto.PeerID]bool
+	// beforePublish, set only by tests, runs as a start is about to publish.
+	beforePublish func(proto.PeerID)
 	// drained is told when a peer's prompt queue has emptied, so mail that
 	// waited in the store while the queue was full goes next (OnDrained).
 	drained func(proto.PeerID)
@@ -383,9 +386,23 @@ func (a *ACPPeers) start(ctx context.Context, s ACPSpawn, from *ACPAdoption) (AC
 		return fail(fmt.Errorf("register: the registry gave %s, not %s", id, from.PeerID))
 	}
 	p.id = id
+	a.mu.Lock()
+	if a.starting == nil {
+		a.starting = map[proto.PeerID]bool{}
+	}
+	a.starting[id] = false
+	a.mu.Unlock()
+	defer func() {
+		a.mu.Lock()
+		delete(a.starting, id)
+		a.mu.Unlock()
+	}()
 	if err := p.issueCertificate(ctx); err != nil {
 		_, _ = a.reg.MarkOfflineWithReason(ctx, id, true, "acp_spawn_failed")
 		return fail(fmt.Errorf("issue identity: %w", err))
+	}
+	if a.beforePublish != nil {
+		a.beforePublish(id)
 	}
 	a.bindMu.Lock()
 	a.mu.Lock()
@@ -395,7 +412,7 @@ func (a *ACPPeers) start(ctx context.Context, s ACPSpawn, from *ACPAdoption) (AC
 		_, _ = a.reg.MarkOfflineWithReason(ctx, id, false, "daemon_stopped")
 		return fail(ErrACPStopping)
 	}
-	if a.retired[id] {
+	if a.starting[id] {
 		// An operator closed id while it was starting: the close stands.
 		a.mu.Unlock()
 		a.bindMu.Unlock()
@@ -580,10 +597,9 @@ func (a *ACPPeers) Retire(ctx context.Context, id proto.PeerID) {
 	a.bindMu.Lock()
 	defer a.bindMu.Unlock()
 	a.mu.Lock()
-	if a.retired == nil {
-		a.retired = map[proto.PeerID]bool{}
+	if _, ok := a.starting[id]; ok {
+		a.starting[id] = true // a start in flight is not published
 	}
-	a.retired[id] = true
 	running := a.peers[id] // published just before the close saw it
 	a.mu.Unlock()
 	if running != nil {

@@ -98,6 +98,10 @@ func (h *Hub) spawnACP(ctx context.Context, req SpawnRequest, backend proto.Agen
 	}
 	res, err := h.ask.delivery.Notify(ctx, service.NotifyParams{FromPeer: from, ToPeer: id, Text: *req.Message, BypassCircle: true, SkipSeedGate: true, QueueBehind: behind})
 	if err == nil && behind && res.DeliveryState == "queued" {
+		// The backlog may have drained between the check and the queue
+		// write, its last callback finding nothing: replay now, so the
+		// opening message never waits for an unrelated turn.
+		h.replayToACP(ctx, spawned.PeerID, spawned.DisplayName)
 		resp.SeedState = "queued"
 		h.reg.SeedDescription(ctx, spawned.PeerID, taskLine(*req.Message))
 		return resp, nil
@@ -199,32 +203,49 @@ func (h *Hub) replayVia(ctx context.Context, transport service.PeerTransport, id
 	if h.replayGate(ctx, id, "acp_replay") {
 		return
 	}
-	// One page; a full prompt queue stops it. Each time the agent's prompt
-	// queue empties, the plug calls back (OnDrained) and the next page goes,
-	// so a backlog larger than a page or the prompt queue drains in turn.
-	pending, err := h.store.ListDeliveries(ctx, string(id), defaultQueueMax, time.Time{})
-	if err != nil {
-		log.Printf("acp: replay list for %s: %v", id, err)
-		return
-	}
-	for _, d := range pending {
-		frame, ok := h.queuedFrame(ctx, id, name, d)
-		if !ok {
-			continue
-		}
-		if h.replayGate(ctx, id, "acp_replay") {
+	// A page at a time; a full prompt queue stops it. Each time the agent's
+	// prompt queue empties, the plug calls back (OnDrained) and the next
+	// page goes, so a backlog larger than a page or the prompt queue drains
+	// in turn. A page that handed the agent nothing (every row settled and
+	// dropped) is followed by the next one at once: no turn will call back.
+	// A row passed over and left in place (a kind with no frame) is not
+	// looked at again, so the loop ends.
+	seen := map[string]bool{}
+	for {
+		pending, err := h.store.ListDeliveries(ctx, string(id), defaultQueueMax, time.Time{})
+		if err != nil {
+			log.Printf("acp: replay list for %s: %v", id, err)
 			return
 		}
-		ack, err := transport.SendAndWaitDeliveryAck(ctx, id, frame, 0)
-		if err != nil || service.ReceiptFailed(ack) {
-			log.Printf("acp: replay of %s %s to %s stopped: %v %v", d.Kind, d.DeliveryID, id, err, ack)
+		sent, fresh := 0, 0
+		for _, d := range pending {
+			if seen[d.DeliveryID] {
+				continue
+			}
+			seen[d.DeliveryID] = true
+			fresh++
+			frame, ok := h.queuedFrame(ctx, id, name, d)
+			if !ok {
+				continue
+			}
+			if h.replayGate(ctx, id, "acp_replay") {
+				return
+			}
+			ack, err := transport.SendAndWaitDeliveryAck(ctx, id, frame, 0)
+			if err != nil || service.ReceiptFailed(ack) {
+				log.Printf("acp: replay of %s %s to %s stopped: %v %v", d.Kind, d.DeliveryID, id, err, ack)
+				return
+			}
+			recordDeliveryOutcome(ctx, h.deliveryTraces, d.DeliveryID, string(d.Kind), string(id), derefString(d.FromPeerID), "acp_replay", ack)
+			if _, err := h.store.DeleteDelivery(ctx, d.DeliveryID); err != nil {
+				log.Printf("acp: delete replayed %s for %s: %v", d.DeliveryID, id, err)
+			}
+			h.queuedDelivered(ctx, d)
+			sent++
+		}
+		if sent > 0 || fresh == 0 {
 			return
 		}
-		recordDeliveryOutcome(ctx, h.deliveryTraces, d.DeliveryID, string(d.Kind), string(id), derefString(d.FromPeerID), "acp_replay", ack)
-		if _, err := h.store.DeleteDelivery(ctx, d.DeliveryID); err != nil {
-			log.Printf("acp: delete replayed %s for %s: %v", d.DeliveryID, id, err)
-		}
-		h.queuedDelivered(ctx, d)
 	}
 }
 
