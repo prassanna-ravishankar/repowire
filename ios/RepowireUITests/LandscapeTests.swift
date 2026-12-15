@@ -134,21 +134,29 @@ final class LandscapeTests: XCTestCase {
     }
 
     /// Resting at the thread's end, an approval whose answers show shows
-    /// its subject too, below the top bar, at every size either way up: no
-    /// one approves without seeing what (#1347).
-    func testAnApprovalsSubjectShowsWheneverItsAnswersDo() {
+    /// its subject too, below the top bar, at every size: no one approves
+    /// without seeing what (#1347). Upright here, on its side below: one
+    /// launch per size each, as one test of ten launches ran past its
+    /// allowance on CI (#1383).
+    func testAnApprovalsSubjectShowsWheneverItsAnswersDoUpright() {
+        assertSubjectAtEverySize(side: false)
+    }
+
+    func testAnApprovalsSubjectShowsWheneverItsAnswersDoOnItsSide() {
+        assertSubjectAtEverySize(side: true)
+    }
+
+    private func assertSubjectAtEverySize(side: Bool, file: StaticString = #filePath, line: UInt = #line) {
         let sizes: [String?] = [
             nil, "UICTContentSizeCategoryXXXL", "UICTContentSizeCategoryAccessibilityM",
             "UICTContentSizeCategoryAccessibilityXL", Self.largest,
         ]
-        for side in [false, true] {
-            for size in sizes {
-                let app = side ? sideways(size) : XCUIApplication.fixtures(textSize: size)
-                if !side { app.launch() }
-                app.chat(with: "backend")
-                assertSubjectWithAnswers(app, "\(side ? "On its side" : "Upright"), \(size ?? "default")")
-                app.terminate()
-            }
+        for size in sizes {
+            let app = side ? sideways(size) : XCUIApplication.fixtures(textSize: size)
+            if !side { app.launch() }
+            app.chat(with: "backend")
+            assertSubjectWithAnswers(app, "\(side ? "On its side" : "Upright"), \(size ?? "default")", file: file, line: line)
+            app.terminate()
         }
     }
 
