@@ -146,8 +146,8 @@ export class Tenant extends DurableObject<Env> {
 	}
 
 	// tunnelRequest is a client request, buffered through the tunnel to the
-	// machine it names, whatever its path: Go's /d/ tunnel carries /ws/relay
-	// and the stream paths this way too.
+	// machine it names, whatever its path: a /ws/relay or stream path that
+	// reaches it is buffered too.
 	async tunnelRequest(request: Request): Promise<Response> {
 		this.refuseHeld();
 		const url = new URL(request.url);

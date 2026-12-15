@@ -1,0 +1,20 @@
+// repowire-relay-d-retired (src/d-retired.ts): answers the retired /d/{key}/...
+// path with 410, keeping nothing. Deploy: wrangler deploy -c d-retired.wrangler.jsonc.
+// No route here: relay.repowire.io/d/* is a zone route in clusterkit, beside
+// the relay's own (#17), applied at the native relay switch. It is more
+// specific than the relay's, so /d/ never reaches a relay Worker.
+//
+// Every path to a record of a request is off: observability (logs, invocation
+// logs, traces), Logpush, tail consumers, and the workers.dev and preview
+// hosts (no second hostname reaches it).
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "repowire-relay-d-retired",
+  "main": "src/d-retired.ts",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "observability": { "enabled": false, "logs": { "enabled": false, "invocation_logs": false }, "traces": { "enabled": false } },
+  "logpush": false,
+  "tail_consumers": []
+}

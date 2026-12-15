@@ -101,6 +101,9 @@ ACCESS_GO: dict[str, str] = {
 }
 # Where native answers differently on purpose. Every entry says why.
 ACCESS_NATIVE: dict[str, str] = {
+    # Retired on native (decision, 2026-12-15): the relay Worker does not serve
+    # /d/; production routes it to a 410 stub that logs nothing.
+    "GET /d/{key}/peers": "404 404 404 404 404 404",
 }
 
 
@@ -1221,7 +1224,12 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
         @section("legacy")
         async def legacy():
             # Old clients carry the key in the path: /d/{key}/{path...} goes to
-            # the key's daemon as /{path...}; a bad key is Go's 401.
+            # the key's daemon as /{path...}; a bad key is Go's 401. Native
+            # retires it (decision, 2026-12-15): the relay Worker does not serve
+            # /d/ at all, so a key in the path reaches nothing there. In
+            # production a zone route sends /d/* to a stub Worker that answers
+            # 410 and logs nothing; shadows have no such route, so the stub is
+            # a T0 smoke check in the cutover runbook, not a row here.
             owner, seen = new_key(), []
 
             async def serve(ws, msg):
@@ -1236,6 +1244,11 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
                     break
                 await asyncio.sleep(0.1)
             bad = await http.get("/d/rw_short/peers")
+            if (await http.get("/health")).headers.get("x-repowire-relay") == "native":
+                check("native: legacy /d/ is retired (never reaches the daemon)", r.status_code == 404 and bad.status_code == 404 and not seen,
+                      f"{r.status_code} {bad.status_code} {seen[:1]}")
+                await daemon.close()
+                return  # nothing behind /d/ to attack
             check("legacy /d/{key}/ path tunnels to the daemon", r.status_code == 200 and seen[:1] == [("GET", "/peers")] and bad.status_code == 401 and bad.json() == {"detail": "Invalid API key"},
                   f"{r.status_code} {seen[:1]} {bad.status_code}")
 

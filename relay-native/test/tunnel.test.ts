@@ -22,7 +22,7 @@ function answer(d: Daemon, request: Record<string, unknown>, status: number, bod
 }
 
 describe("the Tenant's entries", () => {
-	// Whoever forwards a client request (lane B's /d/ tunnel, shares, MCP)
+	// Whoever forwards a client request (shares, MCP)
 	// reaches the buffered tunnel only: the client's path never picks a dial
 	// or a live stream.
 	it("tunnels a /ws/relay upgrade as a request to the daemon: it never dials, and the daemon stays", async () => {
