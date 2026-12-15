@@ -3,7 +3,7 @@
     "machines": {
       "content": [
         {
-          "text": "{\"machines\":[{\"backends\":[],\"capabilities\":{},\"connected_at\":\"2026-01-01T00:00:00Z\",\"daemon_id\":\"laptop\",\"home\":false,\"id\":\"laptop\",\"kind\":\"daemon\"}],\"home_id\":\"\"}",
+          "text": "{\"machines\":[{\"backends\":[],\"capabilities\":{},\"connected_at\":\"2026-01-01T00:00:00Z\",\"home\":false,\"id\":\"laptop\",\"kind\":\"daemon\"}],\"home_id\":\"\"}",
           "type": "text"
         }
       ],
@@ -14,7 +14,6 @@
             "backends": [],
             "capabilities": {},
             "connected_at": "2026-01-01T00:00:00Z",
-            "daemon_id": "laptop",
             "home": false,
             "id": "laptop",
             "kind": "daemon"

@@ -72,10 +72,10 @@ async function machines(env: Env, auth: McpAuth): Promise<unknown> {
 	return { machines: descriptors.map(toolRow), ...home };
 }
 
-// toolRow is proto.MachineToolRow: daemon_id plus the descriptor's tool keys.
+// toolRow is proto.MachineToolRow: the descriptor's tool keys.
 // A Go map marshals with its keys sorted, so the row is built sorted.
 function toolRow(descriptor: Record<string, unknown>): Record<string, unknown> {
-	const row: Record<string, unknown> = { daemon_id: descriptor.id };
+	const row: Record<string, unknown> = {};
 	for (const key of golden.machine_tool_keys) {
 		if (key in descriptor) row[key] = descriptor[key];
 	}
