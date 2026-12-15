@@ -58,7 +58,7 @@ func TestClaudeInboxDelivery(t *testing.T) {
 	t.Setenv("REPOWIRE_BACKEND", "claude-code")
 	t.Setenv(claudeMessagingSocketEnv, "uds:"+socket)
 	t.Setenv(claudeMessagingTokenEnv, "session-token")
-	stop, strikes := handleMessage(ctx, client, map[string]any{
+	stop, strikes := handleMessage(ctx, client, NewDeliveryLedger(), map[string]any{
 		"type": "ask", "delivery_id": "delivery-1", "from_peer": "reviewer", "to_peer": "owner",
 		"correlation_id": "ask-1", "text": "review this", "recall": "- memory/a.md: <x>",
 	}, proto.Pane{}, "", proto.CircleBoundarySession, 0)
@@ -107,7 +107,7 @@ func TestClaudeInboxUnavailableFailsWithoutTmuxFallback(t *testing.T) {
 
 	t.Setenv("REPOWIRE_BACKEND", "claude-code")
 	t.Setenv(claudeMessagingSocketEnv, "")
-	handleMessage(ctx, client, map[string]any{
+	handleMessage(ctx, client, NewDeliveryLedger(), map[string]any{
 		"type": "ask", "delivery_id": "delivery-2", "correlation_id": "ask-2",
 		"from_peer": "reviewer", "to_peer": "owner", "text": "review this",
 	}, testPane("%999"), "claude", proto.CircleBoundarySession, 0)

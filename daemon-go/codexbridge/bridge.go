@@ -112,6 +112,8 @@ type threadPeer struct {
 	activeTurn    string
 	busy          bool
 	toolCalls     map[string][]map[string]string
+	// deliveries are the delivery_ids this thread injected (injected).
+	deliveries    *hooks.DeliveryLedger
 	seenItems     map[string]map[string]bool
 	completedTurn string
 	// provenance is the last classification of this thread (see
@@ -1178,6 +1180,10 @@ func (p *threadPeer) inject(ctx context.Context, conn *websocket.Conn, frame map
 	cid := stringValue(frame, "correlation_id")
 	text := stringValue(frame, "text") + hooks.FormatAttachments(frame["attachments"])
 	deliveryID := stringValue(frame, "delivery_id")
+	if p.injected().Seen(deliveryID) {
+		p.deliveryAck(ctx, conn, deliveryID, kind, "accepted", hooks.DuplicateDetail)
+		return
+	}
 	if text == "" {
 		p.deliveryAck(ctx, conn, deliveryID, stringValue(frame, "type"), "failed", "empty delivery")
 		return
@@ -1205,7 +1211,19 @@ func (p *threadPeer) inject(ctx context.Context, conn *websocket.Conn, frame map
 		p.deliveryAck(ctx, conn, deliveryID, kind, "failed", err.Error())
 		return
 	}
+	p.injected().Record(deliveryID)
 	p.deliveryAck(ctx, conn, deliveryID, kind, "accepted", "codex thread API")
+}
+
+// injected is the thread's delivery ledger (#1366), kept across its mesh
+// reconnects.
+func (p *threadPeer) injected() *hooks.DeliveryLedger {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.deliveries == nil {
+		p.deliveries = hooks.NewDeliveryLedger()
+	}
+	return p.deliveries
 }
 
 // directInputDenied is the App Server's exact refusal for multi-agent v2
