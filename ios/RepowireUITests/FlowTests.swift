@@ -246,6 +246,22 @@ final class FlowTests: XCTestCase {
         grant.waitToDisappear()
     }
 
+    /// A drag never starts in the screen's edge strips, where the system's own
+    /// gestures can take it: About opens at half height, its list reaching the
+    /// home indicator, and a drag from there once closed the sheet (#1373).
+    func testRevealKeepsItsDragsClearOfTheScreenEdges() {
+        let app = XCUIApplication.fixtures()
+        app.launch()
+        app.chat(with: "backend")
+        app.viewSwitch("Expanded").tap()
+        app.buttons["agent.info"].waitToAppear().tap()
+        let list = app.list("about").waitToAppear()
+        guard let band = app.band(of: list) else { return XCTFail("About has no stretch to drag in") }
+        let screen = app.frame
+        XCTAssertGreaterThanOrEqual(band.lowerBound, screen.minY + 44, "\(band) starts in the top edge strip of \(screen)")
+        XCTAssertLessThanOrEqual(band.upperBound, screen.maxY - 44, "\(band) ends in the bottom edge strip of \(screen)")
+    }
+
     /// An agent's row says what it changed this session; one with no edits
     /// says nothing of it.
     func testAgentsShowWhatEachSessionChanged() {
