@@ -176,13 +176,13 @@ type acpPeer struct {
 	session string
 	name    proto.DisplayName
 	proc    *acp.Process
-	// wake tells the worker a row was queued; reminder is the open-asks
-	// reminder to run once the inbox is empty. takeMu orders a take after
+	// wake tells the worker a row was queued; reminderDue says a turn ended
+	// with the open-asks reminder owed, run once the inbox is empty. takeMu orders a take after
 	// a stop: a stopping peer takes no more rows.
-	wake     chan struct{}
-	reminder string
-	takeMu   sync.Mutex
-	stopping atomic.Bool
+	wake        chan struct{}
+	reminderDue bool
+	takeMu      sync.Mutex
+	stopping    atomic.Bool
 	// loading is set while session/load replays the session's history:
 	// those updates are past turns, not this one.
 	loading    atomic.Bool
@@ -621,16 +621,25 @@ func (p *acpPeer) next(ctx context.Context) (acpTurn, bool) {
 			continue
 		}
 		p.trace(ctx, d, "acp_turn_started", nil)
-		if p.plug.taken != nil {
+		// A live frame's read receipt was the sender's call when it was
+		// accepted (a pull-mode nudge leaves its message unread); a row
+		// queued while the peer was away is read now.
+		if _, live := QueuedFrame(d); !live && p.plug.taken != nil {
 			p.plug.taken(ctx, d)
 		}
 		str := func(k string) string { v, _ := frame[k].(string); return v }
 		return acpTurn{text: renderFrame(frame), messageID: str("message_id"), correlationID: str("correlation_id")}, true
 	}
 	p.mu.Lock()
-	defer p.mu.Unlock()
-	if r := p.reminder; r != "" {
-		p.reminder = ""
+	due := p.reminderDue
+	p.reminderDue = false
+	p.mu.Unlock()
+	// Read now, not when it fell due: a turn in between may have answered
+	// the asks it would name.
+	if !due {
+		return acpTurn{}, false
+	}
+	if r := p.openAsksReminder(ctx); r != "" {
 		return acpTurn{text: r, reminder: true}, true
 	}
 	return acpTurn{}, false
@@ -676,11 +685,9 @@ func (p *acpPeer) turn(t acpTurn) {
 		return
 	}
 	if stop == "end_turn" && !t.reminder {
-		if reminder := p.openAsksReminder(ctx); reminder != "" {
-			p.mu.Lock()
-			p.reminder = reminder // after the inbox, the worker's next pick
-			p.mu.Unlock()
-		}
+		p.mu.Lock()
+		p.reminderDue = true // once the inbox is empty
+		p.mu.Unlock()
 	}
 }
 

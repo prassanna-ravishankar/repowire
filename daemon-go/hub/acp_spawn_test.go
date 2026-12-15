@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -484,5 +485,30 @@ func (s *acpStack) userTurns(t *testing.T, id proto.PeerID, n int) []string {
 			t.Fatalf("prompts %q, want %d", turns, n)
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// A row whose peer can no longer take input when its turn comes is never
+// started: the handoff applies the same gate a replay does (#1433 review).
+func TestAgyInboxGatesAddressabilityAtTheHandoff(t *testing.T) {
+	s := newACPStack(t)
+	ctx := context.Background()
+	id := s.spawnAgy(t)
+	s.prompt(t, id, "hang")
+	eventually(t, func() bool { rows, _ := s.store.ListDeliveries(ctx, string(id), 5, time.Time{}); return len(rows) == 0 })
+	s.prompt(t, id, "late")
+	var gated atomic.Bool
+	s.h.replayGateOverride = func(context.Context, proto.PeerID, string) bool { gated.Store(true); return true }
+	p, _ := s.reg.GetPeer(id)
+	if res := s.h.restartACP(ctx, p, RestartPeerRequest{}); res.Outcome != restartOutcomeRestarted {
+		t.Fatalf("restart: %+v", res)
+	}
+	eventually(t, gated.Load)
+	eventually(t, func() bool { rows, _ := s.store.ListDeliveries(ctx, string(id), 5, time.Time{}); return len(rows) == 0 })
+	time.Sleep(200 * time.Millisecond)
+	for _, turn := range s.userTurns(t, id, 1) {
+		if strings.Contains(turn, "late") {
+			t.Fatalf("a row for a peer that cannot take input ran: %q", turn)
+		}
 	}
 }

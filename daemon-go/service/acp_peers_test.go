@@ -1037,3 +1037,66 @@ func TestACPInboxTracesAcceptanceTurnStartAndExpiry(t *testing.T) {
 		t.Fatalf("an expired row ran: %v", stages(late))
 	}
 }
+
+// The open-asks reminder is read when its turn comes, not when it fell due:
+// asks answered by the turns between are not raised (#1433 review).
+func TestACPReminderIsReadWhenItRuns(t *testing.T) {
+	rig := newACPRig(t)
+	_, p := rig.mustSpawn(t)
+	ctx := context.Background()
+	acpSend(t, p, "hang") // the worker is in a turn; next is the test's
+	acpWait(t, "the worker to take hang", func() bool {
+		rows, _ := rig.store.ListDeliveries(ctx, string(p.id), 5, time.Time{})
+		return len(rows) == 0
+	})
+	cid, err := rig.asks.Register(ctx, RegisterAskParams{FromPeerName: "alpha", ToPeerID: p.id, Text: "which port?"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.mu.Lock()
+	p.reminderDue = true // a turn ended with the ask open
+	p.mu.Unlock()
+	rig.asks.Close(ctx, cid, "answered") // a later turn answered it
+	if turn, ok := p.next(ctx); ok {
+		t.Fatalf("a reminder for an answered ask: %q", turn.text)
+	}
+	cid2, _ := rig.asks.Register(ctx, RegisterAskParams{FromPeerName: "alpha", ToPeerID: p.id, Text: "which branch?"})
+	p.mu.Lock()
+	p.reminderDue = true
+	p.mu.Unlock()
+	if turn, ok := p.next(ctx); !ok || !turn.reminder || !strings.Contains(turn.text, "which branch?") {
+		t.Fatalf("reminder %+v %v, want the open ask %s", turn, ok, cid2)
+	}
+}
+
+// Only a row queued while the peer was away is read when its turn starts: a
+// live frame's receipt was the sender's call on acceptance, so a pull-mode
+// nudge leaves its message unread (#1433 review).
+func TestACPTurnStartReadsOnlyRowsQueuedWhileAway(t *testing.T) {
+	rig := newACPRig(t)
+	var taken []string
+	var mu sync.Mutex
+	rig.plug.WithInbox(func(_ context.Context, _ proto.PeerID, _ proto.DisplayName, d state.QueuedDelivery) (map[string]any, bool) {
+		if f, ok := QueuedFrame(d); ok {
+			return f, true
+		}
+		return map[string]any{"type": "notify", "from_peer": "tester", "text": d.Text}, true
+	}, func(_ context.Context, d state.QueuedDelivery) {
+		mu.Lock()
+		taken = append(taken, d.Text)
+		mu.Unlock()
+	})
+	_, p := rig.mustSpawn(t)
+	ctx := context.Background()
+	acpSend(t, p, "live")
+	if _, err := rig.store.EnqueueDelivery(ctx, state.QueuedDelivery{PeerID: string(p.id), Kind: state.DeliveryNotify, FromPeerName: "tester", ToPeerName: "x", Text: "away"}, 3600, 10, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	p.wake <- struct{}{}
+	rig.chat.waitFor(t, 4)
+	mu.Lock()
+	defer mu.Unlock()
+	if len(taken) != 1 || taken[0] != "away" {
+		t.Fatalf("read at turn start: %q, want only the row queued while away", taken)
+	}
+}
