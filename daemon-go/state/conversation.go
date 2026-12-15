@@ -9,7 +9,7 @@ import (
 // inboxItemsWhere selects inbox items by a where clause (with any ORDER BY
 // and LIMIT appended) and attaches their push records.
 func (s *Store) inboxItemsWhere(ctx context.Context, clause string, args ...any) ([]InboxItem, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+inboxColumns+` FROM inbox_items WHERE `+clause, args...)
+	rows, err := s.db.QueryContext(ctx, `SELECT `+inboxSelect+` FROM inbox_items WHERE `+clause, args...)
 	if err != nil {
 		return nil, fmt.Errorf("inbox items: %w", err)
 	}

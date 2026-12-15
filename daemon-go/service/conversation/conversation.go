@@ -106,6 +106,12 @@ type Item struct {
 	// Delivery is the human's own item's delivery (trace) id, shared with
 	// its peer-message copy; it links replies to that copy (Linked.Copies).
 	Delivery string `json:"-"`
+	// DeliveryState is "uncertain" for a send that may have landed
+	// unconfirmed and is not sent again, with DeliveryWarning the text to
+	// show beside it, never a retry (#1435). Read from the item's delivery
+	// trace, so a reload keeps it. (Delivery above is the trace id.)
+	DeliveryState   string `json:"delivery,omitempty"`
+	DeliveryWarning string `json:"delivery_warning,omitempty"`
 	// MessageID is the msg- id a send of the human's became (the id the
 	// agent's transcript turn names), when exactly one matches (#876).
 	MessageID string `json:"message_id,omitempty"`
@@ -357,6 +363,7 @@ func project(item *state.InboxItem, peer string, look Lookup) Item {
 		CorrelationID: item.CorrelationID, InReplyTo: item.InReplyTo,
 	}
 	out.Text, out.TextCut = Body(item.Text)
+	out.DeliveryState, out.DeliveryWarning = item.Delivery, item.DeliveryWarning
 	if item.Direction == state.InboxOut {
 		out.Kind = "message"
 		out.From = human

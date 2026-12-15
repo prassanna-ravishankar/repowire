@@ -141,9 +141,9 @@ type remoteReceipt struct {
 	Read bool `json:"read,omitempty"`
 	// DeliveryUncertain: the ask is open here, but whether its agent saw
 	// it is unknown (the send may have landed; its receipt was lost), and
-	// it is not sent again (#1369). Only the create that dispatched it says
-	// so; a retried create comes after a lost receipt, which the source
-	// already reports uncertain.
+	// it is not sent again (#1369). The dispatch's delivery_uncertain trace
+	// stage keeps it, so an identical repeat create of the still-open ask
+	// says so too (#1435).
 	DeliveryUncertain bool `json:"delivery_uncertain,omitempty"`
 }
 
@@ -364,6 +364,15 @@ func (h *Hub) remoteCreate(kind string) http.HandlerFunc {
 				writeJSONError(w, http.StatusInternalServerError, "outcome not recorded: "+err.Error())
 				return
 			}
+			if out.uncertain {
+				// Kept on the record's trace, so an identical repeat create
+				// returns the same outcome (#1435).
+				if err := h.store.RecordTrace(ctx, record.ID, kind, state.StageDeliveryUncertain, "uncertain", record.ID, record.ToPeerID, "", nil); err != nil {
+					log.Printf("remote: record %s uncertain: %v", record.ID, err)
+				}
+			}
+		} else if record.State == state.RemoteOpen {
+			out.uncertain = h.deliveryWasUncertain(ctx, record.ID)
 		}
 		if out.uncertain && !req.ReadsUncertain {
 			writeJSONError(w, http.StatusBadGateway, "delivery uncertain: the agent's connection ended before it confirmed; the ask is open here and is not sent again")
@@ -373,6 +382,22 @@ func (h *Hub) remoteCreate(kind string) http.HandlerFunc {
 		receipt.Read, receipt.DeliveryUncertain = out.read, out.uncertain
 		writeJSON(w, http.StatusOK, receipt)
 	}
+}
+
+// deliveryWasUncertain reports whether a recorded request's dispatch was
+// uncertain (its delivery_uncertain stage), for a repeat of its create.
+func (h *Hub) deliveryWasUncertain(ctx context.Context, id string) bool {
+	stages, err := h.store.StagesFor(ctx, id)
+	if err != nil {
+		log.Printf("remote: stages of %s: %v", id, err)
+		return false
+	}
+	for _, st := range stages {
+		if st.Stage == state.StageDeliveryUncertain {
+			return true
+		}
+	}
+	return false
 }
 
 // remoteSender is how a remote principal is named to a local agent.

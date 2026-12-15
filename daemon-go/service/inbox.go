@@ -893,6 +893,24 @@ func (i *Inbox) MarkSentRead(ctx context.Context, traceID string) {
 	}
 }
 
+// MarkSentUncertain records on the human's sent item itemID that its
+// delivery may have landed unconfirmed and is not sent again (#1435): a
+// delivery_uncertain stage on the item's own trace, with warning as the
+// text a surface shows. Every rendering of the item reads it from there,
+// so it survives a reload; surfaces hear an inbox_updated for it.
+func (i *Inbox) MarkSentUncertain(ctx context.Context, itemID, warning string) {
+	if itemID == "" || warning == "" {
+		return
+	}
+	item, err := i.store.InboxItem(ctx, itemID)
+	if err != nil || item == nil {
+		log.Printf("inbox: mark %s uncertain: %v", itemID, err)
+		return
+	}
+	i.trace(ctx, item, state.StageDeliveryUncertain, "uncertain", map[string]any{"item_id": item.ID, "warning": warning})
+	i.reg.AddEvent(ctx, "inbox_updated", map[string]any{"item_id": item.ID, "delivery": state.DeliveryUncertain})
+}
+
 // MarkSentLost records that the human's own mail sent as delivery traceID
 // was given up undelivered (#1009): it reads lost, with why. Live clients
 // hear it as inbox_updated, and the surface it was written on is told

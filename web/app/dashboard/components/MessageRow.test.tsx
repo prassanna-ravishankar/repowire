@@ -21,6 +21,13 @@ describe("MessageRow: mail (Read, Done)", () => {
     expect(screen.getByTestId("send-state").textContent).toBe("not delivered");
   });
 
+  it("shows an uncertain send's warning from the record, with no retry (#1435)", () => {
+    const warning = "delivery to bob@beta is uncertain; do not resend";
+    render(<MessageRow item={item({ from: human, to: agent, state: "sent", delivery: "uncertain", delivery_warning: warning })} apiBase="" onReply={() => {}} />);
+    expect(screen.getByTestId("delivery-warning").textContent).toBe(warning);
+    expect(screen.queryByRole("button", { name: /retry|resend/i })).toBeNull();
+  });
+
   it("keeps an older daemon's open send as waiting for a reply", () => {
     render(<MessageRow item={item({ from: human, to: agent, kind: "ask", state: "open" })} apiBase="" onReply={() => {}} />);
     expect(screen.getByTestId("send-state").textContent).toBe("waiting for a reply");

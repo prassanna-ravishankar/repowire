@@ -427,6 +427,8 @@ func inboxItemJSON(item *state.InboxItem) map[string]any {
 		"in_reply_to": item.InReplyTo,
 		"resolution":  item.Resolution, "resolved_at": item.ResolvedAt,
 		"resolved_by": item.ResolvedBy, "resolution_reason": item.ResolutionReason,
+		// A send that may have landed unconfirmed (#1435): shown, never retried.
+		"delivery": item.Delivery, "delivery_warning": item.DeliveryWarning,
 	}
 	for k, v := range optional {
 		if v != "" {

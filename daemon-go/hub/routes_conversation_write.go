@@ -219,6 +219,11 @@ func (h *Hub) handleConversationPost(w http.ResponseWriter, r *http.Request) {
 			// The notify path wrote its own error response.
 			err = routeErr(rec.status, "send failed")
 		}
+		if err == nil && result.Warning != "" && h.inbox != nil {
+			// On the record before the answer: the item the response names
+			// carries the caveat from the first read of it (#1435).
+			h.inbox.MarkSentUncertain(context.WithoutCancel(r.Context()), result.ID, result.Warning)
+		}
 		h.sent.finish(req.IdempotencyKey, entry, result, err)
 		finished = true
 	}()

@@ -2,6 +2,7 @@ package state
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -237,5 +238,62 @@ func TestASurfaceRefNamesTheNewestItem(t *testing.T) {
 	}
 	if ref, _ := store.InboxThreadRef(ctx, "ask-10", "slack"); ref != "1.1" {
 		t.Fatalf("thread ref = %q, want the root", ref)
+	}
+}
+
+// An item's delivery caveat is read from its own delivery trace in the same
+// query that lists it: every item in a list carries its own, an item with
+// no such stage (never written, or pruned) has none and loads without error,
+// and a later stage for another trace never leaks onto it (#1435).
+func TestAnInboxItemReadsItsDeliveryCaveatFromItsTrace(t *testing.T) {
+	ctx := context.Background()
+	store := newInboxStore(t)
+	var ids []string
+	for i := 0; i < 30; i++ {
+		trace := fmt.Sprintf("notif-%d", i)
+		item := &InboxItem{Direction: InboxIn, Kind: "notify", TraceID: trace, TraceKind: "notify", FromPeerID: "repow-h", FromName: "human", ToPeerID: "remote:beta:bob", ToName: "bob@beta", Text: "hi"}
+		if err := store.InsertInboxItem(ctx, item); err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, item.ID)
+		if i%2 == 0 {
+			if err := store.RecordTrace(ctx, trace, "notify", StageDeliveryUncertain, "uncertain", trace, "repow-h", "repow-h", map[string]any{"warning": "uncertain " + trace}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// Another stage on every trace: only delivery_uncertain counts.
+		if err := store.RecordTrace(ctx, trace, "notify", "inbox_read", "ok", trace, "repow-h", "repow-h", nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	items, err := store.ListInbox(ctx, InboxFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := 0
+	for _, it := range items {
+		var n int
+		if _, err := fmt.Sscanf(it.TraceID, "notif-%d", &n); err != nil {
+			continue
+		}
+		seen++
+		want := ""
+		if n%2 == 0 {
+			want = "uncertain " + it.TraceID
+		}
+		if it.DeliveryWarning != want || (want != "") != (it.Delivery == DeliveryUncertain) {
+			t.Fatalf("%s: delivery %q warning %q, want warning %q", it.TraceID, it.Delivery, it.DeliveryWarning, want)
+		}
+	}
+	if seen != len(ids) {
+		t.Fatalf("listed %d of %d items", seen, len(ids))
+	}
+	// A trace pruned under the item: no caveat, no error.
+	if _, err := store.db.ExecContext(ctx, `DELETE FROM delivery_traces WHERE trace_id = 'notif-0'`); err != nil {
+		t.Fatal(err)
+	}
+	got, err := store.InboxItem(ctx, ids[0])
+	if err != nil || got == nil || got.Delivery != "" || got.DeliveryWarning != "" {
+		t.Fatalf("after pruning: %+v %v", got, err)
 	}
 }

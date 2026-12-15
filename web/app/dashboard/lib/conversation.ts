@@ -42,6 +42,11 @@ export interface ConvItem {
   state?: string;
   /** When the agent took the human's send (state "read"). */
   read_at?: string;
+  /** "uncertain": the send may have reached an agent on another machine
+   *  unconfirmed; it is not sent again. delivery_warning is the text to show
+   *  beside it, never with a retry (#1435). */
+  delivery?: "uncertain";
+  delivery_warning?: string;
   correlation_id?: string;
   thread_id?: string;
   in_reply_to?: string;

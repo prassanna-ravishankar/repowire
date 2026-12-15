@@ -301,6 +301,17 @@ func TestAHumansForwardAcrossMachinesWhoseReceiptWasLostWarns(t *testing.T) {
 		if r.code != 200 || r.out["forwarded"] != "delegated" || !strings.Contains(warning, "uncertain") || !strings.Contains(warning, "do not delegate again") {
 			t.Fatalf("forward = %d %+v", r.code, r.out)
 		}
+		// The caveat is on the record by the time the answer names it, so
+		// a reload renders it from history (#1435).
+		id, _ := r.out["id"].(string)
+		resp, err := http.Get(alpha.srv.URL + "/inbox/" + id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		item := decodeBody(t, resp)
+		if item["delivery"] != "uncertain" || item["delivery_warning"] != warning {
+			t.Fatalf("GET /inbox/%s = %+v, want delivery uncertain with the warning", id, item)
+		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("the forward never returned")
 	}
@@ -347,6 +358,17 @@ func TestAnOlderSourceHearsAnUncertainAskAsAnUnknownOutcome(t *testing.T) {
 	record, err := beta.store.GetInbound(context.Background(), id)
 	if err != nil || record.State != state.RemoteOpen {
 		t.Fatalf("inbound %+v %v, want the ask open", record, err)
+	}
+	// A repeat of the same create returns the recorded outcome, never a
+	// plain success, and dispatches nothing (#1435).
+	repeat := remoteCreateRequest{ID: id, From: state.RemotePrincipal{PeerID: "repow-1-old", DisplayName: "old", Circle: "proj"}, ToPeer: string(bobID), Text: "from an older daemon", ExpectedEpoch: epoch}
+	var receipt remoteReceipt
+	if status, err := alpha.h.remote.machineCall(context.Background(), "beta", "/remote/ask", repeat, &receipt); status != http.StatusBadGateway || err == nil {
+		t.Fatalf("an older source's repeat heard %d %v, want 502", status, err)
+	}
+	repeat.ReadsUncertain = true
+	if status, err := alpha.h.remote.machineCall(context.Background(), "beta", "/remote/ask", repeat, &receipt); err != nil || status != http.StatusOK || !receipt.DeliveryUncertain || receipt.State != state.RemoteOpen {
+		t.Fatalf("a current source's repeat heard %d %+v %v, want delivery_uncertain", status, receipt, err)
 	}
 	back.quiet(t, 300*time.Millisecond)
 }
