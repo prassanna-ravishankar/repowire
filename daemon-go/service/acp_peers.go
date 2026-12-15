@@ -37,6 +37,10 @@ type ACPPeers struct {
 	chat      ChatRecorder
 	mcp       string // the repowire binary agents start as their MCP server
 
+	// bindMu orders an exit's lost against an operator close's archived, so
+	// a close that lands while agy exits stays archived.
+	bindMu sync.Mutex
+
 	mu     sync.Mutex
 	peers  map[proto.PeerID]*acpPeer
 	closed bool
@@ -130,9 +134,13 @@ func (e *ACPSessionOwnedError) Error() string {
 type ACPSessionCircleError struct {
 	Peer   proto.PeerID
 	Circle string
+	Closed bool // the peer was killed: the adopt is a new peer, in that circle
 }
 
 func (e *ACPSessionCircleError) Error() string {
+	if e.Closed {
+		return "this conversation was closed peer " + string(e.Peer) + "'s, in circle " + e.Circle + "; adopt it in that circle"
+	}
 	return "this conversation is peer " + string(e.Peer) + "'s, in circle " + e.Circle + "; adopt it in that circle"
 }
 
@@ -419,9 +427,10 @@ func (a *ACPPeers) claimSession(ctx context.Context, backend proto.AgentType, se
 			release()
 			return nil, &ACPSessionOwnedError{Peer: proto.PeerID(*b.PeerID)}
 		}
-		// A killed peer (archived) is retired for good and never taken back;
-		// a lost one is, so the adopt stays in its circle.
-		if b != nil && b.Status == state.BindingLost && b.PeerID != nil {
+		// A conversation stays in its circle: its history is that circle's.
+		// A lost peer is taken back there; a killed one (archived) is retired
+		// for good, and the conversation starts a new peer there.
+		if b != nil && (b.Status == state.BindingLost || b.Status == state.BindingArchived) && b.PeerID != nil {
 			id := proto.PeerID(*b.PeerID)
 			was, _ := b.Metadata["circle"].(string)
 			if p, ok := a.getPeer(id); ok {
@@ -429,7 +438,7 @@ func (a *ACPPeers) claimSession(ctx context.Context, backend proto.AgentType, se
 			}
 			if was != "" && was != circle {
 				release()
-				return nil, &ACPSessionCircleError{Peer: id, Circle: was}
+				return nil, &ACPSessionCircleError{Peer: id, Circle: was, Closed: b.Status == state.BindingArchived}
 			}
 		}
 	}
@@ -509,6 +518,8 @@ func (a *ACPPeers) Retire(ctx context.Context, id proto.PeerID) {
 	if a.store == nil {
 		return
 	}
+	a.bindMu.Lock()
+	defer a.bindMu.Unlock()
 	bindings, err := a.store.ListBindingsByPeer(ctx, string(id))
 	if err != nil {
 		log.Printf("acp: bindings of closed %s: %v", id, err)
@@ -576,7 +587,21 @@ func (p *acpPeer) watch() {
 	p.transcript.close()
 	log.Printf("acp: %s exited (%v)", p.id, p.proc.ExitErr())
 	_, _ = p.plug.reg.MarkOfflineWithReason(context.Background(), p.id, false, "acp_exited")
-	p.plug.bind(context.Background(), p.id, p.spec, p.session, state.BindingLost, "acp_exited")
+	p.plug.markLost(context.Background(), p)
+}
+
+// markLost records that p's agy exited on its own, unless an operator closed
+// p meanwhile (Retire archived its binding): a close is final.
+func (a *ACPPeers) markLost(ctx context.Context, p *acpPeer) {
+	a.bindMu.Lock()
+	defer a.bindMu.Unlock()
+	if a.store != nil {
+		bk := string(p.spec.Backend)
+		if b, err := a.store.GetByRuntimeSession(ctx, p.session, &bk, nil); err == nil && b != nil && b.Status == state.BindingArchived && b.PeerID != nil && proto.PeerID(*b.PeerID) == p.id {
+			return
+		}
+	}
+	a.bind(ctx, p.id, p.spec, p.session, state.BindingLost, "acp_exited")
 }
 
 // --- PeerTransport ----------------------------------------------------------

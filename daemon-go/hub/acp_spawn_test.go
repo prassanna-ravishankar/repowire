@@ -5,6 +5,8 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -501,39 +503,52 @@ func TestReAdoptingAConversationTakesItsPeerBackInItsCircle(t *testing.T) {
 	})
 }
 
-// An operator close of a peer whose agent had already exited frees its
-// conversation: the next adopt is a new peer, in any circle, not held to
-// the closed peer's circle (#1298 review).
+// An operator close (kill, or DELETE /peers/{name}) of a peer whose agent
+// had already exited archives its conversation: the next adopt is a new
+// peer, still in the conversation's own circle (#1298 review).
 func TestAConversationWhoseExitedPeerWasClosedAdoptsAnew(t *testing.T) {
-	s := newACPStack(t)
-	ctx := context.Background()
-	backend := proto.AgentAntigravity
-	t.Setenv(acptest.SessionsEnv, "s-closed="+s.root)
-	first, err := s.h.spawnPeer(ctx, SpawnRequest{Path: s.root, Backend: &backend, Circle: "dev", SessionID: "s-closed"})
-	if err != nil || first.PeerID == nil {
-		t.Fatalf("adopt: %+v %v", first, err)
-	}
-	id := proto.PeerID(*first.PeerID)
-	s.prompt(t, id, "exit")
-	eventually(t, func() bool {
-		b, _ := s.store.GetByRuntimeSession(ctx, "s-closed", nil, nil)
-		return b != nil && b.Status == state.BindingLost
-	})
-	if _, err := s.h.killPeer(ctx, KillPeerRequest{PeerIdentifier: string(id)}); err != nil {
-		t.Fatalf("close the exited peer: %v", err)
-	}
-	if b, _ := s.store.GetByRuntimeSession(ctx, "s-closed", nil, nil); b == nil || b.Status != state.BindingArchived {
-		t.Fatalf("binding after the close = %+v, want archived", b)
-	}
-	again, err := s.h.spawnPeer(ctx, SpawnRequest{Path: s.root, Backend: &backend, Circle: "ops", SessionID: "s-closed"})
-	if err != nil || again.PeerID == nil || proto.PeerID(*again.PeerID) == id {
-		t.Fatalf("adopt after the close: %+v %v, want a new peer", again, err)
+	for _, how := range []string{"kill", "delete"} {
+		t.Run(how, func(t *testing.T) {
+			s := newACPStack(t)
+			ctx := context.Background()
+			backend := proto.AgentAntigravity
+			t.Setenv(acptest.SessionsEnv, "s-closed="+s.root)
+			first, err := s.h.spawnPeer(ctx, SpawnRequest{Path: s.root, Backend: &backend, Circle: "dev", SessionID: "s-closed"})
+			if err != nil || first.PeerID == nil {
+				t.Fatalf("adopt: %+v %v", first, err)
+			}
+			id := proto.PeerID(*first.PeerID)
+			s.prompt(t, id, "exit")
+			eventually(t, func() bool {
+				b, _ := s.store.GetByRuntimeSession(ctx, "s-closed", nil, nil)
+				return b != nil && b.Status == state.BindingLost
+			})
+			if how == "kill" {
+				if _, err := s.h.killPeer(ctx, KillPeerRequest{PeerIdentifier: string(id)}); err != nil {
+					t.Fatalf("kill the exited peer: %v", err)
+				}
+			} else if code, msg := s.h.unregisterPeerImpl(httptest.NewRequest(http.MethodDelete, "/peers/"+string(id), nil), string(id), nil, true); code != http.StatusOK {
+				t.Fatalf("delete the exited peer: %d %s", code, msg)
+			}
+			if b, _ := s.store.GetByRuntimeSession(ctx, "s-closed", nil, nil); b == nil || b.Status != state.BindingArchived {
+				t.Fatalf("binding after the close = %+v, want archived", b)
+			}
+			_, err = s.h.spawnPeer(ctx, SpawnRequest{Path: s.root, Backend: &backend, Circle: "ops", SessionID: "s-closed"})
+			var se *service.SpawnError
+			if !errors.As(err, &se) || se.Status != 409 || se.Detail.(map[string]any)["error"] != "session_circle_mismatch" {
+				t.Fatalf("adopt in another circle after the close: %v", err)
+			}
+			again, err := s.h.spawnPeer(ctx, SpawnRequest{Path: s.root, Backend: &backend, Circle: "dev", SessionID: "s-closed"})
+			if err != nil || again.PeerID == nil || proto.PeerID(*again.PeerID) == id {
+				t.Fatalf("adopt after the close: %+v %v, want a new peer", again, err)
+			}
+		})
 	}
 }
 
 // An archived conversation (its peer closed by an operator) never gives that
 // peer's id back, even once the registry has forgotten the retirement: its
-// next adopt is a new peer (#1298 review).
+// next adopt is a new peer, and only in its own circle (#1298 review).
 func TestAnArchivedConversationNeverRevivesItsClosedPeer(t *testing.T) {
 	s := newACPStack(t)
 	ctx := context.Background()
@@ -551,13 +566,13 @@ func TestAnArchivedConversationNeverRevivesItsClosedPeer(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	for _, circle := range []string{"dev", "ops"} {
-		got, err := s.h.spawnPeer(ctx, SpawnRequest{Path: path, Backend: &backend, Circle: circle, SessionID: session})
-		if err != nil || got.PeerID == nil || *got.PeerID == old {
-			t.Fatalf("adopt in %s = %+v %v, want a new peer, not %s", circle, got, err, old)
-		}
-		if _, err := s.h.killPeer(ctx, KillPeerRequest{PeerIdentifier: *got.PeerID}); err != nil {
-			t.Fatal(err)
-		}
+	_, err = s.h.spawnPeer(ctx, SpawnRequest{Path: path, Backend: &backend, Circle: "ops", SessionID: session})
+	var se *service.SpawnError
+	if !errors.As(err, &se) || se.Status != 409 || !strings.Contains(fmt.Sprint(se.Detail), "closed peer") {
+		t.Fatalf("adopt in another circle = %v, want 409 naming the closed peer", err)
+	}
+	got, err := s.h.spawnPeer(ctx, SpawnRequest{Path: path, Backend: &backend, Circle: "dev", SessionID: session})
+	if err != nil || got.PeerID == nil || *got.PeerID == old {
+		t.Fatalf("adopt = %+v %v, want a new peer, not %s", got, err, old)
 	}
 }

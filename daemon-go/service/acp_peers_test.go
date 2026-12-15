@@ -1026,3 +1026,29 @@ func TestAnAdoptClaimsItsConversation(t *testing.T) {
 		}
 	}
 }
+
+// A close that lands while agy exits stays a close: the exit's lost never
+// overwrites a binding the close archived (#1298 review).
+func TestAnExitAfterACloseLeavesTheConversationArchived(t *testing.T) {
+	ctx := context.Background()
+	store, err := state.NewStore(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { store.Close() })
+	a := &ACPPeers{store: store}
+	p := &acpPeer{plug: a, id: "repow-dev-racer", spec: ACPSpawn{Backend: proto.AgentAntigravity, Path: "/work", Circle: "dev"}, session: "s-race"}
+	a.bind(ctx, p.id, p.spec, p.session, state.BindingActive, "")
+	a.Retire(ctx, p.id) // the close, before the exit is written
+	a.markLost(ctx, p)
+	if b, _ := store.GetByRuntimeSession(ctx, "s-race", nil, nil); b == nil || b.Status != state.BindingArchived {
+		t.Fatalf("binding after the exit = %+v, want archived", b)
+	}
+	// Without a close, an exit is lost.
+	q := &acpPeer{plug: a, id: "repow-dev-exited", spec: p.spec, session: "s-exit"}
+	a.bind(ctx, q.id, q.spec, q.session, state.BindingActive, "")
+	a.markLost(ctx, q)
+	if b, _ := store.GetByRuntimeSession(ctx, "s-exit", nil, nil); b == nil || b.Status != state.BindingLost {
+		t.Fatalf("binding after a plain exit = %+v, want lost", b)
+	}
+}

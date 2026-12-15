@@ -450,6 +450,9 @@ func (h *Hub) unregisterPeerImpl(r *http.Request, name string, circle *string, t
 	// Delete by the RESOLVED peer_id, not the raw name: the id is already
 	// unambiguous here, so UnregisterPeer's own ambiguity error can't fire.
 	_, _ = h.reg.UnregisterPeer(ctx, string(p.PeerID), nil)
+	if terminal {
+		h.retireClosed(ctx, p.PeerID)
+	}
 	return http.StatusOK, ""
 }
 

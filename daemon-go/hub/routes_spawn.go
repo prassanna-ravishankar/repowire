@@ -563,8 +563,16 @@ func (h *Hub) stopOwnedPeer(ctx context.Context, p *proto.Peer) (string, error) 
 func (h *Hub) closeKilledPeer(ctx context.Context, id proto.PeerID) {
 	_, _ = h.spawn.reg.ClosePeer(ctx, id, "operator_close")
 	_, _ = h.spawn.reg.UnregisterPeer(ctx, string(id), nil)
+	h.retireClosed(ctx, id)
+}
+
+// retireClosed ends what an operator-closed peer leaves behind in the ACP
+// plug, whether or not its agy was still running: its conversation's binding
+// is archived, so the conversation is adopted as a new peer. Kill and
+// DELETE /peers/{name} both call it.
+func (h *Hub) retireClosed(ctx context.Context, id proto.PeerID) {
 	if h.acp != nil {
-		h.acp.Retire(ctx, id) // a closed agy peer's conversation is free to adopt anew
+		h.acp.Retire(ctx, id)
 	}
 }
 
