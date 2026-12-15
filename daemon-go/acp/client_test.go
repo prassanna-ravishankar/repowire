@@ -74,6 +74,17 @@ func TestFindSessionReadsEveryPage(t *testing.T) {
 	}
 }
 
+// A list FindSession cannot read to its end is not a miss: the id's
+// absence is not established, so the caller must not report it not found.
+func TestAFindSessionThatCannotFinishIsAnError(t *testing.T) {
+	t.Setenv(acptest.SessionsEnv, "s-a=/work/a;s-b=/work/b")
+	t.Setenv(acptest.ListStuckEnv, "1")
+	c := pipedClient(t, Handler{})
+	if _, ok, err := c.FindSession(ctxFor(t), "s-nope"); ok || !errors.Is(err, ErrSessionListIncomplete) {
+		t.Fatalf("a list stuck on its cursor: %v %v", ok, err)
+	}
+}
+
 func TestAnAgentThatNeedsASignInSaysSo(t *testing.T) {
 	c := pipedClient(t, Handler{})
 	_, err := c.NewSession(ctxFor(t), "/needs-auth", nil)

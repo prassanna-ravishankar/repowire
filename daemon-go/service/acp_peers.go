@@ -308,6 +308,12 @@ func (a *ACPPeers) start(ctx context.Context, s ACPSpawn, from *ACPAdoption) (AC
 		if canonicalDir(info.CWD) != canonicalDir(s.Path) {
 			return fail(&ACPSessionCWDError{CWD: info.CWD})
 		}
+		if s.Circle != "" {
+			// An adopted conversation may reclaim the peer its old binding
+			// names (one conversation, one identity), but lands in the circle
+			// the adopt asked for, not that peer's old one.
+			params.CircleSource = "spawn_hint"
+		}
 		p.session = s.SessionID
 		p.loading.Store(true)
 		err = proc.LoadSession(startCtx, s.SessionID, s.Path, servers)
@@ -377,6 +383,12 @@ func (a *ACPPeers) claimSession(ctx context.Context, backend proto.AgentType, se
 	if a.claimed[session] {
 		a.mu.Unlock()
 		return nil, &ACPSessionOwnedError{}
+	}
+	for id, p := range a.peers { // live, whatever its binding row says
+		if p.backend == backend && p.session == session {
+			a.mu.Unlock()
+			return nil, &ACPSessionOwnedError{Peer: id}
+		}
 	}
 	if a.claimed == nil {
 		a.claimed = map[string]bool{}

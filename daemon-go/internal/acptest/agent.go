@@ -24,6 +24,11 @@ const Env = "ACP_FAKE_AGENT"
 // sessions this process opened.
 const SessionsEnv = "ACP_FAKE_SESSIONS"
 
+// ListStuckEnv makes session/list end every page with the cursor it was
+// given (page-0 for the first), so a reader that trusts the cursor never
+// finishes.
+const ListStuckEnv = "ACP_FAKE_LIST_STUCK"
+
 // MemoryFile, suffixed with a hash of the session id, in the session's cwd,
 // holds the plain prompts that session was sent.
 const MemoryFile = ".acp-fake-memory"
@@ -165,6 +170,9 @@ func Agent(r io.Reader, w io.Writer) {
 			}
 			if page+1 < len(known) {
 				result["nextCursor"] = fmt.Sprintf("page-%d", page+1)
+			}
+			if os.Getenv(ListStuckEnv) != "" {
+				result["nextCursor"] = fmt.Sprintf("page-%d", page)
 			}
 			send(map[string]any{"id": id, "result": result})
 		case "session/close":

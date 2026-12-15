@@ -44,6 +44,7 @@ func newACPStack(t *testing.T) *acpStack {
 	if err != nil {
 		t.Fatal(err)
 	}
+	reg.WithSessionIndex(store) // as main: a session's binding names its peer
 	h := NewHubWithTransport(reg, transport, "")
 	h.store = store // as WithReadDeps threads it in main
 	asks := service.NewAskTracker(0)
@@ -456,5 +457,34 @@ func TestAdoptingAnOutsideAgyConversation(t *testing.T) {
 	claude := proto.AgentClaudeCode
 	if _, err := s.h.spawnPeer(ctx, SpawnRequest{Path: s.root, Backend: &claude, Circle: "dev", SessionID: "x"}); status(err) != 422 || code(err) != "session_id_unsupported" {
 		t.Fatalf("a non-ACP backend: %v", err)
+	}
+}
+
+// A conversation whose peer ended on its own (its binding lost) can be
+// adopted again. The adopt may take that peer's id back, one conversation
+// being one identity, but the peer lands in the circle the adopt asked for,
+// never silently in its old one.
+func TestReAdoptingAConversationLandsInTheAskedCircle(t *testing.T) {
+	s := newACPStack(t)
+	ctx := context.Background()
+	backend := proto.AgentAntigravity
+	t.Setenv(acptest.SessionsEnv, "s-again="+s.root)
+	first, err := s.h.spawnPeer(ctx, SpawnRequest{Path: s.root, Backend: &backend, Circle: "dev", SessionID: "s-again"})
+	if err != nil || first.PeerID == nil {
+		t.Fatalf("adopt: %+v %v", first, err)
+	}
+	id := proto.PeerID(*first.PeerID)
+	s.prompt(t, id, "exit")
+	eventually(t, func() bool { _, _, running := s.plug.Spec(id); return !running })
+	again, err := s.h.spawnPeer(ctx, SpawnRequest{Path: s.root, Backend: &backend, Circle: "ops", SessionID: "s-again"})
+	if err != nil || again.PeerID == nil {
+		t.Fatalf("adopt again: %+v %v", again, err)
+	}
+	p, ok := s.reg.GetPeer(proto.PeerID(*again.PeerID))
+	if proto.PeerID(*again.PeerID) != id {
+		t.Fatalf("re-adopted as %s, want %s back", *again.PeerID, id)
+	}
+	if !ok || p.Circle != "ops" {
+		t.Fatalf("re-adopted peer %+v, want circle ops", p)
 	}
 }

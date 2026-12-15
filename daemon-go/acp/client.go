@@ -3,6 +3,8 @@ package acp
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"sync"
 )
@@ -166,9 +168,15 @@ type SessionInfo struct {
 // maxSessionPages bounds FindSession against an agent whose cursor never ends.
 const maxSessionPages = 100
 
+// ErrSessionListIncomplete is a FindSession that could not read the whole
+// list (a repeated cursor, or more pages than maxSessionPages): the id was
+// not found, but its absence is not established either.
+var ErrSessionListIncomplete = errors.New("session/list did not finish")
+
 // FindSession looks sessionID up in the agent's own list (session/list,
 // every page), so a caller can refuse an id the agent does not know before
-// loading it.
+// loading it. Only a list read to its end reports a miss; one that cannot
+// finish is ErrSessionListIncomplete.
 func (c *Client) FindSession(ctx context.Context, sessionID string) (SessionInfo, bool, error) {
 	cursor := ""
 	for page := 0; page < maxSessionPages; page++ {
@@ -188,12 +196,15 @@ func (c *Client) FindSession(ctx context.Context, sessionID string) (SessionInfo
 				return s, true, nil
 			}
 		}
-		if out.NextCursor == "" || out.NextCursor == cursor {
+		if out.NextCursor == "" {
 			return SessionInfo{}, false, nil
+		}
+		if out.NextCursor == cursor {
+			return SessionInfo{}, false, fmt.Errorf("%w: cursor %q repeated", ErrSessionListIncomplete, cursor)
 		}
 		cursor = out.NextCursor
 	}
-	return SessionInfo{}, false, nil
+	return SessionInfo{}, false, fmt.Errorf("%w: more than %d pages", ErrSessionListIncomplete, maxSessionPages)
 }
 
 // Prompt sends one user turn and waits for it to end. It returns the stop

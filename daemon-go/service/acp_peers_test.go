@@ -1011,6 +1011,13 @@ func TestAnAdoptClaimsItsConversation(t *testing.T) {
 	if _, err := a.claimSession(ctx, proto.AgentAntigravity, "running"); !errors.As(err, &owned) || owned.Peer != "p-run" {
 		t.Fatalf("an active binding's conversation: %v", err)
 	}
+	// A conversation a live peer of the plug runs is its own, even when its
+	// binding row was never written (the write failed or was cut short).
+	a.peers["p-live"] = &acpPeer{backend: proto.AgentAntigravity, session: "live-unbound"}
+	if _, err := a.claimSession(ctx, proto.AgentAntigravity, "live-unbound"); !errors.As(err, &owned) || owned.Peer != "p-live" {
+		t.Fatalf("a live peer's conversation: %v", err)
+	}
+	delete(a.peers, "p-live")
 	for _, session := range []string{"lost", "killed"} {
 		if r, err := a.claimSession(ctx, proto.AgentAntigravity, session); err != nil {
 			t.Fatalf("%s: %v", session, err)
