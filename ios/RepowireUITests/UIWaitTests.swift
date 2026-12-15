@@ -49,7 +49,7 @@ final class UIWaitTests: XCTestCase {
         let app = XCUIApplication.fixtures()
         app.launch()
         app.textViews["composer.text"].waitToAppear()
-        XCTExpectFailure("A list that is not there has no rows to come to rest") {
+        _ = XCTExpectFailure("A list that is not there has no rows to come to rest") {
             app.list("missing").waitForRowsToRest(10)
         }
     }

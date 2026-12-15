@@ -31,6 +31,13 @@ extension XCUIApplication {
         element("debug.speechAudit").tap()
     }
 
+    /// What the app noted of the taps it handled, each step with the seconds
+    /// since the first (launch with `-speechAudit`): a test that waits on a
+    /// tap's effect prints it when the effect does not come (#1344, #1384).
+    var trace: String {
+        element("debug.speechAudit").label
+    }
+
     /// Taps a tab and waits for its screen. Every tab is always there: the bar
     /// never minimizes (#1180). The wait is on what the screen shows, not the
     /// tab button's isSelected: on a slow runner that lagged the switch (#1074).

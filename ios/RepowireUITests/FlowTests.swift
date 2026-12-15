@@ -343,7 +343,7 @@ final class FlowTests: XCTestCase {
     /// waiting on you here; a tap goes to the oldest, scrolled off or not,
     /// and the pill leaves once nothing waits.
     func testTheOpenPillGoesToWhatWaitsOnYou() {
-        let app = XCUIApplication.fixtures(extra: ["-buriedAsk"])
+        let app = XCUIApplication.fixtures(extra: ["-buriedAsk", "-speechAudit"])
         app.launch()
         app.bubble("Release step 12 of 12 is done, and the next one is under way.").waitToAppear()
         let card = app.element("question.ask-orch-buried")
@@ -351,8 +351,10 @@ final class FlowTests: XCTestCase {
         let pill = app.buttons["conversation.open"].waitToAppear()
         XCTAssertEqual(pill.label, "1 open")
         pill.tap()
-        let shown = NSPredicate { _, _ in card.exists && card.isHittable }
-        XCTAssertEqual(UIWait.wait(for: [XCTNSPredicateExpectation(predicate: shown, object: nil)], 5), .completed)
+        // A tap that once showed no effect on CI (#1384): the trace says
+        // whether the pill's action ran and where it aimed.
+        let shown = UIWait.until(5, "the open question in view") { card.exists && card.isHittable }
+        XCTAssertTrue(shown.held, "The pill's tap did not bring the question into view; \(app.trace)")
         card.buttons["question.ack"].tap()
         pill.waitToDisappear(10)
     }
@@ -1003,7 +1005,7 @@ final class FlowTests: XCTestCase {
     /// running command as running. A call whose result isn't recorded shows
     /// the input it was given.
     func testATapOnAToolCallShowsWhatItDid() {
-        let app = XCUIApplication.fixtures()
+        let app = XCUIApplication.fixtures(extra: ["-speechAudit"])
         app.launch()
         app.tab("Agents")
         app.openAgent("backend")
@@ -1031,7 +1033,11 @@ final class FlowTests: XCTestCase {
 
         // A subagent's call, once its run is unfolded.
         app.reveal(app.buttons["call.tc-review"], in: app.list("work")).tap()
-        app.reveal(app.buttons["call.tc-r2"].waitToAppear(), in: app.list("work")).tap()
+        // A tap that once left the run folded on CI (#1384): the trace says
+        // whether the row's action ran, what it stored, and whether it drew.
+        let unfolded = app.buttons["call.tc-r2"]
+        XCTAssertTrue(unfolded.appears(within: 5), "The subagent's run did not unfold; \(app.trace)")
+        app.reveal(unfolded, in: app.list("work")).tap()
         XCTAssertTrue(app.element("tool.hits").waitToAppear().exists)
         let hit = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'state/migrate.go:212'"))
         XCTAssertTrue(hit.firstMatch.exists, "A hit names its file and line")
