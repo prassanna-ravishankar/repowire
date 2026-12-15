@@ -141,33 +141,34 @@ const StageDeliveryUncertain = "delivery_uncertain"
 const StageDeliverySettled = "delivery_settled"
 
 // SettleUncertain records delivery_settled for each item on traceID whose
-// delivery is doubted, so it no longer carries the caveat (#1435 review).
-func (s *Store) SettleUncertain(ctx context.Context, traceID, kind string) error {
+// delivery is doubted, so it no longer carries the caveat (#1435 review). It
+// returns those items.
+func (s *Store) SettleUncertain(ctx context.Context, traceID, kind string) ([]string, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT json_extract(detail_json, '$.item_id') FROM delivery_traces
 		WHERE trace_id = ? AND stage = ? AND json_valid(detail_json)`, traceID, StageDeliveryUncertain)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	var items []string
 	for rows.Next() {
 		var id sql.NullString
 		if err := rows.Scan(&id); err != nil {
 			_ = rows.Close()
-			return err
+			return nil, err
 		}
 		if id.Valid {
 			items = append(items, id.String)
 		}
 	}
 	if err := rows.Close(); err != nil {
-		return err
+		return nil, err
 	}
 	for _, id := range items {
 		if err := s.RecordTrace(ctx, traceID, kind, StageDeliverySettled, "ok", traceID, "", "", map[string]any{"item_id": id}); err != nil {
-			return err
+			return nil, err
 		}
 	}
-	return nil
+	return items, nil
 }
 
 // inboxSelect is inboxColumns plus what an item's delivery trace says of

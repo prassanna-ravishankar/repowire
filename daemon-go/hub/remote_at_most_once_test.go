@@ -326,6 +326,17 @@ func TestAHumansForwardAcrossMachinesWhoseReceiptWasLostWarns(t *testing.T) {
 		if item := decodeBody(t, resp); item["delivery"] != nil {
 			t.Fatalf("after the pullback GET /inbox/%s = %+v, want no caveat", id, item)
 		}
+		// And announced: the item's latest conversation_item no longer
+		// carries it, so an echo elsewhere drops its caveat line.
+		eventually(t, func() bool {
+			var last map[string]any
+			for _, e := range alpha.h.reg.GetEvents() {
+				if e["type"] == "conversation_item" && e["item_id"] == id {
+					last = e
+				}
+			}
+			return last != nil && last["delivery"] == nil
+		})
 	case <-time.After(5 * time.Second):
 		t.Fatal("the forward never returned")
 	}

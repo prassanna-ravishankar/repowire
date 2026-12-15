@@ -211,8 +211,13 @@ func (h *Hub) reassignAsk(ctx context.Context, cid, to, reason string) (WireActi
 	if held {
 		h.settlePulled(ctx, row, pullReassigned, reason)
 		// The doubted hop is settled: the ask is no longer there (#1435).
-		if err := h.store.SettleUncertain(ctx, cid, "ask"); err != nil {
+		settled, err := h.store.SettleUncertain(ctx, cid, "ask")
+		if err != nil {
 			log.Printf("ask %s: settle its delivery caveat: %v", cid, err)
+		}
+		for _, id := range settled {
+			// Announced, so an echo elsewhere drops its caveat line.
+			h.reg.AddEvent(ctx, "inbox_updated", map[string]any{"item_id": id})
 		}
 	}
 	h.traceAsk(ctx, cid, "reassigned", "", moved, h.wire.WithProvenance(ctx, map[string]any{

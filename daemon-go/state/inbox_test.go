@@ -313,8 +313,8 @@ func TestAnInboxItemReadsItsDeliveryCaveatFromItsTrace(t *testing.T) {
 		t.Fatalf("sibling on a doubted trace: %+v %v", got, err)
 	}
 	// A later delivery_settled ends it; a later doubt brings it back.
-	if err := store.SettleUncertain(ctx, "notif-8", "notify"); err != nil {
-		t.Fatal(err)
+	if settled, err := store.SettleUncertain(ctx, "notif-8", "notify"); err != nil || len(settled) != 1 || settled[0] != ids[8] {
+		t.Fatalf("settled %v %v", settled, err)
 	}
 	if got, _ := store.InboxItem(ctx, ids[8]); got.Delivery != "" {
 		t.Fatalf("settled: %+v", got)
