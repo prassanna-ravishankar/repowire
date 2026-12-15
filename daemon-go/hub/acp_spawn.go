@@ -108,11 +108,16 @@ func (h *Hub) adoptACP(ctx context.Context, ad service.ACPAdoption) (service.ACP
 		h.reg.AddEvent(ctx, "acp_adopt_failed", map[string]any{"peer_id": string(ad.PeerID), "runtime_session_id": ad.SessionID, "detail": err.Error()})
 		return service.ACPSpawned{}, err
 	}
-	ad, refused, err := h.vetACP(ctx, ad)
-	if err != nil {
-		h.acp.Abandon(ctx, ad, refused)
+	if err := h.acpCommandCurrent(ad.Spawn); err != nil {
+		h.acp.Abandon(ctx, ad, "spawn_command_changed")
 		return fail(err)
 	}
+	cfg, err := h.spawn.svc.PrepareReadopt(service.SpawnConfig{Path: ad.Spawn.Path, Circle: ad.Spawn.Circle, Backend: ad.Spawn.Backend, Command: ad.Spawn.Command, Role: ad.Spawn.Role})
+	if err != nil {
+		h.acp.Abandon(ctx, ad, "spawn_refused")
+		return fail(err)
+	}
+	ad.Spawn.Path, ad.Spawn.Env = cfg.Path, cfg.Env
 	spawned, err := h.acp.Adopt(ctx, ad)
 	if err != nil {
 		return fail(err)
@@ -121,30 +126,13 @@ func (h *Hub) adoptACP(ctx context.Context, ad service.ACPAdoption) (service.ACP
 	return spawned, nil
 }
 
-// acpStartFailure names a failed start: busy when another start, restart
-// or recovery holds the peer (service.ErrACPBusy).
+// acpStartFailure names a failed start: busy when another start or restart
+// holds the peer (service.ErrACPBusy).
 func acpStartFailure(err error) string {
 	if errors.Is(err, service.ErrACPBusy) {
 		return "busy"
 	}
 	return "acp_start_failed"
-}
-
-// vetACP checks a session about to be taken back: its command must still be what
-// today's config resolves to, and its path one spawns may use. Read only.
-func (h *Hub) vetACP(_ context.Context, ad service.ACPAdoption) (service.ACPAdoption, string, error) {
-	if err := h.acpCommandCurrent(ad.Spawn); err != nil {
-		return ad, "spawn_command_changed", err
-	}
-	if h.spawn == nil || h.spawn.svc == nil {
-		return ad, "spawn_refused", errors.New("spawning is not enabled")
-	}
-	cfg, err := h.spawn.svc.PrepareReadopt(service.SpawnConfig{Path: ad.Spawn.Path, Circle: ad.Spawn.Circle, Backend: ad.Spawn.Backend, Command: ad.Spawn.Command, Role: ad.Spawn.Role})
-	if err != nil {
-		return ad, "spawn_refused", err
-	}
-	ad.Spawn.Path, ad.Spawn.Env = cfg.Path, cfg.Env
-	return ad, "", nil
 }
 
 // acpCommandCurrent reports whether s.Command is still what today's
@@ -182,31 +170,7 @@ func (h *Hub) restartACP(ctx context.Context, p *proto.Peer, req RestartPeerRequ
 		WouldRun:  RestartLaunch{Backend: p.Backend, CWD: p.Path, ResumeID: session},
 		Defaulted: []string{}, Warnings: []string{}, StartedAt: nowISO(),
 	}
-	if !h.acp.Running(p) {
-		// No process here, but a binding still active (a restart after a
-		// broken pipe that failed): it is taken back as the next daemon
-		// would, through the same command and path checks (#1433 review).
-		// A dry run checks it the same way and launches nothing.
-		if ad, ok := h.acpAdoptable(ctx, p.PeerID); ok {
-			if req.DryRun {
-				if _, refused, err := h.vetACP(ctx, ad); err != nil {
-					result.Outcome = restartOutcomeFailed
-					result.Failed = &RestartFailure{Stage: restartStagePrepare, Reason: refused, Hint: err.Error()}
-				}
-				return result
-			}
-			spawned, err := h.adoptACP(ctx, ad)
-			result.FinishedAt = nowISO()
-			if err != nil {
-				result.Outcome, result.Stage = restartOutcomeFailed, restartStageLaunch
-				result.Failed = &RestartFailure{Stage: restartStageLaunch, Reason: acpStartFailure(err), Hint: err.Error()}
-				h.recordFinishedRestart(p.PeerID, result)
-				return result
-			}
-			return h.acpRestarted(ctx, p, req, result, spawned)
-		}
-	}
-	if !h.acp.Running(p) {
+	if !h.acp.Owns(p) {
 		result.Outcome, result.FinishedAt = restartOutcomeFailed, nowISO()
 		result.Failed = &RestartFailure{Stage: restartStagePrepare, Reason: "not_running", Hint: "this daemon is not running " + string(p.DisplayName) + "; spawn it again"}
 		h.recordFinishedRestart(p.PeerID, result)
@@ -230,11 +194,6 @@ func (h *Hub) restartACP(ctx context.Context, p *proto.Peer, req RestartPeerRequ
 		h.recordFinishedRestart(p.PeerID, result)
 		return result
 	}
-	return h.acpRestarted(ctx, p, req, result, spawned)
-}
-
-// acpRestarted records a restart that brought p back as spawned.
-func (h *Hub) acpRestarted(ctx context.Context, p *proto.Peer, req RestartPeerRequest, result RestartResult, spawned service.ACPSpawned) RestartResult {
 	result.Outcome, result.Stage, result.NewPeerID = restartOutcomeRestarted, restartStageRegister, string(spawned.PeerID)
 	run := &restartRun{result: result, cancel: func() {}, done: make(chan struct{})}
 	close(run.done)
@@ -250,21 +209,4 @@ func (h *Hub) acpRestarted(ctx context.Context, p *proto.Peer, req RestartPeerRe
 		}
 	}
 	return result
-}
-
-// acpAdoptable is id's binding that is still active, if any.
-func (h *Hub) acpAdoptable(ctx context.Context, id proto.PeerID) (service.ACPAdoption, bool) {
-	if h.spawn == nil {
-		return service.ACPAdoption{}, false
-	}
-	all, err := h.acp.Adoptable(ctx, h.spawn.selfMachine)
-	if err != nil {
-		return service.ACPAdoption{}, false
-	}
-	for _, ad := range all {
-		if ad.PeerID == id {
-			return ad, true
-		}
-	}
-	return service.ACPAdoption{}, false
 }

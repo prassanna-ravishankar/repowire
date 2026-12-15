@@ -52,7 +52,8 @@ type ACPPeers struct {
 	// busy is the per-peer lifecycle reservation (reserve, under mu): held
 	// by a start of an earlier session or a restart, so only one of them
 	// loads a session at a time.
-	busy map[proto.PeerID]bool
+	// A held reservation's channel closes on its release.
+	busy map[proto.PeerID]chan struct{}
 
 	mu     sync.Mutex
 	peers  map[proto.PeerID]*acpPeer
@@ -112,18 +113,37 @@ func (a *ACPPeers) WithInbox(gate func(ctx context.Context, id proto.PeerID) boo
 func (a *ACPPeers) reserve(id proto.PeerID) (func(), error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.busy[id] {
+	if a.busy[id] != nil {
 		return nil, ErrACPBusy
 	}
 	if a.busy == nil {
-		a.busy = map[proto.PeerID]bool{}
+		a.busy = map[proto.PeerID]chan struct{}{}
 	}
-	a.busy[id] = true
+	released := make(chan struct{})
+	a.busy[id] = released
 	return sync.OnceFunc(func() {
 		a.mu.Lock()
 		delete(a.busy, id)
 		a.mu.Unlock()
+		close(released)
 	}), nil
+}
+
+// reserveWait is reserve that waits out a reservation held, rather than
+// answering busy.
+func (a *ACPPeers) reserveWait(id proto.PeerID) func() {
+	for {
+		release, err := a.reserve(id)
+		if err == nil {
+			return release
+		}
+		a.mu.Lock()
+		held := a.busy[id]
+		a.mu.Unlock()
+		if held != nil {
+			<-held
+		}
+	}
 }
 
 func (a *ACPPeers) WithQueueConfig(ttlSeconds float64, maxPerPeer int) *ACPPeers {
@@ -312,21 +332,6 @@ func (a *ACPPeers) Adoptable(ctx context.Context, machine string) ([]ACPAdoption
 	if a.store == nil {
 		return nil, nil
 	}
-	all, err := a.activeBindings(ctx)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]ACPAdoption, 0, len(all))
-	for _, ad := range all {
-		if ad.Spawn.Command != "" && ad.Spawn.Machine == machine {
-			out = append(out, ad)
-		}
-	}
-	return out, nil
-}
-
-// activeBindings is every session the plug's bindings still hold active.
-func (a *ACPPeers) activeBindings(ctx context.Context) ([]ACPAdoption, error) {
 	bindings, err := a.store.ActiveBindingsOf(ctx, ACPInProcess)
 	if err != nil {
 		return nil, err
@@ -334,33 +339,15 @@ func (a *ACPPeers) activeBindings(ctx context.Context) ([]ACPAdoption, error) {
 	out := make([]ACPAdoption, 0, len(bindings))
 	for _, b := range bindings {
 		str := func(k string) string { v, _ := b.Metadata[k].(string); return v }
-		if b.PeerID == nil || b.RuntimeSessionID == nil {
+		if b.PeerID == nil || b.RuntimeSessionID == nil || str("command") == "" || str("machine") != machine {
 			continue
 		}
 		out = append(out, ACPAdoption{PeerID: proto.PeerID(*b.PeerID), SessionID: *b.RuntimeSessionID, Spawn: ACPSpawn{
 			Backend: proto.AgentType(b.Backend), Command: str("command"), Profile: str("profile"), Path: b.ProjectPath,
-			Circle: str("circle"), Role: proto.PeerRole(str("role")), Machine: str("machine"),
+			Circle: str("circle"), Role: proto.PeerRole(str("role")), Machine: machine,
 		}})
 	}
 	return out, nil
-}
-
-// boundSession is id's session a binding still holds active, if any.
-func (a *ACPPeers) boundSession(ctx context.Context, id proto.PeerID) (ACPAdoption, bool) {
-	if a.store == nil {
-		return ACPAdoption{}, false
-	}
-	all, err := a.activeBindings(ctx)
-	if err != nil {
-		log.Printf("acp: bindings of %s: %v", id, err)
-		return ACPAdoption{}, false
-	}
-	for _, ad := range all {
-		if ad.PeerID == id {
-			return ad, true
-		}
-	}
-	return ACPAdoption{}, false
 }
 
 // Adopt takes an earlier session back: the same command, session/load of its
@@ -551,45 +538,14 @@ func (a *ACPPeers) get(id proto.PeerID) *acpPeer {
 
 func (a *ACPPeers) Kind() string { return "acp" }
 
-// Owns reports whether this plug owns p outright: runs it, or holds its session.
-//
-// It owns a peer with no process too while its binding holds the session
-// active (offline after a broken pipe): the next daemon would resume it,
-// so an operator close must reach the plug to retire it (#1433 review).
-func (a *ACPPeers) Owns(p *proto.Peer) bool {
-	if a.Running(p) {
-		return true
-	}
-	if p == nil || p.Metadata["transport"] != "acp" {
-		return false
-	}
-	_, bound := a.boundSession(context.Background(), p.PeerID)
-	return bound
-}
-
-// Running reports whether p runs in a process of this plug.
-func (a *ACPPeers) Running(p *proto.Peer) bool { return p != nil && a.get(p.PeerID) != nil }
+// Owns reports whether this plug runs p.
+func (a *ACPPeers) Owns(p *proto.Peer) bool { return p != nil && a.get(p.PeerID) != nil }
 
 // StopPeer ends p's session and process. The caller closes the peer.
 func (a *ACPPeers) StopPeer(ctx context.Context, p *proto.Peer) error {
 	ap := a.get(p.PeerID)
 	if ap == nil {
-		// No process: retire the session its binding holds, so no daemon
-		// takes it back; never under a start that is bringing it back.
-		ad, bound := a.boundSession(ctx, p.PeerID)
-		if !bound {
-			return fmt.Errorf("%s is not an ACP peer of this daemon", p.PeerID)
-		}
-		release, err := a.reserve(p.PeerID)
-		if err != nil {
-			return err
-		}
-		defer release()
-		if a.get(p.PeerID) != nil {
-			return ErrACPBusy // brought back meanwhile: kill again
-		}
-		a.bind(ctx, ad.PeerID, ad.Spawn, ad.SessionID, state.BindingArchived, "stopped")
-		return nil
+		return fmt.Errorf("%s is not an ACP peer of this daemon", p.PeerID)
 	}
 	err := ap.stop(ctx)
 	a.bind(ctx, ap.id, ap.spec, ap.session, state.BindingArchived, "stopped")
@@ -674,33 +630,31 @@ func (p *acpPeer) watch() {
 	if p.stopping.Load() {
 		return
 	}
-	// Its exit bookkeeping runs under the peer's lifecycle reservation and
-	// before it leaves the plug, so a restart never comes back in between
-	// and has its new process marked offline by the old one's exit. Held
-	// already, a restart has this peer: the exit is its business (#1433).
-	release, err := p.plug.reserve(p.id)
-	if err != nil {
-		p.transcript.close()
+	// Its exit bookkeeping runs under the peer's lifecycle reservation,
+	// waited for: the start that launched it may still hold it, or a
+	// restart that stops it. Then a process a restart stopped or replaced
+	// is the restart's business; one that ended on its own is marked, and
+	// leaves the plug before anyone can start the peer again (#1433).
+	release := p.plug.reserveWait(p.id)
+	defer func() { p.plug.forget(p); release() }()
+	p.transcript.close()
+	if p.stopping.Load() || p.plug.get(p.id) != p {
 		return
 	}
-	defer func() { p.plug.forget(p); release() }() // gone from the plug before a restart can start
+	ctx := context.Background()
+	ended := "acp_exited"
 	if p.broken.Load() {
-		// Stopped for a prompt it could not take: offline, its binding
-		// active and its rows kept, the given-back one first. A restart
-		// by hand, or the next daemon, takes the session back (#1433).
-		p.transcript.close()
-		ctx := context.Background()
-		log.Printf("acp: %s stopped after a broken prompt pipe (%v); restart it to resume its inbox", p.id, p.proc.ExitErr())
-		_, _ = p.plug.reg.MarkOfflineWithReason(ctx, p.id, false, "acp_transport_broken")
+		// Stopped for a prompt it could not take. Its rows stay queued,
+		// the given-back one first, until they expire, each traced: a
+		// broken peer is not resumed yet (#1449).
+		ended = "acp_transport_broken"
 		if p.givenBack != nil {
 			p.trace(ctx, *p.givenBack, "acp_transport_broken", map[string]any{"reason": "prompt_write_failed"})
 		}
-		return
 	}
-	p.transcript.close()
-	log.Printf("acp: %s exited (%v)", p.id, p.proc.ExitErr())
-	_, _ = p.plug.reg.MarkOfflineWithReason(context.Background(), p.id, false, "acp_exited")
-	p.plug.bind(context.Background(), p.id, p.spec, p.session, state.BindingLost, "acp_exited")
+	log.Printf("acp: %s ended (%s: %v)", p.id, ended, p.proc.ExitErr())
+	_, _ = p.plug.reg.MarkOfflineWithReason(ctx, p.id, false, ended)
+	p.plug.bind(ctx, p.id, p.spec, p.session, state.BindingLost, ended)
 }
 
 // --- PeerTransport ----------------------------------------------------------
