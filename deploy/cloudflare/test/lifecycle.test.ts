@@ -78,7 +78,7 @@ function relay(container: FakeContainer, env: Record<string, string> = {}, stora
 	return { object: new Relay(ctx as never, e as never), env: e, storage };
 }
 
-const request = () => new Request("https://relay.test/health");
+const request = () => new Request("https://relay.test/health", { headers: { "X-Repowire-Edge-Path": "/health" } });
 
 beforeEach(() => {
 	vi.stubGlobal("scheduler", { wait: (ms: number) => new Promise((r) => setTimeout(r, Math.min(ms, 1))) });
@@ -283,8 +283,7 @@ describe("the relay's lifecycle", () => {
 			object.fetch(new Request("https://relay.test" + path, { headers: real === undefined ? {} : { "X-Repowire-Edge-Path": real } }));
 		await asked("/s/:share_id/ask", "/s/sh_guestcapability/ask?x=1");
 		await asked("/:tunneled", "//elsewhere.test/peers?a=b");
-		await asked("/health?probe=1"); // no header: the object's own URL
-		expect(container.forwarded.map((r) => r.url)).toEqual(["http://relay/s/sh_guestcapability/ask?x=1", "http://relay//elsewhere.test/peers?a=b", "http://relay/health?probe=1"]);
+		expect(container.forwarded.map((r) => r.url)).toEqual(["http://relay/s/sh_guestcapability/ask?x=1", "http://relay//elsewhere.test/peers?a=b"]);
 		expect(container.forwarded.every((r) => !r.headers.has("X-Repowire-Edge-Path"))).toBe(true);
 	});
 
@@ -299,5 +298,17 @@ describe("the relay's lifecycle", () => {
 		await object.fetch(new Request("https://relay.test/s/:share_id", { headers: { "X-Repowire-Edge-Path": "/s/sh_guestcapability" } }));
 		expect(lines.length).toBeGreaterThan(0);
 		expect(lines.join("\n")).not.toContain("sh_guestcapability");
+	});
+
+	it("fails loud on a request without its edge path: a 500 and a pathless line, and the container never asked", async () => {
+		const lines: string[] = [];
+		vi.mocked(console.error).mockImplementation((...args: unknown[]) => void lines.push(args.map(String).join(" ")));
+		const container = new FakeContainer();
+		const { object } = relay(container);
+		const r = await object.fetch(new Request("https://relay.test/s/:share_id/ask?x=1"));
+		expect(r.status).toBe(500);
+		expect(lines).toEqual(["relay: request without its edge path"]);
+		expect(container.forwarded).toEqual([]);
+		expect(container.starts).toBe(0);
 	});
 });

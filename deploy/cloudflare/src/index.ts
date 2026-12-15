@@ -7,7 +7,7 @@
 import { DurableObject } from "cloudflare:workers";
 // The request-log shape both Cloudflare relays write; it lives with the
 // native relay, which outlives this one.
-import { classify, logRequest } from "../../../relay-native/src/reqlog";
+import { classify, holdsCapability, logRequest } from "../../../relay-native/src/reqlog";
 
 interface Env {
 	RELAY: DurableObjectNamespace<Relay>;
@@ -144,6 +144,11 @@ export default {
 		} catch (error) {
 			// The error itself is not logged: it may quote the request.
 			logRequest(request, 500, "exception", startedAt, version);
+			if (holdsCapability(new URL(request.url))) {
+				// Answered, not thrown: the platform's exception event would
+				// carry this URL, and with it the capability.
+				return new Response("relay: internal error\n", { status: 500, headers: { "Cache-Control": "no-store" } });
+			}
 			throw error;
 		}
 		logRequest(request, response.status, "ok", startedAt, version);
@@ -213,6 +218,14 @@ export class Relay extends DurableObject<Env> {
 	}
 
 	async fetch(request: Request): Promise<Response> {
+		// Only the ingress calls this object, and it always sets the header:
+		// without it there is no real path to give the relay, so fail loud
+		// rather than send the template, which the relay would 404 quietly.
+		const real = request.headers.get(REAL_PATH_HEADER);
+		if (real === null) {
+			console.error("relay: request without its edge path");
+			return new Response("relay: request without its edge path\n", { status: 500 });
+		}
 		if (this.env.RELAY_HOLD === "1") {
 			// Held: no relay runs, so nothing writes the replica (a rollback
 			// is moving the data elsewhere). Daemons retry on 503.
@@ -245,8 +258,6 @@ export class Relay extends DurableObject<Env> {
 		// the header goes no further.
 		// Assigned onto a fixed origin, never parsed as a URL: a path such as
 		// //host/x stays a path.
-		const received = new URL(request.url);
-		const real = request.headers.get(REAL_PATH_HEADER) ?? received.pathname + received.search;
 		const query = real.indexOf("?");
 		const url = new URL("http://relay");
 		url.pathname = query < 0 ? real : real.slice(0, query);

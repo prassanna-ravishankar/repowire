@@ -36,9 +36,21 @@ describe("the Worker's request log", () => {
 		for (const path of paths) {
 			expect((await worker.fetch(new Request("https://relay.test" + path), env(async () => new Response("hi")))).status).toBe(200);
 		}
-		await expect(worker.fetch(new Request("https://relay.test/s/sh_guestcapability"), env(async () => Promise.reject(new Error("boom"))))).rejects.toThrow();
+		expect((await worker.fetch(new Request("https://relay.test/s/sh_guestcapability"), env(async () => Promise.reject(new Error("boom"))))).status).toBe(500);
 		await worker.fetch(new Request(`https://relay.test/ws/relay?daemon_id=alpha&api_key=${KEY}`, { headers: { Upgrade: "websocket" } }), env(async () => new Response(null, { status: 401 })));
 		expect(log.text()).toBe("");
+	});
+
+	it("answers a relay failure on a capability URL with a 500 rather than throwing, and still throws elsewhere", async () => {
+		const log = capture();
+		for (const path of ["/s/sh_guestcapability/ask", `/d/${KEY}/peers`, `/peers?api_key=${KEY}`]) {
+			const r = await worker.fetch(new Request("https://relay.test" + path), env(async () => Promise.reject(new Error("boom"))));
+			expect(r.status).toBe(500);
+			expect(await r.text()).not.toContain("sh_guestcapability");
+		}
+		await expect(worker.fetch(new Request("https://relay.test/peers/x"), env(async () => Promise.reject(new Error("boom"))))).rejects.toThrow("boom");
+		expect(log.text()).not.toContain("sh_guestcapability");
+		expect(log.text()).not.toContain(KEY);
 	});
 
 	it("hands the Relay object the route's template as its URL, and the real path and query only in the internal header", async () => {

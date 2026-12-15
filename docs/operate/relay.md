@@ -210,7 +210,10 @@ line at all, and the Workers write nothing else to the console while handling
 one. The container relay's Worker hands its Relay object the route's template
 as the URL, and the real path and query in an internal header that the object
 restores only for the relay itself, so the object's own lines (a drain, a
-start, a hold) never carry one either. Request headers are not attached to
+start, a hold) never carry one either; a request reaching the object without
+that header is refused with a 500. A failure while serving a capability URL is
+answered with a 500 rather than thrown, so the platform writes no exception
+event holding the URL. Request headers are not attached to
 those events today; the leak drill checks that on every run.
 
 ## Self-hosted relay
