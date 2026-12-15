@@ -450,6 +450,14 @@ peer stays registered.
 `POST /peer/unregister` is intentionally non-terminal. Transport and service
 clients use it to drop a registration before reconnecting the same session.
 
+## Removed: pane view
+
+`GET /peers/{name-or-id}/pane` (a snapshot of the peer's tmux pane) and
+`GET /peers/{name-or-id}/pane/stream` (its live stream) were removed (#665).
+A daemon from this release answers both with a plain `404`, not a peer error.
+Nothing replaces screen capture: a client should stop offering a pane view for
+an upgraded daemon and show the peer's chat turns (its transcript) instead.
+
 ## Related
 
 - [CLI](cli.md)
