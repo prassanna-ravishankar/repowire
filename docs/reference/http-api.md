@@ -11,7 +11,7 @@ An error body is flat: `detail` is the sentence to show a person, and a structur
 - `POST /peers/{id}/offline` accepts an optional body `{reason, source, detail, terminal}` recording the truthful cause in the event log (e.g. `session_end`, `agent_exited`, `pane_takeover`). `terminal: true` retires the peer: its websocket is severed and reconnects claiming that peer_id are rejected (HTTP 409 / ws error `peer_retired`) unless they carry a live `agent_pid`. An operator close (`stop`, `DELETE /peers/{name}`) is final: reconnects get HTTP 409 (`peer_closed` in the detail) or the ws error `peer_retired` with `final: true`, whatever proof they carry. An empty body keeps the legacy plain-offline behavior.
 - `POST /peers/identity/validate` checks a runtime birth certificate and rehydrates its peer. A shim calls it on every tool call, so it is not a restart: a busy peer stays busy; `POST /peers/identity/renew` (`{birth_certificate, backend, path}`) exchanges a matching certificate that names a runtime session, expired or not, for a fresh one only while its peer is connected on that same session (409 otherwise). The Codex bridge renews long-lived threads this way.
 - `GET /panes/orphans` lists local tmux panes not bound to any registered peer (with a display-only backend hint); `POST /panes/{pane_id}/link` adopts one — registers the peer AND establishes its inbound ws-hook, rolling the registration back if no live transport connects (fail-closed against ghosts). Driven by `repowire setup link`.
-- A tmux pane id (`%N`) is unique only within one tmux server, so every route that takes a pane id also takes `tmux_socket`, the socket path of that pane's server (the first field of `$TMUX`): `POST /peers`, the WebSocket `connect` frame, `POST /peers/identity/validate`, `POST /session/update`, the chat posts, `GET /peers/by-pane/{pane_id}?tmux_socket=`, `GET /asks/pending|history?pane_id=&tmux_socket=`, `GET /deliveries/pending?pane_id=&tmux_socket=`, and the tmux lifecycle hooks under `/hooks/lifecycle/` (`pane-died`, `session-renamed`, `window-renamed`). Peers carry the `tmux_socket` they registered with. A hook outside `$TMUX` (one `peers rehook` starts from the daemon) asks tmux which server holds its pane and sends that. A re-registration of the same pane without a socket keeps the one the peer has; a move to another pane takes the update's. Socket paths are compared after resolving symlinks (on macOS `/tmp` is `/private/tmp`). A peer whose socket is known matches only a pane in its own server. When the peer or the request has no socket (a client that does not send one), the pane id alone decides, as before; the daemon logs that once per peer. The daemon learns its own server's socket by asking tmux once and keeps the answer; while no server answers, it asks again at most every 5 seconds, so a server started later is seen within that. A `pane-died` from another server than the daemon's own leaves the daemon's spawn ownership and pane state alone. Destructive pane routes (kill, restart, `GET /peers/{name-or-id}/pane`) act only on a pane of the daemon's own server: a peer recorded on another server is refused `foreign_tmux_server`, and a pane-backed peer recorded with no server `rehook_first` (`POST /peers/{id}/rehook` with `apply` records it). `POST /peers` from a pane on a known other server is refused `foreign_tmux_server`, with a detail that says to run the agent in the daemon's tmux server; a WebSocket `connect` from one gets the final error `foreign_tmux_server`, on which hooks and plugins stop. Until #1400 such a peer cannot register pane-backed.
+- A tmux pane id (`%N`) is unique only within one tmux server, so every route that takes a pane id also takes `tmux_socket`, the socket path of that pane's server (the first field of `$TMUX`): `POST /peers`, the WebSocket `connect` frame, `POST /peers/identity/validate`, `POST /session/update`, the chat posts, `GET /peers/by-pane/{pane_id}?tmux_socket=`, `GET /asks/pending|history?pane_id=&tmux_socket=`, `GET /deliveries/pending?pane_id=&tmux_socket=`, and the tmux lifecycle hooks under `/hooks/lifecycle/` (`pane-died`, `session-renamed`, `window-renamed`). Peers carry the `tmux_socket` they registered with. A hook outside `$TMUX` (one `peers rehook` starts from the daemon) asks tmux which server holds its pane and sends that. A re-registration of the same pane without a socket keeps the one the peer has; a move to another pane takes the update's. Socket paths are compared after resolving symlinks (on macOS `/tmp` is `/private/tmp`). A peer whose socket is known matches only a pane in its own server. When the peer or the request has no socket (a client that does not send one), the pane id alone decides, as before; the daemon logs that once per peer. The daemon learns its own server's socket by asking tmux once and keeps the answer; while no server answers, it asks again at most every 5 seconds, so a server started later is seen within that. A `pane-died` from another server than the daemon's own leaves the daemon's spawn ownership and pane state alone. Destructive pane routes (kill, restart) act only on a pane of the daemon's own server: a peer recorded on another server is refused `foreign_tmux_server`, and a pane-backed peer recorded with no server `rehook_first` (`POST /peers/{id}/rehook` with `apply` records it). `POST /peers` from a pane on a known other server is refused `foreign_tmux_server`, with a detail that says to run the agent in the daemon's tmux server; a WebSocket `connect` from one gets the final error `foreign_tmux_server`, on which hooks and plugins stop. Until #1400 such a peer cannot register pane-backed.
 - Hook handover (#1399): `POST /peers` returns `hook_epoch` when it assigns the peer a pane, and rehook and `POST /panes/{pane_id}/link` issue one for the hook they start. The `connect` frame carries `hook_epoch` (a string, `""` before the client has one; a client that omits the key is never issued one); the connect presenting the pending epoch for its peer and pane (server and pane id) becomes the peer's hook, the daemon closes other hooks' sockets on that pane, and the `connected` frame returns the epoch the client holds from then on. While a peer has a current epoch, a connect presenting another one is refused with the final error `unproven_takeover`. The current epoch lapses only on evidence that its hook is gone: the peer's agent pid died, or, with no agent pid known, its pane no longer exists; every epoch lapses when the peer is retired or removed. A peer merely offline, or a dropped socket, keeps its hold, so its own hook gets the socket back. `POST /peers/{id}/offline` accepts `hook_epoch`; a post carrying an epoch other than the current one is ignored (event `peer_offline_ignored`, `why: not_the_current_hook`). A pending epoch unclaimed for over 30 s is `handover_pending_since` on the peer record.
 - `POST /send` (`{from_peer, to, message, cc?, in_reply_to?, expect_reply?, question?, attachments?, circle?, timeout_seconds?}`; `to` is a name, a list, `"*"` or `"circle:<name>"`) returns `{thread_id?, recipients: [{to, message_id?, delivery_id?, inbox_item?, state?, error?}], broadcast?}`. `POST /reply` (`{from_peer, message_id, message?, option_id?, attachments?, withdraw?}`) returns `{outcome: "answered"|"replied"|"sent"|"added"|"withdrawn"|"resolved", thread_id?, sent?}`; from the **sender** of `message_id` it adds a follow-up on the thread (`added`), or with `withdraw: true` withdraws what it sent (#1036, as the sender's `POST /ack` below). `POST /forward` (`{from_peer, message_id, to, note?, circle?}`) returns `{outcome: "delegated"|"sent", thread_id?, delegated?, sent?}`. `POST /wait` (`{from_peer, id, timeout_seconds?}`) returns `/asks/{cid}/wait`'s snapshot, or the fan-out result for a fan-out's parent id; plain mail has no thread, so waiting on it is 422. These are the [mail verbs](mcp-tools.md#mail); the routes below stay one release as their aliases, with their old meaning. `GET /messages` takes `from` (a name, a peer id, or `human`) to keep one sender's messages.
 - `/ask`, `/ack`, `/decline`, and `/asks/pending` for ask lifecycle. `GET /asks/history?pane_id=|peer_id=&since=RFC3339` lists the closed ask threads a peer took part in (as asker or recipient) after `since`, read from the durable trace ledger rather than the in-memory tracker, plus the peer's `repowire_session_id`. Backs the git-trailer hook and `repowire advanced why`. `POST /decline` closes an unhandled ask with `close_reason="declined"` and returns the reason to its asker. An ask from the human (any surface name for the human, such as `dashboard` or `telegram`, and a schedule the human set) to an agent with no live connection waits for it; an agent's ask to an unreachable agent still fails. The human's sends on `POST /conversation` and replies on an inbox item are mail, not asks, and wait for an offline agent as a notify does. `GET /asks/pending` (the Stop hook's reminder) lists, inbound, what a peer is reminded of: its structured questions. The human's messages and plain asks are mail, delivered into the session once: live, or, for a busy peer, from the durable queue when its turn ends (drained by its Stop hook, or replayed over its connection when a `status` frame or `POST /session/update` reports it idle). Inbound rows carry `message_id`, the id the reply hint names. Outbound, it lists every open ask the peer sent. A peer's health (`pending_inbound_count`, the stale-ask contradiction) counts the same inbound set. An ask to a busy hook session that cannot be queued fails with 503. An agent that acks, with a message, an ask of the human's that became mail at upgrade still reaches the human on its thread; a bare ack is a no-op. `/ask` returns `deferred: true` whenever an ask was not delivered yet and waits, for a busy target's next turn or an offline agent's reconnect.
@@ -450,43 +450,21 @@ peer stays registered.
 `POST /peer/unregister` is intentionally non-terminal. Transport and service
 clients use it to drop a registration before reconnecting the same session.
 
-## Viewing a peer's pane
+## Removed: pane view
 
-A read-only view of a peer's tmux pane (#665, step 1). Owner auth only: share
-links never reach it. Typing into a pane is not part of this.
+`GET /peers/{name-or-id}/pane` (a snapshot of the peer's tmux pane) and
+`GET /peers/{name-or-id}/pane/stream` (its live stream) were removed (#665).
+A daemon from this release answers both with `404` (after authentication,
+so a request without a valid token still gets `401`). The body is usually
+the peer routes' fallback, `{"detail": "Peer route not found"}`, but not
+always: `/peers/by-pane/pane` is a pane lookup and answers
+`{"detail": "No peer for pane: pane"}`. Match the status, not the body.
 
-- `GET /peers/{name-or-id}/pane` returns `{pane_id, cols, rows, captured_at,
-  text}`. The text is the visible screen, exactly `rows` lines joined by `\n`,
-  with SGR colour (`ESC[…m`) kept and every other control removed. tmux trims
-  trailing blanks within a line.
-- `GET /peers/{name-or-id}/pane/stream` is the same as server-sent events. Each
-  `data:` frame is a snapshot: the first at once, then one whenever the screen
-  changes. The pane is captured only while the stream is open, at most every
-  500 ms, with a `: keepalive` comment every 15 s. A failure arrives as one
-  `{error, hint}` frame, then the stream closes. At most 8 streams are open at
-  once; the next gets 429 `too_many_viewers`.
-
-Every view proves pane ownership as kill and restart do, and captures the
-proven pane. A screen is shown only if the pane's root process, read just
-before and just after the screen, is the one the proof checked; otherwise the
-view proves the pane again, and a snapshot that still cannot be bound answers
-409 `pane_changed`. A stream also proves the pane again every 10 s. A refused
-view answers `{error, hint}`:
-- 404: `peer_not_found`, `missing_pane`;
-- 409: `ambiguous_peer`, `cross_host`, and the proof's codes (`pane_not_live`,
-  `pane_metadata_mismatch`, `missing_pane_metadata`, `pane_metadata_stale`,
-  `agent_not_in_pane`, and the durable-ownership codes);
-- 413: `too_large` (over 500 × 200 cells or 256 KiB);
-- 502: `tmux_failed`.
-
-Each snapshot, and each stream when it opens, writes a `pane_viewed` delivery
-trace row (kind `pane`) with the peer, the pane, the mode and the outcome. Its
-`principal` is what the daemon can prove: `local_dashboard`, or `token` (the
-daemon token, whether the owner's app through the relay or a local agent). It
-does not claim to know who looked.
-
-Through the hosted relay the snapshot is an ordinary tunneled GET. The stream
-needs the relay to tunnel it, which comes with a relay release.
+The status alone does not tell a client the feature is gone: an older daemon
+also answered `404` for an unknown peer or a peer without a pane. Decide by
+the daemon's release, not by probing the route. Nothing replaces screen
+capture: a client should stop offering a pane view for a daemon from this
+release on and show the peer's chat turns (its transcript) instead.
 
 ## Related
 
