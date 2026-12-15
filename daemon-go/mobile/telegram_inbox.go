@@ -417,9 +417,10 @@ func (b *Telegram) replyOn(ctx context.Context, replyTo int64, text string, mess
 		_ = b.react(ctx, messageID, reactionSent)
 		b.noteSent(ctx, textField(result, "sent_item"), messageID)
 	}
-	if w := textField(result, "warning"); w != "" {
+	if w := textField(result, "warning"); w != "" && result["duplicate"] != true {
 		// Sent, and not sent again: a failed post of the caveat is logged,
-		// never a failed reply (#1435).
+		// never a failed reply (#1435). Skip on replayed replies (#1445) so a
+		// bridge restart before acking does not repost the caveat.
 		if err := b.send(ctx, "⚠️ "+w, nil); err != nil {
 			log.Printf("telegram: post a reply's warning: %v", err)
 		}

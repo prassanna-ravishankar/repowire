@@ -773,3 +773,39 @@ func TestTelegramSaysWhenTheHumansSendWentUnanswered(t *testing.T) {
 		t.Fatalf("note = %+v", note.payload)
 	}
 }
+
+// Replayed replies (#1445) carry duplicate:true alongside the cached warning;
+// the bridge must not repost the caveat.
+func TestTelegramSkipsWarningOnReplayedReply(t *testing.T) {
+	api := newFakeTelegramAPI(t, nil)
+	var calls int
+	daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/inbox/reply" {
+			http.NotFound(w, r)
+			return
+		}
+		calls++
+		if calls == 1 {
+			_, _ = w.Write([]byte(`{"action":"replied","warning":"delivery to bob is uncertain; do not resend"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"action":"replied","warning":"delivery to bob is uncertain; do not resend","duplicate":true}`))
+	}))
+	t.Cleanup(daemon.Close)
+
+	bot, _ := newSurfaceBot(t, api.URL, daemon.URL)
+	if handled, err := bot.replyOn(context.Background(), 499, "ship it", 601, nil); !handled || err != nil {
+		t.Fatalf("first replyOn = (%v, %v)", handled, err)
+	}
+	if handled, err := bot.replyOn(context.Background(), 499, "ship it", 601, nil); !handled || err != nil {
+		t.Fatalf("replay replyOn = (%v, %v)", handled, err)
+	}
+
+	sent := api.sent()
+	if len(sent) != 1 {
+		t.Fatalf("expected 1 warning message across initial + replay, got %d: %+v", len(sent), sent)
+	}
+	if text, _ := sent[0].payload["text"].(string); !strings.Contains(text, "delivery to bob is uncertain") {
+		t.Fatalf("unexpected warning text = %q", text)
+	}
+}
