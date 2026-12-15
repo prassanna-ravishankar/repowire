@@ -182,7 +182,7 @@ func (h *Hub) restartACP(ctx context.Context, p *proto.Peer, req RestartPeerRequ
 		WouldRun:  RestartLaunch{Backend: p.Backend, CWD: p.Path, ResumeID: session},
 		Defaulted: []string{}, Warnings: []string{}, StartedAt: nowISO(),
 	}
-	if !h.acp.Owns(p) {
+	if !h.acp.Running(p) {
 		// No process here, but a binding still active (a restart after a
 		// broken pipe that failed): it is taken back as the next daemon
 		// would, through the same command and path checks (#1433 review).
@@ -206,7 +206,7 @@ func (h *Hub) restartACP(ctx context.Context, p *proto.Peer, req RestartPeerRequ
 			return h.acpRestarted(ctx, p, req, result, spawned)
 		}
 	}
-	if !h.acp.Owns(p) {
+	if !h.acp.Running(p) {
 		result.Outcome, result.FinishedAt = restartOutcomeFailed, nowISO()
 		result.Failed = &RestartFailure{Stage: restartStagePrepare, Reason: "not_running", Hint: "this daemon is not running " + string(p.DisplayName) + "; spawn it again"}
 		h.recordFinishedRestart(p.PeerID, result)

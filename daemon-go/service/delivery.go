@@ -184,6 +184,11 @@ func (d *PeerDelivery) enqueue(ctx context.Context, row state.QueuedDelivery, ta
 	ttl, max := acpInboxLimits(d.queueTTLSeconds, d.queueMax)
 	queued, err := d.store.AppendDelivery(ctx, row, ttl, max, time.Time{})
 	if errors.Is(err, state.ErrInboxFull) {
+		// A full inbox wakes its worker too: one stalled on a passing store
+		// error resumes on the next send, no poll needed (#1433 review).
+		if d.queued != nil {
+			d.queued(target.PeerID)
+		}
 		return nil, errACPInboxFull()
 	}
 	if err == nil && d.queued != nil {

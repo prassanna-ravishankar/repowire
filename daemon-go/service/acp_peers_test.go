@@ -1175,9 +1175,13 @@ func TestACPRowHandedOverButNeverRemovedIsNotPromptedTwice(t *testing.T) {
 			t.Fatalf("a row handed over ran again: %q", rig.chat.turns)
 		}
 	}
-	if rows, _ := rig.store.ListDeliveries(ctx, string(p.id), 5, time.Time{}); len(rows) != 0 {
-		t.Fatalf("inbox %+v, want the repeat gone", rows)
-	}
+	rig.chat.mu.Unlock()
+	// The prompt is recorded before its row is deleted: wait for that.
+	acpWait(t, "the inbox to empty", func() bool {
+		rows, _ := rig.store.ListDeliveries(ctx, string(p.id), 5, time.Time{})
+		return len(rows) == 0
+	})
+	rig.chat.mu.Lock()
 }
 
 // A row claimed by a process that is gone, and never handed over, runs
@@ -1380,13 +1384,16 @@ func TestACPExitDuringAPromptWriteIsABrokenPipe(t *testing.T) {
 }
 
 // A turn's updates wait until its prompt is recorded, so the history
-// never shows an answer before its request (#1433 review).
-func TestACPUpdatesWaitForTheirPrompt(t *testing.T) {
+// never shows an answer before its request; and they wait without holding
+// up the reader, which must keep reading while a large prompt is written
+// (#1433 review).
+func TestACPUpdatesWaitForTheirPromptWithoutBlockingTheReader(t *testing.T) {
 	rig := newACPRig(t)
 	_, p := rig.mustSpawn(t)
-	gate := make(chan struct{})
+	stopWorker(t, p)
 	p.mu.Lock()
-	p.recorded = gate
+	p.awaiting = true
+	p.text.Reset()
 	p.mu.Unlock()
 	done := make(chan struct{})
 	go func() {
@@ -1395,11 +1402,22 @@ func TestACPUpdatesWaitForTheirPrompt(t *testing.T) {
 	}()
 	select {
 	case <-done:
-		t.Fatal("an update ran before its prompt was recorded")
-	case <-time.After(100 * time.Millisecond):
+	case <-time.After(5 * time.Second):
+		t.Fatal("the reader blocked on a prompt not yet recorded")
 	}
-	close(gate)
-	<-done
+	p.mu.Lock()
+	if p.text.Len() != 0 || len(p.early) != 1 {
+		p.mu.Unlock()
+		t.Fatalf("an update applied before its prompt was recorded: text %q early %d", p.text.String(), len(p.early))
+	}
+	p.mu.Unlock()
+	p.promptRecorded()
+	p.update(acp.Update{Kind: "agent_message_chunk", Text: " then"})
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if got := p.text.String(); got != "early then" {
+		t.Fatalf("turn text %q, want the held update applied first, in order", got)
+	}
 }
 
 func (a *ACPPeers) held(id proto.PeerID) bool {
@@ -1480,6 +1498,7 @@ func TestACPKillIsNotHeldByABlockedPromptWrite(t *testing.T) {
 	_, p := rig.mustSpawn(t)
 	ctx := context.Background()
 	rig.queueRow(t, p, "deaf")
+	rig.plug.Wake(p.id)
 	acpWait(t, "the agent to stop reading", func() bool {
 		rows, _ := rig.store.ListDeliveries(ctx, string(p.id), 5, time.Time{})
 		return len(rows) == 0
@@ -1524,4 +1543,95 @@ func TestAStaleTakebackOfALivePeerIsBusy(t *testing.T) {
 	if rig.plug.get(p.id) != p || p.exited() {
 		t.Fatal("the live process was disturbed")
 	}
+}
+
+// A stop waits for a handoff in flight before it closes the session, so
+// session/close never overtakes a claimed prompt (#1433 review).
+func TestACPStopLetsAHandoffInFlightFinishFirst(t *testing.T) {
+	rig := newACPRig(t)
+	_, p := rig.mustSpawn(t)
+	p.takeMu.Lock() // a row claimed, its prompt about to be written
+	stopped := make(chan error, 1)
+	go func() { stopped <- p.stop(context.Background()) }()
+	time.Sleep(acpHandoffWait / 2)
+	if p.exited() {
+		t.Fatal("the stop closed the agent under a handoff in flight")
+	}
+	p.takeMu.Unlock() // the handoff settles
+	select {
+	case <-stopped:
+	case <-time.After(15 * time.Second):
+		t.Fatal("the stop never finished")
+	}
+	if !p.exited() {
+		t.Fatal("the stop left the agent running")
+	}
+}
+
+// An exit while a restart holds the peer is the restart's business: the
+// old process's exit bookkeeping never marks the peer or its binding,
+// which the restart is bringing back (#1433 review).
+func TestAnExitDuringARestartLeavesThePeerToIt(t *testing.T) {
+	rig := newACPRig(t)
+	_, p := rig.mustSpawn(t)
+	release, err := rig.plug.reserve(p.id) // a restart under way
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.proc.Stop(time.Second); err != nil { // ends on its own, not stopped
+		t.Fatal(err)
+	}
+	acpWait(t, "the old process to leave the plug", func() bool { return rig.plug.get(p.id) == nil })
+	if st := rig.bindingStatus(t, p.id); st != state.BindingActive {
+		t.Fatalf("binding %s, want it left to the restart", st)
+	}
+	release()
+}
+
+// An operator close of an agy peer left offline by a broken pipe reaches
+// the plug, which retires the session its binding still holds, so no
+// daemon takes it back (#1433 review).
+func TestKillingAnOfflineAgyRetiresItsSession(t *testing.T) {
+	rig := newACPRig(t)
+	_, p := rig.mustSpawn(t)
+	rig.breakPipe(t, p, "kept")
+	acpWait(t, "the broken process to leave the plug", func() bool { return rig.plug.get(p.id) == nil })
+	peer, _ := rig.reg.GetPeer(p.id)
+	if !rig.plug.Owns(peer) {
+		t.Fatalf("the plug disowns an offline peer whose session it holds: %+v", peer)
+	}
+	if err := rig.plug.StopPeer(context.Background(), peer); err != nil {
+		t.Fatalf("kill: %v", err)
+	}
+	if st := rig.bindingStatus(t, p.id); st != state.BindingArchived {
+		t.Fatalf("binding %s after a kill, want archived", st)
+	}
+	if rig.plug.Owns(peer) {
+		t.Fatal("the plug still owns a retired peer")
+	}
+}
+
+// A send refused at a full inbox still wakes its worker, so one stalled
+// on a passing store error resumes on the next request, no poll (#1433
+// review).
+func TestAFullInboxWakesItsStalledWorker(t *testing.T) {
+	rig := newACPRig(t)
+	_, p := rig.mustSpawn(t)
+	rig.plug.WithQueueConfig(0, 1)
+	time.Sleep(200 * time.Millisecond) // the worker sleeps on an empty inbox
+	rig.queueRow(t, p, "stalled")      // a row it missed: no wake
+	_, err := rig.plug.Transport().SendAndWaitDeliveryAck(context.Background(), p.id, map[string]any{"type": "notify", "text": "one more"}, time.Second)
+	if !IsInboxFull(err) {
+		t.Fatalf("send at the cap: %v", err)
+	}
+	acpWait(t, "the stalled row to run", func() bool {
+		rig.chat.mu.Lock()
+		defer rig.chat.mu.Unlock()
+		for _, turn := range rig.chat.turns {
+			if strings.Contains(turn, "stalled") {
+				return true
+			}
+		}
+		return false
+	})
 }

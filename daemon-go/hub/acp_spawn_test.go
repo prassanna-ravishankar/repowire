@@ -588,8 +588,10 @@ func TestAgyInboxPolicyHoldsWhileItIsDown(t *testing.T) {
 		t.Fatalf("past the cap: %v", err)
 	}
 	rows, _ := s.store.ListDeliveries(ctx, string(id), 10, time.Time{})
-	if len(rows) != 2 || rows[0].Text != "one" || len(woken) != 2 || woken[0] != id {
-		t.Fatalf("inbox %+v woken %v, want one and two kept and each one's wake", rows, woken)
+	// Each send wakes the worker, the refused one too (a stalled worker
+	// resumes on it).
+	if len(rows) != 2 || rows[0].Text != "one" || len(woken) != 3 || woken[0] != id {
+		t.Fatalf("inbox %+v woken %v, want one and two kept and every send's wake", rows, woken)
 	}
 }
 
@@ -736,7 +738,7 @@ func TestADryRunRestartPreviewsAnAgyWithNoProcess(t *testing.T) {
 	if r := s.h.restartACP(ctx, p, RestartPeerRequest{DryRun: true}); r.Outcome != restartOutcomePlanned {
 		t.Fatalf("dry run: %+v %+v", r.Outcome, r.Failed)
 	}
-	if next.Owns(p) || s.h.spawn.restarts.get(id) != nil {
+	if next.Running(p) || s.h.spawn.restarts.get(id) != nil {
 		t.Fatal("a dry run launched or recorded a restart")
 	}
 	// A command changed since: the dry run says so, as the real one would.
