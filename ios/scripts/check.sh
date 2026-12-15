@@ -52,6 +52,9 @@ echo "swift-format: clean"
 step "Design lint"
 ./scripts/design-lint.py
 
+step "Shipping Xcode check"
+./scripts/test-shipping-xcode.sh
+
 if [[ "${1:-}" == "--fast" ]]; then
   step "RepowireKit unit tests"
   # The summary, and any failing test with its issue (tail alone hid which).
