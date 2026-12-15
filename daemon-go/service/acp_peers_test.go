@@ -1110,6 +1110,11 @@ func TestACPRowWhosePromptIsNeverWrittenGoesBack(t *testing.T) {
 		t.Fatalf("took %+v %v", turn, ok)
 	}
 	p.turn(turn, p.takeMu.Unlock)
+	for _, recorded := range rig.chat.waitFor(t, 0) {
+		if strings.Contains(recorded, "first") {
+			t.Fatalf("a prompt never written was recorded as a turn: %q", recorded)
+		}
+	}
 	p.takeMu.Lock()
 	again, retook := p.next(ctx)
 	p.takeMu.Unlock()
@@ -1205,31 +1210,54 @@ func TestACPStaleClaimRunsFirstInTheNextProcess(t *testing.T) {
 	}
 }
 
-// A prompt pipe that breaks under a running agy stops its process but keeps
-// the peer recoverable: the plug still holds it, its binding stays active,
-// and a restart loads the session and runs the inbox, the given-back row
-// first (#1433 review).
-func TestACPBrokenPipeLeavesThePeerRestartable(t *testing.T) {
-	rig := newACPRig(t)
-	_, p := rig.mustSpawn(t)
+// breakPipe gives p's claimed head back as a failed write does.
+func (r *acpRig) breakPipe(t *testing.T, p *acpPeer, text string) {
+	t.Helper()
 	ctx := context.Background()
 	p.takeMu.Lock() // the worker waits; this test takes
-	rig.queueRow(t, p, "given-back")
-	d, err := rig.store.ClaimDelivery(ctx, string(p.id), p.token, time.Time{})
+	defer p.takeMu.Unlock()
+	r.queueRow(t, p, text)
+	d, err := r.store.ClaimDelivery(ctx, string(p.id), p.token, time.Time{})
 	if err != nil || d == nil {
-		p.takeMu.Unlock()
 		t.Fatalf("claim: %+v %v", d, err)
 	}
 	p.handedOver(ctx, acpTurn{row: d, done: func(bool) {}}, false)
-	p.takeMu.Unlock()
+}
+
+func (r *acpRig) restartOutcome(t *testing.T, id string) string {
+	t.Helper()
+	var outcome string
+	acpWait(t, "the acp_restart trace", func() bool {
+		stages, _ := r.store.StagesFor(context.Background(), id)
+		for _, st := range stages {
+			if st.Stage == "acp_restart" && st.Detail["reason"] == "acp_transport_broken" {
+				outcome, _ = st.Detail["outcome"].(string)
+				return true
+			}
+		}
+		return false
+	})
+	return outcome
+}
+
+// A prompt pipe that breaks under a running agy stops its process, and the
+// plug starts it again once, itself: the session loads in a new process,
+// no dead one stays on the transport, and the inbox resumes with the
+// given-back row first (#1433 review).
+func TestACPBrokenPipeRestartsThePeerOnce(t *testing.T) {
+	rig := newACPRig(t)
+	_, p := rig.mustSpawn(t)
+	rig.breakPipe(t, p, "given-back")
 	<-p.proc.Exited()
-	acpWait(t, "the broken process's exit to be handled", func() bool { return rig.plug.get(p.id) == p })
-	time.Sleep(100 * time.Millisecond) // watch has run
-	if rig.plug.get(p.id) != p || rig.bindingStatus(t, p.id) == state.BindingLost {
-		t.Fatalf("a broken pipe lost the peer: held %v, binding %s", rig.plug.get(p.id) != nil, rig.bindingStatus(t, p.id))
+	rows, _ := rig.store.ListDeliveries(context.Background(), string(p.id), 5, time.Time{})
+	if len(rows) == 0 {
+		t.Fatal("the given-back row is gone before the restart")
 	}
-	if _, err := rig.plug.Restart(ctx, p.id); err != nil {
-		t.Fatalf("restart: %v", err)
+	if got := rig.restartOutcome(t, rows[0].DeliveryID); got != "restarted" {
+		t.Fatalf("restart outcome %q", got)
+	}
+	if next := rig.plug.get(p.id); next == nil || next == p {
+		t.Fatalf("plug holds %v, want a new process", next)
 	}
 	acpWait(t, "the given-back row to run", func() bool {
 		rig.chat.mu.Lock()
@@ -1241,6 +1269,33 @@ func TestACPBrokenPipeLeavesThePeerRestartable(t *testing.T) {
 		}
 		return false
 	})
+}
+
+// A restart after a broken pipe that fails leaves the peer offline and
+// off the transport, with its binding active for the next daemon and its
+// rows kept (#1433 review).
+func TestACPBrokenPipeWhoseRestartFailsKeepsTheInbox(t *testing.T) {
+	rig := newACPRig(t)
+	_, p := rig.mustSpawn(t)
+	p.spec.Command = filepath.Join(t.TempDir(), "no-such-agent")
+	rig.breakPipe(t, p, "kept")
+	<-p.proc.Exited()
+	rows, _ := rig.store.ListDeliveries(context.Background(), string(p.id), 5, time.Time{})
+	if len(rows) != 1 || rows[0].Text != "kept" {
+		t.Fatalf("inbox %+v", rows)
+	}
+	if got := rig.restartOutcome(t, rows[0].DeliveryID); got != "failed" {
+		t.Fatalf("restart outcome %q", got)
+	}
+	if rig.plug.get(p.id) != nil {
+		t.Fatal("a dead process is still on the transport")
+	}
+	if st := rig.bindingStatus(t, p.id); st == state.BindingLost {
+		t.Fatalf("binding %s, want it kept for the next daemon", st)
+	}
+	if rows, _ := rig.store.ListDeliveries(context.Background(), string(p.id), 5, time.Time{}); len(rows) != 1 {
+		t.Fatalf("inbox after a failed restart %+v", rows)
+	}
 }
 
 // A head the store cannot delete (a repeat, a settled ask) is not retried
@@ -1283,4 +1338,39 @@ func TestIsACPPeerOfNoPeer(t *testing.T) {
 	if IsACPPeer(nil) {
 		t.Fatal("no peer is not an ACP peer")
 	}
+}
+
+// Taking over the inbox is retried on each wake until it lands: a failure
+// leaves the old claim's head held only until the next try (#1433 review).
+func TestACPInboxTakeoverIsRetried(t *testing.T) {
+	rig := newACPRig(t)
+	_, p := rig.mustSpawn(t)
+	ctx := context.Background()
+	stopWorker(t, p)
+	rig.queueRow(t, p, "held")
+	if d, err := rig.store.ClaimDelivery(ctx, string(p.id), "acp-dead", time.Time{}); err != nil || d == nil {
+		t.Fatalf("claim: %+v %v", d, err)
+	}
+	db, err := sql.Open("sqlite", "file:"+rig.dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`CREATE TRIGGER no_update BEFORE UPDATE ON queued_deliveries BEGIN SELECT RAISE(ABORT, 'no update'); END`); err != nil {
+		t.Fatal(err)
+	}
+	p.takeMu.Lock()
+	defer p.takeMu.Unlock()
+	p.tookOver = false
+	if _, ok := p.next(ctx); ok {
+		t.Fatal("took a row while the takeover failed")
+	}
+	if _, err := db.Exec(`DROP TRIGGER no_update`); err != nil {
+		t.Fatal(err)
+	}
+	turn, ok := p.next(ctx)
+	if !ok || turn.row == nil || turn.row.Text != "held" {
+		t.Fatalf("after the retry took %+v %v, want held", turn, ok)
+	}
+	turn.done(false)
 }

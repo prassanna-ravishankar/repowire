@@ -284,6 +284,9 @@ func (mr *MessagingRoutes) notifyTraced(ctx context.Context, params service.Noti
 func (mr *MessagingRoutes) writeNotifyError(w http.ResponseWriter, ctx context.Context, req notifyRequest, deliveryID string, err error) {
 	msg := err.Error()
 	switch {
+	case service.IsInboxFull(err):
+		// Backpressure, not a refusal of the sender: retry later.
+		writeJSON(w, http.StatusTooManyRequests, accessErrorBody("inbox_full", "failed", "inbox_full", msg, req))
 	case isTransportUnavailable(err):
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
 			"ok":             false,

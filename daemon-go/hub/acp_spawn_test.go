@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"github.com/repowire/repowire/daemon-go/config"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -673,5 +674,31 @@ func TestAHumansNotifyToAgyReadsWhenHandedOver(t *testing.T) {
 			item, _ := s.store.OutboundItemByTrace(ctx, res.DeliveryID)
 			return item != nil && item.ReadAt != ""
 		})
+	}
+}
+
+// An ask-many child queued in an agy peer's inbox is deferred, not
+// delivered; and a full agy inbox answers 429, backpressure, never 403
+// (#1433 review).
+func TestAgyAskManyChildIsDeferredAndAFullInboxIs429(t *testing.T) {
+	s := newACPStack(t)
+	ctx := context.Background()
+	id := s.spawnAgy(t)
+	s.prompt(t, id, "hang")
+	eventually(t, func() bool { rows, _ := s.store.ListDeliveries(ctx, string(id), 5, time.Time{}); return len(rows) == 0 })
+	out, err := s.h.openAskMany(ctx, AskManyRequest{FromPeer: "orchestrator", ToPeers: []string{string(id)}, Text: "which port?", BypassCircle: true})
+	if err != nil || len(out.Children) != 1 || out.Children[0].Delivered || !out.Children[0].Deferred {
+		t.Fatalf("ask-many %+v %v, want the child deferred", out, err)
+	}
+	s.h.ask.delivery.WithQueueConfig(0, 1)
+	s.plug.WithQueueConfig(0, 1)
+	_, err = s.h.ask.delivery.Notify(ctx, service.NotifyParams{FromPeer: "orchestrator", ToPeer: string(id), Text: "past the cap", BypassCircle: true})
+	if !service.IsInboxFull(err) {
+		t.Fatalf("notify past the cap: %v", err)
+	}
+	rec := httptest.NewRecorder()
+	(&MessagingRoutes{}).writeNotifyError(rec, ctx, notifyRequest{}, "", err)
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("full inbox answered %d %s", rec.Code, rec.Body.String())
 	}
 }

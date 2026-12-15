@@ -521,3 +521,37 @@ func TestClaimsHoldTheHeadInPlace(t *testing.T) {
 		t.Fatalf("expired rows %+v, want the sweep committed", rows)
 	}
 }
+
+// The expiry sweep spares a row claimed for a handoff in progress, and
+// sweeps it once the claim is older than its grace (#1433 review).
+func TestTheExpirySweepSparesAFreshClaim(t *testing.T) {
+	s := newQDStore(t)
+	ctx := context.Background()
+	now := time.Now()
+	if _, err := s.AppendDelivery(ctx, QueuedDelivery{PeerID: "p1", Kind: DeliveryNotify, FromPeerName: "x", ToPeerName: "p1", Text: "a"}, 60, 10, now); err != nil {
+		t.Fatal(err)
+	}
+	if d, err := s.ClaimDelivery(ctx, "p1", "t1", now.Add(59*time.Second)); err != nil || d == nil {
+		t.Fatalf("claim: %+v %v", d, err)
+	}
+	past := now.Add(2 * time.Minute) // expired, the claim a minute old
+	if _, err := s.DrainDeliveries(ctx, "other", 1, past); err != nil {
+		t.Fatal(err)
+	}
+	if n, _ := s.db.QueryContext(ctx, `SELECT 1 FROM queued_deliveries WHERE peer_id = 'p1'`); n != nil {
+		has := n.Next()
+		_ = n.Close()
+		if !has {
+			t.Fatal("a row claimed for a handoff was swept under it")
+		}
+	}
+	if _, err := s.DrainDeliveries(ctx, "other", 1, now.Add(15*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	rows, _ := s.db.QueryContext(ctx, `SELECT 1 FROM queued_deliveries WHERE peer_id = 'p1'`)
+	has := rows.Next()
+	_ = rows.Close()
+	if has {
+		t.Fatal("a claim past its grace kept its expired row")
+	}
+}

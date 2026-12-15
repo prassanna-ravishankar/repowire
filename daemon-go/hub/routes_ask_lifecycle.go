@@ -1527,7 +1527,9 @@ type AskManyChildResponse struct {
 	Peer          string  `json:"peer"`
 	CorrelationID *string `json:"correlation_id"`
 	Delivered     bool    `json:"delivered"`
-	Error         *string `json:"error"`
+	// Deferred: the ask waits for its peer (queued), not yet delivered.
+	Deferred bool    `json:"deferred,omitempty"`
+	Error    *string `json:"error"`
 }
 
 type AskManyResponse struct {
@@ -1656,9 +1658,9 @@ func (h *Hub) openAskMany(ctx context.Context, req AskManyRequest) (AskManyRespo
 			continue
 		}
 
-		delivered := true
+		delivered, deferred := true, false
 		var errText *string
-		if _, err := h.ask.delivery.DeliverAsk(ctx, service.DeliverAskParams{
+		if res, err := h.ask.delivery.DeliverAsk(ctx, service.DeliverAskParams{
 			FromPeer:      string(fromID),
 			ToPeer:        string(target.PeerID),
 			Text:          req.Text,
@@ -1670,6 +1672,9 @@ func (h *Hub) openAskMany(ctx context.Context, req AskManyRequest) (AskManyRespo
 			msg := err.Error()
 			errText = &msg
 			delivered = false
+		} else if res.Transport == "deferred" {
+			// Waiting (an agy peer's inbox, a peer away): not yet delivered.
+			delivered, deferred = false, true
 		}
 		h.ask.askMany.AddChild(parent.ParentID, service.AskManyChild{
 			PeerName:      string(target.DisplayName),
@@ -1678,7 +1683,7 @@ func (h *Hub) openAskMany(ctx context.Context, req AskManyRequest) (AskManyRespo
 			DeliveryError: errText,
 		})
 		out.Children = append(out.Children, AskManyChildResponse{
-			Peer: string(target.DisplayName), CorrelationID: &cid, Delivered: delivered, Error: errText,
+			Peer: string(target.DisplayName), CorrelationID: &cid, Delivered: delivered, Deferred: deferred, Error: errText,
 		})
 	}
 	return out, nil

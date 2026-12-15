@@ -93,8 +93,8 @@ func (s *Store) ClaimDelivery(ctx context.Context, peerID, token string, now tim
 		d = rows[0]
 		if held, _ := d.Metadata[claimKey].(string); held == "" || held == token {
 			if _, err := tx.ExecContext(ctx, `UPDATE queued_deliveries
-				SET metadata_json = json_set(`+validMetadata+`, '$.`+claimKey+`', ?)
-				WHERE delivery_id = ?`, token, d.DeliveryID); err != nil {
+				SET metadata_json = json_set(`+validMetadata+`, '$.`+claimKey+`', ?, '$.`+claimedAtKey+`', ?)
+				WHERE delivery_id = ?`, token, cutoff, d.DeliveryID); err != nil {
 				return nil, fmt.Errorf("claim delivery %s: %w", d.DeliveryID, err)
 			}
 			claimed = true
@@ -114,14 +114,32 @@ func (s *Store) ClaimDelivery(ctx context.Context, peerID, token string, now tim
 	return &d, nil
 }
 
-// claimKey is the metadata field ClaimDelivery sets.
-const claimKey = "claim"
+// claimKey is the metadata field ClaimDelivery sets, claimedAtKey when.
+const (
+	claimKey     = "claim"
+	claimedAtKey = "claimed_at"
+	// claimGrace is how long a claim keeps its row from the expiry sweep.
+	claimGrace = 10 * time.Minute
+)
+
+// freshClaim selects rows claimed within claimGrace of the sweep's cutoff
+// (its one argument, claimCutoff).
+const freshClaim = `json_extract(` + validMetadata + `, '$.` + claimKey + `') IS NOT NULL
+	AND COALESCE(json_extract(` + validMetadata + `, '$.` + claimedAtKey + `'), '') > ?`
+
+func claimCutoff(cutoffISO string) string {
+	t, err := time.Parse(isoLayout, cutoffISO)
+	if err != nil {
+		return cutoffISO
+	}
+	return formatISO(t.Add(-claimGrace))
+}
 
 // ReleaseClaim gives back a row token claimed and never handed over, in
 // place.
 func (s *Store) ReleaseClaim(ctx context.Context, deliveryID, token string) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE queued_deliveries
-		SET metadata_json = json_remove(`+validMetadata+`, '$.`+claimKey+`')
+		SET metadata_json = json_remove(`+validMetadata+`, '$.`+claimKey+`', '$.`+claimedAtKey+`')
 		WHERE delivery_id = ? AND json_extract(`+validMetadata+`, '$.`+claimKey+`') = ?`, deliveryID, token)
 	if err != nil {
 		return fmt.Errorf("release delivery %s: %w", deliveryID, err)
@@ -134,7 +152,7 @@ func (s *Store) ReleaseClaim(ctx context.Context, deliveryID, token string) erro
 // daemon) runs them first again, in their places.
 func (s *Store) ReleaseStaleClaims(ctx context.Context, peerID, token string) (int, error) {
 	res, err := s.db.ExecContext(ctx, `UPDATE queued_deliveries
-		SET metadata_json = json_remove(`+validMetadata+`, '$.`+claimKey+`')
+		SET metadata_json = json_remove(`+validMetadata+`, '$.`+claimKey+`', '$.`+claimedAtKey+`')
 		WHERE peer_id = ? AND COALESCE(json_extract(`+validMetadata+`, '$.`+claimKey+`'), ?) != ?`, peerID, token, token)
 	if err != nil {
 		return 0, fmt.Errorf("release stale claims for %s: %w", peerID, err)
@@ -435,7 +453,10 @@ const validMetadata = `CASE WHEN json_valid(metadata_json) THEN
 const notParked = `COALESCE(json_extract(` + validMetadata + `, '$.parked'), 0) = 0`
 
 func deleteExpiredTx(ctx context.Context, tx *sql.Tx, cutoffISO string) error {
-	if _, err := removeQueuedTx(ctx, tx, QueueExpired, "", "expires_at <= ?", cutoffISO); err != nil {
+	// A row claimed for a handoff in progress is not swept under it: it is
+	// handed over or given back within moments, and swept after. A claim
+	// older than claimGrace is one whose taker is gone (#1433 review).
+	if _, err := removeQueuedTx(ctx, tx, QueueExpired, "", "expires_at <= ? AND NOT ("+freshClaim+")", cutoffISO, claimCutoff(cutoffISO)); err != nil {
 		return fmt.Errorf("delete expired deliveries: %w", err)
 	}
 	return nil

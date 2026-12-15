@@ -143,8 +143,17 @@ func IsACPPeer(p *proto.Peer) bool {
 	return in == ACPInProcess
 }
 
+// IsInboxFull reports a refusal at an agent inbox's cap: backpressure, to
+// retry later, not an authorization failure.
+func IsInboxFull(err error) bool {
+	var refused *DeliveryInjectionError
+	return errors.As(err, &refused) && refused.Detail == acpInboxFullDetail
+}
+
+const acpInboxFullDetail = "the agent's inbox is full"
+
 func errACPInboxFull() error {
-	return &DeliveryInjectionError{Status: "rejected", Detail: "the agent's inbox is full", HookDelivery: map[string]any{"status": "rejected"}}
+	return &DeliveryInjectionError{Status: "rejected", Detail: acpInboxFullDetail, HookDelivery: map[string]any{"status": "rejected"}}
 }
 
 // queuedFrameKey keeps a live frame on its row, so the row is sent exactly
@@ -235,6 +244,10 @@ type acpPeer struct {
 	// prompt could not be written, so it takes no more.
 	token  string
 	broken atomic.Bool
+	// tookOver says the stale claims were released (next, under takeMu).
+	tookOver bool
+	// givenBack is the row a broken pipe gave back, for its restart's trace.
+	givenBack *state.QueuedDelivery
 	// loading is set while session/load replays the session's history:
 	// those updates are past turns, not this one.
 	loading    atomic.Bool
@@ -498,16 +511,12 @@ func (a *ACPPeers) forget(p *acpPeer) {
 // own.
 func (p *acpPeer) watch() {
 	<-p.proc.Exited()
+	p.plug.forget(p)
 	if p.broken.Load() && !p.stopping.Load() {
-		// Stopped for a prompt it could not take: the plug keeps it and its
-		// binding stays active, so a restart, or the next daemon, loads the
-		// session in a new process and runs its inbox, given back in order.
 		p.transcript.close()
-		log.Printf("acp: %s stopped after a broken prompt pipe (%v); restart it to resume its inbox", p.id, p.proc.ExitErr())
-		_, _ = p.plug.reg.MarkOfflineWithReason(context.Background(), p.id, false, "acp_transport_broken")
+		p.restartBroken()
 		return
 	}
-	p.plug.forget(p)
 	if p.stopping.Load() {
 		return
 	}
@@ -515,6 +524,29 @@ func (p *acpPeer) watch() {
 	log.Printf("acp: %s exited (%v)", p.id, p.proc.ExitErr())
 	_, _ = p.plug.reg.MarkOfflineWithReason(context.Background(), p.id, false, "acp_exited")
 	p.plug.bind(context.Background(), p.id, p.spec, p.session, state.BindingLost, "acp_exited")
+}
+
+// restartBroken runs once for a process stopped for a prompt it could not
+// take (#1433 review): it loads the session in a new process, as a restart
+// does, so the inbox resumes, the given-back row first. One attempt, traced
+// on that row as acp_restart. If it fails the peer goes offline
+// (acp_transport_broken) with its binding still active, so the next daemon
+// takes it back, and its rows wait.
+func (p *acpPeer) restartBroken() {
+	ctx := context.Background()
+	log.Printf("acp: %s stopped after a broken prompt pipe (%v); starting it again", p.id, p.proc.ExitErr())
+	// start, not Adopt: a failure leaves the binding for the next daemon.
+	ad := ACPAdoption{PeerID: p.id, SessionID: p.session, Spawn: p.spec}
+	_, err := p.plug.start(ctx, ad.Spawn, &ad)
+	detail := map[string]any{"reason": "acp_transport_broken", "outcome": "restarted"}
+	if err != nil {
+		detail["outcome"], detail["error"] = "failed", err.Error()
+		log.Printf("acp: %s: restart after a broken pipe failed: %v", p.id, err)
+		_, _ = p.plug.reg.MarkOfflineWithReason(ctx, p.id, false, "acp_transport_broken")
+	}
+	if p.givenBack != nil {
+		p.trace(ctx, *p.givenBack, "acp_restart", detail)
+	}
 }
 
 // --- PeerTransport ----------------------------------------------------------
@@ -645,13 +677,6 @@ func renderFrame(frame map[string]any) string {
 // takeMu, held until its prompt is written, so a stop never falls between
 // a take and its handoff.
 func (p *acpPeer) work() {
-	if p.plug.store != nil {
-		if n, err := p.plug.store.ReleaseStaleClaims(context.Background(), string(p.id), p.token); err != nil {
-			log.Printf("acp: take over %s's inbox: %v", p.id, err)
-		} else if n > 0 {
-			log.Printf("acp: %s's inbox: %d row(s) an earlier process never handed over run first", p.id, n)
-		}
-	}
 	for {
 		select {
 		case <-p.proc.Exited():
@@ -683,6 +708,20 @@ func (p *acpPeer) work() {
 func (p *acpPeer) next(ctx context.Context) (acpTurn, bool) {
 	if p.stopping.Load() || p.broken.Load() {
 		return acpTurn{}, false
+	}
+	if !p.tookOver && p.plug.store != nil {
+		// Takes over the inbox first: rows an earlier process claimed and
+		// never handed over run first again. Retried on each wake until it
+		// lands, so a transient failure never leaves the head held.
+		n, err := p.plug.store.ReleaseStaleClaims(ctx, string(p.id), p.token)
+		if err != nil {
+			log.Printf("acp: take over %s's inbox: %v", p.id, err)
+			return acpTurn{}, false
+		}
+		if n > 0 {
+			log.Printf("acp: %s's inbox: %d row(s) an earlier process never handed over run first", p.id, n)
+		}
+		p.tookOver = true
 	}
 	for p.plug.store != nil {
 		if p.plug.gate != nil && p.plug.gate(ctx, p.id) {
@@ -762,6 +801,7 @@ func (p *acpPeer) handedOver(ctx context.Context, t acpTurn, written bool) {
 	t.done(written)
 	if !written {
 		p.release(ctx, *d)
+		p.givenBack = d
 		if p.broken.CompareAndSwap(false, true) && !p.stopping.Load() {
 			log.Printf("acp: %s: a prompt could not be written; stopping the process (acp_transport_broken)", p.id)
 			go func() { _ = p.proc.Stop(acpStopGrace) }()
@@ -786,7 +826,6 @@ func (p *acpPeer) turn(t acpTurn, release func()) {
 	}
 	busy, working, online, idle := proto.StatusBusy, proto.TurnWorking, proto.StatusOnline, proto.TurnIdle
 	_ = p.plug.reg.ReportStatus(ctx, p.id, &busy, &working)
-	p.record(ctx, "user", t.text, nil)
 	turnID := "acp-turn-" + uuid.NewString()
 	p.mu.Lock()
 	p.turnID = turnID
@@ -795,8 +834,12 @@ func (p *acpPeer) turn(t acpTurn, release func()) {
 	if t.reminder {
 		kind = "reminder"
 	}
-	p.transcript.write(map[string]any{"type": "prompt", "turn_id": turnID, "kind": kind, "text": t.text, "message_id": t.messageID, "correlation_id": t.correlationID})
 	stop, err := p.proc.PromptWritten(ctx, p.session, t.text, func(written bool) {
+		if written {
+			// The agent has it: only now is it a turn of the conversation.
+			p.record(ctx, "user", t.text, nil)
+			p.transcript.write(map[string]any{"type": "prompt", "turn_id": turnID, "kind": kind, "text": t.text, "message_id": t.messageID, "correlation_id": t.correlationID})
+		}
 		p.handedOver(ctx, t, written)
 		release()
 	})
