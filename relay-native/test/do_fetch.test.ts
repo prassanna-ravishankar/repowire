@@ -1,3 +1,4 @@
+/// <reference types="vite/client" />
 // No Durable Object is ever fetched with a client's URL. Workers Logs files
 // an object's fetch invocation under its request URL, and attaches that URL
 // to every console event in it, so a client path there (a share id, a key,
