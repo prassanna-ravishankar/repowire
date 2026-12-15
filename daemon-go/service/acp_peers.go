@@ -53,10 +53,11 @@ type ACPPeers struct {
 	// process that breaks on the same row is not restarted again, so one
 	// row never relaunches the agent in a loop. A handoff clears it.
 	brokeOn map[proto.PeerID]string
-	// recovering holds a peer's id from its broken process leaving the
-	// plug until its restart settles (under mu).
-	recovering map[proto.PeerID]bool
-	vet        ACPVet
+	// busy is the per-peer lifecycle reservation (reserve, under mu): held
+	// by a start of an earlier session, a restart, or the recovery after a
+	// broken pipe, so only one of them loads a session at a time.
+	busy map[proto.PeerID]bool
+	vet  ACPVet
 
 	mu     sync.Mutex
 	peers  map[proto.PeerID]*acpPeer
@@ -122,12 +123,24 @@ func (a *ACPPeers) WithVet(vet ACPVet) *ACPPeers {
 // and the restart after a broken pipe.
 type ACPVet func(ctx context.Context, ad ACPAdoption) (out ACPAdoption, reason string, err error)
 
-// Recovering reports whether id's restart after a broken pipe is under
-// way: a restart by hand waits for it rather than loading the session twice.
-func (a *ACPPeers) Recovering(id proto.PeerID) bool {
+// reserve takes id's lifecycle reservation, or answers ErrACPBusy. The
+// release is idempotent; callers defer it, so an error or a panic never
+// leaks the reservation.
+func (a *ACPPeers) reserve(id proto.PeerID) (func(), error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.recovering[id]
+	if a.busy[id] {
+		return nil, ErrACPBusy
+	}
+	if a.busy == nil {
+		a.busy = map[proto.PeerID]bool{}
+	}
+	a.busy[id] = true
+	return sync.OnceFunc(func() {
+		a.mu.Lock()
+		delete(a.busy, id)
+		a.mu.Unlock()
+	}), nil
 }
 
 func (a *ACPPeers) WithQueueConfig(ttlSeconds float64, maxPerPeer int) *ACPPeers {
@@ -231,6 +244,10 @@ var ErrACPStopping = errors.New("the daemon is stopping")
 
 // ErrACPSignIn is the agent's auth_required: the user signs in to it once, in
 // a terminal; the daemon never starts a sign-in.
+// ErrACPBusy refuses to start a peer another start, restart or recovery
+// holds: one process per peer, one way back at a time.
+var ErrACPBusy = errors.New("the peer is being started or restarted; try again shortly")
+
 var ErrACPSignIn = errors.New("the agent needs a sign-in: run it once in a terminal and sign in, then spawn again")
 
 const (
@@ -328,6 +345,16 @@ func (a *ACPPeers) Adoptable(ctx context.Context, machine string) ([]ACPAdoption
 // session, and its peer_id. A session that cannot come back is marked lost,
 // except for a sign-in, after which it can.
 func (a *ACPPeers) Adopt(ctx context.Context, ad ACPAdoption) (ACPSpawned, error) {
+	release, err := a.reserve(ad.PeerID)
+	if err != nil {
+		return ACPSpawned{}, err
+	}
+	defer release()
+	return a.adoptHeld(ctx, ad)
+}
+
+// adoptHeld is Adopt under a reservation its caller holds.
+func (a *ACPPeers) adoptHeld(ctx context.Context, ad ACPAdoption) (ACPSpawned, error) {
 	spawned, err := a.start(ctx, ad.Spawn, &ad)
 	if err != nil && !errors.Is(err, ErrACPSignIn) && !errors.Is(err, ErrACPStopping) {
 		a.bind(ctx, ad.PeerID, ad.Spawn, ad.SessionID, state.BindingLost, "adopt_failed")
@@ -354,6 +381,11 @@ func (a *ACPPeers) Spec(id proto.PeerID) (ACPSpawn, string, bool) {
 // with the command it ran: the conversation goes on under the same peer_id.
 // The caller checks that command is still today's (Hub.restartACP).
 func (a *ACPPeers) Restart(ctx context.Context, id proto.PeerID) (ACPSpawned, error) {
+	release, err := a.reserve(id)
+	if err != nil {
+		return ACPSpawned{}, err
+	}
+	defer release()
 	p := a.get(id)
 	if p == nil {
 		return ACPSpawned{}, fmt.Errorf("%s is not an ACP peer of this daemon", id)
@@ -361,11 +393,11 @@ func (a *ACPPeers) Restart(ctx context.Context, id proto.PeerID) (ACPSpawned, er
 	if err := p.stop(ctx); err != nil {
 		log.Printf("acp: restart %s: stop: %v", id, err)
 	}
-	return a.Adopt(ctx, ACPAdoption{PeerID: id, SessionID: p.session, Spawn: p.spec})
+	return a.adoptHeld(ctx, ACPAdoption{PeerID: id, SessionID: p.session, Spawn: p.spec})
 }
 
 // start runs the agent for a new session, or, given from, for an earlier one
-// under its peer_id.
+// under its peer_id; then the caller holds from's reservation.
 func (a *ACPPeers) start(ctx context.Context, s ACPSpawn, from *ACPAdoption) (ACPSpawned, error) {
 	a.mu.Lock()
 	closed := a.closed
@@ -445,6 +477,12 @@ func (a *ACPPeers) start(ctx context.Context, s ACPSpawn, from *ACPAdoption) (AC
 		a.mu.Unlock()
 		_, _ = a.reg.MarkOfflineWithReason(ctx, id, false, "daemon_stopped")
 		return fail(ErrACPStopping)
+	}
+	if old := a.peers[id]; old != nil && old != p && !old.exited() {
+		// Never two processes for a peer: the reservation keeps a second
+		// start out, and this refuses one that got past it.
+		a.mu.Unlock()
+		return fail(fmt.Errorf("%s already runs in a live process", id))
 	}
 	a.peers[id] = p
 	a.mu.Unlock()
@@ -531,6 +569,15 @@ func (p *acpPeer) stop(ctx context.Context) error {
 	return err
 }
 
+func (p *acpPeer) exited() bool {
+	select {
+	case <-p.proc.Exited():
+		return true
+	default:
+		return false
+	}
+}
+
 func (a *ACPPeers) forget(p *acpPeer) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -548,24 +595,22 @@ func (p *acpPeer) watch() {
 	// plain exit (#1433 review).
 	p.takeMu.Lock()
 	p.takeMu.Unlock() //nolint:staticcheck // a barrier, not a critical section
-	recover := p.broken.Load() && !p.stopping.Load()
-	if recover {
+	var release func()
+	if p.broken.Load() && !p.stopping.Load() {
 		// Reserved before the process leaves the plug, so a restart by
-		// hand never sees a gap to load the session in twice.
-		p.plug.mu.Lock()
-		if p.plug.recovering == nil {
-			p.plug.recovering = map[proto.PeerID]bool{}
-		}
-		p.plug.recovering[p.id] = true
-		p.plug.mu.Unlock()
+		// hand finds the peer busy, never a gap to load the session twice.
+		// Held already, another start is bringing it back: that one wins.
+		release, _ = p.plug.reserve(p.id)
 	}
 	p.plug.forget(p)
-	if recover {
+	if release != nil {
+		defer release()
 		p.transcript.close()
 		p.restartBroken()
-		p.plug.mu.Lock()
-		delete(p.plug.recovering, p.id)
-		p.plug.mu.Unlock()
+		return
+	}
+	if p.broken.Load() && !p.stopping.Load() {
+		p.transcript.close()
 		return
 	}
 	if p.stopping.Load() {

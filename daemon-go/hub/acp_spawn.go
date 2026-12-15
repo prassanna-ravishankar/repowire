@@ -122,6 +122,15 @@ func (h *Hub) adoptACP(ctx context.Context, ad service.ACPAdoption) (service.ACP
 	return spawned, nil
 }
 
+// acpStartFailure names a failed start: busy when another start, restart
+// or recovery holds the peer (service.ErrACPBusy).
+func acpStartFailure(err error) string {
+	if errors.Is(err, service.ErrACPBusy) {
+		return "busy"
+	}
+	return "acp_start_failed"
+}
+
 // vetACP is the plug's ACPVet: the session's command must still be what
 // today's config resolves to, and its path one spawns may use. Read only.
 func (h *Hub) vetACP(_ context.Context, ad service.ACPAdoption) (service.ACPAdoption, string, error) {
@@ -174,16 +183,6 @@ func (h *Hub) restartACP(ctx context.Context, p *proto.Peer, req RestartPeerRequ
 		WouldRun:  RestartLaunch{Backend: p.Backend, CWD: p.Path, ResumeID: session},
 		Defaulted: []string{}, Warnings: []string{}, StartedAt: nowISO(),
 	}
-	if !h.acp.Owns(p) && h.acp.Recovering(p.PeerID) {
-		// The daemon is restarting it after a broken pipe: one load of the
-		// session at a time (#1433 review).
-		result.Outcome, result.FinishedAt = restartOutcomeFailed, nowISO()
-		result.Failed = &RestartFailure{Stage: restartStagePrepare, Reason: "recovering", Hint: "the daemon is restarting " + string(p.DisplayName) + " after a broken pipe; try again shortly"}
-		if !req.DryRun {
-			h.recordFinishedRestart(p.PeerID, result)
-		}
-		return result
-	}
 	if !h.acp.Owns(p) {
 		// No process here, but a binding still active (a restart after a
 		// broken pipe that failed): it is taken back as the next daemon
@@ -201,7 +200,7 @@ func (h *Hub) restartACP(ctx context.Context, p *proto.Peer, req RestartPeerRequ
 			result.FinishedAt = nowISO()
 			if err != nil {
 				result.Outcome, result.Stage = restartOutcomeFailed, restartStageLaunch
-				result.Failed = &RestartFailure{Stage: restartStageLaunch, Reason: "acp_start_failed", Hint: err.Error()}
+				result.Failed = &RestartFailure{Stage: restartStageLaunch, Reason: acpStartFailure(err), Hint: err.Error()}
 				h.recordFinishedRestart(p.PeerID, result)
 				return result
 			}
@@ -228,7 +227,7 @@ func (h *Hub) restartACP(ctx context.Context, p *proto.Peer, req RestartPeerRequ
 	result.FinishedAt = nowISO()
 	if err != nil {
 		result.Outcome, result.Stage = restartOutcomeFailed, restartStageLaunch
-		result.Failed = &RestartFailure{Stage: restartStageLaunch, Reason: "acp_start_failed", Hint: err.Error()}
+		result.Failed = &RestartFailure{Stage: restartStageLaunch, Reason: acpStartFailure(err), Hint: err.Error()}
 		h.recordFinishedRestart(p.PeerID, result)
 		return result
 	}

@@ -745,3 +745,31 @@ func TestADryRunRestartPreviewsAnAgyWithNoProcess(t *testing.T) {
 		t.Fatalf("dry run under a changed command: %+v %+v", r.Outcome, r.Failed)
 	}
 }
+
+// A send expecting replies from several recipients reports an agy child
+// waiting in its inbox as deferred, as a one-recipient send does, never
+// delivered (#1433 review).
+func TestAMultiRecipientSendReportsAnAgyChildDeferred(t *testing.T) {
+	s := newACPStack(t)
+	ctx := context.Background()
+	a, b := s.spawnAgy(t), s.spawnAgy(t)
+	for _, id := range []proto.PeerID{a, b} {
+		s.prompt(t, id, "hang")
+	}
+	eventually(t, func() bool {
+		ra, _ := s.store.ListDeliveries(ctx, string(a), 5, time.Time{})
+		rb, _ := s.store.ListDeliveries(ctx, string(b), 5, time.Time{})
+		return len(ra) == 0 && len(rb) == 0
+	})
+	pa, _ := s.reg.GetPeer(a)
+	pb, _ := s.reg.GetPeer(b)
+	res, err := s.h.sendMail(ctx, s.h.ask.delivery, SendRequest{FromPeer: "orchestrator", To: []any{string(pa.DisplayName), string(pb.DisplayName)}, Message: "which port?", ExpectReply: true})
+	if err != nil || len(res.Recipients) != 2 {
+		t.Fatalf("send: %+v %v", res, err)
+	}
+	for _, r := range res.Recipients {
+		if r.State != "deferred" {
+			t.Fatalf("recipient %+v, want deferred", r)
+		}
+	}
+}

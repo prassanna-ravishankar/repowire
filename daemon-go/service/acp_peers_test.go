@@ -1488,9 +1488,15 @@ func TestACPBrokenPipeRestartHonorsTodaysPolicy(t *testing.T) {
 	}
 }
 
+func (a *ACPPeers) held(id proto.PeerID) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.busy[id]
+}
+
 // From the broken process leaving the plug until its restart settles, the
-// peer is held as recovering, so a restart by hand never loads the same
-// session a second time (#1433 review).
+// peer's lifecycle reservation is held, so a restart by hand finds it busy
+// and never loads the same session a second time (#1433 review).
 func TestACPBrokenPipeRecoveryIsReserved(t *testing.T) {
 	rig := newACPRig(t)
 	_, p := rig.mustSpawn(t)
@@ -1502,9 +1508,79 @@ func TestACPBrokenPipeRecoveryIsReserved(t *testing.T) {
 	})
 	rig.breakPipe(t, p, "held")
 	<-vetting
-	if rig.plug.get(p.id) != nil || !rig.plug.Recovering(p.id) {
-		t.Fatalf("mid-recovery: owned %v recovering %v, want gone from the plug and held", rig.plug.get(p.id) != nil, rig.plug.Recovering(p.id))
+	if rig.plug.get(p.id) != nil || !rig.plug.held(p.id) {
+		t.Fatalf("mid-recovery: owned %v held %v, want gone from the plug and held", rig.plug.get(p.id) != nil, rig.plug.held(p.id))
+	}
+	if _, err := rig.plug.Adopt(context.Background(), ACPAdoption{PeerID: p.id, SessionID: p.session, Spawn: p.spec}); !errors.Is(err, ErrACPBusy) {
+		t.Fatalf("a restart by hand mid-recovery: %v, want busy", err)
+	}
+	if st := rig.bindingStatus(t, p.id); st == state.BindingLost {
+		t.Fatalf("a busy refusal marked the binding %s", st)
 	}
 	close(proceed)
-	acpWait(t, "the recovery to settle", func() bool { return !rig.plug.Recovering(p.id) && rig.plug.get(p.id) != nil })
+	acpWait(t, "the recovery to settle", func() bool { return !rig.plug.held(p.id) && rig.plug.get(p.id) != nil })
+}
+
+// Two takebacks of one session at once: exactly one runs, the other is
+// busy; and a start that fails releases the reservation (#1433 review).
+func TestACPTakebacksAreOneAtATime(t *testing.T) {
+	rig := newACPRig(t)
+	_, p := rig.mustSpawn(t)
+	ctx := context.Background()
+	ad := ACPAdoption{PeerID: p.id, SessionID: p.session, Spawn: p.spec}
+	stopWorker(t, p)
+	rig.plug.forget(p) // offline here, binding active, as after a failed recovery
+	var wg sync.WaitGroup
+	errs := make([]error, 2)
+	for i := range errs {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			_, errs[i] = rig.plug.Adopt(ctx, ad)
+		}(i)
+	}
+	wg.Wait()
+	ran, busy := 0, 0
+	for _, err := range errs {
+		switch {
+		case err == nil:
+			ran++
+		case errors.Is(err, ErrACPBusy):
+			busy++
+		default:
+			t.Fatalf("takeback: %v", err)
+		}
+	}
+	if ran != 1 || busy != 1 {
+		t.Fatalf("ran %d busy %d, want exactly one of each", ran, busy)
+	}
+	if rig.plug.held(p.id) {
+		t.Fatal("the reservation outlived its start")
+	}
+	// A start that fails releases it too.
+	bad := ad
+	bad.Spawn.Command = filepath.Join(t.TempDir(), "no-such-agent")
+	if _, err := rig.plug.Restart(ctx, p.id); err != nil {
+		t.Fatalf("restart: %v", err)
+	}
+	if _, err := rig.plug.Adopt(ctx, bad); err == nil {
+		t.Fatal("a start of a missing agent succeeded")
+	}
+	if rig.plug.held(p.id) {
+		t.Fatal("a failed start leaked its reservation")
+	}
+}
+
+// The plug never publishes a second live process for a peer, even past
+// the reservation (#1433 review).
+func TestACPPublishRefusesToReplaceALiveProcess(t *testing.T) {
+	rig := newACPRig(t)
+	_, p := rig.mustSpawn(t)
+	ad := ACPAdoption{PeerID: p.id, SessionID: p.session, Spawn: p.spec}
+	if _, err := rig.plug.start(context.Background(), ad.Spawn, &ad); err == nil {
+		t.Fatal("a second process was published over a live one")
+	}
+	if rig.plug.get(p.id) != p || p.exited() {
+		t.Fatal("the live process was replaced")
+	}
 }
