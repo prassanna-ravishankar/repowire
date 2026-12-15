@@ -333,11 +333,27 @@ extension XCUIElement {
 
     /// Waits until the rows inside this list hold still between two looks a
     /// poll apart, each look one snapshot: after a swipe the list coasts, and
-    /// its own frame never moves while it does.
+    /// its own frame never moves while it does. A look that cannot read the
+    /// list, or finds nothing under it, fails the wait: an empty look agrees
+    /// with the next one and would read as still.
     @discardableResult
     func waitForRowsToRest(_ timeout: TimeInterval = 3, file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
-        let rest = UIWait.steady(timeout, "\(self)'s rows to come to rest") { (try? rowFrames()) ?? [] }
-        if !rest.outcome.held { XCTFail("\(self)'s rows did not come to rest", file: file, line: line) }
+        var unreadable: String?
+        let rest = UIWait.steady(timeout, "\(self)'s rows to come to rest") { () -> [CGRect] in
+            do {
+                let frames = try rowFrames()
+                if frames.isEmpty { unreadable = "\(self) has nothing under it to watch" }
+                return frames
+            } catch {
+                unreadable = "\(self) could not be read: \(error)"
+                return []
+            }
+        }
+        if let unreadable {
+            XCTFail(unreadable, file: file, line: line)
+        } else if !rest.outcome.held {
+            XCTFail("\(self)'s \(rest.last?.count ?? 0) frames did not come to rest", file: file, line: line)
+        }
         logSampled()  // TEMPORARY (#1376 review): what each list samples; dropped before merge.
         return self
     }
@@ -347,9 +363,17 @@ extension XCUIElement {
         try rowNodes().map(\.frame)
     }
 
-    /// What a look samples: the list snapshot's own children.
+    /// What a look samples: everything under the list, not only its own
+    /// children. Where the identifier sits on a wrapper, its one child is the
+    /// scroll view, whose frame holds still while the rows coast (#1376).
     private func rowNodes() throws -> [XCUIElementSnapshot] {
-        try snapshot().children
+        var nodes: [XCUIElementSnapshot] = []
+        var stack = try snapshot().children
+        while let node = stack.popLast() {
+            nodes.append(node)
+            stack += node.children
+        }
+        return nodes
     }
 
     /// TEMPORARY (#1376 review): the sampled element types and counts.
