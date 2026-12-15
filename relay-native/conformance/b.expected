@@ -43,7 +43,6 @@ access: GET /events/stream
 access: GET /health
 access: GET /peers
 access: GET /peers (cookie)
-access: GET /peers/alice/pane/stream (cookie)
 access: GET /s/{sid}
 access: GET /s/{sid}/stream
 access: GET /ws/relay

@@ -8,11 +8,10 @@ import worker from "../src/index";
 import * as proto from "../src/proto.gen";
 import frames from "./fixtures/frames.golden.json";
 import { RELAY_KEY_ENDS, RELAY_KEY_HASH } from "../src/tunnel/conn";
-import { secretHash, validate } from "../src/keys";
+import { secretHash } from "../src/keys";
 import type { Tenant } from "../src/tenant";
 import { Budget } from "../src/tunnel/budget";
 import { ownerOf } from "../src/tunnel/machines";
-import { toTenant } from "../src/tunnel/ops";
 import { type Daemon, type Owner, call, dial, hello, keyRow, owner, waitFor } from "./daemon";
 
 const front = (path: string, init: RequestInit = {}) => worker.fetch(new Request("https://relay.test" + path, init), env as unknown as Env);
@@ -38,10 +37,10 @@ describe("the Tenant's entries", () => {
 		expect(desk.ws.readyState).toBe(WebSocket.OPEN);
 	});
 
-	it("tunnels a pane stream path as one buffered request, never a live stream", async () => {
+	it("has no pane stream (#665): the old pane path is an ordinary buffered tunnel request, by header key too", async () => {
 		const o = await owner();
 		const desk = await dial(o, "desk", "i1");
-		const pending = o.stub.tunnelRequest(new Request("https://relay/peers/x/pane/stream"));
+		const pending = call(o, "/peers/x/pane/stream");
 		const request = await waitFor(desk, proto.RelayHTTPRequest);
 		expect(request.path).toBe("/peers/x/pane/stream");
 		expect(desk.frames.some((f) => f.type === proto.RelayStreamRequest)).toBe(false);
@@ -72,24 +71,13 @@ describe("the Tenant's entries", () => {
 		expect((await o.stub.daemons()).map((d) => d.daemon_id)).toEqual(["desk"]);
 	});
 
-	it("toTenant (the /d/ tunnel's entry) buffers a pane stream path: an http_request, never a stream_request", async () => {
-		const o = await owner();
-		const desk = await dial(o, "desk", "i1");
-		const request = new Request("https://relay/peers/x/pane/stream");
-		const valid = await validate(env as unknown as Env, o.key, request);
-		const pending = toTenant(env as unknown as Env, request, valid!);
-		const frame = await waitFor(desk, proto.RelayHTTPRequest);
-		expect(frame.path).toBe("/peers/x/pane/stream");
-		expect(desk.frames.some((f) => f.type === proto.RelayStreamRequest)).toBe(false);
-		answer(desk, frame, 200, "snapshot");
-		expect(await (await pending).text()).toBe("snapshot");
-	});
-
 	it("opens a stream only at a stream path", async () => {
 		const o = await owner();
 		await dial(o, "desk", "i1");
-		const r = await o.stub.streamRequest(new Request("https://relay/peers"), { hash: "k", ends: 0, recorded: true });
-		expect(r.status).toBe(404);
+		for (const path of ["/peers", "/peers/x/pane/stream"]) {
+			const r = await o.stub.streamRequest(new Request("https://relay" + path), { hash: "k", ends: 0, recorded: true });
+			expect(r.status).toBe(404);
+		}
 	});
 });
 
@@ -141,10 +129,9 @@ describe("what reaches a daemon", () => {
 		await pending;
 	});
 
-	it("takes HEAD as GET on GET routes, so a header key cannot open the cookie-only pane stream", async () => {
+	it("takes HEAD as GET on GET routes", async () => {
 		const o = await owner();
-		const r = await front("/peers/desk/pane/stream", { method: "HEAD", headers: { "X-API-Key": o.key } });
-		expect(r.status).toBe(401);
+		expect(await front("/events/stream", { method: "HEAD" }).then((r) => r.status)).toBe(401);
 		expect((await call(o, "/api/v1/machines", { method: "HEAD" })).status).toBe(200);
 	});
 });
@@ -300,7 +287,7 @@ describe("request (an MCP tool's call)", () => {
 	it("is buffered whatever the path: /ws/relay never dials, a stream path never streams", async () => {
 		const o = await owner();
 		const desk = await dial(o, "desk", "i1");
-		for (const path of ["/ws/relay", "/events/stream", "/peers/x/pane/stream"]) {
+		for (const path of ["/ws/relay", "/events/stream"]) {
 			const before = desk.frames.length;
 			const pending = o.stub.request("", "GET", path, "daemon_id=desk&install=evil", "null");
 			const f = await waitFor(desk, proto.RelayHTTPRequest, before);

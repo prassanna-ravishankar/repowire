@@ -1,6 +1,6 @@
 // Lane A: daemon dials, the tunnel and streams (Tenant DO in ../tenant.ts).
 import type { Env } from "../env";
-import { type APIKey, DEVICE_KEY_ERROR, cookieKey, headerKey, requestKey, sendsHeaderKey, validKeyShape, validate } from "../keys";
+import { type APIKey, DEVICE_KEY_ERROR, headerKey, requestKey, sendsHeaderKey, validKeyShape, validate } from "../keys";
 import { type Route, route } from "../route";
 import { dialTenant, streamTenant, toTenant } from "./ops";
 import { goError, goJSON } from "../wire";
@@ -10,7 +10,6 @@ import { isObject, readJSON } from "../api/http";
 // of lane B's /api/v1/* (index.ts puts these first).
 export const tunnelRoutes: Route[] = [
 	route("GET", "/events/stream", eventsStream),
-	route("GET", "/peers/:peer/pane/stream", paneStream),
 	route("GET", "/api/v1/daemons", listDaemons),
 	route("GET", "/api/v1/machines", listMachines),
 	route("PUT", "/api/v1/machines/home", setHome),
@@ -67,26 +66,6 @@ async function eventsStream(request: Request, env: Env): Promise<Response> {
 	return streamTenant(env, request, valid);
 }
 
-// paneStream is GET /peers/:peer/pane/stream: a peer's read-only pane view,
-// for its owner's dashboard only (relayserver paneStream). The peer goes on
-// as one escaped segment. Go answers a peer of "." or ".." (%2e) 404 Peer
-// not found; here the runtime resolves dot segments before the Worker sees
-// the URL, so such a request never matches this route: it is an ordinary
-// tunnelled request for the path it resolves to, under the same cookie.
-async function paneStream(request: Request, env: Env, url: URL): Promise<Response> {
-	const valid = await validate(env, cookieKey(request), request);
-	if (!valid) return goError(401, "Unauthorized");
-	let peer: string;
-	try {
-		peer = decodeURIComponent(url.pathname.split("/")[2]);
-	} catch {
-		return new Response("400 Bad Request", { status: 400 });
-	}
-	const target = new URL(url);
-	target.pathname = `/peers/${goPathEscape(peer)}/pane/stream`;
-	return streamTenant(env, new Request(target, request), valid);
-}
-
 // listDaemons is GET /api/v1/daemons: a header key only, as in Go.
 async function listDaemons(request: Request, env: Env): Promise<Response> {
 	const valid = await validate(env, headerKey(request), request);
@@ -132,14 +111,6 @@ function goStringField(body: Record<string, unknown>, name: string): string {
 	}
 	return out;
 }
-
-// goPathEscape is Go's url.PathEscape: a path segment, "/" escaped too.
-function goPathEscape(segment: string): string {
-	return encodeURIComponent(segment)
-		.replace(/[!'()*]/g, (c) => "%" + c.charCodeAt(0).toString(16).toUpperCase())
-		.replace(/%(24|26|2B|2C|3A|3B|3D|40)/g, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)));
-}
-
 // notFound is Go's http.NotFound.
 async function notFound(): Promise<Response> {
 	return new Response("404 page not found\n", { status: 404, headers: { "Content-Type": "text/plain; charset=utf-8", "X-Content-Type-Options": "nosniff" } });

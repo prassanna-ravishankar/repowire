@@ -191,6 +191,7 @@ The hosted relay is being moved to a Cloudflare-native build (`relay-native/`), 
 | Live share links per account | no limit | 100. One more is refused with `429 too many live share links (100); revoke some first`. Expired links don't count. |
 | Share link lifetime (`ttl_secs`, `repowire advanced share --ttl`) | any positive number of seconds | at most 2592000 (30 days), the default. More is refused with `400 ttl_secs must be at most 2592000 (30 days)`. |
 | Legacy `/d/{key}/...` links (the relay key in the URL) | tunnelled to the key's daemon | retired. `relay.repowire.io/d/*` is answered `410` by `repowire-relay-d-retired`, a Worker that keeps no logs; on any other hostname the native relay answers `404`. No current client makes these links; sign in at `/dashboard` instead. |
+| `GET /peers/{peer}/pane/stream` (the pane view, removed from the daemon in #665) | still routed, to a daemon route that no longer exists | no route: the path is an ordinary tunnelled request, which the daemon answers `404` |
 
 Three tunnel details differ as well:
 

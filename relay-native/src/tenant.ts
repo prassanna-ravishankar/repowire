@@ -156,8 +156,8 @@ export class Tenant extends DurableObject<Env> {
 		return this.tunnel(to, url, request);
 	}
 
-	// streamRequest is a client's event or pane stream (relayserver
-	// eventsStream, paneStream). A stream is a long use of its key, like a
+	// streamRequest is a client's event stream (relayserver eventsStream).
+	// A stream is a long use of its key, like a
 	// dial: one that starts in its key's overlap ends with it, even after the
 	// key's alarm fired.
 	async streamRequest(request: Request, key: KeyUse): Promise<Response> {
@@ -905,10 +905,11 @@ function helloAck(id: string, home: string): Frame {
 }
 
 // isStream reports whether a request is one the daemon answers as a stream:
-// the event stream, or an owner's pane view (relayserver eventsStream,
-// paneStream). The Worker has checked who may open each.
+// the event stream (relayserver eventsStream). The Worker has checked who
+// may open it. The daemon's pane view is gone (#665), so native never
+// streams a pane: such a path is an ordinary buffered tunnel request.
 function isStream(method: string, path: string): boolean {
-	return (method === "GET" || method === "HEAD") && (path === "/events/stream" || /^\/peers\/[^/]+\/pane\/stream$/.test(path));
+	return (method === "GET" || method === "HEAD") && path === "/events/stream";
 }
 
 // requestShapeError refuses an MCP tool's request that could carry more than
