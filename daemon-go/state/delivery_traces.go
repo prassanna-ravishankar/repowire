@@ -371,7 +371,10 @@ var deliveryTraceRetention = tableRetention{
 	tables: []string{"delivery_traces"},
 	rules: func(c retentionCutoffs) (records, content []sweepRule) {
 		if c.records != "" {
-			records = append(records, sweepRule{name: "delivery_traces.delete", table: "delivery_traces", where: "ts < ?", args: []any{c.records}})
+			records = append(records, sweepRule{name: "delivery_traces.delete", table: "delivery_traces",
+				// A received ask's doubt stays while its record can still be
+				// created again, so a repeat answers it the same (#1435).
+				where: "ts < ? AND NOT (stage = '" + StageDeliveryUncertain + "' AND trace_id IN (SELECT id FROM remote_inbound))", args: []any{c.records}})
 		}
 		if c.content != "" {
 			content = append(content, sweepRule{name: "delivery_traces.strip", table: "delivery_traces",

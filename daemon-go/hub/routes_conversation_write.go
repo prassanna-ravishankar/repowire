@@ -269,7 +269,13 @@ func (h *Hub) conversationPost(ctx context.Context, w http.ResponseWriter, req C
 				if peer == "" {
 					peer = item.FromPeerID
 				}
-				return ConversationPostResponse{OK: true, ID: item.ID, Peer: peer, Replied: true, MessageID: mid}, nil
+				resp := ConversationPostResponse{OK: true, ID: item.ID, Peer: peer, Replied: true, MessageID: mid}
+				// The sent item is the one that carries a caveat (#1435).
+				if sent, _ := result["sent_item"].(string); sent != "" {
+					resp.ID = sent
+				}
+				resp.Warning, _ = result["warning"].(string)
+				return resp, nil
 			}
 			peer := ix.place[item.ID]
 			if peer == "" {
@@ -384,10 +390,19 @@ func (h *Hub) humanMail(ctx context.Context, human proto.PeerID, to, text string
 		// answered from this result, never sent again.
 		resp.Warning = "delivery to " + string(peer.DisplayName) + " is uncertain; do not resend"
 	}
-	if item, p := h.sentItem(ctx, id); item != "" {
+	if item, p := h.sentItem(context.WithoutCancel(ctx), id); item != "" { // found even if the caller left
 		resp.ID, resp.Peer = item, p
 	}
+	h.markUncertain(ctx, resp)
 	return resp, nil
+}
+
+// markUncertain puts a send's caveat on the item its answer names, before
+// the answer goes, so every read of that item carries it (#1435).
+func (h *Hub) markUncertain(ctx context.Context, resp ConversationPostResponse) {
+	if resp.Warning != "" && h.inbox != nil {
+		h.inbox.MarkSentUncertain(context.WithoutCancel(ctx), resp.ID, resp.Warning)
+	}
 }
 
 // conversationForward passes an item to another agent. An open ask the human
@@ -414,7 +429,10 @@ func (h *Hub) conversationForward(ctx context.Context, ix convIndex, human proto
 	held := h.heldAsk(ctx, req.Forward, human)
 	if item := held; item != nil && (!remote || h.delegableAcross(item.CorrelationID)) {
 		from := string(human)
-		delegated, err := h.delegateAsk(ctx, item.CorrelationID, DelegateRequest{ToPeer: to, Note: strings.TrimSpace(req.Text), FromPeer: &from, asHuman: true})
+		delegated, err := h.delegateAsk(ctx, item.CorrelationID, DelegateRequest{ToPeer: to, Note: strings.TrimSpace(req.Text), FromPeer: &from, asHuman: true,
+			uncertain: func(ctx context.Context, warning string) {
+				h.markUncertain(ctx, ConversationPostResponse{ID: item.ID, Warning: warning})
+			}})
 		if err != nil {
 			return ConversationPostResponse{}, err
 		}
@@ -423,6 +441,7 @@ func (h *Hub) conversationForward(ctx context.Context, ix convIndex, human proto
 			peer = item.FromPeerID
 		}
 		// An uncertain delivery to another machine stays delegated, and says so.
+		// Its caveat was recorded under the ask's claim (uncertain).
 		return ConversationPostResponse{OK: true, ID: item.ID, Peer: peer, Forwarded: "delegated", CorrelationID: item.CorrelationID, Warning: delegated.Warning}, nil
 	}
 	from, body, err := h.forwardedBody(ctx, req.Forward)

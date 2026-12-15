@@ -71,7 +71,15 @@ type InboxItem struct {
 	ResolvedBy       string
 	ResolutionReason string
 	Pushes           []InboxPush
+	// Delivery is "" or DeliveryUncertain, read from the item's delivery
+	// trace (StageDeliveryUncertain); DeliveryWarning is that stage's text.
+	Delivery        string
+	DeliveryWarning string
 }
+
+// DeliveryUncertain is InboxItem.Delivery for a send that may have landed
+// unconfirmed: it is not sent again (#1435).
+const DeliveryUncertain = "uncertain"
 
 // InboxPush is the outcome of pushing one item to one surface. SurfaceRef is
 // the first message the surface rendered (the thread anchor); Refs is every
@@ -122,6 +130,59 @@ const inboxColumns = `id, direction, kind, trace_id, trace_kind, from_peer_id, f
 	to_peer_id, to_name, correlation_id, priority, text, attachments_json, question_json,
 	created_at, read_at, read_surface, replied_at, reply_surface, reply_text, reply_option_id, in_reply_to,
 	resolved_at, resolution, resolved_by, resolution_reason`
+
+// StageDeliveryUncertain is the delivery-trace stage that says an item's
+// send may have landed, unconfirmed, and is not sent again (#1435). Its
+// detail's "warning" is the text a surface shows beside the item.
+const StageDeliveryUncertain = "delivery_uncertain"
+
+// StageDeliverySettled ends an item's delivery_uncertain: the hop it
+// doubted was settled another way (pulled back from the other machine).
+const StageDeliverySettled = "delivery_settled"
+
+// SettleUncertain records delivery_settled for each item on traceID whose
+// delivery is doubted, so it no longer carries the caveat (#1435 review). It
+// returns those items.
+func (s *Store) SettleUncertain(ctx context.Context, traceID, kind string) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT json_extract(detail_json, '$.item_id') FROM delivery_traces
+		WHERE trace_id = ? AND stage = ? AND json_valid(detail_json)`, traceID, StageDeliveryUncertain)
+	if err != nil {
+		return nil, err
+	}
+	var items []string
+	for rows.Next() {
+		var id sql.NullString
+		if err := rows.Scan(&id); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		if id.Valid {
+			items = append(items, id.String)
+		}
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	for _, id := range items {
+		if err := s.RecordTrace(ctx, traceID, kind, StageDeliverySettled, "ok", traceID, "", "", map[string]any{"item_id": id}); err != nil {
+			return nil, err
+		}
+	}
+	return items, nil
+}
+
+// inboxSelect is inboxColumns plus what an item's delivery trace says of
+// it: its own latest delivery_uncertain warning, unless a later
+// delivery_settled settled it, read in the same query (one indexed lookup
+// per row, no query per item). A trace pruned or never written, or a stage
+// with an unreadable detail, reads as NULL: no caveat.
+const inboxSelect = inboxColumns + `,
+	(SELECT CASE WHEN t.stage = '` + StageDeliveryUncertain + `' THEN json_extract(t.detail_json, '$.warning') END
+		FROM delivery_traces t
+		WHERE t.trace_id = inbox_items.trace_id
+		  AND t.stage IN ('` + StageDeliveryUncertain + `', '` + StageDeliverySettled + `')
+		  AND CASE WHEN json_valid(t.detail_json) THEN json_extract(t.detail_json, '$.item_id') END = inbox_items.id
+		ORDER BY t.seq DESC LIMIT 1)`
 
 // NewInboxItemID mints an inbox item id ("inb-" + 8 hex).
 func NewInboxItemID() string {
@@ -192,7 +253,7 @@ func (s *Store) InboxSeq(ctx context.Context) (int64, error) {
 
 // InboxItem loads one item with its push records; (nil, nil) when unknown.
 func (s *Store) InboxItem(ctx context.Context, id string) (*InboxItem, error) {
-	row := s.db.QueryRowContext(ctx, `SELECT `+inboxColumns+` FROM inbox_items WHERE id = ?`, id)
+	row := s.db.QueryRowContext(ctx, `SELECT `+inboxSelect+` FROM inbox_items WHERE id = ?`, id)
 	item, err := scanInboxItem(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -260,7 +321,7 @@ func (s *Store) ListInbox(ctx context.Context, filter InboxFilter) ([]InboxItem,
 			WHERE p.item_id = inbox_items.id AND p.surface = ?) DESC NULLS LAST, ` + order
 		args = append(args, filter.Surface)
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT `+inboxColumns+` FROM inbox_items WHERE `+where+
+	rows, err := s.db.QueryContext(ctx, `SELECT `+inboxSelect+` FROM inbox_items WHERE `+where+
 		` ORDER BY `+order+` LIMIT ?`, append(args, limit)...)
 	if err != nil {
 		return nil, fmt.Errorf("list inbox: %w", err)
@@ -326,7 +387,7 @@ func (s *Store) RecordInboxPush(ctx context.Context, itemID string, push InboxPu
 // HeldInboxItems lists the items held for surface, oldest first, with
 // their push records.
 func (s *Store) HeldInboxItems(ctx context.Context, surface string) ([]InboxItem, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+inboxColumns+` FROM inbox_items
+	rows, err := s.db.QueryContext(ctx, `SELECT `+inboxSelect+` FROM inbox_items
 		WHERE EXISTS (SELECT 1 FROM inbox_pushes p WHERE p.item_id = inbox_items.id AND p.surface = ? AND p.status = ?)
 		ORDER BY rowid ASC`, surface, PushHeld)
 	if err != nil {
@@ -448,7 +509,7 @@ func (s *Store) UnresolvedOutboundAsks(ctx context.Context, cid string) ([]Inbox
 	if cid != "" {
 		where, args = ` AND correlation_id = ?`, append(args, cid)
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT `+inboxColumns+` FROM inbox_items
+	rows, err := s.db.QueryContext(ctx, `SELECT `+inboxSelect+` FROM inbox_items
 		WHERE direction = ? AND kind = 'ask' AND resolved_at IS NULL`+where+`
 		ORDER BY created_at DESC, rowid DESC`, args...)
 	if err != nil {
@@ -512,7 +573,7 @@ func (s *Store) HasBareAckForOutbound(ctx context.Context, cid, asker string) (b
 }
 
 func (s *Store) unrepliedInboxAsks(ctx context.Context, where string, args ...any) ([]InboxItem, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+inboxColumns+` FROM inbox_items
+	rows, err := s.db.QueryContext(ctx, `SELECT `+inboxSelect+` FROM inbox_items
 		WHERE direction = ? AND kind = 'ask' AND replied_at IS NULL`+where+`
 		ORDER BY created_at DESC, rowid DESC`, append([]any{InboxIn}, args...)...)
 	if err != nil {
@@ -636,19 +697,28 @@ func scanInboxItem(row rowScanner) (*InboxItem, error) {
 	var fromID, toID, cid, question, readAt, readSurface, repliedAt, replySurface, replyText, replyOption, inReplyTo sql.NullString
 	var resolvedAt, resolution, resolvedBy, resolutionReason sql.NullString
 	var attachments string
+	var uncertain sql.NullString
 	if err := row.Scan(&item.ID, &item.Direction, &item.Kind, &item.TraceID, &item.TraceKind,
 		&fromID, &item.FromName, &toID, &item.ToName, &cid, &item.Priority, &item.Text,
 		&attachments, &question, &item.CreatedAt, &readAt, &readSurface, &repliedAt, &replySurface, &replyText, &replyOption, &inReplyTo,
-		&resolvedAt, &resolution, &resolvedBy, &resolutionReason); err != nil {
+		&resolvedAt, &resolution, &resolvedBy, &resolutionReason, &uncertain); err != nil {
 		return nil, err
 	}
 	item.FromPeerID, item.ToPeerID, item.CorrelationID = fromID.String, toID.String, cid.String
 	item.ReadAt, item.ReadSurface = readAt.String, readSurface.String
+	// The agent's own read receipt settles the doubt; the trace keeps it.
+
 	item.RepliedAt, item.ReplySurface = repliedAt.String, replySurface.String
 	item.ReplyText, item.ReplyOptionID = replyText.String, replyOption.String
 	item.InReplyTo = inReplyTo.String
 	item.ResolvedAt, item.Resolution = resolvedAt.String, resolution.String
 	item.ResolvedBy, item.ResolutionReason = resolvedBy.String, resolutionReason.String
+	// The doubt holds until something settles it: the agent's own read
+	// receipt, or the item's resolution (a delegated ask answered). The
+	// trace keeps it either way.
+	if uncertain.Valid && item.ReadSurface != ReadByRecipient && item.Resolution == "" {
+		item.Delivery, item.DeliveryWarning = DeliveryUncertain, uncertain.String
+	}
 	if err := json.Unmarshal([]byte(attachments), &item.Attachments); err != nil {
 		return nil, fmt.Errorf("decode inbox attachments: %w", err)
 	}

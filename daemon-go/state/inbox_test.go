@@ -2,9 +2,11 @@ package state
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func newInboxStore(t *testing.T) *Store {
@@ -237,5 +239,153 @@ func TestASurfaceRefNamesTheNewestItem(t *testing.T) {
 	}
 	if ref, _ := store.InboxThreadRef(ctx, "ask-10", "slack"); ref != "1.1" {
 		t.Fatalf("thread ref = %q, want the root", ref)
+	}
+}
+
+// An item's delivery caveat is read from its own delivery trace in the same
+// query that lists it: every item in a list carries its own, an item with
+// no such stage (never written, or pruned) has none and loads without error,
+// and a later stage for another trace never leaks onto it (#1435).
+func TestAnInboxItemReadsItsDeliveryCaveatFromItsTrace(t *testing.T) {
+	ctx := context.Background()
+	store := newInboxStore(t)
+	var ids []string
+	for i := 0; i < 30; i++ {
+		trace := fmt.Sprintf("notif-%d", i)
+		item := &InboxItem{Direction: InboxIn, Kind: "notify", TraceID: trace, TraceKind: "notify", FromPeerID: "repow-h", FromName: "human", ToPeerID: "remote:beta:bob", ToName: "bob@beta", Text: "hi"}
+		if err := store.InsertInboxItem(ctx, item); err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, item.ID)
+		if i%2 == 0 {
+			if err := store.RecordTrace(ctx, trace, "notify", StageDeliveryUncertain, "uncertain", trace, "repow-h", "repow-h", map[string]any{"item_id": item.ID, "warning": "uncertain " + trace}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// Another stage on every trace: only delivery_uncertain counts.
+		if err := store.RecordTrace(ctx, trace, "notify", "inbox_read", "ok", trace, "repow-h", "repow-h", nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	items, err := store.ListInbox(ctx, InboxFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := 0
+	for _, it := range items {
+		var n int
+		if _, err := fmt.Sscanf(it.TraceID, "notif-%d", &n); err != nil {
+			continue
+		}
+		seen++
+		want := ""
+		if n%2 == 0 {
+			want = "uncertain " + it.TraceID
+		}
+		if it.DeliveryWarning != want || (want != "") != (it.Delivery == DeliveryUncertain) {
+			t.Fatalf("%s: delivery %q warning %q, want warning %q", it.TraceID, it.Delivery, it.DeliveryWarning, want)
+		}
+	}
+	if seen != len(ids) {
+		t.Fatalf("listed %d of %d items", seen, len(ids))
+	}
+	// The agent's own read receipt settles the doubt.
+	if _, err := store.db.ExecContext(ctx, `UPDATE inbox_items SET read_surface = ?, read_at = ? WHERE id = ?`, ReadByRecipient, nowISO(), ids[2]); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := store.InboxItem(ctx, ids[2]); err != nil || got.Delivery != "" || got.DeliveryWarning != "" {
+		t.Fatalf("read by its recipient: %+v %v", got, err)
+	}
+	// So does its resolution: a delegated ask answered.
+	if _, err := store.db.ExecContext(ctx, `UPDATE inbox_items SET resolution = 'answered' WHERE id = ?`, ids[4]); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := store.InboxItem(ctx, ids[4]); err != nil || got.Delivery != "" {
+		t.Fatalf("resolved: %+v %v", got, err)
+	}
+	// Another item on the same trace (an answer's copy, #1435 review) does
+	// not inherit a caveat recorded for its sibling.
+	sibling := &InboxItem{Direction: InboxIn, Kind: "notify", TraceID: "notif-6", TraceKind: "notify", FromPeerID: "repow-h", FromName: "human", ToPeerID: "remote:beta:bob", ToName: "bob@beta", Text: "answer"}
+	if err := store.InsertInboxItem(ctx, sibling); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := store.InboxItem(ctx, sibling.ID); err != nil || got.Delivery != "" {
+		t.Fatalf("sibling on a doubted trace: %+v %v", got, err)
+	}
+	// A later delivery_settled ends it; a later doubt brings it back.
+	if settled, err := store.SettleUncertain(ctx, "notif-8", "notify"); err != nil || len(settled) != 1 || settled[0] != ids[8] {
+		t.Fatalf("settled %v %v", settled, err)
+	}
+	if got, _ := store.InboxItem(ctx, ids[8]); got.Delivery != "" {
+		t.Fatalf("settled: %+v", got)
+	}
+	if err := store.RecordTrace(ctx, "notif-8", "notify", StageDeliveryUncertain, "uncertain", "notif-8", "", "", map[string]any{"item_id": ids[8], "warning": "again"}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := store.InboxItem(ctx, ids[8]); got.DeliveryWarning != "again" {
+		t.Fatalf("doubted again: %+v", got)
+	}
+	// An unreadable detail on the trace never makes the item unreadable.
+	// (a matched stage, so its detail is read).
+	if err := store.RecordTrace(ctx, "notif-10", "notify", StageDeliverySettled, "ok", "notif-10", "", "", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.db.ExecContext(ctx, `UPDATE delivery_traces SET detail_json = '{bad' WHERE trace_id = 'notif-10' AND stage = ?`, StageDeliverySettled); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := store.InboxItem(ctx, ids[10]); err != nil || got == nil || got.DeliveryWarning != "uncertain notif-10" {
+		t.Fatalf("beside a malformed detail: %+v %v", got, err)
+	}
+	if _, err := store.ListInbox(ctx, InboxFilter{}); err != nil {
+		t.Fatalf("list beside a malformed detail: %v", err)
+	}
+	// A trace pruned under the item: no caveat, no error.
+	if _, err := store.db.ExecContext(ctx, `DELETE FROM delivery_traces WHERE trace_id = 'notif-0'`); err != nil {
+		t.Fatal(err)
+	}
+	got, err := store.InboxItem(ctx, ids[0])
+	if err != nil || got == nil || got.Delivery != "" || got.DeliveryWarning != "" {
+		t.Fatalf("after pruning: %+v %v", got, err)
+	}
+}
+
+// A received ask's delivery_uncertain stage outlives the records window
+// while its record can still be created again, so a repeat answers it the
+// same; the record's other stages, and a stage with no record, are swept
+// as ever (#1435 review).
+func TestRetentionKeepsAReceivedAsksDoubtWhileItsRecordLives(t *testing.T) {
+	ctx := context.Background()
+	store := newInboxStore(t)
+	rec, _, err := store.CreateInbound(ctx, RemoteInbound{ID: "rq-1", Kind: "ask", FromMachine: "alpha", From: RemotePrincipal{PeerID: "p", DisplayName: "carol", Circle: "c"}, ToPeerID: "bob", Text: "x", CreatedAt: time.Now().Unix(), State: RemoteDispatching})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := store.OpenInboundUncertain(ctx, rec.ID, RemoteDispatching, "bob"); err != nil || !ok {
+		t.Fatalf("open uncertain: %v %v", ok, err)
+	}
+	for _, trace := range []string{"rq-1", "gone"} {
+		if err := store.RecordTrace(ctx, trace, "ask", "routed", "ok", trace, "bob", "", nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.RecordTrace(ctx, "gone", "ask", StageDeliveryUncertain, "uncertain", "gone", "bob", "", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Sweep(ctx, RetentionPolicy{Content: time.Hour, Records: time.Hour}, time.Now().Add(48*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	stages := func(id string) []string {
+		rows, _ := store.StagesFor(ctx, id)
+		var out []string
+		for _, r := range rows {
+			out = append(out, r.Stage)
+		}
+		return out
+	}
+	if got := stages("rq-1"); len(got) != 1 || got[0] != StageDeliveryUncertain {
+		t.Fatalf("rq-1 stages %v, want only its doubt kept", got)
+	}
+	if got := stages("gone"); len(got) != 0 {
+		t.Fatalf("gone stages %v, want swept", got)
 	}
 }

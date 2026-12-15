@@ -24,6 +24,9 @@ import (
 // echoSend is one of the human's sends as an echo shows it.
 type echoSend struct {
 	ID, Peer, Label, Text, State, Surface string
+	// Warning is the send's delivery caveat (an uncertain cross-machine
+	// delivery: do not resend), "" when there is none (#1435).
+	Warning string
 }
 
 // echoNeeded reports whether a conversation_item event is the human's own
@@ -106,6 +109,7 @@ func (p *DaemonPeer) EchoSend(ctx context.Context, peer, id string) (echoSend, b
 			firstText(textField(to, "name"), textField(it, "peer_name")), firstNonNil(to["remote"], it["remote"]))
 		return echoSend{
 			ID: id, Peer: peer, Text: textField(it, "text"), State: textField(it, "state"), Surface: textField(it, "surface"), Label: label,
+			Warning: textField(it, "delivery_warning"),
 		}, true
 	}
 	return echoSend{}, false

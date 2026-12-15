@@ -31,7 +31,7 @@ func commandDaemon(t *testing.T, conversationStatus int, conversationBody string
 		case r.URL.Path == "/inbox":
 			_, _ = w.Write([]byte(`{"items":[{"id":"inb-1","from":"alpha","text":"which branch?","created_at":"` + now + `"},{"id":"inb-3","from":"gamma","text":"deployed","created_at":"` + now + `"}]}`))
 		case r.URL.Path == "/conversation" && r.Method == http.MethodGet:
-			_, _ = w.Write([]byte(`{"items":[{"id":"inb-9","from":{"name":"alpha"},"excerpt":"tests green","created_at":"` + now + `"}]}`))
+			_, _ = w.Write([]byte(`{"items":[{"id":"inb-9","from":{"name":"alpha"},"excerpt":"tests green","created_at":"` + now + `"},{"id":"inb-10","from":{"name":"human","role":"human"},"excerpt":"ship it","delivery":"uncertain","delivery_warning":"delivery to bob@beta is uncertain; do not resend","created_at":"` + now + `"}]}`))
 		case r.URL.Path == "/conversation":
 			w.WriteHeader(conversationStatus)
 			_, _ = w.Write([]byte(conversationBody))
@@ -168,6 +168,10 @@ func TestTelegramAllIsADigest(t *testing.T) {
 	}
 	if got := sent(); len(got) != 1 || !strings.Contains(got[0], "@alpha: tests green") {
 		t.Fatalf("/all = %q", got)
+	}
+	// An uncertain send keeps its caveat in the digest, with no retry (#1435).
+	if got := sent(); !strings.Contains(got[0], "ship it\n  ⚠️ delivery to bob@beta is uncertain; do not resend") {
+		t.Fatalf("/all lost the caveat: %q", got)
 	}
 	if err := bot.onText(context.Background(), "/all lots"); err != nil {
 		t.Fatal(err)

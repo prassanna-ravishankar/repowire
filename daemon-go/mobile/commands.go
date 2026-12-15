@@ -186,7 +186,11 @@ func allDigest(ctx context.Context, d *DaemonPeer, arg, usage string) (lines []s
 	for _, item := range page.Items { // oldest first
 		from, _ := item["from"].(map[string]any)
 		who := senderLabel(firstText(textField(from, "label"), textField(item, "peer_label")), firstText(textField(from, "name"), textField(item, "peer_name")), firstNonNil(from["remote"], item["remote"]))
-		lines = append(lines, "• "+ageOf(textField(item, "created_at"))+" "+who+": "+excerptLine(textField(item, "excerpt")))
+		line := "• " + ageOf(textField(item, "created_at")) + " " + who + ": " + excerptLine(textField(item, "excerpt"))
+		if textField(item, "delivery") == "uncertain" {
+			line += "\n  ⚠️ " + textField(item, "delivery_warning") // never a retry (#1435)
+		}
+		lines = append(lines, line)
 	}
 	return lines, true
 }

@@ -141,9 +141,9 @@ type remoteReceipt struct {
 	Read bool `json:"read,omitempty"`
 	// DeliveryUncertain: the ask is open here, but whether its agent saw
 	// it is unknown (the send may have landed; its receipt was lost), and
-	// it is not sent again (#1369). Only the create that dispatched it says
-	// so; a retried create comes after a lost receipt, which the source
-	// already reports uncertain.
+	// it is not sent again (#1369). The dispatch's delivery_uncertain trace
+	// stage keeps it, so an identical repeat create of the still-open ask
+	// says so too (#1435).
 	DeliveryUncertain bool `json:"delivery_uncertain,omitempty"`
 }
 
@@ -364,6 +364,13 @@ func (h *Hub) remoteCreate(kind string) http.HandlerFunc {
 				writeJSONError(w, http.StatusInternalServerError, "outcome not recorded: "+err.Error())
 				return
 			}
+		} else if record.State == state.RemoteOpen {
+			// A lookup that fails is no proof it landed cleanly: answered
+			// as uncertain, never sent again (#1435 review).
+			var lerr error
+			if out.uncertain, lerr = h.deliveryWasUncertain(ctx, record.ID); lerr != nil {
+				out.uncertain = true
+			}
 		}
 		if out.uncertain && !req.ReadsUncertain {
 			writeJSONError(w, http.StatusBadGateway, "delivery uncertain: the agent's connection ended before it confirmed; the ask is open here and is not sent again")
@@ -373,6 +380,24 @@ func (h *Hub) remoteCreate(kind string) http.HandlerFunc {
 		receipt.Read, receipt.DeliveryUncertain = out.read, out.uncertain
 		writeJSON(w, http.StatusOK, receipt)
 	}
+}
+
+// deliveryWasUncertain reports whether a recorded request's dispatch was
+// uncertain (its delivery_uncertain stage), for a repeat of its create.
+func (h *Hub) deliveryWasUncertain(ctx context.Context, id string) (bool, error) {
+	stages, err := h.store.StagesFor(ctx, id)
+	if err != nil {
+		log.Printf("remote: stages of %s: %v", id, err)
+		return false, err
+	}
+	for _, st := range stages {
+		// Its own dispatch's stage, not an inbox item's on the same trace
+		// (the human forwarding it on, #1435 review).
+		if _, item := st.Detail["item_id"]; st.Stage == state.StageDeliveryUncertain && !item {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // remoteSender is how a remote principal is named to a local agent.
@@ -469,8 +494,15 @@ func (h *Hub) dispatchRemote(ctx context.Context, record state.RemoteInbound, ta
 		got, err := h.store.GetInbound(ctx, record.ID)
 		return got, dispatchOutcome{}, err
 	}
-	if _, err := h.store.AdvanceInbound(ctx, record.ID, state.RemoteDispatching, state.RemoteOpen); err != nil {
-		return record, dispatchOutcome{}, err
+	var openErr error
+	if sendErr != nil {
+		// Its doubt is on the record as it opens (#1435).
+		_, openErr = h.store.OpenInboundUncertain(context.WithoutCancel(ctx), record.ID, state.RemoteDispatching, record.ToPeerID)
+	} else {
+		_, openErr = h.store.AdvanceInbound(ctx, record.ID, state.RemoteDispatching, state.RemoteOpen)
+	}
+	if openErr != nil {
+		return record, dispatchOutcome{}, openErr
 	}
 	// Open either way; a send that may have landed is not sent again, and
 	// the source is told its delivery is unknown, unless the agent has

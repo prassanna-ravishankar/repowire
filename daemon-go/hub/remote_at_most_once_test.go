@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -301,6 +302,41 @@ func TestAHumansForwardAcrossMachinesWhoseReceiptWasLostWarns(t *testing.T) {
 		if r.code != 200 || r.out["forwarded"] != "delegated" || !strings.Contains(warning, "uncertain") || !strings.Contains(warning, "do not delegate again") {
 			t.Fatalf("forward = %d %+v", r.code, r.out)
 		}
+		// The caveat is on the record by the time the answer names it, so
+		// a reload renders it from history (#1435).
+		id, _ := r.out["id"].(string)
+		resp, err := http.Get(alpha.srv.URL + "/inbox/" + id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		item := decodeBody(t, resp)
+		if item["delivery"] != "uncertain" || item["delivery_warning"] != warning {
+			t.Fatalf("GET /inbox/%s = %+v, want delivery uncertain with the warning", id, item)
+		}
+		// Pulled back to an agent here, the doubted hop is settled: the
+		// item stops warning, though it is still open (#1435 review).
+		erin := alpha.agent(t, "erin", "proj", nil)
+		if _, err := alpha.h.reassignAsk(context.Background(), cid, erin.name, "erin owns it"); err != nil {
+			t.Fatalf("reassign: %v", err)
+		}
+		resp, err = http.Get(alpha.srv.URL + "/inbox/" + id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if item := decodeBody(t, resp); item["delivery"] != nil {
+			t.Fatalf("after the pullback GET /inbox/%s = %+v, want no caveat", id, item)
+		}
+		// And announced: the item's latest conversation_item no longer
+		// carries it, so an echo elsewhere drops its caveat line.
+		eventually(t, func() bool {
+			var last map[string]any
+			for _, e := range alpha.h.reg.GetEvents() {
+				if e["type"] == "conversation_item" && e["item_id"] == id {
+					last = e
+				}
+			}
+			return last != nil && last["delivery"] == nil
+		})
 	case <-time.After(5 * time.Second):
 		t.Fatal("the forward never returned")
 	}
@@ -348,5 +384,124 @@ func TestAnOlderSourceHearsAnUncertainAskAsAnUnknownOutcome(t *testing.T) {
 	if err != nil || record.State != state.RemoteOpen {
 		t.Fatalf("inbound %+v %v, want the ask open", record, err)
 	}
+	// A repeat of the same create returns the recorded outcome, never a
+	// plain success, and dispatches nothing (#1435).
+	repeat := remoteCreateRequest{ID: id, From: state.RemotePrincipal{PeerID: "repow-1-old", DisplayName: "old", Circle: "proj"}, ToPeer: string(bobID), Text: "from an older daemon", ExpectedEpoch: epoch}
+	var receipt remoteReceipt
+	if status, err := alpha.h.remote.machineCall(context.Background(), "beta", "/remote/ask", repeat, &receipt); status != http.StatusBadGateway || err == nil {
+		t.Fatalf("an older source's repeat heard %d %v, want 502", status, err)
+	}
+	repeat.ReadsUncertain = true
+	if status, err := alpha.h.remote.machineCall(context.Background(), "beta", "/remote/ask", repeat, &receipt); err != nil || status != http.StatusOK || !receipt.DeliveryUncertain || receipt.State != state.RemoteOpen {
+		t.Fatalf("a current source's repeat heard %d %+v %v, want delivery_uncertain", status, receipt, err)
+	}
 	back.quiet(t, 300*time.Millisecond)
+}
+
+// A reply through /inbox/{id}/reply to an agent on another machine whose
+// connection ended before it confirmed answers with the warning, and its
+// item carries it, as a send through /conversation does (#1435 review).
+func TestAnInboxReplyAcrossMachinesWhoseReceiptWasLostKeepsItsCaveat(t *testing.T) {
+	_, alpha, beta := humanMesh(t)
+	bobID, _, frames := beta.silentAgent(t, "bob", "1")
+	if code, out := beta.post(t, "/notify", map[string]any{"from_peer": string(bobID), "to_peer": "human", "text": "fyi: merged"}); code != 200 {
+		t.Fatalf("note = %d %+v", code, out)
+	}
+	merged := waitInbox(t, alpha, func(it state.InboxItem) bool { return it.Text == "fyi: merged" })
+	type result struct {
+		code int
+		out  map[string]any
+	}
+	done := make(chan result, 1)
+	go func() {
+		code, out := alpha.post(t, "/inbox/"+merged.ID+"/reply", map[string]any{"surface": "dashboard", "text": "thanks, ship it"})
+		done <- result{code, out}
+	}()
+	select {
+	case <-frames:
+	case <-time.After(3 * time.Second):
+		t.Fatal("bob never got the reply")
+	}
+	beta.agent(t, "bob", "1", &bobID)
+	select {
+	case r := <-done:
+		warning, _ := r.out["warning"].(string)
+		if r.code != 200 || !strings.Contains(warning, "uncertain") {
+			t.Fatalf("reply = %d %+v", r.code, r.out)
+		}
+		id, _ := r.out["sent_item"].(string)
+		resp, err := http.Get(alpha.srv.URL + "/inbox/" + id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if item := decodeBody(t, resp); item["delivery"] != "uncertain" || item["delivery_warning"] != warning {
+			t.Fatalf("GET /inbox/%s = %+v, want delivery uncertain with the warning", id, item)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the reply never returned")
+	}
+}
+
+// A delegation to another machine whose outcome is uncertain records the
+// caveat under the ask's claim, so a pullback, which takes the claim, always
+// finds it to settle (#1435 review).
+func TestAnUncertainDelegationRecordsItsCaveatUnderTheClaim(t *testing.T) {
+	_, alpha, beta := humanMesh(t)
+	carol := alpha.agent(t, "carol", "proj", nil)
+	bobID, _, frames := beta.silentAgent(t, "bob", "1")
+	bob, _ := beta.h.reg.GetPeer(bobID)
+	asked := decodeBody(t, postJSON(t, alpha.srv.URL+"/ask", map[string]any{"from_peer": string(carol.id), "to_peer": "prass", "text": "which port?"}))
+	cid := asked["correlation_id"].(string)
+	human, _ := alpha.h.ask.reg.GetPeerByName("prass", nil)
+	if human == nil {
+		t.Fatal("no human peer")
+	}
+	from := string(human.PeerID)
+	var called, underClaim atomic.Bool
+	done := make(chan error, 1)
+	go func() {
+		_, err := alpha.h.delegateAsk(context.Background(), cid, DelegateRequest{ToPeer: string(bob.DisplayName) + "@beta", FromPeer: &from, asHuman: true,
+			uncertain: func(context.Context, string) {
+				called.Store(true)
+				if _, err := alpha.h.ask.asks.Claim(cid); err != nil {
+					underClaim.Store(true)
+				} else {
+					alpha.h.ask.asks.Release(cid)
+				}
+			}})
+		done <- err
+	}()
+	select {
+	case <-frames:
+	case <-time.After(3 * time.Second):
+		t.Fatal("bob never got the delegated ask")
+	}
+	beta.agent(t, "bob", "1", &bobID)
+	select {
+	case err := <-done:
+		if err != nil || !called.Load() || !underClaim.Load() {
+			t.Fatalf("delegate: %v; uncertain called %v, under the claim %v", err, called.Load(), underClaim.Load())
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the delegation never returned")
+	}
+}
+
+// A repeat create asks about its own dispatch: an inbox item's caveat on the
+// same trace (the human forwarding the ask on) is not that (#1435 review).
+func TestARepeatCreateReadsOnlyItsOwnDispatchDoubt(t *testing.T) {
+	_, alpha, _ := humanMesh(t)
+	ctx := context.Background()
+	if err := alpha.h.store.RecordTrace(ctx, "ask-x1", "ask", state.StageDeliveryUncertain, "uncertain", "ask-x1", "", "", map[string]any{"item_id": "inb-1", "warning": "w"}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := alpha.h.deliveryWasUncertain(ctx, "ask-x1"); got {
+		t.Fatal("an item's caveat read as the dispatch's")
+	}
+	if err := alpha.h.store.RecordTrace(ctx, "ask-x1", "ask", state.StageDeliveryUncertain, "uncertain", "ask-x1", "", "", nil); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := alpha.h.deliveryWasUncertain(ctx, "ask-x1"); !got {
+		t.Fatal("the dispatch's own doubt went unread")
+	}
 }

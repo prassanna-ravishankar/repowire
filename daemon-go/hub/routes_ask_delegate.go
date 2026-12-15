@@ -36,6 +36,9 @@ type DelegateRequest struct {
 	// Forward), never from a request body: only then does a delegation to
 	// another machine go as the human (remoteCaller).
 	asHuman bool
+	// uncertain records an uncertain hop to another machine, under the
+	// ask's claim, so a pullback that follows always finds it to settle.
+	uncertain func(ctx context.Context, warning string)
 }
 
 // DelegateResponse reports the new recipient and the whole chain.
@@ -120,7 +123,11 @@ func (h *Hub) delegateAsk(ctx context.Context, cid string, req DelegateRequest) 
 		return DelegateResponse{}, delegateErr(cid, ask, service.ErrNotHolder)
 	}
 	if acrossErr == nil {
-		return h.delegateRemote(ctx, ask, by, acrossName, acrossMachine, req)
+		resp, err := h.delegateRemote(ctx, ask, by, acrossName, acrossMachine, req)
+		if err == nil && resp.Warning != "" && req.uncertain != nil {
+			req.uncertain(ctx, resp.Warning)
+		}
+		return resp, err
 	}
 	target, err := h.delegateTarget(ctx, ask, req)
 	if err != nil {

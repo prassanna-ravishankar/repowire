@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"strings"
@@ -99,5 +100,30 @@ func TestHumanSendReadReceiptContract(t *testing.T) {
 	stream.waitEvent(t, func(e map[string]any) bool {
 		return e["type"] == "conversation_item" && e["item_id"] == id && e["from_role"] == "human" &&
 			e["surface"] == "telegram" && e["state"] == "read"
+	})
+}
+
+// A caveat recorded on a send is announced, though its state stays the
+// same, so an echo already shown elsewhere can say it (#1435 review).
+func TestASendsCaveatIsAnnounced(t *testing.T) {
+	s := newInboxStack(t)
+	messages := service.NewMessages(s.store)
+	s.h.WithMessages(messages)
+	s.mcpDel.WithMessages(messages)
+	carol := s.connect(t, map[string]any{"display_name": "carol", "circle": "1", "backend": "claude-code", "role": "agent", "path": "/work/carol"}, nil)
+	// In pull mode the send waits unread, so its caveat stands.
+	if _, err := s.h.setMessageDelivery(context.Background(), string(carol.id), "pull"); err != nil {
+		t.Fatal(err)
+	}
+	stream := s.openStream(t, "")
+	sent := decodeBody(t, postJSON(t, s.srv.URL+"/conversation", map[string]any{"to": string(carol.id), "text": "ship it", "idempotency_key": "c1", "surface": "ios"}))
+	id, _ := sent["id"].(string)
+	first := stream.waitEvent(t, func(e map[string]any) bool { return e["type"] == "conversation_item" && e["item_id"] == id })
+	if first["delivery"] != nil {
+		t.Fatalf("a plain send announced a caveat: %v", first)
+	}
+	s.inbox.MarkSentUncertain(context.Background(), id, "delivery to carol is uncertain; do not resend")
+	stream.waitEvent(t, func(e map[string]any) bool {
+		return e["type"] == "conversation_item" && e["item_id"] == id && e["delivery"] == "uncertain"
 	})
 }

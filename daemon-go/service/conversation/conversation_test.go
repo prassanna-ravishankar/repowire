@@ -233,3 +233,25 @@ func TestEventItemsArePlain(t *testing.T) {
 		t.Fatalf("default types = %v", DefaultTypes)
 	}
 }
+
+// A send whose delivery is uncertain carries it into the conversation as
+// delivery and delivery_warning; one without carries neither (#1435).
+func TestAnUncertainSendCarriesItsCaveat(t *testing.T) {
+	items := Direct([]state.InboxItem{
+		{ID: "i1", Direction: state.InboxOut, Kind: "notify", TraceID: "notif-1", FromPeerID: "h", ToPeerID: "remote:beta:bob", ToName: "bob@beta", Text: "hi",
+			Delivery: state.DeliveryUncertain, DeliveryWarning: "delivery to bob@beta is uncertain; do not resend"},
+		{ID: "i2", Direction: state.InboxOut, Kind: "notify", TraceID: "notif-2", FromPeerID: "h", ToPeerID: "remote:beta:bob", ToName: "bob@beta", Text: "fine"},
+	}, nil, fakeLook{})
+	byID := map[string]Item{}
+	for _, it := range items {
+		byID[it.ID] = it
+	}
+	raw, _ := json.Marshal(byID["i1"])
+	if !strings.Contains(string(raw), `"delivery":"uncertain"`) || !strings.Contains(string(raw), `"delivery_warning":"delivery to bob@beta is uncertain; do not resend"`) {
+		t.Fatalf("uncertain send = %s", raw)
+	}
+	raw, _ = json.Marshal(byID["i2"])
+	if strings.Contains(string(raw), `"delivery`) {
+		t.Fatalf("plain send = %s", raw)
+	}
+}
