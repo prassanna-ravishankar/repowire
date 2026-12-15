@@ -51,3 +51,14 @@ func readMain(t *testing.T) string {
 	}
 	return string(raw)
 }
+
+// The rename runs only when the resolved identity allows it: with an unusable
+// machine_name and an unread recorded name, a start must move nothing (#1409).
+func TestTheRenameRunsOnlyWhenTheIdentitySettles(t *testing.T) {
+	src := readMain(t)
+	settle := strings.Index(src, "service.SettleMachineName(")
+	guard := strings.LastIndex(src[:max(settle, 0)], "if store != nil && identity.Settle {")
+	if settle < 0 || guard < 0 || strings.Count(src[guard:settle], "\n") > 6 {
+		t.Fatal("SettleMachineName is not guarded by identity.Settle")
+	}
+}

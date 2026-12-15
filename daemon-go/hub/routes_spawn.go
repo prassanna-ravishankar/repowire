@@ -23,7 +23,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"os"
 	"sort"
 	"strings"
 	"time"
@@ -1048,13 +1047,4 @@ func (h *Hub) writeQuiesceError(w http.ResponseWriter, qerr error, ctx context.C
 		"error": inProgressErr,
 		"hint":  inProgressHint,
 	})
-}
-
-// selfHostname returns the daemon hostname for the same-host gate (used by main
-// wiring; here for the package's convenience).
-func selfHostname() string {
-	if hn, err := os.Hostname(); err == nil && hn != "" {
-		return hn
-	}
-	return "unknown"
 }

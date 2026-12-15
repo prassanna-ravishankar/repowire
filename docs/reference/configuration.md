@@ -2,7 +2,7 @@
 
 Config lives at `~/.repowire/config.yaml`. `repowire setup` creates the file with `0600` permissions.
 
-**A mistyped setting does not stop the daemon.** The daemon runs as a KeepAlive service, so a refused config is a crash loop. A key whose value has the wrong type (`relay.enabled: definitely`, `daemon.spawn.commands: [codex]`) keeps its default, and the daemon logs a startup warning naming it and its line (never its value, which may be a credential). `repowire status --check` prints the same warnings without starting anything. Inside a nested block (`daemon.spawn`, `daemon.mcp_http`, `daemon.orchestrator_recall`, `approvals`) only the mistyped keys are dropped. Blocks that carry credentials (`relay`, `telegram`, `slack`) are read whole or not at all: if any key in one cannot be read, the whole block reverts to its defaults (off), so a key is never sent to a default endpoint. A security control fails closed instead: when `approvals.tools` (or the whole block) cannot be read, the default tools are held for approval. The load still fails for a file that is not valid YAML, a `daemon:` that is not a mapping, and a mistyped `daemon.host`, `daemon.port`, `daemon.auth_token` or `daemon.circle_boundary`, since starting on another address, without the auth token, or with another circle boundary would be worse than not starting. `routing:` has its own recovery rules, [below](#routing).
+**A mistyped setting does not stop the daemon.** The daemon runs as a KeepAlive service, so a refused config is a crash loop. A key whose value has the wrong type (`relay.enabled: definitely`, `daemon.spawn.commands: [codex]`) keeps its default, and the daemon logs a startup warning naming it and its line (never its value, which may be a credential). `repowire status --check` prints the same warnings without starting anything. Inside a nested block (`daemon.spawn`, `daemon.mcp_http`, `daemon.orchestrator_recall`, `approvals`) only the mistyped keys are dropped. Blocks that carry credentials (`relay`, `telegram`, `slack`) are read whole or not at all: if any key in one cannot be read, the whole block reverts to its defaults (off), so a key is never sent to a default endpoint. A security control fails closed instead: when `approvals.tools` (or the whole block) cannot be read, the default tools are held for approval. The load still fails for a file that is not valid YAML, a `daemon:` that is not a mapping, and a mistyped `daemon.host`, `daemon.port`, `daemon.auth_token` or `daemon.circle_boundary`, since starting on another address, without the auth token, or with another circle boundary would be worse than not starting. A mistyped `daemon.machine_name` is not fatal: the machine keeps the name it ran as ([below](#daemonmachine_name)). `routing:` has its own recovery rules, [below](#routing).
 
 ```yaml
 daemon:
@@ -11,6 +11,7 @@ daemon:
   auth_token: "rw_local_..."
   circle_boundary: session
   message_delivery: push
+  machine_name: desk   # optional; defaults to the hostname
   delivery_queue_ttl_seconds: 86400
   delivery_queue_max_per_peer: 100
   orchestrator_recall:
@@ -108,6 +109,7 @@ section delimiter:
 REPOWIRE_DAEMON__PORT=9000
 REPOWIRE_DAEMON__AUTH_TOKEN=rw_...
 REPOWIRE_DAEMON__CIRCLE_BOUNDARY=window
+REPOWIRE_DAEMON__MACHINE_NAME=desk
 REPOWIRE_RELAY__URL=wss://relay.repowire.io
 TELEGRAM_BOT_TOKEN=...
 TELEGRAM_CHAT_ID=...
@@ -151,6 +153,20 @@ Changing this setting does not rewrite durable peer identities already recorded
 in the daemon. Stop and recreate peers that should adopt the new boundary.
 Restart and backend-switch refuse to replace the last pane in a window, because
 killing it would destroy the window before tmux could place its replacement.
+
+## `daemon.machine_name`
+
+This machine's name on the mesh and the relay: in addresses (`peer_id@machine`), `repowire machines`, and the machine id the daemon connects to the relay as. Unset, it is the hostname. Set it when the hostname changes on its own (on macOS a `.local` name can change with the network), when two machines share a hostname (the relay refuses the second with `machine_id_taken`), or to run two daemons on one host. A name is letters, digits, `.`, `_` and `-`, at most 63 characters, starting with a letter or digit. One that is not, or that is not a string, does not stop the daemon and does not rename the machine: it keeps the name it last ran as (its hostname on a first start), and the warning naming `daemon.machine_name` is in the startup log, `repowire doctor` and `/health` (`config_warnings`). It is read at startup: restart the daemon after changing it.
+
+With `machine_name` unset, the machine's name follows its hostname, so a hostname that changes (on macOS a `.local` name and a DHCP-assigned one alternate with the network) is a rename: the daemon logs `machine name: this machine was ... and is now ...` and moves its records with it. Set `machine_name` to pin the name.
+
+Setting or changing it on a machine in use is a rename, and the machine keeps what it has:
+
+- On the first start under a new name, the daemon moves its own records from the old name (the hostname, or the previous `machine_name`): pane-ownership records, so `kill` and `restart` keep their proof, and ACP session bindings, so their sessions stay adoptable. A start that stops partway is finished by the next one.
+- The relay keeps the machine as home: home follows the daemon's install (its state database), not its name. Paired devices are paired with the account, not the machine.
+- Agents reconnect under the new name. An address another machine holds under the old name (`peer_id@old`) no longer resolves; lists show the new one on their next read.
+
+The state directory (`~/.repowire`) belongs to one machine. A copy on a second machine (Migration Assistant, a restored backup, a synced dotfiles folder) makes two machines one install, and the relay then moves home between them on every connect: give the copy a fresh state directory. A machine renamed together with a fresh state database is a new machine to the relay, and home stays with the old name until it is moved: `repowire machines home MACHINE_ID`.
 
 ## `daemon.message_delivery`
 

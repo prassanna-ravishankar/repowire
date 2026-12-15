@@ -26,6 +26,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -303,7 +304,22 @@ func runDaemon() {
 	// without the registry learning the tracker's shape. It also builds the
 	// QueryTracker + MessageRouter the delivery/session groups need.
 	h := hub.NewHubWithTransport(reg, transport, *authToken)
-	selfMachine, _ := os.Hostname()
+	// This machine's name on the mesh and the relay: daemon.machine_name, else
+	// the hostname (#1403). A machine_name that cannot be used keeps the name
+	// the machine ran as (the load warned, and /health says so): it neither
+	// stops the daemon nor renames the machine.
+	recordedMachine, _, err := store.MachineNames(ctx)
+	if err != nil {
+		log.Printf("machine name: could not read the recorded name: %v", err)
+	}
+	identity := config.ResolveMachineName(cfg.Daemon, recordedMachine, err == nil)
+	selfMachine := identity.Name
+	configWarnings := slices.Clone(cfg.Warnings)
+	if identity.Warning != "" {
+		log.Print(identity.Warning)
+		configWarnings = append(configWarnings, identity.Warning)
+	}
+	h.WithMachine(selfMachine).WithConfigWarnings(configWarnings)
 
 	// (6) Application services. AskTracker is the in-memory open-ask store;
 	// PeerDelivery composes registry-access + transport-choice + ask/notify
@@ -366,6 +382,15 @@ func runDaemon() {
 	// later consult.
 	container := service.NewTmuxContainer()
 	ownership := service.NewFileOwnership(selfMachine, container.Probe)
+	if store != nil && identity.Settle {
+		hostname, _ := os.Hostname()
+		// A rename that cannot finish is not fatal (a KeepAlive service would
+		// crash-loop): records left under the old name fail closed (kill and
+		// restart refuse those panes), and the next start finishes it.
+		if err := service.SettleMachineName(ctx, store, ownership, selfMachine, hostname); err != nil {
+			log.Printf("machine name %q: the rename did not finish, and the next start retries it: %v", selfMachine, err)
+		}
+	}
 	// Per-backend launch commands come from -spawn-commands (JSON), which
 	// `repowire serve` populates from config.daemon.spawn.commands. An empty/invalid
 	// map keeps spawn disabled-by-default (SpawnService.Enabled()==false → 503);
