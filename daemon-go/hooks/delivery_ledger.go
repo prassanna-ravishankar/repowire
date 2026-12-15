@@ -1,6 +1,7 @@
 package hooks
 
 import (
+	"context"
 	"sync"
 	"time"
 )
@@ -22,16 +23,18 @@ const (
 )
 
 // DeliveryLedger is the delivery_ids one receiver injected, oldest first,
-// bounded by count and by age. It lives as long as the receiver's process
-// (the ws-hook) or thread (the Codex bridge), across its reconnects; a repeat
-// that reaches a new process is injected again.
+// bounded by count and by age, and the ones it is injecting now. It lives as
+// long as the receiver's process (the ws-hook, the Codex bridge), across its
+// reconnects and the bridge's threads; a repeat that reaches a new process is
+// injected again.
 type DeliveryLedger struct {
-	mu    sync.Mutex
-	max   int
-	ttl   time.Duration
-	now   func() time.Time
-	at    map[string]time.Time
-	order []string
+	mu       sync.Mutex
+	max      int
+	ttl      time.Duration
+	now      func() time.Time
+	at       map[string]time.Time
+	order    []string
+	inflight map[string]chan struct{}
 }
 
 // NewDeliveryLedger is a ledger with the default bounds.
@@ -40,29 +43,72 @@ func NewDeliveryLedger() *DeliveryLedger {
 }
 
 func newDeliveryLedger(max int, ttl time.Duration, now func() time.Time) *DeliveryLedger {
-	return &DeliveryLedger{max: max, ttl: ttl, now: now, at: map[string]time.Time{}}
+	return &DeliveryLedger{max: max, ttl: ttl, now: now, at: map[string]time.Time{}, inflight: map[string]chan struct{}{}}
 }
 
-// Seen reports whether id was injected within the ledger's age. An empty id
-// (a frame without receipts) is never seen.
-func (l *DeliveryLedger) Seen(id string) bool {
-	if l == nil || id == "" {
-		return false
+// uniqueID reports whether id carries at least 128 random bits: a trailing
+// run of 32 or more hex digits, hyphens aside (a UUID, a remote request's
+// id). Only such an id names one delivery; an older daemon's 8-digit ids
+// can repeat, and one of those is never taken for a repeat.
+func uniqueID(id string) bool {
+	run := 0
+	for i := len(id) - 1; i >= 0; i-- {
+		c := id[i]
+		switch {
+		case c == '-':
+		case '0' <= c && c <= '9', 'a' <= c && c <= 'f', 'A' <= c && c <= 'F':
+			run++
+		default:
+			return run >= 32
+		}
 	}
+	return run >= 32
+}
+
+// Begin claims id for one injection. seen is true when id was injected
+// already: the caller acks the repeat and injects nothing. Otherwise the
+// caller injects and then calls done with whether the runtime took it, so
+// only a taken frame is remembered and a failed one is retried. A repeat
+// that comes while the first is still being injected (a replacement socket,
+// a reopened thread) waits for its outcome; err is ctx's if it gives up
+// first. An id that is empty or not unique (uniqueID) is never tracked.
+func (l *DeliveryLedger) Begin(ctx context.Context, id string) (seen bool, done func(ok bool), err error) {
+	if l == nil || !uniqueID(id) {
+		return false, func(bool) {}, nil
+	}
+	for {
+		l.mu.Lock()
+		if at, ok := l.at[id]; ok && l.now().Sub(at) < l.ttl {
+			l.mu.Unlock()
+			return true, nil, nil
+		}
+		wait, busy := l.inflight[id]
+		if !busy {
+			mine := make(chan struct{})
+			l.inflight[id] = mine
+			l.mu.Unlock()
+			return false, func(ok bool) { l.finish(id, mine, ok) }, nil
+		}
+		l.mu.Unlock()
+		select {
+		case <-wait:
+		case <-ctx.Done():
+			return false, nil, ctx.Err()
+		}
+	}
+}
+
+// finish ends id's injection: remembered if the runtime took it.
+func (l *DeliveryLedger) finish(id string, mine chan struct{}, ok bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	at, ok := l.at[id]
-	return ok && l.now().Sub(at) < l.ttl
-}
-
-// Record notes that id was injected. Call it only after the runtime took the
-// frame: a refused or failed injection is not recorded, so a repeat retries.
-func (l *DeliveryLedger) Record(id string) {
-	if l == nil || id == "" {
+	if l.inflight[id] == mine {
+		delete(l.inflight, id)
+		close(mine)
+	}
+	if !ok {
 		return
 	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
 	now := l.now()
 	// order is oldest first, as each id enters it once: drop what is past
 	// its age, add id, then drop past the count.

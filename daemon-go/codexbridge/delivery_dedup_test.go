@@ -14,6 +14,9 @@ import (
 	"github.com/repowire/repowire/daemon-go/hooks"
 )
 
+// dedupID is a delivery id as the daemon mints it: a whole UUID.
+const dedupID = "notif-delivery-0f8e2a6b-3c1d-4e5f-9a7b-112233445566"
+
 // appServerCounting answers each turn/start, failing while fail is set, and
 // counts the ones it took.
 func appServerCounting(t *testing.T, ctx context.Context, fail *atomic.Bool) (*Bridge, *atomic.Int32) {
@@ -84,7 +87,7 @@ func TestTheBridgeInjectsARepeatedDeliveryOnce(t *testing.T) {
 	defer cancel()
 	b, took := appServerCounting(t, ctx, new(atomic.Bool))
 	p := &threadPeer{bridge: b, id: "thread-1"}
-	frame := map[string]any{"type": "notify", "delivery_id": "d-1", "text": "hello"}
+	frame := map[string]any{"type": "notify", "delivery_id": dedupID, "text": "hello"}
 
 	first, firstDaemon := meshPair(t, ctx)
 	p.inject(ctx, first, frame)
@@ -93,7 +96,7 @@ func TestTheBridgeInjectsARepeatedDeliveryOnce(t *testing.T) {
 	}
 	second, secondDaemon := meshPair(t, ctx)
 	p.inject(ctx, second, frame)
-	if ack := ackOn(t, ctx, secondDaemon); ack["status"] != "accepted" || ack["detail"] != hooks.DuplicateDetail || ack["delivery_id"] != "d-1" {
+	if ack := ackOn(t, ctx, secondDaemon); ack["status"] != "accepted" || ack["detail"] != hooks.DuplicateDetail || ack["delivery_id"] != dedupID {
 		t.Fatalf("repeat ack = %v", ack)
 	}
 	if got := took.Load(); got != 1 {
@@ -109,7 +112,7 @@ func TestTheBridgeRetriesARepeatWhoseStartFailed(t *testing.T) {
 	fail.Store(true)
 	b, took := appServerCounting(t, ctx, fail)
 	p := &threadPeer{bridge: b, id: "thread-1"}
-	frame := map[string]any{"type": "notify", "delivery_id": "d-1", "text": "hello"}
+	frame := map[string]any{"type": "notify", "delivery_id": dedupID, "text": "hello"}
 	client, daemon := meshPair(t, ctx)
 	p.inject(ctx, client, frame)
 	if ack := ackOn(t, ctx, daemon); ack["status"] != "failed" {
@@ -132,7 +135,7 @@ func TestARepeatAfterAThreadIsReopenedIsStillADuplicate(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	b, took := appServerCounting(t, ctx, new(atomic.Bool))
-	frame := map[string]any{"type": "notify", "delivery_id": "d-1", "text": "hello"}
+	frame := map[string]any{"type": "notify", "delivery_id": dedupID, "text": "hello"}
 	before := &threadPeer{bridge: b, id: "thread-1"}
 	client, daemon := meshPair(t, ctx)
 	before.inject(ctx, client, frame)

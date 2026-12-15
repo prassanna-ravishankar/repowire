@@ -3,6 +3,7 @@ package hooks
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -18,34 +19,106 @@ import (
 	"github.com/repowire/repowire/daemon-go/proto"
 )
 
+// uid is a delivery id as the daemon mints it: a whole UUID.
+func uid(n int) string {
+	return fmt.Sprintf("notif-delivery-%08x-0000-4000-8000-%012x", n, n)
+}
+
+// take begins and ends one injection of id that the runtime took.
+func take(t *testing.T, l *DeliveryLedger, id string) {
+	t.Helper()
+	seen, done, err := l.Begin(context.Background(), id)
+	if err != nil || seen {
+		t.Fatalf("begin %s: seen %v, err %v", id, seen, err)
+	}
+	done(true)
+}
+
+func seen(l *DeliveryLedger, id string) bool {
+	s, done, _ := l.Begin(context.Background(), id)
+	if !s && done != nil {
+		done(false)
+	}
+	return s
+}
+
 func TestTheDeliveryLedgerIsBoundedByCountAndAge(t *testing.T) {
 	now := time.Unix(1000, 0)
 	l := newDeliveryLedger(3, time.Hour, func() time.Time { return now })
-	if l.Seen("") || (*DeliveryLedger)(nil).Seen("d1") {
+	if seen(l, "") || seen(nil, uid(1)) {
 		t.Fatal("an empty id or a nil ledger saw a delivery")
 	}
-	l.Record("")
-	for _, id := range []string{"d1", "d2", "d3"} {
-		l.Record(id)
+	for _, n := range []int{1, 2, 3} {
+		take(t, l, uid(n))
 	}
-	if !l.Seen("d1") || !l.Seen("d3") || len(l.order) != 3 {
+	if !seen(l, uid(1)) || !seen(l, uid(3)) || len(l.order) != 3 {
 		t.Fatalf("ledger = %v", l.order)
 	}
-	l.Record("d4") // over the count: the oldest goes
-	if l.Seen("d1") || !l.Seen("d2") || !l.Seen("d4") {
+	take(t, l, uid(4)) // over the count: the oldest goes
+	if seen(l, uid(1)) || !seen(l, uid(2)) || !seen(l, uid(4)) {
 		t.Fatalf("after a fourth, ledger = %v", l.order)
 	}
-	l.Record("d2") // already there: no second entry, its age kept
-	if len(l.order) != 3 {
-		t.Fatalf("a repeat Record grew the ledger: %v", l.order)
-	}
 	now = now.Add(time.Hour) // every entry now at its age
-	if l.Seen("d2") || l.Seen("d4") {
+	if seen(l, uid(2)) || seen(l, uid(4)) {
 		t.Fatal("an entry past its age was seen")
 	}
-	l.Record("d5") // drops the expired on the way in
-	if len(l.order) != 1 || !l.Seen("d5") {
+	take(t, l, uid(5)) // drops the expired on the way in
+	if len(l.order) != 1 || !seen(l, uid(5)) {
 		t.Fatalf("after expiry, ledger = %v", l.order)
+	}
+}
+
+// Only an id with 128 random bits names one delivery: an older daemon's
+// 8-digit ids can repeat, so they are never taken for a repeat.
+func TestOnlyAUniqueDeliveryIDIsTracked(t *testing.T) {
+	l := NewDeliveryLedger()
+	for _, id := range []string{"notif-delivery-abcd1234", "ask-delivery-0badf00d", "qd-0123456789ab", "d-1"} {
+		take(t, l, id)
+		if seen(l, id) {
+			t.Fatalf("%s was taken for a repeat", id)
+		}
+	}
+	for _, id := range []string{uid(7), "ask-delivery-" + "0f8e2a6b-3c1d-4e5f-9a7b-112233445566", "notif-1797000000-" + strings.Repeat("ab", 16), "qd-" + strings.Repeat("0a", 16)} {
+		take(t, l, id)
+		if !seen(l, id) {
+			t.Fatalf("%s was not remembered", id)
+		}
+	}
+}
+
+// A repeat that comes while the first copy is being injected waits for its
+// outcome: taken, it is a repeat; failed, the repeat injects. A repeat that
+// gives up waiting injects nothing.
+func TestARepeatWaitsForTheFirstCopysInjection(t *testing.T) {
+	l := NewDeliveryLedger()
+	for _, ok := range []bool{true, false} {
+		id := uid(map[bool]int{true: 10, false: 11}[ok])
+		_, done, _ := l.Begin(context.Background(), id)
+		got := make(chan bool, 1)
+		go func() {
+			s, again, err := l.Begin(context.Background(), id)
+			if err == nil && !s {
+				again(true)
+			}
+			got <- s
+		}()
+		select {
+		case <-got:
+			t.Fatal("the repeat did not wait for the first copy")
+		case <-time.After(100 * time.Millisecond):
+		}
+		done(ok)
+		if s := <-got; s != ok {
+			t.Fatalf("first taken=%v: repeat seen=%v", ok, s)
+		}
+	}
+	id := uid(12)
+	_, done, _ := l.Begin(context.Background(), id)
+	defer done(false)
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if s, _, err := l.Begin(ctx, id); s || err == nil {
+		t.Fatalf("a repeat that gave up: seen %v, err %v", s, err)
 	}
 }
 
@@ -122,17 +195,17 @@ func TestTheWSHookInjectsARepeatedDeliveryOnce(t *testing.T) {
 	ledger := NewDeliveryLedger()
 
 	first, firstPeer := meshPair(t, ctx)
-	handleMessage(ctx, first, ledger, notifyFrame("d-1"), proto.Pane{}, "", proto.CircleBoundarySession, 0)
+	handleMessage(ctx, first, ledger, notifyFrame(uid(1)), proto.Pane{}, "", proto.CircleBoundarySession, 0)
 	if ack := readAck(t, ctx, firstPeer); ack["status"] != "accepted" || ack["detail"] == DuplicateDetail {
 		t.Fatalf("first ack = %v", ack)
 	}
 	second, secondPeer := meshPair(t, ctx) // the replacement socket
-	handleMessage(ctx, second, ledger, notifyFrame("d-1"), proto.Pane{}, "", proto.CircleBoundarySession, 0)
-	if ack := readAck(t, ctx, secondPeer); ack["status"] != "accepted" || ack["detail"] != DuplicateDetail || ack["delivery_id"] != "d-1" {
+	handleMessage(ctx, second, ledger, notifyFrame(uid(1)), proto.Pane{}, "", proto.CircleBoundarySession, 0)
+	if ack := readAck(t, ctx, secondPeer); ack["status"] != "accepted" || ack["detail"] != DuplicateDetail || ack["delivery_id"] != uid(1) {
 		t.Fatalf("repeat ack = %v", ack)
 	}
 	// Another delivery still goes in.
-	handleMessage(ctx, second, ledger, notifyFrame("d-2"), proto.Pane{}, "", proto.CircleBoundarySession, 0)
+	handleMessage(ctx, second, ledger, notifyFrame(uid(2)), proto.Pane{}, "", proto.CircleBoundarySession, 0)
 	if ack := readAck(t, ctx, secondPeer); ack["detail"] == DuplicateDetail {
 		t.Fatalf("a new delivery read as a repeat: %v", ack)
 	}
@@ -148,13 +221,13 @@ func TestTheWSHookRetriesARepeatWhoseInjectionFailed(t *testing.T) {
 	t.Setenv(claudeMessagingSocketEnv, "uds:"+filepath.Join(shortDir(t), "nobody.sock"))
 	ledger := NewDeliveryLedger()
 	client, peer := meshPair(t, ctx)
-	handleMessage(ctx, client, ledger, notifyFrame("d-1"), proto.Pane{}, "", proto.CircleBoundarySession, 0)
+	handleMessage(ctx, client, ledger, notifyFrame(uid(1)), proto.Pane{}, "", proto.CircleBoundarySession, 0)
 	if ack := readAck(t, ctx, peer); ack["status"] != "failed" {
 		t.Fatalf("first ack = %v", ack)
 	}
 	socket, taken := inboxServer(t)
 	t.Setenv(claudeMessagingSocketEnv, "uds:"+socket)
-	handleMessage(ctx, client, ledger, notifyFrame("d-1"), proto.Pane{}, "", proto.CircleBoundarySession, 0)
+	handleMessage(ctx, client, ledger, notifyFrame(uid(1)), proto.Pane{}, "", proto.CircleBoundarySession, 0)
 	if ack := readAck(t, ctx, peer); ack["status"] != "accepted" || ack["detail"] == DuplicateDetail {
 		t.Fatalf("retry ack = %v", ack)
 	}

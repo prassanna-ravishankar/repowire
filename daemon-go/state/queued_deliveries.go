@@ -39,7 +39,7 @@ type QueuedDelivery struct {
 }
 
 func newDeliveryID() (string, error) {
-	var b [6]byte
+	var b [16]byte // 128 bits: a receiver dedupes on it (#1366)
 	if _, err := rand.Read(b[:]); err != nil {
 		return "", err
 	}

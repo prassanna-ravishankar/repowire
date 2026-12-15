@@ -1183,10 +1183,16 @@ func (p *threadPeer) inject(ctx context.Context, conn *websocket.Conn, frame map
 	cid := stringValue(frame, "correlation_id")
 	text := stringValue(frame, "text") + hooks.FormatAttachments(frame["attachments"])
 	deliveryID := stringValue(frame, "delivery_id")
-	if p.bridge.injected().Seen(deliveryID) {
+	seen, done, err := p.bridge.injected().Begin(ctx, deliveryID)
+	switch {
+	case err != nil: // gave up waiting on the first copy's injection
+		return
+	case seen:
 		p.deliveryAck(ctx, conn, deliveryID, kind, "accepted", hooks.DuplicateDetail)
 		return
 	}
+	taken := false
+	defer func() { done(taken) }()
 	if text == "" {
 		p.deliveryAck(ctx, conn, deliveryID, stringValue(frame, "type"), "failed", "empty delivery")
 		return
@@ -1200,7 +1206,6 @@ func (p *threadPeer) inject(ctx context.Context, conn *websocket.Conn, frame map
 	text = hooks.FormatInboundMessage(firstNonempty(stringValue(frame, "from_peer"), "unknown"), stringValue(frame, "from_role"), stringValue(frame, "to_peer"), kind, cid, stringValue(frame, "message_id"), text) + proto.RecallBlock(stringValue(frame, "recall"))
 	input := []any{map[string]any{"type": "text", "text": text}}
 	input = append(input, attachmentInputs(frame["attachments"])...)
-	var err error
 	if activeTurn != "" {
 		_, err = p.bridge.call(callCtx, "turn/steer", map[string]any{"threadId": p.id, "expectedTurnId": activeTurn, "input": input})
 		if err != nil {
@@ -1214,7 +1219,7 @@ func (p *threadPeer) inject(ctx context.Context, conn *websocket.Conn, frame map
 		p.deliveryAck(ctx, conn, deliveryID, kind, "failed", err.Error())
 		return
 	}
-	p.bridge.injected().Record(deliveryID)
+	taken = true
 	p.deliveryAck(ctx, conn, deliveryID, kind, "accepted", "codex thread API")
 }
 

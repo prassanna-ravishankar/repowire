@@ -547,11 +547,16 @@ func handleMessage(ctx context.Context, conn *websocket.Conn, ledger *DeliveryLe
 	if typ != "ask" && typ != "notify" && typ != "broadcast" {
 		return false, unsafeStrikes
 	}
-	deliveryID := stringValue(data, "delivery_id")
-	if ledger.Seen(deliveryID) {
+	seen, done, err := ledger.Begin(ctx, stringValue(data, "delivery_id"))
+	switch {
+	case err != nil: // gave up waiting on the first copy's injection
+		return false, unsafeStrikes
+	case seen:
 		sendDeliveryAck(ctx, conn, data, "accepted", DuplicateDetail)
 		return false, unsafeStrikes
 	}
+	taken := false
+	defer func() { done(taken) }()
 	from, to, text := firstNonempty(stringValue(data, "from_peer"), "unknown"), stringValue(data, "to_peer"), stringValue(data, "text")+formatAttachments(data["attachments"])
 	injected := formatInboundMessage(from, stringValue(data, "from_role"), to, typ, stringValue(data, "correlation_id"), stringValue(data, "message_id"), text) + proto.RecallBlock(stringValue(data, "recall"))
 	backend := firstNonempty(os.Getenv("REPOWIRE_BACKEND"), "claude-code")
@@ -561,7 +566,7 @@ func handleMessage(ctx context.Context, conn *websocket.Conn, ledger *DeliveryLe
 		if socket == "" {
 			detail = "Claude native inbox unavailable; Claude Code 2.1.224 or newer is required"
 		} else if err := injectClaudeInbox(socket, injected); err == nil {
-			ledger.Record(deliveryID)
+			taken = true
 			sendDeliveryAck(ctx, conn, data, "accepted", "claude inbox socket")
 			return false, unsafeStrikes
 		} else {
