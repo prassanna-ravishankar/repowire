@@ -44,7 +44,7 @@ spec:
         imagePullPolicy: {{ .Values.image.pullPolicy }}
         ports:
         - containerPort: {{ .Values.relay.port }}
-        command: ["repowire", "relay", "start", "--host", "{{ .Values.relay.host }}", "--port", "{{ .Values.relay.port }}"]
+        command: ["repowire", "advanced", "relay", "start", "--host", "{{ .Values.relay.host }}", "--port", "{{ .Values.relay.port }}"]
         {{- if .Values.oauth.enabled }}
         env:
         - name: REPOWIRE_RELAY_OAUTH_ISSUER

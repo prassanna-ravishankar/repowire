@@ -19,4 +19,4 @@ COPY --from=go-builder /repowire /usr/local/bin/repowire
 USER repowire
 EXPOSE 8000
 ENTRYPOINT ["repowire"]
-CMD ["relay", "start", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["advanced", "relay", "start", "--host", "0.0.0.0", "--port", "8000"]
