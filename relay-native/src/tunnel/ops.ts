@@ -34,7 +34,7 @@ export function dialTenant(env: Env, request: Request, valid: APIKey): Promise<R
 	return env.TENANT.getByName(valid.tenant).fetch(new Request(op, { method: request.method, headers }));
 }
 
-// streamTenant is a client's event or pane stream.
+// streamTenant is a client's event stream.
 export function streamTenant(env: Env, request: Request, valid: APIKey): Promise<Response> {
 	return env.TENANT.getByName(valid.tenant).streamRequest(clientRequest(request), { hash: valid.hash, ends: valid.ends ?? 0, recorded: valid.recorded });
 }

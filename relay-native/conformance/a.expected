@@ -16,8 +16,7 @@ an app with a bad key is 401 Invalid API key
 event stream without a key is 401
 the daemon's Content-Length never reaches the caller
 X-Repowire-Timeout sets the deadline, capped at 90s
-pane stream takes the cookie only
-pane stream reaches the daemon as one escaped segment
+native: pane paths are refused at the relay (old daemons never see them)
 a dial without Upgrade is 426 and leaves the daemon connected
 machine_list names the other machines
 machine_request reaches the machine as remote_request and its answer comes back

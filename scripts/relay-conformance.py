@@ -104,6 +104,10 @@ ACCESS_NATIVE: dict[str, str] = {
     # Retired on native (decision, 2026-12-15): the relay Worker does not serve
     # /d/; production routes it to a 410 stub that logs nothing.
     "GET /d/{key}/peers": "404 404 404 404 404 404",
+    # Retired on native (#665): the daemon's pane view is gone, but daemons
+    # from before still serve it, so native refuses the path itself, before
+    # any key lookup, rather than let the plain tunnel open it to every key.
+    "GET /peers/alice/pane/stream (cookie)": "404 404 404 404 404 404",
 }
 
 
@@ -817,7 +821,8 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
         async def tunnel_rules():
             # Who reaches the tunnel and how: paths outside the daemon's roots,
             # a browser without a key, an app with a bad one, the caller's
-            # deadline, and the owner-only pane view.
+            # deadline, and the owner-only pane view (Go), which native
+            # refuses outright (#665).
             owner = new_key()  # its own tenant: earlier sections may have rotated theirs away
             jar = {"rw_token": owner}
             seen: list = []
@@ -850,12 +855,22 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
                 await http.get("/peers", cookies=jar, headers={"X-Repowire-Timeout": asked})
                 deadlines.append(seen[-1].get("timeout_ms") if seen else None)
             check("X-Repowire-Timeout sets the deadline, capped at 90s", deadlines == [45000, 90000, 30000], str(deadlines))
-            r = await http.get("/peers/a%20b/pane/stream", headers={"Authorization": f"Bearer {owner}"})
-            check("pane stream takes the cookie only", r.status_code == 401, str(r.status_code))
-            seen.clear()
-            r = await http.get("/peers/a%20b/pane/stream?rows=5", cookies=jar)
-            req = seen[-1] if seen else {}
-            check("pane stream reaches the daemon as one escaped segment", r.status_code == 200 and req.get("type") == "http_stream_request" and req.get("path") == "/peers/a%20b/pane/stream" and req.get("query_string") == "rows=5", f"{r.status_code} {req.get('path')} {req.get('query_string')}")
+            if (await http.get("/health")).headers.get("x-repowire-relay") == "native":
+                # Old daemons still serve the pane view: no credential, and no
+                # spelling the daemon's mux would read as it, reaches one.
+                seen.clear()
+                got = []
+                for path in ("/peers/a%20b/pane/stream?rows=5", "/peers/x/pane", "/peers/x/%70ane/stream"):
+                    for how in ({"headers": {"Authorization": f"Bearer {owner}"}}, {"cookies": jar}, {"headers": {"X-API-Key": new_key()}}, {}):
+                        got.append((await http.get(path, **how)).status_code)
+                check("native: pane paths are refused at the relay (old daemons never see them)", set(got) == {404} and not seen, f"{sorted(set(got))} seen={[m.get('path') for m in seen]}")
+            else:
+                r = await http.get("/peers/a%20b/pane/stream", headers={"Authorization": f"Bearer {owner}"})
+                check("pane stream takes the cookie only", r.status_code == 401, str(r.status_code))
+                seen.clear()
+                r = await http.get("/peers/a%20b/pane/stream?rows=5", cookies=jar)
+                req = seen[-1] if seen else {}
+                check("pane stream reaches the daemon as one escaped segment", r.status_code == 200 and req.get("type") == "http_stream_request" and req.get("path") == "/peers/a%20b/pane/stream" and req.get("query_string") == "rows=5", f"{r.status_code} {req.get('path')} {req.get('query_string')}")
             # A dial that is not a WebSocket handshake is refused before it
             # can replace the connected daemon.
             r = await http.get("/ws/relay?daemon_id=rules&install=conformance", headers={"Authorization": f"Bearer {owner}"})
@@ -1254,8 +1269,7 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
 
             # Attack paths: /d/ reaches only the buffered tunnel. A paired
             # device's key asking for /ws/relay through it never connects as
-            # a daemon, and the owner's daemon stays connected (no 4000); a
-            # pane stream through it is one buffered request, never live.
+            # a daemon, and the owner's daemon stays connected (no 4000).
             p = (await http.post("/api/v1/pair", headers={"X-API-Key": owner})).json()
             # The devices section spends this client's claims (10, then one
             # every 6 s): wait out the refill.
@@ -1277,10 +1291,6 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
             listed = [d.get("daemon_id") for d in (await http.get("/api/v1/daemons", headers={"X-API-Key": owner})).json()]
             stays = not daemon.task.done() and daemon.ws.protocol.close_rcvd is None
             check("a device key's legacy /d/ dial never connects", bool(device) and status != 101 and stays and listed == ["legacy"], f"{status} stays={stays} {listed}")
-            before = len(daemon.seen)
-            r = await http.get(f"/d/{owner}/peers/x/pane/stream", timeout=10)
-            kinds = [m.get("type") for m in daemon.seen[before:] if m.get("path") == "/peers/x/pane/stream"]
-            check("a legacy /d/ pane stream is buffered, never live", r.status_code == 200 and kinds == ["http_request"], f"{r.status_code} {kinds}")
             await daemon.close()
 
         @section("access")
