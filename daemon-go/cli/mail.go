@@ -50,8 +50,10 @@ func runPeerSend(c *client, a args) int {
 		// An uncertain delivery is said before the wait: if the wait times
 		// out, the sender still knows to wait on the thread, not resend.
 		for _, raw := range anySlice(result["recipients"]) {
-			if d, _ := raw.(map[string]any); stringValue(d, "state") == "uncertain" {
-				fmt.Fprintf(os.Stderr, "warning: %s\n", first(stringValue(d, "note"), "delivery to "+stringValue(d, "to")+" is uncertain; do not resend"))
+			d, _ := raw.(map[string]any)
+			if w := uncertainNote(d, "do not resend"); w != "" {
+				// The thread is named, so an interrupted wait can resume.
+				fmt.Fprintf(os.Stderr, "warning: %s (thread %s)\n", w, thread)
 			}
 		}
 		return waitAndPrint(c, from, thread, a.integer("timeout", 60))
@@ -111,6 +113,11 @@ func runPeerReply(c *client, a args) int {
 		return 0
 	}
 	fmt.Println(stringValue(result, "outcome") + " " + first(stringValue(result, "thread_id"), a.pos[0]))
+	if sent, ok := result["sent"].(map[string]any); ok {
+		if w := uncertainNote(sent, "do not send it again"); w != "" {
+			fmt.Printf("warning: %s\n", w)
+		}
+	}
 	return 0
 }
 
@@ -148,15 +155,27 @@ func forwardWarning(result map[string]any) string {
 	if delegated, ok := result["delegated"].(map[string]any); ok {
 		return stringValue(delegated, "warning")
 	}
-	sent, ok := result["sent"].(map[string]any)
-	if !ok || stringValue(sent, "state") != "uncertain" {
+	sent, _ := result["sent"].(map[string]any)
+	if w := uncertainNote(sent, ""); w != "" {
+		return w + "; do not forward it again"
+	}
+	return ""
+}
+
+// uncertainNote is a delivery's uncertainty in words, "" unless its state is
+// uncertain: the daemon's note, else a plain one ending in fallback.
+func uncertainNote(d map[string]any, fallback string) string {
+	if stringValue(d, "state") != "uncertain" {
 		return ""
 	}
-	detail := first(stringValue(sent, "note"), stringValue(sent, "error"))
-	if detail == "" {
-		detail = "delivery to " + stringValue(sent, "to") + " is uncertain"
+	if note := first(stringValue(d, "note"), stringValue(d, "error")); note != "" {
+		return note
 	}
-	return detail + "; do not forward it again"
+	plain := "delivery to " + stringValue(d, "to") + " is uncertain"
+	if fallback != "" {
+		plain += "; " + fallback
+	}
+	return plain
 }
 
 func runPeerWait(c *client, a args) int {

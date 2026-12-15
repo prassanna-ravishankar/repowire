@@ -202,7 +202,23 @@ func TestSendSaysAnUncertainDeliveryBeforeItWaits(t *testing.T) {
 	_ = w.Close()
 	os.Stderr = old
 	errOut, _ := io.ReadAll(r)
-	if !strings.Contains(string(errOut), "warning: "+note) {
+	if !strings.Contains(string(errOut), "warning: "+note+" (thread ask-1)") {
 		t.Fatalf("--wait warned %q", errOut)
+	}
+}
+
+// reply says an uncertain delivery of its new mail, which a repeat would
+// send twice (#1369 review).
+func TestReplyPrintsAnUncertainSend(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"outcome": "sent", "thread_id": "msg-1", "sent": map[string]any{"to": "bob@beta", "state": "uncertain"}})
+	}))
+	defer server.Close()
+	c := &client{base: server.URL, http: server.Client()}
+	out := captureStdout(t, func() {
+		runPeerReply(c, parse([]string{"msg-1", "thanks", "--from-peer", "alpha"}))
+	})
+	if !strings.Contains(out, "warning: delivery to bob@beta is uncertain; do not send it again") {
+		t.Fatalf("printed %q", out)
 	}
 }
