@@ -665,11 +665,12 @@ func scanInboxItem(row rowScanner) (*InboxItem, error) {
 		&resolvedAt, &resolution, &resolvedBy, &resolutionReason, &uncertain); err != nil {
 		return nil, err
 	}
-	if uncertain.Valid {
-		item.Delivery, item.DeliveryWarning = DeliveryUncertain, uncertain.String
-	}
 	item.FromPeerID, item.ToPeerID, item.CorrelationID = fromID.String, toID.String, cid.String
 	item.ReadAt, item.ReadSurface = readAt.String, readSurface.String
+	// The agent's own read receipt settles the doubt; the trace keeps it.
+	if uncertain.Valid && item.ReadSurface != ReadByRecipient {
+		item.Delivery, item.DeliveryWarning = DeliveryUncertain, uncertain.String
+	}
 	item.RepliedAt, item.ReplySurface = repliedAt.String, replySurface.String
 	item.ReplyText, item.ReplyOptionID = replyText.String, replyOption.String
 	item.InReplyTo = inReplyTo.String

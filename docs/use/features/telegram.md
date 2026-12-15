@@ -71,7 +71,7 @@ Send a photo when an agent should inspect it: it goes to the orchestrator, or to
 | Swipe-reply | Answer that message; on anything that is not an open ask, a new message to its agent |
 | Swipe-reply `/fwd @peer [note]` | Forward that message to another agent; to `name@machine` it is sent on, quoted, and an open ask stays yours |
 | `/inbox` | What needs you (open asks, oldest first), then what is unread |
-| `/all [n]` | A digest of the last `n` items (default 10, at most 50) across every agent: messages, agent-to-agent chatter and delivery stages |
+| `/all [n]` | A digest of the last `n` items (default 10, at most 50) across every agent: messages, agent-to-agent chatter and delivery stages. A send of yours whose delivery is uncertain carries its warning on the next line; it is never sent again |
 | `/agents` (or `/peers`, `/list`) | Open the paged agent picker |
 | `/start`, `/help` | How this chat works |
 | `/keyboard on` / `/keyboard off` | Show or hide the persistent keyboard (Inbox, Peers) |

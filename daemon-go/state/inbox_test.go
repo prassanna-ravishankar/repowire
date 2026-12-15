@@ -288,6 +288,13 @@ func TestAnInboxItemReadsItsDeliveryCaveatFromItsTrace(t *testing.T) {
 	if seen != len(ids) {
 		t.Fatalf("listed %d of %d items", seen, len(ids))
 	}
+	// The agent's own read receipt settles the doubt.
+	if _, err := store.db.ExecContext(ctx, `UPDATE inbox_items SET read_surface = ?, read_at = ? WHERE id = ?`, ReadByRecipient, nowISO(), ids[2]); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := store.InboxItem(ctx, ids[2]); err != nil || got.Delivery != "" || got.DeliveryWarning != "" {
+		t.Fatalf("read by its recipient: %+v %v", got, err)
+	}
 	// A trace pruned under the item: no caveat, no error.
 	if _, err := store.db.ExecContext(ctx, `DELETE FROM delivery_traces WHERE trace_id = 'notif-0'`); err != nil {
 		t.Fatal(err)
