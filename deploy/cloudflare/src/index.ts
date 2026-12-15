@@ -139,8 +139,17 @@ async function route(request: Request, env: Env): Promise<Response> {
 // from the one running, it drains the old relay (SIGTERM: daemons get 1012,
 // Litestream makes its final sync), waits for it to exit, and only then
 // starts the new one. One relay at a time means one writer of the replica.
+//
+// Every change to the container (start, and a drain for a changed launch, a
+// wedge or a hold) is a transition made by settle(), one at a time, and
+// requests that want the same end state share the transition in flight. So
+// a running relay gets one SIGTERM, however many requests arrive while it
+// drains: a second one interrupts Litestream's final sync (2026-12-15 hold
+// drill), and the entrypoint ignores repeats for the platform's own.
+type Want = "running" | "held";
+
 export class Relay extends DurableObject<Env> {
-	private ready: Promise<void> | undefined;
+	private transition: { want: Want; done: Promise<void> } | undefined;
 	private monitoring: Promise<void> | undefined;
 	private running: string | undefined; // fingerprint of the launch now running
 
@@ -160,22 +169,42 @@ export class Relay extends DurableObject<Env> {
 		if (this.env.RELAY_HOLD === "1") {
 			// Held: no relay runs, so nothing writes the replica (a rollback
 			// is moving the data elsewhere). Daemons retry on 503.
-			if (this.ctx.container!.running) {
-				console.log("relay held: draining the running relay");
-				await this.drain();
-			}
+			await this.settle("held");
 			return new Response("relay held\n", { status: 503, headers: { "Retry-After": "30" } });
 		}
-		this.ready ??= this.ensureRelay().finally(() => {
-			this.ready = undefined;
-		});
-		await this.ready;
+		await this.settle("running");
 		const url = new URL(request.url);
 		url.protocol = "http:";
 		url.host = "relay";
 		const forwarded = new Request(url, request);
 		forwarded.headers.delete("Host");
 		return this.ctx.container!.getTcpPort(PORT).fetch(forwarded);
+	}
+
+	// settle brings the container to `want`. A transition to the same end
+	// state already in flight is shared; another waits for the one in flight
+	// to finish, whatever its outcome, so two never touch the container at once.
+	private settle(want: Want): Promise<void> {
+		if (this.transition?.want === want) {
+			return this.transition.done;
+		}
+		const before = this.transition?.done.catch(() => undefined) ?? Promise.resolve();
+		const done: Promise<void> = before
+			.then(() => (want === "held" ? this.hold() : this.ensureRelay()))
+			.finally(() => {
+				if (this.transition?.done === done) {
+					this.transition = undefined;
+				}
+			});
+		this.transition = { want, done };
+		return done;
+	}
+
+	private async hold(): Promise<void> {
+		if (this.ctx.container!.running) {
+			console.log("relay held: draining the running relay");
+			await this.drain();
+		}
 	}
 
 	// ensureRelay returns once the wanted relay answers /health, replacing a
@@ -243,6 +272,7 @@ export class Relay extends DurableObject<Env> {
 	}
 
 	// drain stops the running relay gracefully, or after DRAIN_MS for good.
+	// Only a transition calls it (settle), so it is never run twice at once.
 	private async drain(): Promise<void> {
 		const container = this.ctx.container!;
 		const exited = container.monitor().catch(() => undefined);
