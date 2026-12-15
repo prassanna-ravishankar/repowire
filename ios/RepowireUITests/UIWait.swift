@@ -11,7 +11,8 @@ import XCTest
 /// failure says whether it was close or hung. Each look is timed too: on
 /// the hosted runner one query sometimes blocks for tens of seconds (#1380),
 /// so a look over a second (scaled) prints what it queried and how long it
-/// took, and a rest whose look ran past the whole budget fails as a stall.
+/// took. A rest whose look ran past the whole budget starts again once with a
+/// fresh budget, and fails as a stall only if a look stalls again.
 enum UIWait {
     /// Printed once, on first use, so a log says which pace it ran at.
     static let scale: Double = {
@@ -31,11 +32,14 @@ enum UIWait {
         /// The slowest single look: a query, not the condition, when it
         /// runs past the whole budget.
         var longestLook: TimeInterval = 0
+        /// A rest that started again after a stalled look: `elapsed` counts
+        /// both tries, `budget` is each one's.
+        var restarted = false
         var stalled: Bool { longestLook > budget }
         var description: String {
             let took = String(format: "%.1f s", elapsed)
             let of = String(format: "%.0f s, scale %.0f", budget, UIWait.scale)
-            if held { return "held after \(took) of \(of)" }
+            if held { return "held after \(took) of \(of)" + (restarted ? ", started again after a stalled look" : "") }
             guard stalled else { return "not within \(of)" }
             return String(
                 format: "one look took %.1f s, past the whole %.1f s budget, scale %.0f: the query stalled", longestLook, budget,
@@ -79,20 +83,37 @@ enum UIWait {
     /// scaled budget runs out. The first look is never compared with itself:
     /// "steady" means unchanged across a poll (#1367). Two looks that agree
     /// with one past the whole budget between them are not a poll apart, so
-    /// they fail, as a stall (#1380). Returns the last two samples, so a
-    /// failure can say what kept changing.
+    /// they are not a rest (#1380): the wait starts again once with a fresh
+    /// budget and empty samples, so it never compares across the stall, and
+    /// fails as a stall only if a look stalls again (#1430). Returns the
+    /// last two samples, so a failure can say what kept changing.
     static func steady<Value: Equatable>(
         _ seconds: TimeInterval, _ what: @autoclosure () -> String = "", poll: TimeInterval = 0.3, _ sample: () -> Value
     ) -> (outcome: Outcome, previous: Value?, last: Value?) {
         var previous: Value?
         var last: Value?
-        let looked = looking(seconds, what(), poll: poll) {
-            let now = sample()
-            defer { (previous, last) = (last, now) }
-            return now == last
+        func attempt() -> Outcome {
+            (previous, last) = (nil, nil)
+            return looking(seconds, what(), poll: poll) {
+                let now = sample()
+                defer { (previous, last) = (last, now) }
+                return now == last
+            }
+        }
+        var looked = attempt()
+        var elapsed = looked.elapsed
+        let restarted = looked.stalled
+        if restarted {
+            print(
+                String(
+                    format: "UIWait %@: one look took %.1f s, past the whole %.1f s budget: starting again", what(), looked.longestLook,
+                    looked.budget))
+            looked = attempt()
+            elapsed += looked.elapsed
         }
         let outcome = Outcome(
-            held: looked.held && !looked.stalled, elapsed: looked.elapsed, budget: looked.budget, longestLook: looked.longestLook)
+            held: looked.held && !looked.stalled, elapsed: elapsed, budget: looked.budget, longestLook: looked.longestLook,
+            restarted: restarted)
         return (report(outcome, what()), previous, last)
     }
 
