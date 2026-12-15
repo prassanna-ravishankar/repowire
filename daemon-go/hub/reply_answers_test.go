@@ -3,7 +3,6 @@ package hub
 import (
 	"context"
 	"fmt"
-	"net/http"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -67,27 +66,6 @@ func TestHumanReplyToAnAskersNoteAnswersTheAsk(t *testing.T) {
 		t.Fatalf("inbox reply on the note = %+v", got)
 	}
 
-	// 4. Telegram's plain text right under the note (answer_only).
-	a4 := ask("deploy it?")
-	note(a4)
-	var noteRef string
-	deadline := time.Now().Add(2 * time.Second)
-	for noteRef == "" && time.Now().Before(deadline) {
-		for r := refs.Load(); r > 800; r-- {
-			if found, _ := s.store.InboxItemBySurfaceRef(context.Background(), "telegram", strconv.FormatInt(r, 10)); found != nil && found.Kind == "notify" && found.InReplyTo == a4 {
-				noteRef = strconv.FormatInt(r, 10)
-				break
-			}
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	if noteRef == "" {
-		t.Fatal("the note was never pushed")
-	}
-	got = decodeBody(t, postJSON(t, s.srv.URL+"/inbox/reply", map[string]any{"surface": "telegram", "surface_ref": noteRef, "ref": "999", "text": "Answered", "answer_only": true}))
-	if got["action"] != "acked" || got["correlation_id"] != a4 || !closed(a4) {
-		t.Fatalf("plain text under the note = %+v", got)
-	}
 }
 
 // A note that points at nothing open, or at another peer's ask, does not
@@ -108,9 +86,6 @@ func TestReplyToANoteThatNamesNoOpenAskOfItsSenderIsANewAsk(t *testing.T) {
 	}
 	if ask, _ := s.asks.Get(alphaAsk); ask.Closed {
 		t.Fatal("another peer's note answered alpha's ask")
-	}
-	if resp := postJSON(t, s.srv.URL+"/inbox/reply", map[string]any{"surface": "telegram", "surface_ref": "1", "text": "x", "answer_only": true}); resp.StatusCode != http.StatusNotFound {
-		t.Fatalf("answer_only on nothing = %d", resp.StatusCode)
 	}
 }
 

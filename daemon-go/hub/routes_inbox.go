@@ -57,21 +57,10 @@ type InboxReplyRequest struct {
 	OptionID   *string `json:"option_id,omitempty"`
 	// Attachments ride the answer or the new ask.
 	Attachments []map[string]any `json:"attachments,omitempty"`
-	// AnswerOnly makes the reply act only when the item rendered as exactly
-	// that ref holds an ask the human can answer now with this reply (text
-	// alone does not answer a choice), or is its asker's note pointing at
-	// such an ask (#734); anything else is a 404 and nothing is sent. A
-	// surface sets it for plain text typed right under a message.
-	AnswerOnly bool `json:"answer_only,omitempty"`
-}
-
-// earlierAnswer is an immutable snapshot carried by a successful plain reply
-// that answered an ask behind the rendered progress note. replyOnce caches it.
-type earlierAnswer struct {
-	ItemID        string `json:"item_id"`
-	CorrelationID string `json:"correlation_id"`
-	Excerpt       string `json:"excerpt"`
-	SurfaceRef    string `json:"surface_ref,omitempty"`
+	// AnswerOnly is only read to refuse it: answer_only was removed
+	// (#1124), and a client still sending it is told so rather than having
+	// its plain text silently taken as an ordinary reply.
+	AnswerOnly *bool `json:"answer_only,omitempty"`
 }
 
 type inboxReadRequest struct {
@@ -236,6 +225,10 @@ func (h *Hub) handleInboxReply(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) {
 		return
 	}
+	if req.AnswerOnly != nil {
+		writeJSONError(w, http.StatusBadRequest, "answer_only was removed (#1124): reply on the ask's own message to answer it")
+		return
+	}
 	ctx := r.Context()
 	id := r.PathValue("id")
 	// A surface's retry of the same human message gets the first outcome back
@@ -268,13 +261,7 @@ func (h *Hub) inboxReply(ctx context.Context, id string, req InboxReplyRequest) 
 		if req.Surface == "" || req.SurfaceRef == "" {
 			return nil, routeErr(http.StatusUnprocessableEntity, "surface and surface_ref are required without an item id")
 		}
-		lookup := h.inbox.BySurfaceRef
-		if req.AnswerOnly {
-			// Only the item rendered as that very ref; whether it points at an
-			// open ask is decided below, by the one rule (askAnsweredBy).
-			lookup = h.inbox.RenderedAs
-		}
-		found, err := lookup(ctx, req.Surface, req.SurfaceRef)
+		found, err := h.inbox.BySurfaceRef(ctx, req.Surface, req.SurfaceRef)
 		if err != nil {
 			return nil, routeErr(http.StatusInternalServerError, err.Error())
 		}
@@ -283,47 +270,7 @@ func (h *Hub) inboxReply(ctx context.Context, id string, req InboxReplyRequest) 
 		}
 		item = found
 	}
-	retargeted := false
-	var targetPushes []state.InboxPush
-	if req.AnswerOnly && req.OptionID == nil && !h.inbox.TextAnswerable(item) {
-		// The message right above may be the asker's note about its open
-		// ask: the plain text answers that ask (#734).
-		if target := h.askAnsweredBy(ctx, item.ID); target != nil {
-			retargeted = target.ID != item.ID
-			if retargeted {
-				// AskItems omits pushes. Preload only this exact target's receipts,
-				// before the reply; never infer an anchor from a later/latest item.
-				if full, err := h.inbox.Get(ctx, target.ID); err == nil && full != nil && full.ID == target.ID && full.CorrelationID == target.CorrelationID {
-					targetPushes = full.Pushes
-				}
-			}
-			item = target
-		}
-	}
-	if req.AnswerOnly && !(h.inbox.Answerable(item) && (req.OptionID != nil || h.inbox.TextAnswerable(item))) {
-		return nil, routeErr(http.StatusNotFound, "item "+item.ID+" holds no ask this reply can answer")
-	}
-	result, err := h.replyToInboxItem(ctx, item, req)
-	if err == nil && req.AnswerOnly && retargeted && result["ok"] == true &&
-		(result["action"] == "acked" || result["action"] == "answered") &&
-		result["item_id"] == item.ID && result["correlation_id"] == item.CorrelationID {
-		// The optional confirmation must not overstate an accepted response if a
-		// terminal guard/competing close left this ask open or settled otherwise.
-		closed, found := h.ask.asks.Get(item.CorrelationID)
-		accepted := found && closed.Closed && ((result["action"] == "acked" && (closed.CloseReason == "ack" || closed.CloseReason == "ack_with_msg")) || (result["action"] == "answered" && closed.CloseReason == "answered"))
-		if !accepted {
-			return result, nil
-		}
-		snapshot := earlierAnswer{ItemID: item.ID, CorrelationID: item.CorrelationID, Excerpt: conversation.Excerpt(item.Text)}
-		for _, push := range targetPushes {
-			if push.Surface == surfaceOr(req.Surface) && push.Status == state.PushPushed && push.SurfaceRef != "" {
-				snapshot.SurfaceRef = push.SurfaceRef
-				break
-			}
-		}
-		result["answered_earlier"] = snapshot
-	}
-	return result, err
+	return h.replyToInboxItem(ctx, item, req)
 }
 
 // replyToInboxItem is the reply operation every surface shares.
