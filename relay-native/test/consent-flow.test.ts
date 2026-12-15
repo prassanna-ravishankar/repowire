@@ -6,7 +6,7 @@ import { env, exports } from "cloudflare:workers";
 import { describe, expect, it, vi } from "vitest";
 import type { Env } from "../src/env";
 import worker from "../src/index";
-import { secretHash, validate } from "../src/keys";
+import { RegistryUnavailable, secretHash, validate } from "../src/keys";
 import { mcpRoutes } from "../src/mcp/routes";
 import { CONSENT_DEVICE_KEY } from "../src/oauth/consent";
 import { oauthRoutes } from "../src/oauth/routes";
@@ -244,5 +244,31 @@ describe("a key in its rotation overlap", () => {
 		});
 		expect(r.status).toBe(303);
 		expect(new URL(r.headers.get("Location")!).searchParams.get("error")).toBe("access_denied");
+	});
+});
+
+describe("a key-registry outage", () => {
+	it("on the consent page is the registry's error, not OAuth storage's", async () => {
+		const db = (env as Env).RELAY_DB;
+		const down = new Proxy(db, {
+			get(target, prop) {
+				if (prop === "prepare")
+					return (sql: string) => {
+						if (!sql.includes("relay_keys")) return target.prepare(sql);
+						const fail = { bind: () => fail, first: () => Promise.reject(new Error("D1_ERROR: unavailable")), all: () => Promise.reject(new Error("D1_ERROR: unavailable")), run: () => Promise.reject(new Error("D1_ERROR: unavailable")), raw: () => Promise.reject(new Error("D1_ERROR: unavailable")) };
+						return fail;
+					};
+				const v = Reflect.get(target, prop, target);
+				return typeof v === "function" ? v.bind(target) : v;
+			},
+		});
+		const { challenge } = await pkce();
+		const q = new URLSearchParams({ response_type: "code", client_id: await clientId(), redirect_uri: REDIRECT, scope: "agents:read", state: "st", code_challenge: challenge, code_challenge_method: "S256", resource: ISSUER + "/mcp" });
+		const log = vi.spyOn(console, "error").mockImplementation(() => {});
+		try {
+			await expect(call("GET", `/oauth/authorize?${q}`, { env: vars({ RELAY_DB: down }), headers: { Cookie: `rw_token=${newKey()}` } })).rejects.toBeInstanceOf(RegistryUnavailable);
+		} finally {
+			log.mockRestore();
+		}
 	});
 });

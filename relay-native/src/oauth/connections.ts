@@ -1,11 +1,11 @@
 // Connected apps (relayserver oauthConnections, oauthDisconnect): the signed-in
 // account's live OAuth grants, each with a Disconnect button. The page is
 // Go's template, byte for byte.
+// In the lazy module, as the consent page is (src/oauth/consent.ts).
 import type { Env } from "../env";
-import { cookieKey, validate } from "../keys";
-import { loadMcpModule } from "../mcp-server";
-import { browserNonce, cookie, esc, NONCE_COOKIE, nonceCookie, oauthForm, storeFailure } from "./consent";
+import { browserNonce, cookie, esc, type KeyChecks, NONCE_COOKIE, nonceCookie, oauthForm, storeFailure } from "./consent";
 import { oauthError, withOAuthHeaders } from "./http";
+import { authorizationServer, disconnect, liveGrants } from "./server";
 
 interface Row {
 	id: string;
@@ -27,18 +27,16 @@ export function connectionsPage(loggedIn: boolean, rows: Row[], csrf: string): s
 	return `<!doctype html><html><head><meta name="viewport" content="width=device-width"><title>Connected apps · Repowire</title></head><body><h1>Connected apps</h1>${body}</body></html>`;
 }
 
-export async function connectionsGet(request: Request, env: Env): Promise<Response> {
+export async function connectionsGet(request: Request, env: Env, _url: URL, keys: KeyChecks): Promise<Response> {
 	const issuer = env.OAUTH_ISSUER;
 	if (!issuer) return oauthError(404, "not_found", "OAuth is not configured on this relay (OAUTH_ISSUER)");
-	const key = await validate(env, cookieKey(request));
+	const key = await keys.validate(env, keys.cookieKey(request));
 	const nonce = browserNonce(request);
 	let rows: Row[] = [];
 	if (key) {
-		const module = await loadMcpModule();
-		if (!module) return oauthError(503, "temporarily_unavailable", "OAuth unavailable, try again");
 		try {
-			const oauth = module.authorizationServer(issuer).getOAuthApi(env);
-			const { grants } = await module.liveGrants(env, issuer, key.tenant);
+			const oauth = authorizationServer(issuer).getOAuthApi(env);
+			const { grants } = await liveGrants(env, issuer, key.tenant);
 			rows = await Promise.all(
 				grants.map(async (g) => ({ id: g.id, name: (await oauth.lookupClient(g.clientId))?.clientName ?? "", scope: g.scope.join(" "), expires: g.expiresAt ? rfc3339(g.expiresAt * 1000) : "" })),
 			);
@@ -53,21 +51,19 @@ export async function connectionsGet(request: Request, env: Env): Promise<Respon
 
 // connectionsPost disconnects one grant: the dashboard cookie's account, from
 // this relay's own page (origin and the browser's nonce as its csrf field).
-export async function connectionsPost(request: Request, env: Env, url: URL): Promise<Response> {
+export async function connectionsPost(request: Request, env: Env, url: URL, keys: KeyChecks): Promise<Response> {
 	const form = await oauthForm(request, url);
 	if (!form) return oauthError(400, "invalid_request", "Invalid form");
 	const issuer = env.OAUTH_ISSUER;
-	const key = await validate(env, cookieKey(request));
+	const key = await keys.validate(env, keys.cookieKey(request));
 	const origin = request.headers.get("Origin");
 	const nonce = cookie(request, NONCE_COOKIE);
 	const csrf = form.get("csrf") ?? "";
 	if (!issuer || !key || (origin && origin !== issuer) || !nonce || !(await sameSecret(nonce, csrf))) {
 		return oauthError(403, "access_denied", "Invalid browser session");
 	}
-	const module = await loadMcpModule();
-	if (!module) return oauthError(503, "temporarily_unavailable", "OAuth unavailable, try again");
 	try {
-		await module.disconnect(env, issuer, key.tenant, form.get("grant") ?? "");
+		await disconnect(env, issuer, key.tenant, form.get("grant") ?? "");
 	} catch (err) {
 		return storeFailure(err);
 	}
