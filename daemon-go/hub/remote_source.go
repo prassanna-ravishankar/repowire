@@ -198,7 +198,7 @@ func (h *Hub) openRemoteAsk(ctx context.Context, req AskRequest, name, machine s
 	sendCtx, cancel := context.WithTimeout(ctx, remoteSendTimeout)
 	defer cancel()
 	var receipt remoteReceipt
-	status, err := h.remote.machineCall(sendCtx, machine, "/remote/ask", remoteCreateRequest{ID: row.ID, From: from, ToPeer: target.PeerID, Text: req.Text, ExpectedEpoch: epoch, InReplyTo: req.InReplyTo, Attachments: refs}, &receipt)
+	status, err := h.remote.machineCall(sendCtx, machine, "/remote/ask", remoteCreateRequest{ID: row.ID, From: from, ToPeer: target.PeerID, Text: req.Text, ExpectedEpoch: epoch, InReplyTo: req.InReplyTo, Attachments: refs, ReadsUncertain: true}, &receipt)
 	switch {
 	case err == nil:
 		h.applyReceipt(ctx, row, receipt, true)

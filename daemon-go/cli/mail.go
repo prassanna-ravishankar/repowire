@@ -124,12 +124,28 @@ func runPeerForward(c *client, a args) int {
 		return 0
 	}
 	fmt.Printf("%s %s to @%s\n", stringValue(result, "outcome"), a.pos[0], a.pos[1])
-	if delegated, ok := result["delegated"].(map[string]any); ok {
-		if w := stringValue(delegated, "warning"); w != "" {
-			fmt.Printf("warning: %s\n", w) // uncertain delivery: do not forward again
-		}
+	if w := forwardWarning(result); w != "" {
+		fmt.Printf("warning: %s\n", w) // uncertain delivery: do not forward again
 	}
 	return 0
+}
+
+// forwardWarning is a forward's uncertain delivery, whichever way it went:
+// a moved ask's warning, or a quoted copy that reads uncertain. Running the
+// forward again could duplicate what may already have landed.
+func forwardWarning(result map[string]any) string {
+	if delegated, ok := result["delegated"].(map[string]any); ok {
+		return stringValue(delegated, "warning")
+	}
+	sent, ok := result["sent"].(map[string]any)
+	if !ok || stringValue(sent, "state") != "uncertain" {
+		return ""
+	}
+	detail := first(stringValue(sent, "note"), stringValue(sent, "error"))
+	if detail == "" {
+		detail = "delivery to " + stringValue(sent, "to") + " is uncertain"
+	}
+	return detail + "; do not forward it again"
 }
 
 func runPeerWait(c *client, a args) int {

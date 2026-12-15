@@ -100,7 +100,7 @@ func (h *Hub) delegateRemote(ctx context.Context, ask *service.Ask, by proto.Pee
 	sendCtx, cancel := context.WithTimeout(ctx, remoteSendTimeout)
 	defer cancel()
 	var receipt remoteReceipt
-	status, err := h.remote.machineCall(sendCtx, machine, "/remote/ask", remoteCreateRequest{ID: row.ID, From: from, ToPeer: target.PeerID, Text: row.Text, ExpectedEpoch: epoch, InReplyTo: moved.InReplyTo}, &receipt)
+	status, err := h.remote.machineCall(sendCtx, machine, "/remote/ask", remoteCreateRequest{ID: row.ID, From: from, ToPeer: target.PeerID, Text: row.Text, ExpectedEpoch: epoch, InReplyTo: moved.InReplyTo, ReadsUncertain: true}, &receipt)
 	switch {
 	case err == nil:
 		// A settled receipt closes the ask once this Claim is released

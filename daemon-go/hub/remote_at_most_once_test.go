@@ -2,6 +2,7 @@ package hub
 
 import (
 	"context"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -162,7 +163,9 @@ func TestASenderHearsACrossMachineAskWhoseReceiptWasLostIsUncertain(t *testing.T
 		if r.err != nil || len(r.sent.Recipients) != 1 {
 			t.Fatalf("send = %+v %v", r.sent, r.err)
 		}
-		if got, text := r.sent.Recipients[0], sendToolResult(r.sent); got.State != "uncertain" || !strings.Contains(text, "do not resend") {
+		// "before it confirmed": the receipt's own word, which this source
+		// asked for (reads_delivery_uncertain), not the 502 an older one hears.
+		if got, text := r.sent.Recipients[0], sendToolResult(r.sent); got.State != "uncertain" || !strings.Contains(text, "do not resend") || !strings.Contains(text, "before it confirmed") {
 			t.Fatalf("send result %+v\n%s", got, text)
 		}
 	case <-time.After(5 * time.Second):
@@ -295,4 +298,49 @@ func TestAHumansForwardAcrossMachinesWhoseReceiptWasLostWarns(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the forward never returned")
 	}
+}
+
+// An older source does not read delivery_uncertain, so a receipt carrying it
+// would read as a plain delivery there. Without the source's word it reads
+// it, the receiver answers an uncertain ask 502 (the older source's unknown
+// outcome: warn, never resend), and the ask stays open, sent once (#1369
+// review).
+func TestAnOlderSourceHearsAnUncertainAskAsAnUnknownOutcome(t *testing.T) {
+	_, alpha, beta := twoMachines(t)
+	bobID, _, frames := beta.silentAgent(t, "bob", "proj")
+	epoch, err := beta.store.StoreEpoch(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := newRemoteID("ask")
+	type called struct {
+		status int
+		err    error
+	}
+	done := make(chan called, 1)
+	go func() {
+		var receipt remoteReceipt
+		req := remoteCreateRequest{ID: id, From: state.RemotePrincipal{PeerID: "repow-1-old", DisplayName: "old", Circle: "proj"}, ToPeer: string(bobID), Text: "from an older daemon", ExpectedEpoch: epoch}
+		status, err := alpha.h.remote.machineCall(context.Background(), "beta", "/remote/ask", req, &receipt)
+		done <- called{status, err}
+	}()
+	select {
+	case <-frames:
+	case <-time.After(3 * time.Second):
+		t.Fatal("bob never got the ask")
+	}
+	back := beta.agent(t, "bob", "proj", &bobID)
+	select {
+	case c := <-done:
+		if c.status != http.StatusBadGateway || c.err == nil || !strings.Contains(c.err.Error(), "delivery uncertain") {
+			t.Fatalf("an older source heard %d %v, want 502 delivery uncertain", c.status, c.err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the create never returned")
+	}
+	record, err := beta.store.GetInbound(context.Background(), id)
+	if err != nil || record.State != state.RemoteOpen {
+		t.Fatalf("inbound %+v %v, want the ask open", record, err)
+	}
+	back.quiet(t, 300*time.Millisecond)
 }

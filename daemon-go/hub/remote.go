@@ -182,6 +182,11 @@ type remoteCreateRequest struct {
 	// Attachments name files the source uploaded to this machine's store
 	// first (#1134); they ride along at dispatch, as Thread does.
 	Attachments []remoteAttachmentRef `json:"attachments,omitempty"`
+	// ReadsUncertain: the source reads a receipt's delivery_uncertain
+	// (#1369). A source that does not say so (an older daemon) would take
+	// such a receipt for a plain delivery, so it hears 502 instead: its
+	// unknown-outcome path, which warns, never resends, and reads back.
+	ReadsUncertain bool `json:"reads_delivery_uncertain,omitempty"`
 }
 
 type remoteReadRequest struct {
@@ -359,6 +364,10 @@ func (h *Hub) remoteCreate(kind string) http.HandlerFunc {
 				writeJSONError(w, http.StatusInternalServerError, "outcome not recorded: "+err.Error())
 				return
 			}
+		}
+		if out.uncertain && !req.ReadsUncertain {
+			writeJSONError(w, http.StatusBadGateway, "delivery uncertain: the agent's connection ended before it confirmed; the ask is open here and is not sent again")
+			return
 		}
 		receipt := h.remote.receipt(record, string(target.DisplayName))
 		receipt.Read, receipt.DeliveryUncertain = out.read, out.uncertain

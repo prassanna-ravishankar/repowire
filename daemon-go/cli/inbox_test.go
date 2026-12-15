@@ -149,3 +149,21 @@ func TestPeerForwardAndDelegatePrintTheirWarning(t *testing.T) {
 		}
 	}
 }
+
+// A quoted forward (a copy, not a moved ask) whose delivery reads uncertain
+// warns too: running it again would send a second copy (#1369 review).
+func TestPeerForwardOfAQuotedCopyPrintsItsUncertainty(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"outcome": "sent", "sent": map[string]any{"to": "bob@beta", "state": "uncertain", "note": "delivery to bob@beta is uncertain (its connection ended before it confirmed)"}})
+	}))
+	defer server.Close()
+	c := &client{base: server.URL, http: server.Client()}
+	out := captureStdout(t, func() {
+		if code := runPeerForward(c, parse([]string{"msg-1", "bob@beta", "--from-peer", "alpha"})); code != 0 {
+			t.Fatalf("exit %d", code)
+		}
+	})
+	if !strings.Contains(out, "warning: delivery to bob@beta is uncertain (its connection ended before it confirmed); do not forward it again") {
+		t.Fatalf("printed %q", out)
+	}
+}
