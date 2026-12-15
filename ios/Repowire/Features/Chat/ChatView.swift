@@ -295,7 +295,20 @@ struct ChatView: View {
     /// next on each tap, round again after the newest. One pinned above the
     /// composer is already in view.
     private func nextOpen() {
-        guard let next = threadItems.nextOpenAsk(after: lastOpen) else { return }
+        // A tap that once showed no effect on CI (#1384): the trace says
+        // whether this ran, where it aimed, and how each re-aim went.
+        #if DEBUG
+            SpeechAudit.note("Open tapped")
+        #endif
+        guard let next = threadItems.nextOpenAsk(after: lastOpen) else {
+            #if DEBUG
+                SpeechAudit.note("Open: none in the thread")
+            #endif
+            return
+        }
+        #if DEBUG
+            SpeechAudit.note("Open: going to \(next.id)")
+        #endif
         lastOpen = next.id
         follow.jumpedBack()
         withAnimation(Theme.Motion.standard) { position.scrollTo(id: next.id, anchor: .top) }
@@ -306,7 +319,15 @@ struct ChatView: View {
         Task {
             for _ in 0..<6 {
                 try? await Task.sleep(for: .milliseconds(250))
-                guard lastOpen == next.id, visible.first != next.id else { return }
+                guard lastOpen == next.id, visible.first != next.id else {
+                    #if DEBUG
+                        SpeechAudit.note(lastOpen == next.id ? "Open: at its ask" : "Open: moved on")
+                    #endif
+                    return
+                }
+                #if DEBUG
+                    SpeechAudit.note("Open: re-aimed, top \(visible.first ?? "none")")
+                #endif
                 position.scrollTo(id: next.id, anchor: .top)
             }
         }

@@ -502,10 +502,20 @@ private struct CallRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Space.xxs) {
             Button {
+                // A tap that once showed no effect on CI (#1384): the trace
+                // says whether this ran, what it stored, and whether the run
+                // drew unfolded.
+                #if DEBUG
+                    SpeechAudit.note("Call \(call.id ?? "?") tapped")
+                #endif
                 if call.subagent == nil {
                     opened.wrappedValue = OpenedCall(call: call, sessionId: session)
                 } else {
-                    withAnimation(Theme.Motion.quick) { open = !expanded }
+                    let unfold = !expanded
+                    withAnimation(Theme.Motion.quick) { open = unfold }
+                    #if DEBUG
+                        SpeechAudit.note("Call \(unfold ? "unfolding" : "folding"), stored \(open.map { "\($0)" } ?? "nil")")
+                    #endif
                 }
             } label: {
                 // At accessibility sizes the summary and time take their own
@@ -554,7 +564,12 @@ private struct CallRow: View {
                     .lineLimit(1)
                     .padding(.leading, Theme.Space.l + Theme.Space.s)
             }
-            if expanded { details }
+            if expanded {
+                details
+                    #if DEBUG
+                        .onAppear { SpeechAudit.note("Call \(call.id ?? "?") unfolded") }
+                    #endif
+            }
         }
     }
 
