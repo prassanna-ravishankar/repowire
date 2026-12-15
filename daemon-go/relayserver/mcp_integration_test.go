@@ -281,10 +281,9 @@ func TestRelayMCPAgentRoundTrip(t *testing.T) {
 	r.refused(t, r.access, "peers", map[string]any{"machine": "real-machine"})
 }
 
-// The names before #1017 are gone from tools/list but still served, with
-// their old arguments and results, each ending with the line naming its
-// replacement.
-func TestRelayMCPLegacyNames(t *testing.T) {
+// The names before #1017 are gone (#1113): tools/list lists the six tools,
+// a call by an old name is refused, and a machine row has no daemon_id.
+func TestRelayMCPLegacyNamesAreGone(t *testing.T) {
 	r := newMCPRig(t)
 	status, listed := r.f.rpc(t, r.access, "tools/list", map[string]any{})
 	if status != 200 {
@@ -298,46 +297,16 @@ func TestRelayMCPLegacyNames(t *testing.T) {
 	if want := []string{"inbox", "machines", "peers", "reply", "send", "wait"}; !reflect.DeepEqual(names, want) {
 		t.Fatalf("tools/list = %v, want %v", names, want)
 	}
-	legacy := func(name string, args any) map[string]any {
-		t.Helper()
-		out := r.result(t, r.access, name, args)
-		if out["isError"] == true {
-			t.Fatalf("%s: %v", name, out)
+	for _, name := range []string{"list_machines", "list_agents", "ask_agent", "send_message", "get_reply", "list_requests"} {
+		_, out := r.f.rpc(t, r.access, "tools/call", map[string]any{"name": name, "arguments": map[string]any{"daemon_id": "real-machine"}})
+		if res, _ := out["result"].(map[string]any); out["error"] == nil && (res == nil || res["isError"] != true) {
+			t.Fatalf("%s still answers: %v", name, out)
 		}
-		content := out["content"].([]any)
-		if last := content[len(content)-1].(map[string]any)["text"]; last != relayLegacyTools[name] {
-			t.Fatalf("%s ends with %q, not its replacement line", name, last)
+	}
+	for _, raw := range r.call(t, "machines", map[string]any{})["machines"].([]any) {
+		if row := raw.(map[string]any); row["id"] == nil || row["daemon_id"] != nil {
+			t.Fatalf("machine row %v: want id and no daemon_id", row)
 		}
-		data, _ := out["structuredContent"].(map[string]any)
-		return data
-	}
-	if machines := legacy("list_machines", map[string]any{}); len(machines["machines"].([]any)) != 2 {
-		t.Fatalf("list_machines %v", machines)
-	}
-	if agents := legacy("list_agents", map[string]any{"daemon_id": "real-machine"}); agents["daemon_id"] != "real-machine" || len(agents["agents"].([]any)) != 1 {
-		t.Fatalf("list_agents %v", agents)
-	}
-	asked := legacy("ask_agent", map[string]any{"daemon_id": "real-machine", "peer_id": r.agentID, "message": "legacy ask"})
-	id, _ := asked["request_id"].(string)
-	if id == "" || asked["status"] != "pending" || asked["peer_id"] != r.agentID {
-		t.Fatalf("ask_agent %v", asked)
-	}
-	r.frame(t)
-	requests := legacy("list_requests", map[string]any{"daemon_id": "real-machine"})
-	if rows := requests["requests"].([]any); len(rows) != 1 || rows[0].(map[string]any)["request_id"] != id || rows[0].(map[string]any)["to_agent"] == nil {
-		t.Fatalf("list_requests %v", requests)
-	}
-	r.answer(t, id, "legacy-answer")
-	if got := legacy("get_reply", map[string]any{"daemon_id": "real-machine", "request_id": id, "wait_seconds": 5}); got["reply"] != "legacy-answer" || got["request_id"] != id {
-		t.Fatalf("get_reply %v", got)
-	}
-	if sent := legacy("send_message", map[string]any{"daemon_id": "real-machine", "peer_id": r.agentID, "message": "legacy note"}); sent["delivered"] != true || sent["peer_id"] != r.agentID {
-		t.Fatalf("send_message %v", sent)
-	}
-	// A new name's result has no such line.
-	out := r.result(t, r.access, "machines", map[string]any{})
-	if n := len(out["content"].([]any)); n != 1 {
-		t.Fatalf("machines has %d content blocks", n)
 	}
 }
 

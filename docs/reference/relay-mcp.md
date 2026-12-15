@@ -92,20 +92,13 @@ asker identity; a newly authorized grant receives a different identity and canno
 retrieve the old grant's replies. This version does not push unsolicited agent
 messages into an idle ChatGPT conversation.
 
-### Legacy names
+### Removed names
 
-The names before this version still answer for one release, with their old
-arguments and results, but are not listed by `tools/list`. Each result ends with
-a text block naming its replacement:
-
-| Legacy name | Use instead |
-| --- | --- |
-| `list_machines()` | `machines` |
-| `list_agents(daemon_id, circle?)` | `peers`, with `machine` |
-| `ask_agent(daemon_id, peer_id, message)` | `send` with `expect_reply=true`; `request_id` is now `message_id` |
-| `send_message(daemon_id, peer_id, message)` | `send` |
-| `get_reply(daemon_id, request_id, wait_seconds?)` | `wait`, with `message_id` and `timeout_seconds` |
-| `list_requests(daemon_id)` | `inbox` (open requests only) |
+The names before #1017 (`list_machines`, `list_agents`, `ask_agent`,
+`send_message`, `get_reply`, `list_requests`) were served for one release,
+unlisted, and are now removed (#1113): a call by one is refused as an unknown
+tool. Use `machines`, `peers`, `send` (with `expect_reply=true` for a reply),
+`wait` and `inbox`. Machine rows no longer repeat `id` as `daemon_id`.
 
 ## OAuth contract
 
