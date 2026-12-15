@@ -28,10 +28,12 @@ import sqlite3
 import subprocess
 import sys
 import time
+from datetime import UTC, datetime
 from pathlib import Path
 
 import httpx
 import websockets
+from migrate import GO_BINDINGS_DDL, ROLLBACK_EMPTY  # migrate.py beside this script
 
 HERE = Path(__file__).resolve().parent
 RELAY_NATIVE = HERE.parent
@@ -167,8 +169,6 @@ def synthetic_bindings(path: Path, c: dict) -> None:
     Go, so the drill writes rows in that shape (seconds, sha256 key hashes)."""
     import hashlib
 
-    from migrate import GO_BINDINGS_DDL
-
     db = sqlite3.connect(path)
     db.execute(GO_BINDINGS_DDL)
     tenant = "token-" + hashlib.sha256(c["k0"].encode()).hexdigest()
@@ -198,8 +198,18 @@ async def canaries(relay: str, base: str, c: dict, homes_carried: bool = True) -
         r = await http.get("/api/v1/share", headers=owner)
         shares = r.json() if r.status_code == 200 and isinstance(r.json(), list) else []
         check("share kept", any(s.get("share_id") == c["share_id"] for s in shares), f"{r.status_code} {len(shares)} shares")
+        # A pairing lives 5 minutes, so whether it is still open depends on
+        # when this runs. Both relays read it as of now (Go's live()): open
+        # before its expires_at, expired after. Check that state, either way.
         r = await http.get(f"/api/v1/pair/{c['pending_pair']}", headers=owner)
-        check("pending pairing readable by its owner", r.status_code == 200 and r.json().get("pair_id") == c["pending_pair"], f"{r.status_code} {r.text[:60]}")
+        p = r.json() if r.status_code == 200 else {}
+        left = (datetime.fromisoformat(p["expires_at"]) - datetime.now(UTC)).total_seconds() if p.get("expires_at") else None
+        want = {"open"} if left is not None and left > 2 else {"expired"} if left is not None and left < -2 else {"open", "expired"}
+        check(
+            "pending pairing reads as of now (open, or expired past its expires_at)",
+            p.get("pair_id") == c["pending_pair"] and p.get("state") in want,
+            f"{r.status_code} state={p.get('state')} expires_at={p.get('expires_at')}",
+        )
         r = await http.get("/api/v1/machines", headers=owner)
         home = r.json().get("home_id") if r.status_code == 200 else None
         if homes_carried:
@@ -293,12 +303,15 @@ def main() -> None:
 
         step("5. reverse into a new Go DB, the Go relay on it, canaries again")
         run(MIGRATE + ["reverse", str(work / "snapshot-relay.db"), "--out", str(work / "rollback.db"), "--bindings-out", str(work / "rollback-bindings.db"), *d1])
+        # Left empty on purpose: homes re-elect (reverse), and Go's OAuth
+        # grants may have been revoked under native since the freeze.
+        emptied = {"relay_homes", *ROLLBACK_EMPTY}
         lossless = []
         for db, back in [("relay.db", "rollback.db")] + ([("bindings.db", "rollback-bindings.db")] if has_bindings else []):
             snap = sqlite3.connect(work / f"snapshot-{db}")
             for (table,) in snap.execute("SELECT name FROM sqlite_master WHERE type='table' AND name <> 'sqlite_sequence' AND name NOT LIKE '\\_litestream%' ESCAPE '\\'"):
-                if table == "relay_homes":  # reverse leaves it empty on purpose: homes re-elect
-                    lossless.append(("relay_homes (left empty)", rows_of(work / back, table) == []))
+                if table in emptied:
+                    lossless.append((f"{table} (left empty)", rows_of(work / back, table) == []))
                     continue
                 lossless.append((table, rows_of(work / f"snapshot-{db}", table) == rows_of(work / back, table)))
             snap.close()

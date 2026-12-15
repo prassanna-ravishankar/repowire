@@ -4,6 +4,14 @@
     uv run python relay-native/migrate/migrate.py import import.sql [--persist-to DIR | --remote]
     uv run python relay-native/migrate/migrate.py verify import.sql.manifest.json [--persist-to DIR | --remote]
     uv run python relay-native/migrate/migrate.py reverse SNAPSHOT --out rollback.db [--bindings-out DB] [--persist-to DIR | --remote]
+    uv run python relay-native/migrate/migrate.py clear --confirm DATABASE_NAME [--persist-to DIR | --remote]
+
+--remote takes --config, the wrangler config whose RELAY_DB names the deployed
+D1 by id (relay-native/wrangler.jsonc holds only a placeholder): the target
+is printed before anything is read or written, and the placeholder refused.
+clear empties every migrated table (and nothing else) in one file, for an
+import that failed partway or a rehearsal on a used D1; remote, it first
+records a Time Travel bookmark, the undo, and refuses without one.
 
 SNAPSHOT is the Go relay's state DB as frozen at the freeze: a `litestream
 restore` or a backup-API copy, never a raw copy of the live file. It is
@@ -27,9 +35,12 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import sqlite3
 import subprocess
 import sys
+import tempfile
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -59,16 +70,27 @@ TABLES = [
 
 # Go tables that are not carried, and why. A Go table in neither list stops the migration.
 NOT_MIGRATED = {
-    "oauth_records": "OAuth waits on decision 1 (library: clients re-authorize once; port: lane C adds it here)",
-    "oauth_settings": "OAuth waits on decision 1 (the consent key becomes a Worker secret either way)",
+    "oauth_records": "decision 1: clients re-sign-in (native's OAuth library keeps its own clients and grants)",
+    "oauth_settings": "decision 1: clients re-sign-in (native signs consent with a Worker secret)",
     "_litestream_seq": "Litestream's bookkeeping",
     "_litestream_lock": "Litestream's bookkeeping",
     "sqlite_sequence": "SQLite's own",
+}
+# Of NOT_MIGRATED, the tables a rollback leaves empty, and why; the rest come
+# back from the snapshot. Go's grants: native revokes grants (a key rotated, a
+# device revoked) in its library's storage, never here, so the snapshot's
+# would bring back grants revoked since the freeze.
+ROLLBACK_EMPTY = {
+    "oauth_records": "decision 1: clients re-sign-in after a rollback too (the snapshot's grants may since have been revoked)",
 }
 # D1 tables a rollback to Go does not carry, and why. Any other D1 table stops a reverse export.
 NATIVE_ONLY = {
     "push_challenges": "open for minutes; Go keeps them in memory, and the app re-registers",
     "push_provider_tokens": "a 1-hour APNs token; Go mints its own",
+    "oauth_refresh_used": "decision 1: refresh-token tombstones; Go's grants are not carried either way",
+    "oauth_grant_revoked": "decision 1: revoked native grants; a rollback drops every grant",
+    "oauth_tenant_revoked": "decision 1: per-account grant revocation watermark",
+    "oauth_consent_used": "decision 1: approved consent requests, kept for 10 minutes; a rollback drops every grant",
     "d1_migrations": "D1's migration ledger",
     "sqlite_sequence": "SQLite's own",
 }
@@ -123,8 +145,29 @@ def source_rows(db: sqlite3.Connection, t: Table) -> list[list[str]]:
     return [list(r) for r in db.execute(f"SELECT {select} FROM {t.source} ORDER BY {t.key}")]
 
 
-def read_go(snapshot: str, bindings: str | None) -> tuple[dict[str, list[list[str]]], dict[str, int]]:
-    """Every migrated table's rows, and the row counts of those left behind."""
+# Native's live-share cap (src/api/shares.ts MAX_LIVE_SHARES; a test keeps the two equal).
+MAX_LIVE_SHARES = 100
+
+
+def share_caps(db: sqlite3.Connection) -> dict[str, int]:
+    """What native's share cap will meet, as counts (runbook step 4b): shares
+    with no expiry, and accounts already at or over the cap in live shares
+    (no expiry, or one still ahead): native inserts a share only while the
+    live count is below the cap (shares.ts), so their next share is refused.
+    Go has no cap. Reported, never a failure: what to do is Prass's decision."""
+    if "relay_shares" not in tables_of(db):
+        return {"no_expiry": 0, "accounts_at_cap": 0}
+    now = time.time_ns()
+    no_expiry = db.execute("SELECT COUNT(*) FROM relay_shares WHERE expires_at IS NULL").fetchone()[0]
+    over = db.execute(
+        "SELECT COUNT(*) FROM (SELECT user_id FROM relay_shares WHERE expires_at IS NULL OR expires_at > ? GROUP BY user_id HAVING COUNT(*) >= ?)",
+        (now, MAX_LIVE_SHARES),
+    ).fetchone()[0]
+    return {"no_expiry": no_expiry, "accounts_at_cap": over}
+
+
+def read_go(snapshot: str, bindings: str | None) -> tuple[dict[str, list[list[str]]], dict[str, int], dict[str, int]]:
+    """Every migrated table's rows, the row counts of those left behind, and the share-cap counts."""
     dbs = {"state": open_ro(snapshot), "bindings": open_ro(bindings) if bindings else None}
     rows: dict[str, list[list[str]]] = {}
     for role, db in dbs.items():
@@ -143,7 +186,7 @@ def read_go(snapshot: str, bindings: str | None) -> tuple[dict[str, list[list[st
     for name in NOT_MIGRATED:
         if name in tables_of(dbs["state"]):
             left[name] = dbs["state"].execute(f"SELECT COUNT(*) FROM {name}").fetchone()[0]
-    return rows, left
+    return rows, left, share_caps(dbs["state"])
 
 
 # --- the D1 side ---------------------------------------------------------------
@@ -159,10 +202,37 @@ def redacted(output: str, limit: int = 1500) -> str:
 
 
 
+PLACEHOLDER_ID = "00000000-0000-0000-0000-000000000000"
+
+
+def remote_target(config: str) -> tuple[str, str]:
+    """The RELAY_DB database a wrangler config names: (database_name, database_id)."""
+    text = Path(config).read_text()
+    block = re.search(r'\{[^{}]*"binding"\s*:\s*"RELAY_DB"[^{}]*\}', text)
+    if not block:
+        fail(f"{config} names no RELAY_DB D1 database")
+    pick = lambda k: (m.group(1) if (m := re.search(rf'"{k}"\s*:\s*"([^"]*)"', block.group(0))) else "")
+    name, ident = pick("database_name"), pick("database_id")
+    if not name or not re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", ident) or ident == PLACEHOLDER_ID:
+        fail(f"{config}: RELAY_DB needs a database_name and a real database_id (got {name!r}, {ident!r}); the repo's wrangler.jsonc holds only a placeholder")
+    return name, ident
+
+
 class D1:
-    def __init__(self, persist_to: str | None, remote: bool):
-        # wrangler runs from relay-native/, so a relative directory is resolved here, where the operator gave it.
-        self.where = ["--remote"] if remote else ["--local"] + (["--persist-to", str(Path(persist_to).resolve())] if persist_to else [])
+    def __init__(self, persist_to: str | None, remote: bool, config: str | None = None):
+        if remote != bool(config):
+            fail("--remote and --config go together: --config names the deployed D1 that --remote writes")
+        if remote and persist_to:
+            fail("--persist-to is local only")
+        # wrangler runs from relay-native/, so a relative path is resolved here, where the operator gave it.
+        if remote:
+            self.name, ident = remote_target(config)
+            self.config = str(Path(config).resolve())
+            self.where = ["--remote", "-c", self.config]
+            print(f"D1: remote {self.name} ({ident}) from {config}", flush=True)
+        else:
+            self.name, self.config = "local", None
+            self.where = ["--local"] + (["--persist-to", str(Path(persist_to).resolve())] if persist_to else [])
 
     def _run(self, *args: str) -> str:
         cmd = ["npx", "wrangler", "d1", "execute", "RELAY_DB", *self.where, *args]
@@ -193,6 +263,18 @@ class D1:
     def count(self, table: str) -> int:
         return self.query(f"SELECT COUNT(*) AS n FROM {table}")[0]["n"]
 
+    def bookmark(self) -> str:
+        """The remote database's current Time Travel bookmark: a restore point."""
+        cmd = ["npx", "wrangler", "d1", "time-travel", "info", self.name, "--json", "-c", self.config]
+        done = subprocess.run(cmd, check=False, cwd=RELAY_NATIVE, capture_output=True, text=True)
+        try:
+            mark = json.loads(done.stdout[done.stdout.index("{") :])["bookmark"]
+        except (ValueError, KeyError, TypeError):
+            mark = ""
+        if done.returncode or not re.fullmatch(r"[0-9a-f-]{16,}", str(mark)):
+            fail(f"no Time Travel bookmark for {self.name}, so nothing is cleared:\n{redacted(done.stdout + done.stderr)}")
+        return mark
+
 
 # --- commands --------------------------------------------------------------------
 
@@ -207,7 +289,7 @@ def fresh(*paths: Path) -> None:
 def export(a) -> None:
     out, manifest_path = Path(a.out), Path(f"{a.out}.manifest.json")
     fresh(out, manifest_path)
-    rows, left = read_go(a.snapshot, a.bindings)
+    rows, left, caps = read_go(a.snapshot, a.bindings)
     if not rows["relay_keys"] and not a.allow_no_keys:
         fail(f"{a.snapshot} has no relay keys; a production relay has some. Pass --allow-no-keys if this one really has none")
     with out.open("x") as f:
@@ -217,16 +299,18 @@ def export(a) -> None:
                 f.write(f"INSERT INTO {t.target} ({', '.join(t.columns)}) VALUES ({', '.join(row)});\n")
     manifest = {t.target: {"rows": len(rows[t.target]), "sha256": checksum(rows[t.target])} for t in TABLES}
     with manifest_path.open("x") as f:
-        f.write(json.dumps({"tables": manifest, "not_migrated": left}, indent=2) + "\n")
+        f.write(json.dumps({"tables": manifest, "not_migrated": left, "share_caps": caps}, indent=2) + "\n")
     for t in TABLES:
         print(f"{t.target:22} {len(rows[t.target]):>7} rows")
     for name, n in left.items():
         print(f"{name:22} {n:>7} rows NOT migrated: {NOT_MIGRATED[name]}")
+    print(f"relay_shares with no expiry (expires_at IS NULL): {caps['no_expiry']}")
+    print(f"accounts at or over {MAX_LIVE_SHARES} live shares (their next share is refused): {caps['accounts_at_cap']}")
     print(f"wrote {out} and {out}.manifest.json")
 
 
 def import_(a) -> None:
-    d1 = D1(a.persist_to, a.remote)
+    d1 = D1(a.persist_to, a.remote, a.config)
     full = {t.target: n for t in TABLES if (n := d1.count(t.target))}
     if full:
         fail(f"D1 targets are not empty, refusing to import over them: {full}")
@@ -235,7 +319,7 @@ def import_(a) -> None:
 
 
 def verify(a) -> None:
-    d1 = D1(a.persist_to, a.remote)
+    d1 = D1(a.persist_to, a.remote, a.config)
     want = json.loads(Path(a.manifest).read_text())["tables"]
     bad = 0
     for t in TABLES:
@@ -252,7 +336,8 @@ def verify(a) -> None:
 def reverse(a) -> None:
     """D1 back into the Go relay's own schema (taken from the snapshot), so a
     rollback to the Go relay loses nothing native wrote. The tables never
-    migrated come from the snapshot.
+    migrated come from the snapshot, but for ROLLBACK_EMPTY's: Go's OAuth
+    grants and clients are left empty, so MCP clients sign in again.
 
     relay_homes is left empty, so every tenant's first machine with an inbox
     is elected home again. Native keeps homes in its Tenant objects, not D1,
@@ -265,7 +350,7 @@ def reverse(a) -> None:
     out = Path(a.out)
     bindings_out = Path(a.bindings_out) if a.bindings_out else None
     fresh(out, *([bindings_out] if bindings_out else []))
-    d1 = D1(a.persist_to, a.remote)
+    d1 = D1(a.persist_to, a.remote, a.config)
     known = {t.target for t in TABLES} | set(NATIVE_ONLY)
     unknown = sorted(set(d1.tables()) - known)
     if unknown:
@@ -298,6 +383,8 @@ def reverse(a) -> None:
             p.unlink(missing_ok=True)
             p.with_name(p.name + "-journal").unlink(missing_ok=True)
     print("--   relay_homes                  0 rows: every tenant re-elects its home on connect")
+    for name, why in ROLLBACK_EMPTY.items():
+        print(f"--   {name:22}       0 rows: {why}")
     print(f"wrote {out}")
 
 
@@ -330,7 +417,7 @@ def _fill(db: sqlite3.Connection, snapshot: str, snap: sqlite3.Connection, d1: "
     db.commit()
     db.execute("ATTACH DATABASE ? AS snap", (f"file:{snapshot}?immutable=1",))
     for name in NOT_MIGRATED:
-        if name in tables_of(snap) and not name.startswith("_litestream") and name != "sqlite_sequence":
+        if name in tables_of(snap) and not name.startswith("_litestream") and name != "sqlite_sequence" and name not in ROLLBACK_EMPTY:
             db.execute(f"INSERT INTO main.{name} SELECT * FROM snap.{name}")
     db.commit()
     db.execute("DETACH DATABASE snap")
@@ -354,6 +441,31 @@ def _value(literal: str):
     return int(literal) if literal.lstrip("-").isdigit() else float(literal)
 
 
+def clear(a) -> None:
+    """Empty every migrated table, in one file (atomic remotely), and nothing
+    else: the D1 import can then run again. --confirm must name the database
+    (\"local\" for a local one)."""
+    d1 = D1(a.persist_to, a.remote, a.config)
+    if a.confirm != d1.name:
+        fail(f"--confirm must name the database being cleared ({d1.name!r}), not {a.confirm!r}")
+    before = {t.target: d1.count(t.target) for t in TABLES}
+    for name, n in before.items():
+        print(f"{name:22} {n:>7} rows before")
+    if a.remote:
+        print(f"bookmark before clear: {d1.bookmark()} (restore: wrangler d1 time-travel restore {d1.name} --bookmark=<it> -c <config>)", flush=True)
+    if any(before.values()):
+        sql = Path(tempfile.mkdtemp()) / "clear.sql"
+        sql.write_text("".join(f"DELETE FROM {t.target};\n" for t in TABLES))
+        try:
+            d1.execute_file(str(sql))
+        finally:
+            shutil.rmtree(sql.parent, ignore_errors=True)
+    left = {t.target: n for t in TABLES if (n := d1.count(t.target))}
+    if left:
+        fail(f"tables not empty after clear: {left}")
+    print(f"cleared {d1.name}: every migrated table is empty")
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -361,6 +473,7 @@ def main() -> None:
     def d1_args(s):
         s.add_argument("--persist-to", help="local D1 state directory (wrangler's --persist-to)")
         s.add_argument("--remote", action="store_true", help="the deployed D1: the cutover runbook only")
+        s.add_argument("--config", help="with --remote: the wrangler config whose RELAY_DB has the deployed database's id")
 
     s = sub.add_parser("export")
     s.add_argument("snapshot")
@@ -382,6 +495,10 @@ def main() -> None:
     s.add_argument("--bindings-out")
     d1_args(s)
     s.set_defaults(run=reverse)
+    s = sub.add_parser("clear")
+    s.add_argument("--confirm", required=True, help="the database's name (from --config), or \"local\"")
+    d1_args(s)
+    s.set_defaults(run=clear)
     a = p.parse_args()
     os.umask(0o077)  # every file written here is private: see the module docstring
     a.run(a)

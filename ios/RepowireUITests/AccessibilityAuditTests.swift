@@ -71,8 +71,27 @@ final class AccessibilityAuditTests: XCTestCase {
         options.iterationCount = 3
         measure(metrics: [XCTCPUMetric(application: app)], options: options) {
             // Idle on purpose: this is the interval being measured.
-            Thread.sleep(forTimeInterval: 5)
+            Thread.sleep(forTimeInterval: 5)  // unscaled: the idle interval being measured
         }
+    }
+
+    /// An agent's work with an approval pinned settles through the audit's
+    /// text-size pass: its pinned card measured its body's lines from its own
+    /// height less its body's, two heights that arrive apart, so each change
+    /// of lines changed the measure again and the app never went idle (#1233).
+    func testAPinnedAskSettlesThroughEveryTextSize() throws {
+        // A hang ends at the allowance, a minute or two, not the suite's five.
+        executionTimeAllowance = 120
+        let app = XCUIApplication.fixtures()
+        app.launch()
+        app.tab("Agents")
+        app.buttons["peer.backend"].waitToAppear().tap()
+        app.buttons["call.tc-race"].waitToAppear()
+        app.element("agent.needsYou").waitToAppear()
+        for _ in 0..<4 { app.scrollViews.firstMatch.swipeDown() }
+        // The text-size pass alone: its findings are the full audit's to judge.
+        try app.performAccessibilityAudit(for: .dynamicType) { _ in true }
+        XCTAssertTrue(app.element("agent.needsYou").waitToAppear().isHittable, "The approval is still pinned and the app answers")
     }
 
     /// At the largest accessibility text size every element of a thread stays
@@ -106,7 +125,7 @@ final class AccessibilityAuditTests: XCTestCase {
         app.tab("Agents")
         let list = app.collectionViews.firstMatch.waitToAppear()
         for _ in 0..<14 { list.swipeUp() }
-        Thread.sleep(forTimeInterval: 1)  // Let the list come to rest.
+        list.waitForRowsToRest()
         let cells = list.cells.allElementsBoundByIndex.filter { $0.exists && !$0.frame.isEmpty }
         guard let last = cells.max(by: { $0.frame.maxY < $1.frame.maxY }) else { return XCTFail("No rows") }
         let bar = app.tabBars.firstMatch

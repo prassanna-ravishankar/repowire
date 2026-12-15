@@ -1,6 +1,6 @@
 // Lane C, built ahead of the OAuth decision: the consent page, byte for byte
 // as the Go relay renders it, and the front of its POST.
-import { env, exports } from "cloudflare:workers";
+import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import type { Env } from "../src/env";
 import { consentPage } from "../src/oauth/consent";
@@ -37,14 +37,14 @@ describe("consent page", () => {
 });
 
 describe("POST /oauth/authorize", () => {
-	const consent = oauthRoutes.find((r) => r.method === "POST")!;
+	const consent = oauthRoutes.find((r) => r.method === "POST" && r.pattern.pathname === "/oauth/authorize")!;
 
 	function post(body: string, init: { query?: string; type?: string; origin?: string; issuer?: string } = {}): Promise<Response> {
 		const url = new URL(ISSUER + "/oauth/authorize" + (init.query ?? ""));
 		const headers: Record<string, string> = { "Content-Type": init.type ?? "application/x-www-form-urlencoded" };
 		if (init.origin !== undefined) headers.Origin = init.origin;
 		const request = new Request(url, { method: "POST", headers, body });
-		return consent.handle(request, { ...(env as Env), OAUTH_ISSUER: "issuer" in init ? init.issuer : ISSUER }, url);
+		return consent.handle(request, { ...(env as Env), OAUTH_KEY: "test-oauth-key", OAUTH_ISSUER: "issuer" in init ? init.issuer : ISSUER }, url);
 	}
 
 	async function refusal(r: Response) {
@@ -67,8 +67,9 @@ describe("POST /oauth/authorize", () => {
 		const refused = await refusal(await post("decision=allow", { origin: "https://evil.example" }));
 		expect(refused).toMatchObject({ status: 403, body: { error: "access_denied", error_description: "Invalid origin" } });
 		expect((await post("decision=allow", { origin: "https://relay.test", issuer: undefined })).status).toBe(403);
-		expect((await post("decision=allow", { origin: ISSUER })).status).toBe(501);
-		expect((await post("decision=allow", { origin: "" })).status).toBe(501);
+		// Past the origin check, the next refusal is the missing request.
+		expect((await post("decision=allow", { origin: ISSUER })).status).toBe(400);
+		expect((await post("decision=allow", { origin: "" })).status).toBe(400);
 	});
 
 	it("asks for a decision, and reads a non-form body as an empty form", async () => {
@@ -78,21 +79,23 @@ describe("POST /oauth/authorize", () => {
 		expect(await refusal(await post('{"decision":"allow"}', { type: "application/json" }))).toMatchObject(choose);
 	});
 
-	it("answers a well-formed decision 501 naming lane C, with the OAuth headers", async () => {
+	it("refuses a request it did not seal, with the OAuth headers", async () => {
 		for (const decision of ["allow", "deny"]) {
 			const r = await refusal(await post(`request=abc&decision=${decision}&relay_secret=rw_x`));
 			expect(r, decision).toEqual({
-				status: 501,
-				body: { error: "not_implemented", lane: "C (oauth: consent grant)" },
+				status: 400,
+				body: { error: "invalid_request", error_description: "Authorization expired or browser session changed" },
 				cache: "no-store",
 				csp: "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'",
 			});
 		}
 	});
 
-	it("leaves the consent GET to lane C: it needs the client store", async () => {
-		const r = await exports.default.fetch(ISSUER + "/oauth/authorize?response_type=code");
-		expect(r.status).toBe(501);
-		expect(await r.json()).toEqual({ error: "not_implemented", lane: "C (oauth)" });
+	it("refuses a consent GET that is not Go's shape of request", async () => {
+		const url = new URL(ISSUER + "/oauth/authorize?response_type=code");
+		const get = oauthRoutes.find((r) => r.method === "GET" && r.pattern.pathname === "/oauth/authorize")!;
+		const r = await get.handle(new Request(url), { ...(env as Env), OAUTH_KEY: "test-oauth-key", OAUTH_ISSUER: ISSUER }, url);
+		expect(r.status).toBe(400);
+		expect(await r.json()).toEqual({ error: "invalid_request", error_description: "Require code, S256 PKCE, relay MCP resource and supported scopes" });
 	});
 });

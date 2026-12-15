@@ -8,6 +8,12 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-12-01",
   "workers_dev": true,
+  // /mcp's server is its own module (build-mcp.mjs), uploaded beside the
+  // Worker and loaded on the first /mcp call, so the Worker's startup (which
+  // every WebSocket upgrade waits for) never compiles the MCP SDK and zod.
+  "build": { "command": "node build-mcp.mjs", "watch_dir": "src/mcp" },
+  "find_additional_modules": true,
+  "rules": [{ "type": "ESModule", "globs": ["**/gen/*.mjs"] }],
   "assets": {
     // The dashboard (lane F). Build first: cd ../web && npm run build.
     "directory": "../web/out",
@@ -39,5 +45,9 @@
       "migrations_dir": "migrations"
     }
   ],
+  // Lane C: remote MCP's OAuth store (workers-oauth-provider: clients,
+  // grants, tokens). Created by clusterkit Terraform; set its id before the
+  // first remote deploy. `wrangler dev` and the tests use a local namespace.
+  "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "00000000000000000000000000000000" }],
   "observability": { "enabled": true }
 }

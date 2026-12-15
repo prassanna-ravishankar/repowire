@@ -6,13 +6,14 @@ import { describe, expect, it } from "vitest";
 import type { Env } from "../src/env";
 import worker from "../src/index";
 import * as proto from "../src/proto.gen";
+import frames from "./fixtures/frames.golden.json";
 import { RELAY_KEY_ENDS, RELAY_KEY_HASH } from "../src/tunnel/conn";
 import { secretHash, validate } from "../src/keys";
 import type { Tenant } from "../src/tenant";
 import { Budget } from "../src/tunnel/budget";
 import { ownerOf } from "../src/tunnel/machines";
 import { toTenant } from "../src/tunnel/ops";
-import { type Daemon, type Owner, call, dial, hello, owner, waitFor } from "./daemon";
+import { type Daemon, type Owner, call, dial, hello, keyRow, owner, waitFor } from "./daemon";
 
 const front = (path: string, init: RequestInit = {}) => worker.fetch(new Request("https://relay.test" + path, init), env as unknown as Env);
 
@@ -87,7 +88,7 @@ describe("the Tenant's entries", () => {
 	it("opens a stream only at a stream path", async () => {
 		const o = await owner();
 		await dial(o, "desk", "i1");
-		const r = await o.stub.streamRequest(new Request("https://relay/peers"), { hash: "k", ends: 0 });
+		const r = await o.stub.streamRequest(new Request("https://relay/peers"), { hash: "k", ends: 0, recorded: true });
 		expect(r.status).toBe(404);
 	});
 });
@@ -126,6 +127,16 @@ describe("what reaches a daemon", () => {
 			expect(names, name).not.toContain(name);
 		}
 		expect((request.headers as Record<string, string>)["X-Kept"]).toBe("yes");
+		answer(desk, request, 200);
+		await pending;
+	});
+
+	it("keeps a path's escapes, and reads X-Repowire-Timeout as Number does (intentional differences, docs/operate/relay.md)", async () => {
+		const o = await owner();
+		const desk = await dial(o, "desk", "i1");
+		const pending = front("/peers/a%2Fb%3Fc", { headers: { Cookie: `rw_token=${o.key}`, "X-Repowire-Timeout": "0x10" } });
+		const request = await waitFor(desk, "http_request");
+		expect([request.path, request.query_string, request.timeout_ms]).toEqual(["/peers/a%2Fb%3Fc", "", 16_000]); // Go: "/peers/a/b?c" decoded, and 30000
 		answer(desk, request, 200);
 		await pending;
 	});
@@ -200,7 +211,9 @@ describe("limits", () => {
 	it("closes a stream that starts in its key's overlap when the key ends, with nothing else armed", async () => {
 		const o = await owner();
 		const desk = await dial(o, "desk", "i1");
-		const pending = o.stub.streamRequest(new Request("https://relay/events/stream"), { hash: "phone", ends: Date.now() + 100 });
+		const ends = Date.now() + 100;
+		await keyRow(o, "phone", { ends });
+		const pending = o.stub.streamRequest(new Request("https://relay/events/stream"), { hash: "phone", ends, recorded: true });
 		const request = await waitFor(desk, proto.RelayStreamRequest);
 		desk.ws.send(JSON.stringify({ type: proto.RelayStreamStart, request_id: request.request_id, status: 200, headers: {} }));
 		await pending;
@@ -337,5 +350,29 @@ describe("request (an MCP tool's call)", () => {
 		});
 		const over = served(await o.stub.request("", "POST", "/notify", "", JSON.stringify({ text: "x".repeat(200) })));
 		expect([over.response.status, await budgetOf(o)]).toEqual([429, 0]);
+	});
+});
+
+describe("frames on the wire", () => {
+	// The Go relay's frames, captured from it (daemon-go/relayserver
+	// frames_golden_test.go): every frame there is a map, so json.Marshal
+	// sorts its keys, nested maps' too, and the daemon sees the same bytes
+	// from either relay.
+	const golden = Object.fromEntries((frames as { name: string; raw: string }[]).map((c) => [c.name, c.raw]));
+
+	it("match the Go relay's bytes: keys sorted, headers included", async () => {
+		const o = await owner();
+		const desk = await dial(o, "desk", "i1");
+		const raw: string[] = [];
+		desk.ws.addEventListener("message", (e) => raw.push(e.data as string));
+		await hello(desk, true);
+		expect(raw.find((t) => t.includes("machine_hello_ack"))).toBe(golden["machine_hello_ack, home elected"]);
+		const headers = { "X-Zeta": "z", Accept: "a", "Content-Type": "text/plain;charset=UTF-8", "User-Agent": "golden", "Accept-Encoding": "identity", "Content-Length": "2" };
+		const pending = o.stub.tunnelRequest(new Request("https://relay/peers?b=2", { method: "POST", headers, body: "hi" }));
+		const f = await waitFor(desk, proto.RelayHTTPRequest);
+		const text = raw.find((t) => t.includes('"http_request"'))!;
+		expect(text.replace(String(f.request_id), "REQ")).toBe(golden["http_request with a body and unordered headers"]);
+		answer(desk, f, 200);
+		await pending;
 	});
 });

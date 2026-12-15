@@ -3,7 +3,8 @@
 # the current directory (relay-native/, or a seams worktree's):
 #   - the stub APNs: a throwaway P-256 key (apns-test.p8) and its endpoint;
 #   - this relay's own origin, and MCP test auth (a relay key as the MCP
-#     bearer; src/mcp/auth.ts honours it only on a loopback origin).
+#     bearer; src/mcp/auth.ts honours it only on a loopback origin);
+#   - a throwaway OAUTH_KEY (consent signing, grant user ids).
 # Run conformance with --apns-stub APNS_PORT --apns-key apns-test.p8
 # (uv: --with cryptography). Used by CI and seams.sh, so both run the same way.
 set -euo pipefail
@@ -18,4 +19,5 @@ openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out apns-test.p8
 	echo "APNS_ENDPOINT=http://127.0.0.1:$apns_port"
 	echo "OAUTH_ISSUER=http://127.0.0.1:$relay_port"
 	echo "MCP_TEST_AUTH=1"
+	echo "OAUTH_KEY=$(openssl rand -hex 32)"
 } >.dev.vars

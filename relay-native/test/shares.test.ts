@@ -72,6 +72,29 @@ describe("shares", () => {
 		expect((await call(e, `/s/${s.share_id}`)).status).toBe(404);
 	});
 
+	it("are capped, as Go's are not: 30 days at most, and 100 live a tenant", async () => {
+		const { env: e } = withOwner();
+		const owner = newKey();
+		const post = (ttl?: number) => call(e, "/api/v1/share", { method: "POST", key: owner, body: JSON.stringify({ peer_name: "alice", ttl_secs: ttl }) });
+		expect((await post(30 * 86400)).status).toBe(200);
+		const over = await post(30 * 86400 + 1);
+		expect([over.status, await over.text()]).toEqual([400, '{"detail":"ttl_secs must be at most 2592000 (30 days)"}\n']);
+		// 99 more live links fill the tenant's 100; the next is refused.
+		const tenant = "token-" + (await (await import("../src/keys")).secretHash(owner));
+		const now = Date.now() * 1e6;
+		await E.RELAY_DB.batch(
+			Array.from({ length: 99 }, (_, i) =>
+				E.RELAY_DB.prepare("INSERT INTO relay_shares(share_id,user_id,peer_name,peer_id,machine,permissions,created_at,expires_at) VALUES(?,?,'alice','','','ro',?,?)").bind(`sh_cap${i}`, tenant, now, now + 3.6e12),
+			),
+		);
+		const full = await post();
+		expect([full.status, await full.text()]).toEqual([429, '{"detail":"too many live share links (100); revoke some first"}\n']);
+		// An expired link holds no slot.
+		await E.RELAY_DB.prepare("UPDATE relay_shares SET expires_at=? WHERE share_id='sh_cap0'").bind(now - 1).run();
+		expect((await post()).status).toBe(200);
+		expect((await post()).status).toBe(429);
+	});
+
 	it("need a connected daemon to be created, and a body Go would decode", async () => {
 		const owner = newKey();
 		expect((await call(withOwner([], false).env, "/api/v1/share", { method: "POST", key: owner, body: '{"peer_name":"a"}' })).status).toBe(502);

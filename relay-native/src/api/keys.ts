@@ -8,6 +8,7 @@
 import {
 	DEVICE_KEY_ERROR,
 	END_ERROR,
+	END_UNDELIVERED,
 	KEY_COLUMNS,
 	KEY_DEVICE,
 	KEY_MINTED,
@@ -25,6 +26,7 @@ import {
 } from "../keys";
 import { NEW_KEYS, allow } from "../limiter";
 import type { Env } from "../env";
+import { revokeTenantGrants } from "../oauth/revoke";
 import { dropKeyBindings } from "../push/store";
 import { toTenant } from "../tunnel/ops";
 import { goError, goJSON, rfc3339 } from "../wire";
@@ -84,6 +86,7 @@ export async function rotate(request: Request, env: Env): Promise<Response> {
 	const now = Date.now();
 	const expires = now + overlap * 1000;
 	const next = randomID("rw_", 24);
+	const nextHash = await secretHash(next);
 	let oldKeyID: string;
 	try {
 		if (!(await allow(env, request, NEW_KEYS))) return goError(429, "too many new keys from this client; try again in a minute");
@@ -100,7 +103,7 @@ export async function rotate(request: Request, env: Env): Promise<Response> {
 				nanos(now),
 			),
 			env.RELAY_DB.prepare(`INSERT INTO relay_keys(${KEY_COLUMNS}) SELECT ?, tenant_id, ?, ?, '', ?, NULL, NULL FROM relay_keys WHERE ${live}`).bind(
-				await secretHash(next),
+				nextHash,
 				randomID("key_", 12),
 				KEY_MINTED,
 				nanos(now),
@@ -115,7 +118,30 @@ export async function rotate(request: Request, env: Env): Promise<Response> {
 		console.error(`relay: key rotation: ${e}`);
 		return goError(503, "key registry unavailable; the key was not rotated");
 	}
-	const ended = await endKey(env, caller.tenant, caller.hash, expires);
+	// A key that had no row (its first rotation) was dialled unrecorded: its
+	// connections are no sweep's until this end reaches the tenant
+	// (Tenant.swept). So the end is delivered before the rotation answers,
+	// or the rotation is undone and refused, and the caller retries. The
+	// undo removes exactly the rows this request wrote, before anything that
+	// cannot be undone (devices, shares). Should the undo fail too, the
+	// rotation stands (a 503 would withhold the successor of a key that now
+	// expires) and says plainly that its old connections may stay.
+	let ended = await endKey(env, caller.tenant, caller.hash, expires, !caller.recorded);
+	let endError = END_ERROR;
+	if (!ended && !caller.recorded) {
+		try {
+			await env.RELAY_DB.batch([
+				env.RELAY_DB.prepare("DELETE FROM relay_keys WHERE key_hash=?").bind(nextHash),
+				env.RELAY_DB.prepare("DELETE FROM relay_keys WHERE key_hash=? AND tenant_id=? AND origin=? AND expires_at=?").bind(caller.hash, caller.tenant, KEY_SEEN, nanos(expires)),
+			]);
+			console.error(`relay: key rotation for ${shortTenant(caller.tenant)}: its end could not reach the tenant, so the rotation was undone`);
+			return goError(503, "key registry unavailable; the key was not rotated");
+		} catch (e) {
+			console.error(`relay: key rotation for ${shortTenant(caller.tenant)}: its end could not reach the tenant, and undoing it failed, so it stands: ${e}`);
+			ended = await endKey(env, caller.tenant, caller.hash, expires); // and its background retries
+			endError = END_UNDELIVERED;
+		}
+	}
 	console.log(`relay: key ${oldKeyID} rotated for ${caller.tenant}; it expires ${rfc3339(expires)}`);
 
 	const out: Record<string, unknown> = { api_key: next, previous_expires_at: rfc3339(expires), shares_revoked: 0, grants_revoked: 0, devices_revoked: 0 };
@@ -135,17 +161,18 @@ export async function rotate(request: Request, env: Env): Promise<Response> {
 		try {
 			const shares = await env.RELAY_DB.prepare("DELETE FROM relay_shares WHERE user_id=?").bind(caller.tenant).run();
 			out.shares_revoked = shares.meta.changes;
-			// OAuth grants: lane C revokes the tenant's here once OAuth lands.
+			// OAuth grants (lane C): refused in /mcp at once, then cleared.
+			out.grants_revoked = await revokeTenantGrants(env, caller.tenant);
 		} catch (e) {
 			console.error(`relay: key rotation: revoking shares and grants for ${caller.tenant}: ${e}`);
 			out.revoke_error = "the key was rotated, but its shares and OAuth grants were not all revoked: rotate the new key to revoke them";
 		}
 	}
-	if (!ended) out.end_error = END_ERROR;
+	if (!ended) out.end_error = endError;
 	return goJSON(200, sorted(out));
 }
 
-const KEY_ROTATED = "this key was rotated; use its successor";
+export const KEY_ROTATED = "this key was rotated; use its successor";
 
 function optional(value: unknown, type: string): boolean {
 	return value == null || typeof value === type;
