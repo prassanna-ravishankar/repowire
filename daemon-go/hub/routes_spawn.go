@@ -563,6 +563,9 @@ func (h *Hub) stopOwnedPeer(ctx context.Context, p *proto.Peer) (string, error) 
 func (h *Hub) closeKilledPeer(ctx context.Context, id proto.PeerID) {
 	_, _ = h.spawn.reg.ClosePeer(ctx, id, "operator_close")
 	_, _ = h.spawn.reg.UnregisterPeer(ctx, string(id), nil)
+	if h.acp != nil {
+		h.acp.Retire(ctx, id) // a closed agy peer's conversation is free to adopt anew
+	}
 }
 
 // ---------------------------------------------------------------------------

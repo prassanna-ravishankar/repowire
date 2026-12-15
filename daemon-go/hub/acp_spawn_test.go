@@ -500,3 +500,64 @@ func TestReAdoptingAConversationTakesItsPeerBackInItsCircle(t *testing.T) {
 		return len(queued) == 0
 	})
 }
+
+// An operator close of a peer whose agent had already exited frees its
+// conversation: the next adopt is a new peer, in any circle, not held to
+// the closed peer's circle (#1298 review).
+func TestAConversationWhoseExitedPeerWasClosedAdoptsAnew(t *testing.T) {
+	s := newACPStack(t)
+	ctx := context.Background()
+	backend := proto.AgentAntigravity
+	t.Setenv(acptest.SessionsEnv, "s-closed="+s.root)
+	first, err := s.h.spawnPeer(ctx, SpawnRequest{Path: s.root, Backend: &backend, Circle: "dev", SessionID: "s-closed"})
+	if err != nil || first.PeerID == nil {
+		t.Fatalf("adopt: %+v %v", first, err)
+	}
+	id := proto.PeerID(*first.PeerID)
+	s.prompt(t, id, "exit")
+	eventually(t, func() bool {
+		b, _ := s.store.GetByRuntimeSession(ctx, "s-closed", nil, nil)
+		return b != nil && b.Status == state.BindingLost
+	})
+	if _, err := s.h.killPeer(ctx, KillPeerRequest{PeerIdentifier: string(id)}); err != nil {
+		t.Fatalf("close the exited peer: %v", err)
+	}
+	if b, _ := s.store.GetByRuntimeSession(ctx, "s-closed", nil, nil); b == nil || b.Status != state.BindingArchived {
+		t.Fatalf("binding after the close = %+v, want archived", b)
+	}
+	again, err := s.h.spawnPeer(ctx, SpawnRequest{Path: s.root, Backend: &backend, Circle: "ops", SessionID: "s-closed"})
+	if err != nil || again.PeerID == nil || proto.PeerID(*again.PeerID) == id {
+		t.Fatalf("adopt after the close: %+v %v, want a new peer", again, err)
+	}
+}
+
+// An archived conversation (its peer closed by an operator) never gives that
+// peer's id back, even once the registry has forgotten the retirement: its
+// next adopt is a new peer (#1298 review).
+func TestAnArchivedConversationNeverRevivesItsClosedPeer(t *testing.T) {
+	s := newACPStack(t)
+	ctx := context.Background()
+	backend := proto.AgentAntigravity
+	session, old := "s-archived", "repow-dev-closedlongago"
+	path, err := filepath.EvalSymlinks(s.root) // the path an adopt records
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(acptest.SessionsEnv, session+"="+path)
+	source := service.ACPSourceURI(session)
+	if _, err := s.store.UpsertObservation(ctx, state.Observation{
+		PeerID: &old, Backend: string(backend), ProjectPath: &path, RuntimeSessionID: &session, RuntimeSourceURI: &source,
+		Status: state.BindingArchived, Metadata: map[string]any{"container": service.ACPInProcess, "circle": "dev"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, circle := range []string{"dev", "ops"} {
+		got, err := s.h.spawnPeer(ctx, SpawnRequest{Path: path, Backend: &backend, Circle: circle, SessionID: session})
+		if err != nil || got.PeerID == nil || *got.PeerID == old {
+			t.Fatalf("adopt in %s = %+v %v, want a new peer, not %s", circle, got, err, old)
+		}
+		if _, err := s.h.killPeer(ctx, KillPeerRequest{PeerIdentifier: *got.PeerID}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

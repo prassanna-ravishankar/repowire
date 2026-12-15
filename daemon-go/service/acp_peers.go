@@ -500,6 +500,34 @@ func (a *ACPPeers) StopPeer(ctx context.Context, p *proto.Peer) error {
 	return err
 }
 
+// Retire archives what is left of id's conversations after an operator
+// closed it: a binding lost when its agent exited, or one still active that
+// this daemon has not taken back since it started. Without it the next adopt
+// of the conversation would be held to a closed peer's circle, or take the
+// closed peer's id back. StopPeer archives a running peer's own binding.
+func (a *ACPPeers) Retire(ctx context.Context, id proto.PeerID) {
+	if a.store == nil {
+		return
+	}
+	bindings, err := a.store.ListBindingsByPeer(ctx, string(id))
+	if err != nil {
+		log.Printf("acp: bindings of closed %s: %v", id, err)
+		return
+	}
+	for _, b := range bindings {
+		if b.Status == state.BindingArchived || b.Metadata["container"] != ACPInProcess || b.RuntimeSessionID == nil {
+			continue
+		}
+		path := b.ProjectPath
+		if _, err := a.store.UpsertObservation(ctx, state.Observation{
+			PeerID: b.PeerID, Backend: b.Backend, ProjectPath: &path, RuntimeSessionID: b.RuntimeSessionID, RuntimeSourceURI: b.RuntimeSourceURI,
+			Status: state.BindingArchived, Metadata: map[string]any{"ended": "operator_close"},
+		}); err != nil {
+			log.Printf("acp: archive binding of closed %s: %v", id, err)
+		}
+	}
+}
+
 // Close stops every peer as the daemon shuts down; each goes offline,
 // reclaimable, and its binding stays active, so the next daemon takes it
 // back (Adoptable). A daemon that dies without Close takes its agents with
