@@ -54,6 +54,14 @@ change to the relay image or its env also drains and restarts the relay
 container; `RESTART_GENERATION` forces that, and `RELAY_HOLD=1` stops the relay
 and answers 503 until it is unset.
 
+`deploy/cloudflare/wrangler.jsonc` holds two Workers. A plain `wrangler deploy`
+deploys the shadow (`repowire-relay-shadow`); `wrangler deploy --env production`
+deploys the production relay (`repowire-relay`), with its own Durable Object
+namespace, relay container, replica bucket (`repowire-relay`) and OAuth issuer
+(`https://relay.repowire.io`). Secrets are set per Worker: add `--env production`
+to each `wrangler secret put`. The config has no route: the production Worker
+answers on workers.dev until `relay.repowire.io` is routed to it at cutover.
+
 **A restart is short.** On shutdown the relay stops taking daemons (`/health`
 answers 503), fails the requests waiting on them, and closes each daemon's
 tunnel with status 1012 (service restart). It then exits within about 8
