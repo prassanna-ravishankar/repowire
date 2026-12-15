@@ -427,6 +427,13 @@ func (a *ACPPeers) claimSession(ctx context.Context, backend proto.AgentType, se
 			release()
 			return nil, &ACPSessionOwnedError{Peer: proto.PeerID(*b.PeerID)}
 		}
+		// A lost binding whose peer an operator closed is archived now: a
+		// close before Retire existed left it lost, and only the close's
+		// retirement record (kept about 72 hours) still says so.
+		if b != nil && b.Status == state.BindingLost && b.PeerID != nil && a.closedPeer(ctx, proto.PeerID(*b.PeerID)) {
+			a.Retire(ctx, proto.PeerID(*b.PeerID))
+			b.Status = state.BindingArchived
+		}
 		// A conversation stays in its circle: its history is that circle's.
 		// A lost peer is taken back there; a killed one (archived) is retired
 		// for good, and the conversation starts a new peer there.
@@ -474,6 +481,17 @@ func (a *ACPPeers) bind(ctx context.Context, id proto.PeerID, s ACPSpawn, sessio
 	}); err != nil {
 		log.Printf("acp: binding for %s: %v", id, err)
 	}
+}
+
+// closedPeer reports whether id holds a hard retirement (an operator close).
+func (a *ACPPeers) closedPeer(ctx context.Context, id proto.PeerID) bool {
+	retired, err := a.store.LoadRetired(ctx, time.Time{})
+	if err != nil {
+		log.Printf("acp: retirements: %v", err)
+		return false
+	}
+	r, ok := retired[id]
+	return ok && r.Hard
 }
 
 // getPeer is the registry's peer id, if there is a registry.
@@ -590,14 +608,20 @@ func (p *acpPeer) watch() {
 	p.plug.markLost(context.Background(), p)
 }
 
-// markLost records that p's agy exited on its own, unless an operator closed
-// p meanwhile (Retire archived its binding): a close is final.
+// markLost records that p's agy exited on its own, while the conversation's
+// binding is still p's: an operator close (Retire archived it) is final, and
+// a binding a later adopt took over (another peer's) is not p's to change.
 func (a *ACPPeers) markLost(ctx context.Context, p *acpPeer) {
 	a.bindMu.Lock()
 	defer a.bindMu.Unlock()
 	if a.store != nil {
 		bk := string(p.spec.Backend)
-		if b, err := a.store.GetByRuntimeSession(ctx, p.session, &bk, nil); err == nil && b != nil && b.Status == state.BindingArchived && b.PeerID != nil && proto.PeerID(*b.PeerID) == p.id {
+		b, err := a.store.GetByRuntimeSession(ctx, p.session, &bk, nil)
+		if err != nil {
+			log.Printf("acp: binding of exited %s: %v", p.id, err)
+			return
+		}
+		if b != nil && (b.Status == state.BindingArchived || b.PeerID == nil || proto.PeerID(*b.PeerID) != p.id) {
 			return
 		}
 	}

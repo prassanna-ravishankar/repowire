@@ -576,3 +576,35 @@ func TestAnArchivedConversationNeverRevivesItsClosedPeer(t *testing.T) {
 		t.Fatalf("adopt = %+v %v, want a new peer, not %s", got, err, old)
 	}
 }
+
+// A conversation whose peer was closed before this release (its binding left
+// lost, the close known only by its retirement record) is archived on its
+// next adopt: a new peer, never the closed id (#1298 review).
+func TestAConversationClosedBeforeTheUpgradeAdoptsAsANewPeer(t *testing.T) {
+	s := newACPStack(t)
+	ctx := context.Background()
+	backend := proto.AgentAntigravity
+	session, old := "s-legacy", "repow-dev-closedbefore"
+	path, err := filepath.EvalSymlinks(s.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(acptest.SessionsEnv, session+"="+path)
+	source := service.ACPSourceURI(session)
+	if _, err := s.store.UpsertObservation(ctx, state.Observation{
+		PeerID: &old, Backend: string(backend), ProjectPath: &path, RuntimeSessionID: &session, RuntimeSourceURI: &source,
+		Status: state.BindingLost, Metadata: map[string]any{"container": service.ACPInProcess, "circle": "dev", "ended": "acp_exited"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.store.Retire(ctx, proto.PeerID(old), time.Now().UTC(), true); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.h.spawnPeer(ctx, SpawnRequest{Path: path, Backend: &backend, Circle: "dev", SessionID: session})
+	if err != nil || got.PeerID == nil || *got.PeerID == old {
+		t.Fatalf("adopt = %+v %v, want a new peer, not %s", got, err, old)
+	}
+	if b, _ := s.store.GetByRuntimeSession(ctx, session, nil, nil); b == nil || b.PeerID == nil || *b.PeerID != *got.PeerID || b.Status != state.BindingActive {
+		t.Fatalf("binding after the adopt = %+v, want the new peer's", b)
+	}
+}

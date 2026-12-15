@@ -1044,6 +1044,14 @@ func TestAnExitAfterACloseLeavesTheConversationArchived(t *testing.T) {
 	if b, _ := store.GetByRuntimeSession(ctx, "s-race", nil, nil); b == nil || b.Status != state.BindingArchived {
 		t.Fatalf("binding after the exit = %+v, want archived", b)
 	}
+	// A late exit of a closed peer whose conversation was adopted again (a
+	// new peer's active binding) leaves the new peer's binding alone.
+	newer := &acpPeer{plug: a, id: "repow-dev-newer", spec: p.spec, session: "s-race"}
+	a.bind(ctx, newer.id, newer.spec, newer.session, state.BindingActive, "")
+	a.markLost(ctx, p)
+	if b, _ := store.GetByRuntimeSession(ctx, "s-race", nil, nil); b == nil || b.Status != state.BindingActive || *b.PeerID != string(newer.id) {
+		t.Fatalf("binding after the old peer's late exit = %+v, want the new peer's, active", b)
+	}
 	// Without a close, an exit is lost.
 	q := &acpPeer{plug: a, id: "repow-dev-exited", spec: p.spec, session: "s-exit"}
 	a.bind(ctx, q.id, q.spec, q.session, state.BindingActive, "")
