@@ -377,8 +377,11 @@ func deliverySender(from state.RemotePrincipal, machine string) string {
 // a notify settles uncertain. A failed write is an error, so the source
 // treats the outcome as unknown rather than trusting a receipt nobody kept.
 func (h *Hub) dispatchRemote(ctx context.Context, record state.RemoteInbound, target *proto.Peer, thread, inReplyTo string, attachments []map[string]any) (state.RemoteInbound, bool, error) {
-	// Inside the relay's own deadline, so the source hears the outcome.
-	ctx, cancel := context.WithTimeout(ctx, remoteWaitCap)
+	// Inside the relay's own deadline, so the source hears the outcome. A
+	// cross-machine message is dispatched at most once (rfcs/
+	// cross-machine-circles.md): one that may have landed is never sent
+	// again, and reads as uncertain (#1369).
+	ctx, cancel := context.WithTimeout(service.AtMostOnce(ctx), remoteWaitCap)
 	defer cancel()
 	sender := deliverySender(record.From, record.FromMachine)
 	// An agent on another machine is named in the human's inbox by its

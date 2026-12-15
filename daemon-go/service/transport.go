@@ -275,12 +275,31 @@ func (t *WebSocketTransport) current(id proto.PeerID) *ConnectionInfo {
 	return t.conns[id]
 }
 
+// atMostOnceKey marks a context whose sends are at most once.
+type atMostOnceKey struct{}
+
+// AtMostOnce marks ctx's sends as at most once, as a cross-machine send
+// promises (#1369): a frame any write of which went through is never sent
+// again, on a replacement socket or otherwise. If its socket ends before the
+// ack, the send fails with ErrReceiptLost (uncertain) instead. A frame that
+// never left (its socket ended before the write began) still moves to the
+// replacement, which cannot deliver it twice.
+func AtMostOnce(ctx context.Context) context.Context {
+	return context.WithValue(ctx, atMostOnceKey{}, true)
+}
+
+func atMostOnce(ctx context.Context) bool {
+	once, _ := ctx.Value(atMostOnceKey{}).(bool)
+	return once
+}
+
 // SendAndWaitDeliveryAck sends a frame carrying a delivery_id and waits up to
 // timeout for the matching delivery_ack. Best-effort: a timeout on a socket
 // that stays open returns (nil, nil) rather than an error, since older hooks
 // never ack. A socket that ends first never acks either (#472): when a newer
 // connection replaced it, the frame is sent once more there, under the same
-// delivery_id and the same overall timeout; when none did, the wait fails with
+// delivery_id and the same overall timeout, unless ctx is AtMostOnce and the
+// frame may have landed; when none did, the wait fails with
 // ErrNotConnected, so the caller queues or fails the delivery instead of
 // reporting it delivered. A frame without a string delivery_id is sent as a
 // plain Send (no ack channel registered).
@@ -331,10 +350,12 @@ func (t *WebSocketTransport) SendAndWaitDeliveryAck(ctx context.Context, id prot
 		return fmt.Errorf("%w: %s: %s", ErrNotConnected, id, detail)
 	}
 	// resend moves the frame to id's replacement socket, once; false when
-	// there is none (or the frame has already moved).
+	// there is none, the frame has already moved, or it may have landed and
+	// the send is at most once.
+	once := atMostOnce(ctx)
 	resend := func(by time.Time) bool {
 		next := t.current(id)
-		if resent || next == nil || next == info {
+		if resent || next == nil || next == info || (once && written) {
 			return false
 		}
 		resent, info, handshakeBy = true, next, by

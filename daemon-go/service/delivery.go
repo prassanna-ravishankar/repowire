@@ -263,7 +263,8 @@ type NotifyParams struct {
 	SenderID proto.PeerID
 	// NoFallbackQueue makes a send that may have left an error instead of
 	// a queued retry, for callers that promise at most one dispatch
-	// (cross-machine notifies). A recipient with no connection, which
+	// (cross-machine notifies). Its caller marks ctx AtMostOnce, so the
+	// transport never re-sends it once it may have landed. A recipient with no connection, which
 	// nothing reached, is still queued as any notify is, and a busy one;
 	// both are reported Queued.
 	NoFallbackQueue bool
