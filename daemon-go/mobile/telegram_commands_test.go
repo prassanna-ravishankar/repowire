@@ -97,6 +97,29 @@ func TestTelegramShowsAForwardsWarning(t *testing.T) {
 	}
 }
 
+// A warning that fails to post does not fail the update: the forward is in,
+// so the update is handled and later ones are not held up (#1369 review).
+func TestTelegramFinishesAnUpdateWhoseWarningFailsToPost(t *testing.T) {
+	daemon, _ := commandDaemon(t, http.StatusOK, `{"ok":true,"forwarded":"delegated","warning":"delivery to bob@beta is uncertain; do not delegate again"}`)
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/sendMessage") {
+			http.Error(w, `{"ok":false,"description":"down"}`, http.StatusInternalServerError)
+			return
+		}
+		_, _ = w.Write([]byte(`{"ok":true,"result":true}`))
+	}))
+	t.Cleanup(api.Close)
+	bot := NewTelegram("token", "42", NewDaemonPeer(daemon.URL, "", "telegram", "/telegram", "default"))
+	bot.apiBase = api.URL
+	update := map[string]any{"update_id": float64(5), "message": map[string]any{
+		"message_id": float64(612), "text": "/fwd @bob@beta yours", "chat": map[string]any{"id": float64(42)},
+		"reply_to_message": map[string]any{"message_id": float64(600)},
+	}}
+	if err := bot.onUpdate(context.Background(), update); err != nil {
+		t.Fatalf("an accepted forward whose warning failed to post: %v", err)
+	}
+}
+
 func TestTelegramRetiredCommandsExplainAndSendNothing(t *testing.T) {
 	for _, text := range []string{"/select beta", "/switch beta", "/clear", "/notify @beta done", "/fyi done", "/to beta"} {
 		daemon, seen := commandDaemon(t, http.StatusOK, `{}`)

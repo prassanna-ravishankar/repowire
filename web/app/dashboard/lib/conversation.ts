@@ -448,6 +448,8 @@ export interface SendResult {
   answered?: string;
   /** The ask the send opened (or the one it answered). */
   correlation_id?: string;
+  /** Accepted, with a caveat: delivery to another machine is uncertain. Do not resend. */
+  warning?: string;
   error?: string;
 }
 
@@ -502,6 +504,7 @@ export async function sendConversation(apiBase: string, body: SendBody): Promise
       peer: typeof data.peer === "string" ? data.peer : undefined,
       answered: typeof data.answered === "string" ? data.answered : undefined,
       correlation_id: typeof data.correlation_id === "string" ? data.correlation_id : undefined,
+      warning: typeof data.warning === "string" && data.warning ? data.warning : undefined,
     };
   }
   return { ok: false, error: "send failed" };

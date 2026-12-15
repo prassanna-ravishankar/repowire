@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"mime/multipart"
 	"net/http"
 	"os"
@@ -485,7 +486,11 @@ func (b *Telegram) sendConversationSent(ctx context.Context, payload map[string]
 		b.noteSent(ctx, item, messageID)
 	}
 	if warning != "" {
-		return true, b.send(ctx, "⚠️ "+warning, nil)
+		// The send is in: a caveat that fails to post is logged, never
+		// returned, so the update is still marked handled.
+		if err := b.send(ctx, "⚠️ "+warning, nil); err != nil {
+			log.Printf("telegram: post a send's warning: %v", err)
+		}
 	}
 	return true, nil
 }

@@ -51,7 +51,7 @@ export function Composer({
   const [text, setText] = useState("");
   const [files, setFiles] = useState<File[]>([]);
   const [sending, setSending] = useState(false);
-  const [status, setStatus] = useState<{ ok: boolean; message: string } | null>(null);
+  const [status, setStatus] = useState<{ ok: boolean; message: string; warn?: boolean } | null>(null);
   const area = useRef<HTMLTextAreaElement>(null);
   const picker = useRef<HTMLInputElement>(null);
   // The open ask the next send answers, until the human dismisses it. The
@@ -131,7 +131,9 @@ export function Composer({
     setLocked(undefined);
     onClearReply();
     onSent();
-    setStatus({ ok: true, message: result.answered ? "Answered" : "Sent" });
+    const done = result.answered ? "Answered" : "Sent";
+    // Accepted with a caveat (uncertain delivery): say it, and offer no retry.
+    setStatus(result.warning ? { ok: true, warn: true, message: `${done}; ${result.warning}` } : { ok: true, message: done });
   };
 
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -218,7 +220,7 @@ export function Composer({
           </button>
         </div>
         {status && (
-          <p role="status" className={cn("mt-1 font-mono text-[11px]", status.ok ? "text-fg-subtle" : "text-danger")}>
+          <p role="status" className={cn("mt-1 font-mono text-[11px]", status.warn ? "text-warning" : status.ok ? "text-fg-subtle" : "text-danger")}>
             {status.message}
           </p>
         )}
