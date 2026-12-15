@@ -495,13 +495,13 @@ func TestARepeatCreateReadsOnlyItsOwnDispatchDoubt(t *testing.T) {
 	if err := alpha.h.store.RecordTrace(ctx, "ask-x1", "ask", state.StageDeliveryUncertain, "uncertain", "ask-x1", "", "", map[string]any{"item_id": "inb-1", "warning": "w"}); err != nil {
 		t.Fatal(err)
 	}
-	if alpha.h.deliveryWasUncertain(ctx, "ask-x1") {
+	if got, _ := alpha.h.deliveryWasUncertain(ctx, "ask-x1"); got {
 		t.Fatal("an item's caveat read as the dispatch's")
 	}
 	if err := alpha.h.store.RecordTrace(ctx, "ask-x1", "ask", state.StageDeliveryUncertain, "uncertain", "ask-x1", "", "", nil); err != nil {
 		t.Fatal(err)
 	}
-	if !alpha.h.deliveryWasUncertain(ctx, "ask-x1") {
+	if got, _ := alpha.h.deliveryWasUncertain(ctx, "ask-x1"); !got {
 		t.Fatal("the dispatch's own doubt went unread")
 	}
 }

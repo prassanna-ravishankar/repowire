@@ -365,7 +365,12 @@ func (h *Hub) remoteCreate(kind string) http.HandlerFunc {
 				return
 			}
 		} else if record.State == state.RemoteOpen {
-			out.uncertain = h.deliveryWasUncertain(ctx, record.ID)
+			// A lookup that fails is no proof it landed cleanly: answered
+			// as uncertain, never sent again (#1435 review).
+			var lerr error
+			if out.uncertain, lerr = h.deliveryWasUncertain(ctx, record.ID); lerr != nil {
+				out.uncertain = true
+			}
 		}
 		if out.uncertain && !req.ReadsUncertain {
 			writeJSONError(w, http.StatusBadGateway, "delivery uncertain: the agent's connection ended before it confirmed; the ask is open here and is not sent again")
@@ -379,20 +384,20 @@ func (h *Hub) remoteCreate(kind string) http.HandlerFunc {
 
 // deliveryWasUncertain reports whether a recorded request's dispatch was
 // uncertain (its delivery_uncertain stage), for a repeat of its create.
-func (h *Hub) deliveryWasUncertain(ctx context.Context, id string) bool {
+func (h *Hub) deliveryWasUncertain(ctx context.Context, id string) (bool, error) {
 	stages, err := h.store.StagesFor(ctx, id)
 	if err != nil {
 		log.Printf("remote: stages of %s: %v", id, err)
-		return false
+		return false, err
 	}
 	for _, st := range stages {
 		// Its own dispatch's stage, not an inbox item's on the same trace
 		// (the human forwarding it on, #1435 review).
 		if _, item := st.Detail["item_id"]; st.Stage == state.StageDeliveryUncertain && !item {
-			return true
+			return true, nil
 		}
 	}
-	return false
+	return false, nil
 }
 
 // remoteSender is how a remote principal is named to a local agent.
