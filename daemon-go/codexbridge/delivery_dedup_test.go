@@ -139,6 +139,50 @@ func TestTheBridgeRecordsADeliveryBeforeItsReceipt(t *testing.T) {
 	}
 }
 
+// A failed start releases its claim before its receipt: while the receipt
+// cannot be written, a repeat is free to retry (#1366 review).
+func TestTheBridgeReleasesAFailedClaimBeforeItsReceipt(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	fail := new(atomic.Bool)
+	fail.Store(true)
+	b, _ := appServerCounting(t, ctx, fail)
+	for _, frame := range []map[string]any{
+		{"type": "notify", "delivery_id": dedupID, "text": "hello"}, // the App Server refuses it
+		{"type": "notify", "delivery_id": dedupID},                  // empty
+	} {
+		p := &threadPeer{bridge: b, id: "thread-1"}
+		conn, daemon := meshPair(t, ctx)
+		p.writeMu.Lock() // the receipt cannot be written
+		injected := make(chan struct{})
+		go func() {
+			defer close(injected)
+			p.inject(ctx, conn, frame)
+		}()
+		free := false
+		for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline) && !free; time.Sleep(10 * time.Millisecond) {
+			now, stop := context.WithCancel(ctx)
+			stop()
+			seen, done, err := b.injected().Begin(now, dedupID)
+			if done != nil {
+				done(false)
+			}
+			// Free: neither seen nor in flight. Before the inject claims it,
+			// it is free too, so also wait for the inject to have claimed
+			// and settled (its receipt is pending on the lock).
+			free = !seen && err == nil && p.controlWrites.Load() > 0
+		}
+		p.writeMu.Unlock()
+		if !free {
+			t.Fatalf("frame %v: the failed claim was held while its receipt was blocked", frame)
+		}
+		<-injected
+		if ack := ackOn(t, ctx, daemon); ack["status"] != "failed" {
+			t.Fatalf("ack = %v", ack)
+		}
+	}
+}
+
 // A failed start is not recorded: its repeat is started.
 func TestTheBridgeRetriesARepeatWhoseStartFailed(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

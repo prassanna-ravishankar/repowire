@@ -555,7 +555,9 @@ func handleMessage(ctx context.Context, conn *websocket.Conn, ledger *DeliveryLe
 		sendDeliveryAck(ctx, conn, data, "accepted", DuplicateDetail)
 		return false, unsafeStrikes
 	}
-	defer done(false) // a path that returns without injecting
+	// Each outcome settles the claim before its receipt, which may block on a
+	// dying socket; the deferred one is a backstop.
+	defer done(false)
 	from, to, text := firstNonempty(stringValue(data, "from_peer"), "unknown"), stringValue(data, "to_peer"), stringValue(data, "text")+formatAttachments(data["attachments"])
 	injected := formatInboundMessage(from, stringValue(data, "from_role"), to, typ, stringValue(data, "correlation_id"), stringValue(data, "message_id"), text) + proto.RecallBlock(stringValue(data, "recall"))
 	backend := firstNonempty(os.Getenv("REPOWIRE_BACKEND"), "claude-code")
@@ -575,6 +577,7 @@ func handleMessage(ctx context.Context, conn *websocket.Conn, ledger *DeliveryLe
 	} else {
 		detail = "runtime " + backend + " has no native inbox transport"
 	}
+	done(false) // a repeat retries now, not after this receipt
 	sendDeliveryAck(ctx, conn, data, "failed", detail)
 	if typ == "ask" {
 		sendFrameError(ctx, conn, stringValue(data, "correlation_id"), detail)

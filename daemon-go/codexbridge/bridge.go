@@ -1191,8 +1191,12 @@ func (p *threadPeer) inject(ctx context.Context, conn *websocket.Conn, frame map
 		p.deliveryAck(ctx, conn, deliveryID, kind, "accepted", hooks.DuplicateDetail)
 		return
 	}
-	defer done(false) // a path that returns without injecting
+	// Each outcome settles the claim before its receipt, which may block on a
+	// dying socket; the deferred one is a backstop (a later done(false)
+	// never undoes a record).
+	defer done(false)
 	if text == "" {
+		done(false)
 		p.deliveryAck(ctx, conn, deliveryID, stringValue(frame, "type"), "failed", "empty delivery")
 		return
 	}
@@ -1215,6 +1219,7 @@ func (p *threadPeer) inject(ctx context.Context, conn *websocket.Conn, frame map
 	}
 	if err != nil {
 		p.demoteIfDenied(ctx, err)
+		done(false) // a repeat retries now, not after this receipt
 		p.deliveryAck(ctx, conn, deliveryID, kind, "failed", err.Error())
 		return
 	}
