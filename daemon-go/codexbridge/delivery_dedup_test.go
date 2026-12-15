@@ -124,3 +124,28 @@ func TestTheBridgeRetriesARepeatWhoseStartFailed(t *testing.T) {
 		t.Fatalf("App Server took %d turns, want 1", got)
 	}
 }
+
+// The ledger is the bridge's, not the thread's: a thread closed and found
+// again is a new threadPeer, and a repeat of what the old one took is still
+// acked as a duplicate, not started again (#1366 review).
+func TestARepeatAfterAThreadIsReopenedIsStillADuplicate(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	b, took := appServerCounting(t, ctx, new(atomic.Bool))
+	frame := map[string]any{"type": "notify", "delivery_id": "d-1", "text": "hello"}
+	before := &threadPeer{bridge: b, id: "thread-1"}
+	client, daemon := meshPair(t, ctx)
+	before.inject(ctx, client, frame)
+	if ack := ackOn(t, ctx, daemon); ack["status"] != "accepted" || ack["detail"] == hooks.DuplicateDetail {
+		t.Fatalf("first ack = %v", ack)
+	}
+	after := &threadPeer{bridge: b, id: "thread-1"} // closed, then found again
+	again, againDaemon := meshPair(t, ctx)
+	after.inject(ctx, again, frame)
+	if ack := ackOn(t, ctx, againDaemon); ack["detail"] != hooks.DuplicateDetail {
+		t.Fatalf("repeat after reopen ack = %v", ack)
+	}
+	if got := took.Load(); got != 1 {
+		t.Fatalf("App Server took %d turns, want 1", got)
+	}
+}

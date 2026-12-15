@@ -58,6 +58,11 @@ type Bridge struct {
 	pending                map[int64]chan rpcReply
 	threadsMu              sync.Mutex
 	threads                map[string]*threadPeer
+	// deliveries are the delivery_ids this bridge injected, into any of its
+	// threads (#1366). Bridge-wide, not per thread: a thread closed and
+	// found again gets a new threadPeer, and a repeat must still be known.
+	deliveriesOnce sync.Once
+	deliveries     *hooks.DeliveryLedger
 	// closed tracks threads whose peer an operator closed (#530); guarded by threadsMu.
 	closed map[string]tombstone
 	// internal holds the runtime's own helper threads (see meshThread), so
@@ -112,8 +117,6 @@ type threadPeer struct {
 	activeTurn    string
 	busy          bool
 	toolCalls     map[string][]map[string]string
-	// deliveries are the delivery_ids this thread injected (injected).
-	deliveries    *hooks.DeliveryLedger
 	seenItems     map[string]map[string]bool
 	completedTurn string
 	// provenance is the last classification of this thread (see
@@ -1180,7 +1183,7 @@ func (p *threadPeer) inject(ctx context.Context, conn *websocket.Conn, frame map
 	cid := stringValue(frame, "correlation_id")
 	text := stringValue(frame, "text") + hooks.FormatAttachments(frame["attachments"])
 	deliveryID := stringValue(frame, "delivery_id")
-	if p.injected().Seen(deliveryID) {
+	if p.bridge.injected().Seen(deliveryID) {
 		p.deliveryAck(ctx, conn, deliveryID, kind, "accepted", hooks.DuplicateDetail)
 		return
 	}
@@ -1211,19 +1214,15 @@ func (p *threadPeer) inject(ctx context.Context, conn *websocket.Conn, frame map
 		p.deliveryAck(ctx, conn, deliveryID, kind, "failed", err.Error())
 		return
 	}
-	p.injected().Record(deliveryID)
+	p.bridge.injected().Record(deliveryID)
 	p.deliveryAck(ctx, conn, deliveryID, kind, "accepted", "codex thread API")
 }
 
 // injected is the thread's delivery ledger (#1366), kept across its mesh
 // reconnects.
-func (p *threadPeer) injected() *hooks.DeliveryLedger {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.deliveries == nil {
-		p.deliveries = hooks.NewDeliveryLedger()
-	}
-	return p.deliveries
+func (b *Bridge) injected() *hooks.DeliveryLedger {
+	b.deliveriesOnce.Do(func() { b.deliveries = hooks.NewDeliveryLedger() })
+	return b.deliveries
 }
 
 // directInputDenied is the App Server's exact refusal for multi-agent v2
