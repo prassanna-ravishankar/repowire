@@ -135,9 +135,10 @@ jobs:
 
       # One open issue holds every red full run: a new one comments on it, so a
       # red run on main never sits unread and never multiplies. A red xcode-27
-      # run is read by whoever started it, for the release notes.
+      # run is read by whoever started it, for the release notes, and so is a
+      # run dispatched on a branch: its commits are not merges (#1377).
       - name: Open or update the issue for a red full run
-        if: (failure() || cancelled()) && github.event_name != 'pull_request' && inputs.toolchain != 'xcode-27'
+        if: (failure() || cancelled()) && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && inputs.toolchain != 'xcode-27'
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
