@@ -211,7 +211,11 @@ func (h *Hub) reassignAsk(ctx context.Context, cid, to, reason string) (WireActi
 	if held {
 		h.settlePulled(ctx, row, pullReassigned, reason)
 		// The doubted hop is settled: the ask is no longer there (#1435).
-		settled, err := h.store.SettleUncertain(ctx, cid, "ask")
+		// The ask moved whether or not its caller is still here: the
+		// caveat it no longer needs is settled anyway.
+		settleCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		settled, err := h.store.SettleUncertain(settleCtx, cid, "ask")
+		cancel()
 		if err != nil {
 			log.Printf("ask %s: settle its delivery caveat: %v", cid, err)
 		}

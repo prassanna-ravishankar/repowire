@@ -269,7 +269,13 @@ func (h *Hub) conversationPost(ctx context.Context, w http.ResponseWriter, req C
 				if peer == "" {
 					peer = item.FromPeerID
 				}
-				return ConversationPostResponse{OK: true, ID: item.ID, Peer: peer, Replied: true, MessageID: mid}, nil
+				resp := ConversationPostResponse{OK: true, ID: item.ID, Peer: peer, Replied: true, MessageID: mid}
+				// The sent item is the one that carries a caveat (#1435).
+				if sent, _ := result["sent_item"].(string); sent != "" {
+					resp.ID = sent
+				}
+				resp.Warning, _ = result["warning"].(string)
+				return resp, nil
 			}
 			peer := ix.place[item.ID]
 			if peer == "" {

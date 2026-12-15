@@ -35,7 +35,7 @@ type Telegram struct {
 	keyboardSet bool
 	// echoes is the state each echo of the human's sends last showed
 	// (telegram_echo.go), so an echo is edited only when its state changes.
-	echoes map[string]string
+	echoes map[string]echoState
 	// receipts pairs the human's sends here with their messages, for 👀
 	// once an agent reads them (receipts.go).
 	receipts readReceipts

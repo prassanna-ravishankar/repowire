@@ -29,9 +29,6 @@ type echoSend struct {
 	Warning string
 }
 
-// shown is what an echo shows that can change: its state and caveat.
-func (s echoSend) shown() string { return s.State + "|" + s.Warning }
-
 // echoNeeded reports whether a conversation_item event is the human's own
 // send from a surface other than self: the only events a bridge echoes.
 func echoNeeded(event map[string]any, self string) bool {
@@ -86,9 +83,6 @@ func echoHeader(s echoSend) string {
 	}
 	if words := sendStateWords(s.State); words != "" {
 		head += " · " + words
-	}
-	if s.Warning != "" {
-		head += "\n⚠️ " + s.Warning
 	}
 	return head
 }

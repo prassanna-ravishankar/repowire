@@ -150,9 +150,10 @@ func TestEchoOfMailReadsSentThenRead(t *testing.T) {
 	}
 }
 
-// An uncertain delivery shows on the echo: the caveat is a change of its
-// own, so an echo posted before it was recorded is edited to say it, though
-// the send's state is still "sent" (#1435 review).
+// An uncertain delivery shows on the echo as a note under it, posted once
+// when the caveat appears, though the send's state is still "sent"; the
+// echo itself is not edited, so its split into messages never moves (#1435
+// review).
 func TestAnEchoShowsAnUncertainDelivery(t *testing.T) {
 	d := &echoDaemon{state: "sent", surface: "app"}
 	daemonSrv := d.serve(t)
@@ -169,7 +170,16 @@ func TestAnEchoShowsAnUncertainDelivery(t *testing.T) {
 	event["op"] = "updated"
 	bot.echo(ctx, event)
 	all := api.allCalls()
-	if len(all) != 2 || all[1].method != "editMessageText" || !strings.Contains(all[1].payload["text"].(string), "⚠️ delivery to bob is uncertain; do not resend") {
-		t.Fatalf("calls %+v, want the echo edited to show the caveat", all)
+	if len(all) != 2 || all[1].method != "sendMessage" || all[1].payload["text"] != "⚠️ delivery to bob is uncertain; do not resend" {
+		t.Fatalf("calls %+v, want a note under the echo", all)
+	}
+	reply, _ := all[1].payload["reply_parameters"].(map[string]any)
+	if reply["message_id"] != float64(301) {
+		t.Fatalf("note replies to %v, want the echo (301)", reply["message_id"])
+	}
+	// The echo's own text never moved: it was not edited.
+	bot.echo(ctx, event)
+	if n := len(api.allCalls()); n != 2 {
+		t.Fatalf("an unchanged caveat posted again (%d calls)", n)
 	}
 }
