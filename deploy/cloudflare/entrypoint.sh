@@ -13,14 +13,19 @@ set -eu
 litestream restore -config /etc/litestream.yml -if-db-not-exists -if-replica-exists /data/relay.db
 
 stopping=
+child=
 forward() {
 	[ -n "$stopping" ] && return
 	stopping=1
-	kill -TERM "$child" 2>/dev/null || true
+	# Before Litestream has started there is no one to tell yet: the check
+	# after the start below delivers this TERM.
+	[ -n "$child" ] && kill -TERM "$child" 2>/dev/null || true
 }
 trap forward TERM INT
 litestream replicate -config /etc/litestream.yml -exec "repowire advanced relay start --host 0.0.0.0 --port 8000" &
 child=$!
+# A TERM that came between the trap and the line above: deliver it once now.
+[ -n "$stopping" ] && kill -TERM "$child" 2>/dev/null || true
 
 # A trapped signal interrupts wait (status above 128) while Litestream still
 # runs; wait again until it has exited. kill -0 holds for an exited but not
