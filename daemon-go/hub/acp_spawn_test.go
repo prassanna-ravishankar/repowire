@@ -608,3 +608,45 @@ func TestAConversationClosedBeforeTheUpgradeAdoptsAsANewPeer(t *testing.T) {
 		t.Fatalf("binding after the adopt = %+v, want the new peer's", b)
 	}
 }
+
+// A re-adopted peer takes all its queued mail, more than one replay page and
+// more than its prompt queue holds: the rest goes as the queue drains
+// (#1298 review).
+func TestAReAdoptedPeerTakesAllItsQueuedMail(t *testing.T) {
+	s := newACPStack(t)
+	ctx := context.Background()
+	s.h.ask.delivery.WithQueueConfig(86400, 100)
+	backend := proto.AgentAntigravity
+	t.Setenv(acptest.SessionsEnv, "s-backlog="+s.root)
+	first, err := s.h.spawnPeer(ctx, SpawnRequest{Path: s.root, Backend: &backend, Circle: "dev", SessionID: "s-backlog"})
+	if err != nil || first.PeerID == nil {
+		t.Fatalf("adopt: %+v %v", first, err)
+	}
+	id := proto.PeerID(*first.PeerID)
+	s.prompt(t, id, "exit")
+	eventually(t, func() bool {
+		b, _ := s.store.GetByRuntimeSession(ctx, "s-backlog", nil, nil)
+		return b != nil && b.Status == state.BindingLost
+	})
+	const backlog = 80 // over a replay page (50) and the prompt queue (64)
+	for i := 0; i < backlog; i++ {
+		res, err := s.h.ask.delivery.Notify(ctx, service.NotifyParams{FromPeer: "orchestrator", ToPeer: string(id), Text: fmt.Sprintf("away %d", i), BypassCircle: true})
+		if err != nil || !res.Queued() {
+			t.Fatalf("notify %d: %+v %v", i, res, err)
+		}
+	}
+	if again, err := s.h.spawnPeer(ctx, SpawnRequest{Path: s.root, Backend: &backend, Circle: "dev", SessionID: "s-backlog"}); err != nil || again.PeerID == nil || proto.PeerID(*again.PeerID) != id {
+		t.Fatalf("re-adopt: %+v %v", again, err)
+	}
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		queued, _ := s.store.ListDeliveries(ctx, string(id), 200, time.Time{})
+		if len(queued) == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%d of %d queued messages never reached the re-adopted peer", len(queued), backlog)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}

@@ -37,13 +37,20 @@ type ACPPeers struct {
 	chat      ChatRecorder
 	mcp       string // the repowire binary agents start as their MCP server
 
-	// bindMu orders an exit's lost against an operator close's archived, so
-	// a close that lands while agy exits stays archived.
+	// bindMu orders binding writes that race: an exit's lost, a publish's
+	// active and an operator close's archived, so a close stays a close.
+	// Taken before mu, never after.
 	bindMu sync.Mutex
 
 	mu     sync.Mutex
 	peers  map[proto.PeerID]*acpPeer
 	closed bool
+	// retired are the peer ids an operator closed: a spawn still starting
+	// under one is not published (Retire, start).
+	retired map[proto.PeerID]bool
+	// drained is told when a peer's prompt queue has emptied, so mail that
+	// waited in the store while the queue was full goes next (OnDrained).
+	drained func(proto.PeerID)
 	// claimed are the conversations an adopt is taking over right now, so a
 	// second adopt of one is refused until the first ends (#1197).
 	claimed map[string]bool
@@ -236,7 +243,7 @@ func (a *ACPPeers) Adoptable(ctx context.Context, machine string) ([]ACPAdoption
 func (a *ACPPeers) Adopt(ctx context.Context, ad ACPAdoption) (ACPSpawned, error) {
 	spawned, err := a.start(ctx, ad.Spawn, &ad)
 	if err != nil && !errors.Is(err, ErrACPSignIn) && !errors.Is(err, ErrACPStopping) {
-		a.bind(ctx, ad.PeerID, ad.Spawn, ad.SessionID, state.BindingLost, "adopt_failed")
+		a.markLost(ctx, ad.PeerID, ad.Spawn, ad.SessionID, "adopt_failed")
 	}
 	return spawned, err
 }
@@ -244,7 +251,7 @@ func (a *ACPPeers) Adopt(ctx context.Context, ad ACPAdoption) (ACPSpawned, error
 // Abandon marks a session that will not be taken back lost, so it is not
 // tried again: its spawn config refused it.
 func (a *ACPPeers) Abandon(ctx context.Context, ad ACPAdoption, reason string) {
-	a.bind(ctx, ad.PeerID, ad.Spawn, ad.SessionID, state.BindingLost, reason)
+	a.markLost(ctx, ad.PeerID, ad.Spawn, ad.SessionID, reason)
 }
 
 // Spec is what the plug runs id with, and its session.
@@ -325,7 +332,7 @@ func (a *ACPPeers) start(ctx context.Context, s ACPSpawn, from *ACPAdoption) (AC
 		if !ok {
 			return fail(ErrACPSessionNotFound)
 		}
-		if canonicalDir(info.CWD) != canonicalDir(s.Path) {
+		if !sameDir(info.CWD, s.Path) {
 			return fail(&ACPSessionCWDError{CWD: info.CWD})
 		}
 		p.session = s.SessionID
@@ -374,15 +381,24 @@ func (a *ACPPeers) start(ctx context.Context, s ACPSpawn, from *ACPAdoption) (AC
 		_, _ = a.reg.MarkOfflineWithReason(ctx, id, true, "acp_spawn_failed")
 		return fail(fmt.Errorf("issue identity: %w", err))
 	}
+	a.bindMu.Lock()
 	a.mu.Lock()
 	if a.closed {
 		a.mu.Unlock()
+		a.bindMu.Unlock()
 		_, _ = a.reg.MarkOfflineWithReason(ctx, id, false, "daemon_stopped")
 		return fail(ErrACPStopping)
+	}
+	if a.retired[id] {
+		// An operator closed id while it was starting: the close stands.
+		a.mu.Unlock()
+		a.bindMu.Unlock()
+		return fail(fmt.Errorf("%s was closed while it was starting", id))
 	}
 	a.peers[id] = p
 	a.mu.Unlock()
 	a.bind(ctx, id, s, p.session, state.BindingActive, "")
+	a.bindMu.Unlock()
 	go p.work()
 	go p.watch()
 	return ACPSpawned{PeerID: id, DisplayName: name, SessionID: p.session}, nil
@@ -452,13 +468,22 @@ func (a *ACPPeers) claimSession(ctx context.Context, backend proto.AgentType, se
 	return release, nil
 }
 
-// canonicalDir makes two spellings of one directory compare equal (on macOS
-// /tmp is /private/tmp).
-func canonicalDir(path string) string {
-	if resolved, err := filepath.EvalSymlinks(path); err == nil {
-		return resolved
+// sameDir reports whether two paths name one directory: by its identity
+// when both exist (a case-insensitive volume, /tmp and /private/tmp), else
+// by their resolved spelling.
+func sameDir(x, y string) bool {
+	xi, errX := os.Stat(x)
+	yi, errY := os.Stat(y)
+	if errX == nil && errY == nil {
+		return os.SameFile(xi, yi)
 	}
-	return filepath.Clean(path)
+	resolve := func(path string) string {
+		if resolved, err := filepath.EvalSymlinks(path); err == nil {
+			return resolved
+		}
+		return filepath.Clean(path)
+	}
+	return resolve(x) == resolve(y)
 }
 
 // bind records the session in its binding: active while the plug runs it,
@@ -533,11 +558,21 @@ func (a *ACPPeers) StopPeer(ctx context.Context, p *proto.Peer) error {
 // of the conversation would be held to a closed peer's circle, or take the
 // closed peer's id back. StopPeer archives a running peer's own binding.
 func (a *ACPPeers) Retire(ctx context.Context, id proto.PeerID) {
+	a.bindMu.Lock()
+	defer a.bindMu.Unlock()
+	a.mu.Lock()
+	if a.retired == nil {
+		a.retired = map[proto.PeerID]bool{}
+	}
+	a.retired[id] = true
+	running := a.peers[id] // published just before the close saw it
+	a.mu.Unlock()
+	if running != nil {
+		_ = running.stop(ctx)
+	}
 	if a.store == nil {
 		return
 	}
-	a.bindMu.Lock()
-	defer a.bindMu.Unlock()
 	bindings, err := a.store.ListBindingsByPeer(ctx, string(id))
 	if err != nil {
 		log.Printf("acp: bindings of closed %s: %v", id, err)
@@ -605,27 +640,28 @@ func (p *acpPeer) watch() {
 	p.transcript.close()
 	log.Printf("acp: %s exited (%v)", p.id, p.proc.ExitErr())
 	_, _ = p.plug.reg.MarkOfflineWithReason(context.Background(), p.id, false, "acp_exited")
-	p.plug.markLost(context.Background(), p)
+	p.plug.markLost(context.Background(), p.id, p.spec, p.session, "acp_exited")
 }
 
-// markLost records that p's agy exited on its own, while the conversation's
-// binding is still p's: an operator close (Retire archived it) is final, and
-// a binding a later adopt took over (another peer's) is not p's to change.
-func (a *ACPPeers) markLost(ctx context.Context, p *acpPeer) {
+// markLost records that id's conversation is lost (its agy exited, or it
+// could not be taken back), while the binding is still id's: an operator
+// close (Retire archived it) is final, and a binding a later adopt took over
+// (another peer's) is not id's to change.
+func (a *ACPPeers) markLost(ctx context.Context, id proto.PeerID, s ACPSpawn, session, reason string) {
 	a.bindMu.Lock()
 	defer a.bindMu.Unlock()
 	if a.store != nil {
-		bk := string(p.spec.Backend)
-		b, err := a.store.GetByRuntimeSession(ctx, p.session, &bk, nil)
+		bk := string(s.Backend)
+		b, err := a.store.GetByRuntimeSession(ctx, session, &bk, nil)
 		if err != nil {
-			log.Printf("acp: binding of exited %s: %v", p.id, err)
+			log.Printf("acp: binding of %s: %v", id, err)
 			return
 		}
-		if b != nil && (b.Status == state.BindingArchived || b.PeerID == nil || proto.PeerID(*b.PeerID) != p.id) {
+		if b != nil && (b.Status == state.BindingArchived || b.PeerID == nil || proto.PeerID(*b.PeerID) != id) {
 			return
 		}
 	}
-	a.bind(ctx, p.id, p.spec, p.session, state.BindingLost, "acp_exited")
+	a.bind(ctx, id, s, session, state.BindingLost, reason)
 }
 
 // --- PeerTransport ----------------------------------------------------------
@@ -695,6 +731,15 @@ func renderFrame(frame map[string]any) string {
 	return proto.FormatInbound(from, str("from_role"), str("to_peer"), str("type"), str("correlation_id"), str("message_id"), text) + proto.RecallBlock(str("recall"))
 }
 
+// OnDrained registers f, called (in its own goroutine) after a turn when the
+// peer's prompt queue is empty: the moment mail the agent had no room for can
+// go. The hub replays the peer's queued mail there.
+func (a *ACPPeers) OnDrained(f func(proto.PeerID)) {
+	a.mu.Lock()
+	a.drained = f
+	a.mu.Unlock()
+}
+
 // --- the turn ---------------------------------------------------------------
 
 func (p *acpPeer) enqueue(t acpTurn) bool {
@@ -760,6 +805,14 @@ func (p *acpPeer) turn(t acpTurn) {
 	if stop == "end_turn" && !t.reminder {
 		if reminder := p.openAsksReminder(ctx); reminder != "" {
 			p.enqueue(acpTurn{text: reminder, reminder: true})
+		}
+	}
+	if len(p.queue) == 0 {
+		p.plug.mu.Lock()
+		drained := p.plug.drained
+		p.plug.mu.Unlock()
+		if drained != nil {
+			go drained(p.id)
 		}
 	}
 }

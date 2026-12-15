@@ -1040,7 +1040,7 @@ func TestAnExitAfterACloseLeavesTheConversationArchived(t *testing.T) {
 	p := &acpPeer{plug: a, id: "repow-dev-racer", spec: ACPSpawn{Backend: proto.AgentAntigravity, Path: "/work", Circle: "dev"}, session: "s-race"}
 	a.bind(ctx, p.id, p.spec, p.session, state.BindingActive, "")
 	a.Retire(ctx, p.id) // the close, before the exit is written
-	a.markLost(ctx, p)
+	a.markLost(ctx, p.id, p.spec, p.session, "acp_exited")
 	if b, _ := store.GetByRuntimeSession(ctx, "s-race", nil, nil); b == nil || b.Status != state.BindingArchived {
 		t.Fatalf("binding after the exit = %+v, want archived", b)
 	}
@@ -1048,15 +1048,75 @@ func TestAnExitAfterACloseLeavesTheConversationArchived(t *testing.T) {
 	// new peer's active binding) leaves the new peer's binding alone.
 	newer := &acpPeer{plug: a, id: "repow-dev-newer", spec: p.spec, session: "s-race"}
 	a.bind(ctx, newer.id, newer.spec, newer.session, state.BindingActive, "")
-	a.markLost(ctx, p)
+	a.markLost(ctx, p.id, p.spec, p.session, "acp_exited")
 	if b, _ := store.GetByRuntimeSession(ctx, "s-race", nil, nil); b == nil || b.Status != state.BindingActive || *b.PeerID != string(newer.id) {
 		t.Fatalf("binding after the old peer's late exit = %+v, want the new peer's, active", b)
 	}
 	// Without a close, an exit is lost.
 	q := &acpPeer{plug: a, id: "repow-dev-exited", spec: p.spec, session: "s-exit"}
 	a.bind(ctx, q.id, q.spec, q.session, state.BindingActive, "")
-	a.markLost(ctx, q)
+	a.markLost(ctx, q.id, q.spec, q.session, "acp_exited")
 	if b, _ := store.GetByRuntimeSession(ctx, "s-exit", nil, nil); b == nil || b.Status != state.BindingLost {
 		t.Fatalf("binding after a plain exit = %+v, want lost", b)
+	}
+}
+
+// An operator close that lands around a spawn's publish stands: a peer
+// published just before it is stopped by Retire, and one still starting
+// under a closed id is never published (#1298 review).
+func TestAnOperatorCloseStandsAgainstAStartingSpawn(t *testing.T) {
+	r := newACPRig(t)
+	ctx := context.Background()
+	spawned, ap := r.mustSpawn(t)
+	r.plug.Retire(ctx, spawned.PeerID) // the close, after the publish
+	if r.plug.get(spawned.PeerID) != nil {
+		t.Fatal("a peer closed after its publish is still running")
+	}
+	select {
+	case <-ap.proc.Exited():
+	case <-time.After(5 * time.Second):
+		t.Fatal("the closed peer's agent never stopped")
+	}
+	if got := r.bindingStatus(t, spawned.PeerID); got != state.BindingArchived {
+		t.Fatalf("binding = %s, want archived", got)
+	}
+	// A take-back under the closed id (it was starting when the close
+	// landed) is not published, and the binding stays archived.
+	_, err := r.plug.Adopt(ctx, ACPAdoption{PeerID: spawned.PeerID, SessionID: spawned.SessionID, Spawn: ap.spec})
+	if err == nil || !strings.Contains(err.Error(), "closed while it was starting") {
+		t.Fatalf("adopt under the closed id: %v", err)
+	}
+	if r.plug.get(spawned.PeerID) != nil || r.bindingStatus(t, spawned.PeerID) != state.BindingArchived {
+		t.Fatal("a closed id was published again")
+	}
+}
+
+// Two spellings of one directory are one directory: a symlink, or a case
+// difference on a case-insensitive volume (#1298 review).
+func TestSameDirComparesTheDirectoryNotItsSpelling(t *testing.T) {
+	dir := t.TempDir()
+	real := filepath.Join(dir, "App")
+	if err := os.Mkdir(real, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	if !sameDir(real, link) {
+		t.Fatal("a symlink to the directory is not the directory")
+	}
+	other := filepath.Join(dir, "Other")
+	if err := os.Mkdir(other, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if sameDir(real, other) {
+		t.Fatal("two directories compare as one")
+	}
+	lower := filepath.Join(dir, "app")
+	if _, err := os.Stat(lower); err == nil { // a case-insensitive volume
+		if !sameDir(real, lower) {
+			t.Fatal("on a case-insensitive volume, App and app are one directory")
+		}
 	}
 }

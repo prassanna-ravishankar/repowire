@@ -18,6 +18,13 @@ import (
 func (h *Hub) WithACPPeers(plug *service.ACPPeers) *Hub {
 	h.acp = plug
 	h.delivering.Plug(plug.Transport())
+	// Mail that waited while the agent's prompt queue was full goes once it
+	// empties.
+	plug.OnDrained(func(id proto.PeerID) {
+		if p, ok := h.reg.GetPeer(id); ok {
+			h.replayVia(context.Background(), plug.Transport(), id, p.DisplayName)
+		}
+	})
 	if h.spawn != nil && h.spawn.svc != nil {
 		h.spawn.svc.WithPeerContainers(plug)
 	}
@@ -166,6 +173,12 @@ func (h *Hub) acpCommandCurrent(s service.ACPSpawn) error {
 // takes a frame by queueing it as a prompt, so a row is deleted once taken;
 // one refused (a full prompt queue) stays, with the rest, for the next time.
 func (h *Hub) replayToACP(ctx context.Context, id proto.PeerID, name proto.DisplayName) {
+	h.replayVia(ctx, h.acp.Transport(), id, name)
+}
+
+// replayVia is replayToACP through a given plug's transport: a plug's own
+// drain callback names itself, never reading h.acp.
+func (h *Hub) replayVia(ctx context.Context, transport service.PeerTransport, id proto.PeerID, name proto.DisplayName) {
 	if h.store == nil {
 		return
 	}
@@ -174,12 +187,14 @@ func (h *Hub) replayToACP(ctx context.Context, id proto.PeerID, name proto.Displ
 	if h.replayGate(ctx, id, "acp_replay") {
 		return
 	}
+	// One page; a full prompt queue stops it. Each time the agent's prompt
+	// queue empties, the plug calls back (OnDrained) and the next page goes,
+	// so a backlog larger than a page or the prompt queue drains in turn.
 	pending, err := h.store.ListDeliveries(ctx, string(id), defaultQueueMax, time.Time{})
 	if err != nil {
 		log.Printf("acp: replay list for %s: %v", id, err)
 		return
 	}
-	transport := h.acp.Transport()
 	for _, d := range pending {
 		frame, ok := h.queuedFrame(ctx, id, name, d)
 		if !ok {
