@@ -17,7 +17,7 @@ A `connect` frame may carry `native_name`, the runtime's own session name; the `
 
 The ws-hook `connect` frame advertises `hook_version` and `capabilities` (e.g. `delivery_receipts`) so the daemon can report per-peer inbound health and receipt support; capability is also inferred from an observed delivery acknowledgement.
 
-A client with receipts answers each `ask` or `notify` with `{type: "delivery_ack", delivery_id, message_type, status, detail}`. `status` is `accepted` or `failed`, and `detail` is free text for people to read. The Claude Code ws-hook and the Codex bridge remember the `delivery_id`s they injected, up to 4,096 for up to 24 hours, kept across their own reconnects. A frame that repeats one of those ids is acknowledged `accepted` with `detail: "duplicate"`, and is not injected again. A failed injection is not remembered, so its repeat is injected. A repeat that reaches a new ws-hook or bridge process is injected again.
+A client with receipts answers each `ask` or `notify` with `{type: "delivery_ack", delivery_id, message_type, status, detail}`. `status` is `accepted` or `failed`, and `detail` is free text for people to read. The Claude Code ws-hook and the Codex bridge remember the `delivery_id`s they injected, up to 4,096 for up to 24 hours, kept across their own reconnects. A frame that repeats one of those ids is acknowledged `accepted` with `detail: "duplicate"`, and is not injected again. A re-send and a replay from the durable queue carry the live frame's `delivery_id`, so both count as repeats. A failed injection is not remembered, so its repeat is injected. A repeat that reaches a new ws-hook or bridge process is injected again.
 
 ## Compatibility
 
