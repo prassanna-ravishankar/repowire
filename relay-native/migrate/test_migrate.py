@@ -107,6 +107,7 @@ class MigrateTest(unittest.TestCase):
         self.main("export", str(self.dir / "snap.db"), "--out", str(self.dir / "import.sql"))
         self.assertEqual(self.mode(self.dir / "import.sql"), 0o600)
         self.assertEqual(self.mode(self.dir / "import.sql.manifest.json"), 0o600)
+        self.assertEqual(self.mode(self.dir / "import.sql.oauth-clients.json"), 0o600)
         manifest = json.loads((self.dir / "import.sql.manifest.json").read_text())
         self.assertEqual(manifest["tables"]["relay_keys"]["rows"], 1)
         self.assertEqual(manifest["not_migrated"], {"oauth_records": 1, "oauth_settings": 1})
@@ -144,6 +145,31 @@ class MigrateTest(unittest.TestCase):
         for table in ("oauth_records", "oauth_settings"):
             self.assertRegex(said, rf"{table} +1 rows NOT migrated: decision 1: clients re-sign-in")
 
+    def test_export_writes_linked_clients_for_oauth_kv(self):
+        go_snapshot(self.dir / "snap.db")
+        db = sqlite3.connect(self.dir / "snap.db")
+        later = 4_000_000_000 * 1_000_000_000
+
+        def client(cid, linked, redirect):
+            data = json.dumps({"client_id": cid, "client_name": cid, "redirect_uris": [redirect], "token_endpoint_auth_method": "none", "Linked": linked})
+            db.execute("INSERT INTO oauth_records VALUES ('client', ?, ?, ?, '')", (cid, data, later))
+
+        client("rwc_linked", True, "https://claude.ai/api/mcp/auth_callback")
+        client("rwc_unlinked", False, "https://claude.ai/api/mcp/auth_callback")  # never issued a token: left behind
+        client("rwc_badcallback", True, "http://example.com/cb")  # native would not register it: skipped, counted
+        db.commit()
+        db.close()
+        with mock.patch("builtins.print") as out:
+            self.main("export", str(self.dir / "snap.db"), "--out", str(self.dir / "import.sql"))
+        said = [str(c.args[0]) for c in out.call_args_list]
+        self.assertIn("oauth clients: 1 linked registrations to OAUTH_KV, 1 skipped (a callback native would not register), 1 dropped (unlinked, or expiring within a minute)", said)
+        entries = json.loads((self.dir / "import.sql.oauth-clients.json").read_text())
+        self.assertEqual([e["key"] for e in entries], ["client:rwc_linked"])
+        self.assertEqual(entries[0]["expiration"], 4_000_000_000)
+        manifest = json.loads((self.dir / "import.sql.manifest.json").read_text())
+        self.assertEqual(manifest["oauth_clients"], {"entries": 1, "skipped": 1, "dropped": 1})  # adds up to the 3 client rows
+        self.assertEqual(manifest["not_migrated"]["oauth_records"], 4)  # every row is still named; grants never go
+
     def test_export_refuses_a_file_that_is_not_a_go_relay_db(self):
         sqlite3.connect(self.dir / "empty.db").close()
         self.assertIn("no relay_keys table", self.refuses("export", str(self.dir / "empty.db"), "--out", str(self.dir / "x.sql")))
@@ -162,6 +188,9 @@ class MigrateTest(unittest.TestCase):
         self.assertIn("refusing to overwrite", self.refuses("export", str(self.dir / "snap.db"), "--out", str(self.dir / "import.sql")))
         self.assertFalse((self.dir / "import.sql").exists())
         self.assertEqual((self.dir / "import.sql.manifest.json").read_text(), "{}")
+        (self.dir / "b.sql.oauth-clients.json").write_text("[]")
+        self.assertIn("refusing to overwrite", self.refuses("export", str(self.dir / "snap.db"), "--out", str(self.dir / "b.sql")))
+        self.assertFalse((self.dir / "b.sql").exists())
 
     # --- the D1 schema ----------------------------------------------------------
 

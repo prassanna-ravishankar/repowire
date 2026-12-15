@@ -1,6 +1,7 @@
 """Go relay SQLite to relay-native D1, and back (relay-native plan, lane E).
 
     uv run python relay-native/migrate/migrate.py export SNAPSHOT [--bindings DB] --out import.sql
+        (also writes import.sql.manifest.json, and import.sql.oauth-clients.json for OAUTH_KV)
     uv run python relay-native/migrate/migrate.py import import.sql [--persist-to DIR | --remote]
     uv run python relay-native/migrate/migrate.py verify import.sql.manifest.json [--persist-to DIR | --remote]
     uv run python relay-native/migrate/migrate.py reverse SNAPSHOT --out rollback.db [--bindings-out DB] [--persist-to DIR | --remote]
@@ -21,6 +22,11 @@ its APNs bindings DB, when push was on. Every value is carried as SQLite's own q
 read from SQLite on one side and from D1 on the other, so nothing passes
 through a JSON number: the Go relay's nanosecond times exceed 2^53.
 
+OAuth grants and tokens stay behind (decision 1: every MCP client signs in
+once). The linked client registrations go to OAUTH_KV, not D1: export writes
+them as a `wrangler kv bulk put` file (oauth_clients.py), so a client keeps
+its client_id and only signs in again.
+
 Fails loud: a Go table or column this file does not know, a required column
 missing, a snapshot with no relay keys, a D1 table a rollback could not hold,
 a non-empty target, or an output file that already exists. Every file it
@@ -32,6 +38,7 @@ cutover runbook only.
 
 import argparse
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -45,6 +52,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 RELAY_NATIVE = Path(__file__).resolve().parent.parent
+# Loaded by path, as the tests load this file: run from relay-native/, "migrate"
+# is a namespace package, so a plain import resolves only when run as a script.
+_spec = importlib.util.spec_from_file_location("oauth_clients", Path(__file__).resolve().parent / "oauth_clients.py")
+oauth_clients = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(oauth_clients)
 
 
 @dataclass
@@ -70,7 +82,7 @@ TABLES = [
 
 # Go tables that are not carried, and why. A Go table in neither list stops the migration.
 NOT_MIGRATED = {
-    "oauth_records": "decision 1: clients re-sign-in (native's OAuth library keeps its own clients and grants)",
+    "oauth_records": "decision 1: clients re-sign-in (native's OAuth library keeps its own grants; linked client registrations go to OAUTH_KV, below)",
     "oauth_settings": "decision 1: clients re-sign-in (native signs consent with a Worker secret)",
     "_litestream_seq": "Litestream's bookkeeping",
     "_litestream_lock": "Litestream's bookkeeping",
@@ -287,9 +299,10 @@ def fresh(*paths: Path) -> None:
 
 
 def export(a) -> None:
-    out, manifest_path = Path(a.out), Path(f"{a.out}.manifest.json")
-    fresh(out, manifest_path)
+    out, manifest_path, clients_path = Path(a.out), Path(f"{a.out}.manifest.json"), Path(f"{a.out}.oauth-clients.json")
+    fresh(out, manifest_path, clients_path)
     rows, left, caps = read_go(a.snapshot, a.bindings)
+    clients, skipped, dropped = oauth_clients.kv_entries(a.snapshot, time.time()) if "oauth_records" in left else ([], 0, 0)
     if not rows["relay_keys"] and not a.allow_no_keys:
         fail(f"{a.snapshot} has no relay keys; a production relay has some. Pass --allow-no-keys if this one really has none")
     with out.open("x") as f:
@@ -299,14 +312,17 @@ def export(a) -> None:
                 f.write(f"INSERT INTO {t.target} ({', '.join(t.columns)}) VALUES ({', '.join(row)});\n")
     manifest = {t.target: {"rows": len(rows[t.target]), "sha256": checksum(rows[t.target])} for t in TABLES}
     with manifest_path.open("x") as f:
-        f.write(json.dumps({"tables": manifest, "not_migrated": left, "share_caps": caps}, indent=2) + "\n")
+        f.write(json.dumps({"tables": manifest, "not_migrated": left, "share_caps": caps, "oauth_clients": {"entries": len(clients), "skipped": skipped, "dropped": dropped}}, indent=2) + "\n")
+    with clients_path.open("x") as f:
+        json.dump(clients, f)
     for t in TABLES:
         print(f"{t.target:22} {len(rows[t.target]):>7} rows")
     for name, n in left.items():
         print(f"{name:22} {n:>7} rows NOT migrated: {NOT_MIGRATED[name]}")
     print(f"relay_shares with no expiry (expires_at IS NULL): {caps['no_expiry']}")
     print(f"accounts at or over {MAX_LIVE_SHARES} live shares (their next share is refused): {caps['accounts_at_cap']}")
-    print(f"wrote {out} and {out}.manifest.json")
+    print(oauth_clients.summary(len(clients), skipped, dropped))
+    print(f"wrote {out}, {manifest_path.name} and {clients_path.name} (wrangler kv bulk put, OAUTH_KV)")
 
 
 def import_(a) -> None:
