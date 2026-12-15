@@ -17,8 +17,7 @@ import (
 func (h *Hub) WithACPPeers(plug *service.ACPPeers) *Hub {
 	// The peer's inbox gates on addressability before each take, as a
 	// replay does, and renders a row as a replay would.
-	h.acp = plug.WithInbox(func(ctx context.Context, id proto.PeerID) bool { return h.replayGate(ctx, id, "acp_inbox") }, h.queuedFrame, h.queuedDelivered).
-		WithVet(h.vetACP)
+	h.acp = plug.WithInbox(func(ctx context.Context, id proto.PeerID) bool { return h.replayGate(ctx, id, "acp_inbox") }, h.queuedFrame, h.queuedDelivered)
 	if h.ask != nil && h.ask.delivery != nil {
 		h.ask.delivery.WithQueuedHook(plug.Wake) // a row queued while it starts still wakes it
 	}
@@ -131,7 +130,7 @@ func acpStartFailure(err error) string {
 	return "acp_start_failed"
 }
 
-// vetACP is the plug's ACPVet: the session's command must still be what
+// vetACP checks a session about to be taken back: its command must still be what
 // today's config resolves to, and its path one spawns may use. Read only.
 func (h *Hub) vetACP(_ context.Context, ad service.ACPAdoption) (service.ACPAdoption, string, error) {
 	if err := h.acpCommandCurrent(ad.Spawn); err != nil {

@@ -49,15 +49,10 @@ type ACPPeers struct {
 	// replaced process) is dropped as a repeat, never prompted twice
 	// (#1414's ledger, as the ws-hook and the Codex bridge keep).
 	delivered *hooks.DeliveryLedger
-	// brokeOn is the row each peer's last broken pipe gave back: a second
-	// process that breaks on the same row is not restarted again, so one
-	// row never relaunches the agent in a loop. A handoff clears it.
-	brokeOn map[proto.PeerID]string
 	// busy is the per-peer lifecycle reservation (reserve, under mu): held
-	// by a start of an earlier session, a restart, or the recovery after a
-	// broken pipe, so only one of them loads a session at a time.
+	// by a start of an earlier session or a restart, so only one of them
+	// loads a session at a time.
 	busy map[proto.PeerID]bool
-	vet  ACPVet
 
 	mu     sync.Mutex
 	peers  map[proto.PeerID]*acpPeer
@@ -111,18 +106,6 @@ func (a *ACPPeers) WithInbox(gate func(ctx context.Context, id proto.PeerID) boo
 
 // WithQueueConfig sets the inbox's ttl and cap from the daemon's queue
 // config (acpInboxLimits).
-// WithVet sets the policy check every way back runs (ACPVet).
-func (a *ACPPeers) WithVet(vet ACPVet) *ACPPeers {
-	a.vet = vet
-	return a
-}
-
-// ACPVet checks a session about to be taken back against today's spawn
-// policy (command, path) and returns it as it would launch. reason names
-// a refusal. One check for every way back: adoption, a restart by hand,
-// and the restart after a broken pipe.
-type ACPVet func(ctx context.Context, ad ACPAdoption) (out ACPAdoption, reason string, err error)
-
 // reserve takes id's lifecycle reservation, or answers ErrACPBusy. The
 // release is idempotent; callers defer it, so an error or a panic never
 // leaks the reservation.
@@ -350,6 +333,11 @@ func (a *ACPPeers) Adopt(ctx context.Context, ad ACPAdoption) (ACPSpawned, error
 		return ACPSpawned{}, err
 	}
 	defer release()
+	if p := a.get(ad.PeerID); p != nil && !p.exited() {
+		// Back already (a takeback read the binding before another
+		// brought it back): busy, the live binding left alone (#1433).
+		return ACPSpawned{}, ErrACPBusy
+	}
 	return a.adoptHeld(ctx, ad)
 }
 
@@ -557,13 +545,26 @@ func (a *ACPPeers) Close(ctx context.Context) {
 }
 
 func (p *acpPeer) stop(ctx context.Context) error {
-	p.takeMu.Lock()
-	p.stopping.Store(true) // its rows stay, in order, for the next process
-	p.takeMu.Unlock()
-	closeCtx, cancel := context.WithTimeout(ctx, time.Second)
-	_ = p.proc.CloseSession(closeCtx, p.session)
-	cancel()
+	// Stopping first, not under takeMu: a prompt write blocked on a full
+	// pipe holds takeMu until the process is gone, so waiting for it here
+	// would hang a kill (#1433 review). Its rows stay, in order.
+	p.stopping.Store(true)
+	closed := make(chan struct{})
+	go func() { // its write waits behind a blocked prompt's
+		closeCtx, cancel := context.WithTimeout(ctx, time.Second)
+		defer cancel()
+		_ = p.proc.CloseSession(closeCtx, p.session)
+		close(closed)
+	}()
+	select {
+	case <-closed:
+	case <-time.After(time.Second):
+	}
 	err := p.proc.Stop(acpStopGrace)
+	// Then the handoff in flight settles: its write fails with the process
+	// gone, so its row is given back before the stop returns.
+	p.takeMu.Lock()
+	p.takeMu.Unlock() //nolint:staticcheck // a barrier, not a critical section
 	p.plug.forget(p)
 	p.transcript.close()
 	return err
@@ -595,22 +596,18 @@ func (p *acpPeer) watch() {
 	// plain exit (#1433 review).
 	p.takeMu.Lock()
 	p.takeMu.Unlock() //nolint:staticcheck // a barrier, not a critical section
-	var release func()
-	if p.broken.Load() && !p.stopping.Load() {
-		// Reserved before the process leaves the plug, so a restart by
-		// hand finds the peer busy, never a gap to load the session twice.
-		// Held already, another start is bringing it back: that one wins.
-		release, _ = p.plug.reserve(p.id)
-	}
 	p.plug.forget(p)
-	if release != nil {
-		defer release()
-		p.transcript.close()
-		p.restartBroken()
-		return
-	}
 	if p.broken.Load() && !p.stopping.Load() {
+		// Stopped for a prompt it could not take: offline, its binding
+		// active and its rows kept, the given-back one first. A restart
+		// by hand, or the next daemon, takes the session back (#1433).
 		p.transcript.close()
+		ctx := context.Background()
+		log.Printf("acp: %s stopped after a broken prompt pipe (%v); restart it to resume its inbox", p.id, p.proc.ExitErr())
+		_, _ = p.plug.reg.MarkOfflineWithReason(ctx, p.id, false, "acp_transport_broken")
+		if p.givenBack != nil {
+			p.trace(ctx, *p.givenBack, "acp_transport_broken", map[string]any{"reason": "prompt_write_failed"})
+		}
 		return
 	}
 	if p.stopping.Load() {
@@ -620,62 +617,6 @@ func (p *acpPeer) watch() {
 	log.Printf("acp: %s exited (%v)", p.id, p.proc.ExitErr())
 	_, _ = p.plug.reg.MarkOfflineWithReason(context.Background(), p.id, false, "acp_exited")
 	p.plug.bind(context.Background(), p.id, p.spec, p.session, state.BindingLost, "acp_exited")
-}
-
-// restartBroken runs once for a process stopped for a prompt it could not
-// take (#1433 review): it loads the session in a new process, as a restart
-// does, so the inbox resumes, the given-back row first. One attempt, traced
-// on that row as acp_restart. If it fails the peer goes offline
-// (acp_transport_broken) with its binding still active, so the next daemon
-// takes it back, and its rows wait.
-func (p *acpPeer) restartBroken() {
-	ctx := context.Background()
-	row := ""
-	if p.givenBack != nil {
-		row = p.givenBack.DeliveryID
-	}
-	p.plug.mu.Lock()
-	if p.plug.brokeOn == nil {
-		p.plug.brokeOn = map[proto.PeerID]string{}
-	}
-	again := row != "" && p.plug.brokeOn[p.id] == row
-	p.plug.brokeOn[p.id] = row
-	p.plug.mu.Unlock()
-	if again {
-		// The replacement broke on the same row: out of tries. The peer
-		// waits offline, its binding and rows kept, for a restart by hand.
-		log.Printf("acp: %s broke again on %s; not restarting it (restart it by hand)", p.id, row)
-		_, _ = p.plug.reg.MarkOfflineWithReason(ctx, p.id, false, "acp_transport_broken")
-		p.trace(ctx, *p.givenBack, "acp_restart", map[string]any{"reason": "acp_transport_broken", "outcome": "exhausted"})
-		return
-	}
-	log.Printf("acp: %s stopped after a broken prompt pipe (%v); starting it again", p.id, p.proc.ExitErr())
-	// start, not Adopt: a failure leaves the binding for the next daemon.
-	// The same policy check as every way back first: a command changed
-	// since (say bypass to plain agy) is not run again (#1433 review).
-	ad := ACPAdoption{PeerID: p.id, SessionID: p.session, Spawn: p.spec}
-	detail := map[string]any{"reason": "acp_transport_broken", "outcome": "restarted"}
-	var err error
-	if p.plug.vet != nil {
-		var refused string
-		if ad, refused, err = p.plug.vet(ctx, ad); err != nil {
-			detail["outcome"], detail["refused"] = "refused", refused
-		}
-	}
-	if err == nil {
-		_, err = p.plug.start(ctx, ad.Spawn, &ad)
-		if err != nil {
-			detail["outcome"] = "failed"
-		}
-	}
-	if err != nil {
-		detail["error"] = err.Error()
-		log.Printf("acp: %s: restart after a broken pipe failed: %v", p.id, err)
-		_, _ = p.plug.reg.MarkOfflineWithReason(ctx, p.id, false, "acp_transport_broken")
-	}
-	if p.givenBack != nil {
-		p.trace(ctx, *p.givenBack, "acp_restart", detail)
-	}
 }
 
 // --- PeerTransport ----------------------------------------------------------
@@ -941,9 +882,6 @@ func (p *acpPeer) handedOver(ctx context.Context, t acpTurn, written bool) {
 		return
 	}
 	_ = p.remove(ctx, *d) // a failed one is a repeat the ledger drops
-	p.plug.mu.Lock()
-	delete(p.plug.brokeOn, p.id) // a handoff landed: the restart budget is whole again
-	p.plug.mu.Unlock()
 	p.trace(ctx, *d, "thread_input_accepted", map[string]any{"transport": "acp"})
 	if p.plug.taken != nil {
 		p.plug.taken(ctx, *d)

@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 )
 
 // Env names the fake agent mode a re-executed test binary runs.
@@ -55,6 +56,7 @@ func RunIfAgent() {
 //   - a prompt "recall" answers with what the cwd remembers;
 //   - a prompt "permission" asks once and echoes the outcome it got;
 //   - a prompt "hang" waits for session/cancel and ends cancelled;
+//   - a prompt "deaf" ends its turn, then stops reading anything;
 //   - a prompt "fs" asks the client to read a file and echoes the error code;
 //   - a prompt "tool" reports a tool call, then answers "done";
 //   - a prompt "edit" reports an edit_file call and its diff, as agy does;
@@ -153,6 +155,12 @@ func Agent(r io.Reader, w io.Writer) {
 			command := text
 			if lines := strings.Split(text, "\n"); len(lines) >= 3 && strings.HasPrefix(lines[0], "<peer-message") {
 				command = lines[1]
+			}
+			if command == "deaf" {
+				// Ends the turn, then stops reading: the client's next
+				// write fills the pipe.
+				send(map[string]any{"id": id, "result": map[string]any{"stopReason": "end_turn"}})
+				time.Sleep(time.Hour) // not select{}: with nothing else running, that is a deadlock panic
 			}
 			go func(id json.RawMessage, session, command, text string) {
 				switch command {

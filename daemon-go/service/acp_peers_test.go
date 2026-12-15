@@ -1224,84 +1224,56 @@ func (r *acpRig) breakPipe(t *testing.T, p *acpPeer, text string) {
 	p.handedOver(ctx, acpTurn{row: d, done: func(bool) {}}, false)
 }
 
-func (r *acpRig) restartOutcome(t *testing.T, id string) string {
+func (r *acpRig) brokenTraced(t *testing.T, id string) {
 	t.Helper()
-	var outcome string
-	acpWait(t, "the acp_restart trace", func() bool {
+	acpWait(t, "the acp_transport_broken trace", func() bool {
 		stages, _ := r.store.StagesFor(context.Background(), id)
 		for _, st := range stages {
-			if st.Stage == "acp_restart" && st.Detail["reason"] == "acp_transport_broken" {
-				outcome, _ = st.Detail["outcome"].(string)
+			if st.Stage == "acp_transport_broken" {
 				return true
 			}
 		}
 		return false
 	})
-	return outcome
 }
 
-// A prompt pipe that breaks under a running agy stops its process, and the
-// plug starts it again once, itself: the session loads in a new process,
-// no dead one stays on the transport, and the inbox resumes with the
-// given-back row first (#1433 review).
-func TestACPBrokenPipeRestartsThePeerOnce(t *testing.T) {
+// A prompt pipe that breaks stops the process and leaves the peer
+// offline and off the transport, its binding active for a restart by
+// hand or the next daemon, and its rows kept, the given-back one traced
+// (#1433 review).
+func TestACPBrokenPipeLeavesThePeerOfflineWithItsInbox(t *testing.T) {
 	rig := newACPRig(t)
 	_, p := rig.mustSpawn(t)
-	rig.breakPipe(t, p, "given-back")
-	<-p.proc.Exited()
-	rows, _ := rig.store.ListDeliveries(context.Background(), string(p.id), 5, time.Time{})
-	if len(rows) == 0 {
-		t.Fatal("the given-back row is gone before the restart")
-	}
-	if got := rig.restartOutcome(t, rows[0].DeliveryID); got != "restarted" {
-		t.Fatalf("restart outcome %q", got)
-	}
-	if next := rig.plug.get(p.id); next == nil || next == p {
-		t.Fatalf("plug holds %v, want a new process", next)
-	}
-	acpWait(t, "the given-back row to run", func() bool {
-		rig.chat.mu.Lock()
-		defer rig.chat.mu.Unlock()
-		for _, turn := range rig.chat.turns {
-			if strings.Contains(turn, "given-back") {
-				return true
-			}
-		}
-		return false
-	})
-	acpWait(t, "the handoff to make the restart budget whole", func() bool {
-		rig.plug.mu.Lock()
-		defer rig.plug.mu.Unlock()
-		_, held := rig.plug.brokeOn[p.id]
-		return !held
-	})
-}
-
-// A restart after a broken pipe that fails leaves the peer offline and
-// off the transport, with its binding active for the next daemon and its
-// rows kept (#1433 review).
-func TestACPBrokenPipeWhoseRestartFailsKeepsTheInbox(t *testing.T) {
-	rig := newACPRig(t)
-	_, p := rig.mustSpawn(t)
-	p.spec.Command = filepath.Join(t.TempDir(), "no-such-agent")
 	rig.breakPipe(t, p, "kept")
 	<-p.proc.Exited()
 	rows, _ := rig.store.ListDeliveries(context.Background(), string(p.id), 5, time.Time{})
 	if len(rows) != 1 || rows[0].Text != "kept" {
 		t.Fatalf("inbox %+v", rows)
 	}
-	if got := rig.restartOutcome(t, rows[0].DeliveryID); got != "failed" {
-		t.Fatalf("restart outcome %q", got)
-	}
+	rig.brokenTraced(t, rows[0].DeliveryID)
 	if rig.plug.get(p.id) != nil {
 		t.Fatal("a dead process is still on the transport")
 	}
 	if st := rig.bindingStatus(t, p.id); st == state.BindingLost {
-		t.Fatalf("binding %s, want it kept for the next daemon", st)
+		t.Fatalf("binding %s, want it kept", st)
 	}
-	if rows, _ := rig.store.ListDeliveries(context.Background(), string(p.id), 5, time.Time{}); len(rows) != 1 {
-		t.Fatalf("inbox after a failed restart %+v", rows)
+	if peer, _ := rig.reg.GetPeer(p.id); peer == nil || peer.Status != proto.StatusOffline {
+		t.Fatalf("peer %+v, want offline", peer)
 	}
+	// A restart by hand takes it back, and the inbox runs, in order.
+	if _, err := rig.plug.Adopt(context.Background(), ACPAdoption{PeerID: p.id, SessionID: p.session, Spawn: p.spec}); err != nil {
+		t.Fatalf("takeback: %v", err)
+	}
+	acpWait(t, "the kept row to run", func() bool {
+		rig.chat.mu.Lock()
+		defer rig.chat.mu.Unlock()
+		for _, turn := range rig.chat.turns {
+			if strings.Contains(turn, "kept") {
+				return true
+			}
+		}
+		return false
+	})
 }
 
 // A head the store cannot delete (a repeat, a settled ask) is not retried
@@ -1381,41 +1353,8 @@ func TestACPInboxTakeoverIsRetried(t *testing.T) {
 	turn.done(false)
 }
 
-// A replacement that breaks on the row its predecessor broke on is not
-// restarted again: the peer waits offline, binding and rows kept, so one
-// row never relaunches the agent in a loop (#1433 review).
-func TestACPBrokenPipeOnTheSameRowIsNotRestartedAgain(t *testing.T) {
-	rig := newACPRig(t)
-	_, p := rig.mustSpawn(t)
-	ctx := context.Background()
-	p.takeMu.Lock()
-	rig.queueRow(t, p, "poison")
-	d, err := rig.store.ClaimDelivery(ctx, string(p.id), p.token, time.Time{})
-	if err != nil || d == nil {
-		t.Fatalf("claim: %+v %v", d, err)
-	}
-	rig.plug.mu.Lock()
-	rig.plug.brokeOn = map[proto.PeerID]string{p.id: d.DeliveryID} // its predecessor broke on it
-	rig.plug.mu.Unlock()
-	p.handedOver(ctx, acpTurn{row: d, done: func(bool) {}}, false)
-	p.takeMu.Unlock()
-	<-p.proc.Exited()
-	if got := rig.restartOutcome(t, d.DeliveryID); got != "exhausted" {
-		t.Fatalf("restart outcome %q", got)
-	}
-	if rig.plug.get(p.id) != nil {
-		t.Fatal("restarted again on the same row")
-	}
-	if st := rig.bindingStatus(t, p.id); st == state.BindingLost {
-		t.Fatalf("binding %s", st)
-	}
-	if rows, _ := rig.store.ListDeliveries(ctx, string(p.id), 5, time.Time{}); len(rows) != 1 {
-		t.Fatalf("inbox %+v", rows)
-	}
-}
-
 // A process that ends while its prompt is being written is judged after
-// the write resolves: a broken pipe, restarted, never a plain exit that
+// the write resolves: a broken pipe, binding kept, never a plain exit that
 // marks the binding lost (#1433 review).
 func TestACPExitDuringAPromptWriteIsABrokenPipe(t *testing.T) {
 	rig := newACPRig(t)
@@ -1434,9 +1373,7 @@ func TestACPExitDuringAPromptWriteIsABrokenPipe(t *testing.T) {
 	time.Sleep(50 * time.Millisecond) // watch has seen the exit
 	p.handedOver(ctx, acpTurn{row: d, done: func(bool) {}}, false)
 	p.takeMu.Unlock()
-	if got := rig.restartOutcome(t, d.DeliveryID); got != "restarted" {
-		t.Fatalf("restart outcome %q", got)
-	}
+	rig.brokenTraced(t, d.DeliveryID)
 	if st := rig.bindingStatus(t, p.id); st == state.BindingLost {
 		t.Fatalf("binding %s after an exit mid-write", st)
 	}
@@ -1465,60 +1402,10 @@ func TestACPUpdatesWaitForTheirPrompt(t *testing.T) {
 	<-done
 }
 
-// The restart after a broken pipe runs the policy check every way back
-// runs: a session whose command changed since is not launched again; the
-// peer waits offline, binding and rows kept (#1433 review).
-func TestACPBrokenPipeRestartHonorsTodaysPolicy(t *testing.T) {
-	rig := newACPRig(t)
-	_, p := rig.mustSpawn(t)
-	rig.plug.WithVet(func(_ context.Context, ad ACPAdoption) (ACPAdoption, string, error) {
-		return ad, "spawn_command_changed", errors.New("the command changed")
-	})
-	rig.breakPipe(t, p, "kept")
-	<-p.proc.Exited()
-	rows, _ := rig.store.ListDeliveries(context.Background(), string(p.id), 5, time.Time{})
-	if len(rows) != 1 {
-		t.Fatalf("inbox %+v", rows)
-	}
-	if got := rig.restartOutcome(t, rows[0].DeliveryID); got != "refused" {
-		t.Fatalf("restart outcome %q", got)
-	}
-	if rig.plug.get(p.id) != nil {
-		t.Fatal("relaunched under a command the policy refuses")
-	}
-}
-
 func (a *ACPPeers) held(id proto.PeerID) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.busy[id]
-}
-
-// From the broken process leaving the plug until its restart settles, the
-// peer's lifecycle reservation is held, so a restart by hand finds it busy
-// and never loads the same session a second time (#1433 review).
-func TestACPBrokenPipeRecoveryIsReserved(t *testing.T) {
-	rig := newACPRig(t)
-	_, p := rig.mustSpawn(t)
-	vetting, proceed := make(chan struct{}), make(chan struct{})
-	rig.plug.WithVet(func(_ context.Context, ad ACPAdoption) (ACPAdoption, string, error) {
-		close(vetting)
-		<-proceed
-		return ad, "", nil
-	})
-	rig.breakPipe(t, p, "held")
-	<-vetting
-	if rig.plug.get(p.id) != nil || !rig.plug.held(p.id) {
-		t.Fatalf("mid-recovery: owned %v held %v, want gone from the plug and held", rig.plug.get(p.id) != nil, rig.plug.held(p.id))
-	}
-	if _, err := rig.plug.Adopt(context.Background(), ACPAdoption{PeerID: p.id, SessionID: p.session, Spawn: p.spec}); !errors.Is(err, ErrACPBusy) {
-		t.Fatalf("a restart by hand mid-recovery: %v, want busy", err)
-	}
-	if st := rig.bindingStatus(t, p.id); st == state.BindingLost {
-		t.Fatalf("a busy refusal marked the binding %s", st)
-	}
-	close(proceed)
-	acpWait(t, "the recovery to settle", func() bool { return !rig.plug.held(p.id) && rig.plug.get(p.id) != nil })
 }
 
 // Two takebacks of one session at once: exactly one runs, the other is
@@ -1582,5 +1469,59 @@ func TestACPPublishRefusesToReplaceALiveProcess(t *testing.T) {
 	}
 	if rig.plug.get(p.id) != p || p.exited() {
 		t.Fatal("the live process was replaced")
+	}
+}
+
+// A kill does not wait on a prompt write blocked on a full pipe: it ends
+// within a bound, and the row whose write it broke stays queued (#1433
+// review).
+func TestACPKillIsNotHeldByABlockedPromptWrite(t *testing.T) {
+	rig := newACPRig(t)
+	_, p := rig.mustSpawn(t)
+	ctx := context.Background()
+	rig.queueRow(t, p, "deaf")
+	acpWait(t, "the agent to stop reading", func() bool {
+		rows, _ := rig.store.ListDeliveries(ctx, string(p.id), 5, time.Time{})
+		return len(rows) == 0
+	})
+	rig.queueRow(t, p, strings.Repeat("x", 1<<20)) // larger than any pipe buffer
+	rig.plug.Wake(p.id)
+	acpWait(t, "the big write to block", func() bool {
+		if !p.takeMu.TryLock() {
+			return true
+		}
+		p.takeMu.Unlock()
+		return false
+	})
+	stopped := make(chan error, 1)
+	go func() { stopped <- p.stop(ctx) }()
+	select {
+	case <-stopped:
+	case <-time.After(15 * time.Second):
+		t.Fatal("the kill hung behind a blocked prompt write")
+	}
+	rows, _ := rig.store.ListDeliveries(ctx, string(p.id), 5, time.Time{})
+	if len(rows) != 1 || len(rows[0].Text) != 1<<20 {
+		t.Fatalf("inbox after the kill: %d rows, want the blocked one kept", len(rows))
+	}
+	if claim := rows[0].Metadata["claim"]; claim != nil {
+		t.Fatalf("the blocked row is still claimed (%v) after the kill returned, want it given back", claim)
+	}
+}
+
+// A takeback that read the binding before another brought the peer back
+// is busy, and leaves the live binding active (#1433 review).
+func TestAStaleTakebackOfALivePeerIsBusy(t *testing.T) {
+	rig := newACPRig(t)
+	_, p := rig.mustSpawn(t)
+	_, err := rig.plug.Adopt(context.Background(), ACPAdoption{PeerID: p.id, SessionID: p.session, Spawn: p.spec})
+	if !errors.Is(err, ErrACPBusy) {
+		t.Fatalf("stale takeback: %v, want busy", err)
+	}
+	if st := rig.bindingStatus(t, p.id); st != state.BindingActive {
+		t.Fatalf("binding %s, want the live one active", st)
+	}
+	if rig.plug.get(p.id) != p || p.exited() {
+		t.Fatal("the live process was disturbed")
 	}
 }
