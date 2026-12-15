@@ -86,8 +86,8 @@ struct RootView: View {
             .overlay(alignment: .topLeading) {
                 if MeasureAudit.enabled { MeasureAudit().frame(width: 1, height: 1) }
             }
-            .overlay(alignment: .leading) {
-                if SpeechAudit.enabled { SpeechAudit(onCue: model.cueFixtures).frame(width: 44, height: 44) }
+            .background {
+                if SpeechAudit.enabled { SpeechAudit(onCue: model.cueFixtures) }
             }
         #endif
     }

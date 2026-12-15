@@ -163,10 +163,14 @@ extension RelayAPI {
     }
 }
 
-/// Pairing in fixtures and UI tests: `ABCDE-12345` is approved after a
-/// moment, `DENYD-00000` is declined, any other code is unknown.
+/// Pairing in fixtures and UI tests: `ABCDE-12345` is approved,
+/// `DENYD-00000` is declined, any other code is unknown.
 public struct FixturePairing: Pairing {
-    public init() {}
+    /// With a cue, the computer answers on it, so a UI test sees the waiting
+    /// screen for as long as it looks (#1383); without one, after a moment.
+    let cue: FixtureCue?
+
+    public init(cue: FixtureCue? = nil) { self.cue = cue }
 
     public func claim(_ code: PairingCode, relay: URL, deviceName: String) async throws -> PairingClaim {
         try await Task.sleep(for: .milliseconds(300))
@@ -175,8 +179,36 @@ public struct FixturePairing: Pairing {
     }
 
     public func collect(_ claim: PairingClaim) async throws -> PairingProgress {
-        try await Task.sleep(for: .milliseconds(1500))
+        if let cue {
+            await cue.wait()
+            try Task.checkCancellation()
+        } else {
+            try await Task.sleep(for: .milliseconds(1500))
+        }
         if claim.secret == "pc_DENYD00000" { throw PairingFailure.ended("denied") }
         return .collected(key: "rw_paired_demo", keyId: "dk_demo")
+    }
+}
+
+/// A UI test's cue to the fixtures (the debug probe's tap, #1352): a fixture
+/// state a test must see is held until it, not ended on a clock a slow
+/// runner's first look can miss. A cue that comes before anything waits is
+/// kept for the next wait.
+public actor FixtureCue {
+    private var kept = 0
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+
+    public init() {}
+
+    public func fire() {
+        if waiting.isEmpty { kept += 1 } else { waiting.removeFirst().resume() }
+    }
+
+    public func wait() async {
+        if kept > 0 {
+            kept -= 1
+            return
+        }
+        await withCheckedContinuation { waiting.append($0) }
     }
 }
