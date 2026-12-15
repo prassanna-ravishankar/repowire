@@ -24,7 +24,7 @@ func releaseWork() *state.TrackedWork {
 func TestReleaseExecutorStopsTheExecutorsPane(t *testing.T) {
 	pane := "%7"
 	agent := 4242
-	live := &proto.Peer{PeerID: "repow-x", PaneID: &pane, AgentPID: &agent}
+	live := &proto.Peer{PeerID: "repow-x", PaneID: &pane, TmuxSocket: localSocket(), AgentPID: &agent}
 	for _, tc := range []struct {
 		name        string
 		stop        func(p *proto.Peer) StopOutcome
@@ -96,10 +96,10 @@ func TestStopProvenRefusesAProofForAnotherPane(t *testing.T) {
 	t.Setenv("HOME", t.TempDir()) // StopProven clears ws-hook pane files under ~/.cache
 	ct := &stopContainer{evidence: map[string]*TmuxPaneEvidence{}}
 	own := NewFileOwnership("test-host", ct.Probe)
-	own.MarkSpawned("%8")
+	own.MarkSpawned(LocalPane("%8"))
 	svc := NewSpawnService(ct, own, nil, nil)
 	pane := "%8"
-	p := &proto.Peer{PeerID: "repow-x", PaneID: &pane}
+	p := &proto.Peer{PeerID: "repow-x", PaneID: &pane, TmuxSocket: localSocket()}
 
 	if out := svc.StopProven(NewProcessControl(), p, "%7"); out.Stopped || out.Proof.ErrCode != "pane_mismatch" || len(ct.stopped) != 0 {
 		t.Fatalf("pinned to %%7: got %+v, stopped %v; want pane_mismatch and no stop", out, ct.stopped)

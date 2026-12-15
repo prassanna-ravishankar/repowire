@@ -167,7 +167,7 @@ func TestOwnershipUpdatesTmuxSessionAfterRename(t *testing.T) {
 	t.Setenv("REPOWIRE_CONFIG_DIR", t.TempDir())
 	ownership := NewFileOwnership("test", nil)
 	ownership.Record(OwnershipRecord{PaneID: "%7", Path: t.TempDir(), Backend: "codex", Circle: "window-1", Role: "agent", TmuxSession: "old:window"})
-	ownership.UpdatePlacement("%7", "new:renamed", "new")
+	ownership.UpdatePlacement(LocalPane("%7"), "new:renamed", "new")
 	record, ok := ownership.loadLocked()["%7"]
 	if !ok || record.TmuxSession != "new:renamed" || record.Circle != "new" {
 		t.Fatalf("ownership record = %#v, want updated tmux session", record)

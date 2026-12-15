@@ -172,7 +172,7 @@ func (h *Hub) registerPeerImpl(r *http.Request, req RegisterPeerRequest, persist
 	if req.PaneID != nil && *req.PaneID != "" {
 		var code int
 		var detail string
-		circle, role, code, detail = h.verifiedPaneIdentity(*req.PaneID, backend, derefString(req.Path), derefString(req.Circle), req.Role)
+		circle, role, code, detail = h.verifiedPaneIdentity(proto.PaneOf(derefString(req.TmuxSocket), *req.PaneID), backend, derefString(req.Path), derefString(req.Circle), req.Role)
 		if code != http.StatusOK {
 			return RegisterResponse{}, code, detail
 		}
@@ -288,11 +288,11 @@ func validCircleSource(source string) bool {
 	}
 }
 
-func (h *Hub) verifiedPaneIdentity(paneID string, backend proto.AgentType, path, requestedCircle string, requestedRole proto.PeerRole) (string, proto.PeerRole, int, string) {
+func (h *Hub) verifiedPaneIdentity(pane proto.Pane, backend proto.AgentType, path, requestedCircle string, requestedRole proto.PeerRole) (string, proto.PeerRole, int, string) {
 	if h.spawn == nil || h.spawn.svc == nil {
 		return "", "", http.StatusForbidden, "pane-backed runtime registration requires live tmux evidence"
 	}
-	proof := h.spawn.svc.Ownership().ValidateBootstrap(paneID)
+	proof := h.spawn.svc.Ownership().ValidateBootstrap(pane)
 	if !proof.OK || proof.Evidence == nil {
 		return "", "", http.StatusForbidden, "pane-backed runtime registration rejected: " + proof.Error
 	}

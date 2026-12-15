@@ -219,6 +219,7 @@ func TestKillPeerSpawnedPaneKillsAndUnregisters(t *testing.T) {
 		Circle:      "default",
 		Role:        proto.RoleAgent,
 		PaneID:      &pane,
+		TmuxSocket:  daemonSocket(),
 		TmuxSession: strp("default:proj"),
 	}
 	reg := &fakeSpawnRegistry{peers: []*proto.Peer{p}}
@@ -226,7 +227,7 @@ func TestKillPeerSpawnedPaneKillsAndUnregisters(t *testing.T) {
 	srv, svc := newSpawnTestHub(t, reg, tmux)
 
 	// Mark the pane as daemon-spawned this life — the strongest destructive proof.
-	svc.Ownership().MarkSpawned(pane)
+	svc.Ownership().MarkSpawned(service.LocalPane(pane))
 
 	resp := postSpawnJSON(t, srv, "/kill-peer", KillPeerRequest{PeerIdentifier: string(p.PeerID)})
 	defer resp.Body.Close()
@@ -491,7 +492,7 @@ func TestSpawnClaudeCodeIsPendingHook(t *testing.T) {
 	if out.PeerID != nil {
 		t.Fatalf("peer_id = %v, want nil (hook self-registers)", *out.PeerID)
 	}
-	if !svc.Ownership().IsSpawned(pane) {
+	if !svc.Ownership().IsSpawned(service.LocalPane(pane)) {
 		t.Fatalf("pane %s not marked spawned after /spawn", pane)
 	}
 }
@@ -513,10 +514,12 @@ func TestSpawnRejectsDoubleSelector(t *testing.T) {
 // writeSpawnTestPaneMeta writes a ws-hook meta.json for a pane directly.
 func writeSpawnTestPaneMeta(t *testing.T, paneID string, meta map[string]any) {
 	t.Helper()
-	metaPath := clienthooks.WSHookMetaPath(paneID)
+	pane := service.LocalPane(paneID)
+	metaPath := clienthooks.WSHookMetaPath(pane)
 	if err := os.MkdirAll(filepath.Dir(metaPath), 0o755); err != nil {
 		t.Fatalf("mkdir pane logs: %v", err)
 	}
+	meta["tmux_socket"], meta["pane_id"] = pane.Socket, pane.ID // as a hook writes it (#1399)
 	raw, _ := json.Marshal(meta)
 	if err := os.WriteFile(metaPath, raw, 0o644); err != nil {
 		t.Fatalf("write meta: %v", err)
@@ -539,7 +542,7 @@ func TestDestructivePaneProof_VerifiedByPaneMetadata(t *testing.T) {
 	h.WithSpawn(svc, nil, service.NewAskTracker(0), "test-host", proto.CircleBoundarySession)
 
 	id := proto.PeerID("repow-ops-abc123")
-	p := &proto.Peer{PeerID: id, PaneID: &pane}
+	p := &proto.Peer{PeerID: id, PaneID: &pane, TmuxSocket: daemonSocket()}
 
 	writeSpawnTestPaneMeta(t, pane, map[string]any{"peer_id": string(id), "agent_pid": occupant})
 	if proof := h.spawn.svc.DestructivePaneProof(h.spawn.proc, p); !proof.OK || proof.Mode != "verified_pane_metadata" {

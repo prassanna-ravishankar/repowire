@@ -73,6 +73,10 @@ let circleBoundary: "session" | "window" = "session";
 let role: string | undefined = undefined;
 let tmuxSession: string | undefined = undefined;
 let tmuxPane: string | undefined = undefined;
+// tmuxSocket is the tmux server this pane lives on: $TMUX's first field.
+function tmuxSocket(): string {
+  return (process.env.TMUX ?? "").split(",")[0];
+}
 
 // Spawn hint consumer. Matches repowire/spawn_hints.py: hash key is
 // sha256(`${resolved_path}::${backend}`).slice(0,16), file is JSON with
@@ -198,7 +202,8 @@ async function registerPeer(conn: PeerConn): Promise<void> {
     metadata: { runtime_session_id: conn.sessionId },
     provenance: { source: "hook", addressable: true },
   };
-  if (tmuxPane) body.pane_id = tmuxPane;
+  // A pane id is unique only within its tmux server, so its socket goes with it (#1399).
+  if (tmuxPane) { body.pane_id = tmuxPane; body.tmux_socket = tmuxSocket(); }
   if (tmuxSession) body.tmux_session = tmuxSession;
   if (conn.peerId) body.peer_id = conn.peerId;
   const sentName = conn.sessionName;
@@ -305,7 +310,7 @@ function connectPeerWebSocket(conn: PeerConn) {
     if (conn.sessionName) connectMsg.native_name = conn.sessionName;
     conn.publishedName = conn.sessionName;
     if (tmuxSession) connectMsg.tmux_session = tmuxSession;
-    if (tmuxPane) connectMsg.pane_id = tmuxPane;
+    if (tmuxPane) { connectMsg.pane_id = tmuxPane; connectMsg.tmux_socket = tmuxSocket(); }
     if (AUTH_TOKEN) connectMsg.auth_token = AUTH_TOKEN;
     ws.send(JSON.stringify(connectMsg));
   };

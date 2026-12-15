@@ -88,7 +88,7 @@ func TestPaneDiedForgetsSpawnOwnership(t *testing.T) {
 	mux := http.NewServeMux()
 	var forgotten []string
 	lh := NewLifecycleHandler(h.reg, h.transport, fakePaneLister{},
-		func(pane string) { forgotten = append(forgotten, pane) }, nil, proto.CircleBoundarySession)
+		func(pane proto.Pane) { forgotten = append(forgotten, pane.ID) }, nil, proto.CircleBoundarySession)
 	h.WithLifecycle(lh)
 	h.Routes(mux)
 

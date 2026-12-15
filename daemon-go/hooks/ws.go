@@ -22,12 +22,15 @@ const (
 	claudeMessagingTokenEnv  = "CLAUDE_CODE_MESSAGING_TOKEN"
 )
 
-func startWSHook(paneID, peerID, displayName, backend, cwd string, agentPID int, lock *os.File) error {
+func startWSHook(pane proto.Pane, peerID, displayName, backend, cwd string, agentPID int, lock *os.File) error {
+	if wsHookPath(pane, "") == "" {
+		return fmt.Errorf("pane %q has no known tmux server; a ws-hook needs one (#1399)", pane.ID)
+	}
 	executable, err := os.Executable()
 	if err != nil {
 		return err
 	}
-	logFile, err := os.OpenFile(wsHookPath(paneID, ".log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	logFile, err := os.OpenFile(wsHookPath(pane, ".log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
 	}
@@ -38,9 +41,14 @@ func startWSHook(paneID, peerID, displayName, backend, cwd string, agentPID int,
 		"REPOWIRE_AGENT_PID="+strconv.Itoa(agentPID),
 		"REPOWIRE_BACKEND="+backend,
 		"REPOWIRE_HOOK_LOCK_FD=3",
-		"TMUX_PANE="+paneID,
+		"TMUX_PANE="+pane.ID,
 	)
-	meta := ReadPaneRuntimeMetadata(paneID)
+	// The hook's own tmux calls name pane's server with -S; $TMUX is set for
+	// whatever reads it instead (a hook started by the daemon has none).
+	if proto.EnvTmuxSocket() != proto.CanonicalSocket(pane.Socket) {
+		env = append(env, "TMUX="+pane.Socket+",0,0")
+	}
+	meta := ReadPaneRuntimeMetadata(pane)
 	if socket := stringValue(meta, "claude_messaging_socket"); socket != "" {
 		env = append(env, claudeMessagingSocketEnv+"="+socket)
 	}
@@ -56,24 +64,61 @@ func startWSHook(paneID, peerID, displayName, backend, cwd string, agentPID int,
 	if err := cmd.Start(); err != nil {
 		return err
 	}
-	path := wsHookPath(paneID, ".pid")
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, []byte(strconv.Itoa(cmd.Process.Pid)), 0o600); err != nil {
+	if err := writeHookPID(pane, cmd.Process.Pid); err != nil {
 		_ = cmd.Process.Kill()
+		return err
+	}
+	return nil
+}
+
+// writeHookPID records pane's ws-hook as "<pid> <start time> <socket>": the
+// pid alone is no identity once the process is gone and the pid reused (#1399).
+func writeHookPID(pane proto.Pane, pid int) error {
+	started, ok := ProcessStartTime(pid)
+	if !ok {
+		return fmt.Errorf("ws-hook pid %d has no start time", pid)
+	}
+	path := wsHookPath(pane, ".pid")
+	tmp := path + ".tmp"
+	line := strconv.Itoa(pid) + "\t" + started + "\t" + proto.CanonicalSocket(pane.Socket) + "\n"
+	if err := os.WriteFile(tmp, []byte(line), 0o600); err != nil {
 		return err
 	}
 	return os.Rename(tmp, path)
 }
 
-func killPIDFile(path string, signal syscall.Signal) {
-	raw, err := os.ReadFile(path)
+// liveHookPID is pane's recorded ws-hook, when that very process still runs:
+// the record names pane's own server, the pid's start time is the recorded
+// one, and the process is a ws-hook. A record in any other form (a bare pid,
+// from before #1399) proves nothing.
+func liveHookPID(pane proto.Pane) (int, bool) {
+	raw, err := os.ReadFile(wsHookPath(pane, ".pid"))
 	if err != nil {
-		return
+		return 0, false
 	}
-	pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
-	if err == nil && pid > 0 {
-		_ = syscall.Kill(pid, signal)
+	fields := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\t")
+	if len(fields) != 3 || fields[2] != proto.CanonicalSocket(pane.Socket) || fields[2] == "" {
+		return 0, false
 	}
+	pid, err := strconv.Atoi(fields[0])
+	if err != nil || pid <= 0 || !pidAlive(pid) {
+		return 0, false
+	}
+	if started, ok := ProcessStartTime(pid); !ok || started != fields[1] {
+		return 0, false
+	}
+	out, err := exec.Command("ps", "-o", "command=", "-p", strconv.Itoa(pid)).Output()
+	if err != nil || !strings.Contains(string(out), " ws-hook") {
+		return 0, false
+	}
+	return pid, true
+}
+
+// signalHook signals pane's ws-hook, only when liveHookPID proves it: a
+// process is never signalled on the strength of a pane key alone (#1399).
+func signalHook(pane proto.Pane, signal syscall.Signal) bool {
+	pid, ok := liveHookPID(pane)
+	return ok && syscall.Kill(pid, signal) == nil
 }
 
 func pidAlive(pid int) bool {
@@ -88,19 +133,16 @@ func errorsIsPermission(err error) bool {
 	return err == syscall.EPERM
 }
 
-func maybeRespawn(paneID, backend, cwd string) bool {
-	if paneID == "" {
+func maybeRespawn(pane proto.Pane, backend, cwd string) bool {
+	// Only a pane whose hook was recorded and is no longer running: no record
+	// means no hook was ever started here, and a running one needs nothing.
+	if _, err := os.Stat(wsHookPath(pane, ".pid")); wsHookPath(pane, "") == "" || err != nil {
 		return false
 	}
-	raw, err := os.ReadFile(wsHookPath(paneID, ".pid"))
-	if err != nil {
+	if _, running := liveHookPID(pane); running {
 		return false
 	}
-	pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
-	if err != nil || pidAlive(pid) {
-		return false
-	}
-	lock, err := os.OpenFile(wsHookPath(paneID, ".lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	lock, err := os.OpenFile(wsHookPath(pane, ".lock"), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return false
 	}
@@ -108,7 +150,7 @@ func maybeRespawn(paneID, backend, cwd string) bool {
 	if syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
 		return false
 	}
-	meta := ReadPaneRuntimeMetadata(paneID)
+	meta := ReadPaneRuntimeMetadata(pane)
 	metaCWD := stringValue(meta, "cwd")
 	metaBackend := firstNonempty(stringValue(meta, "backend"), "claude-code")
 	displayName := stringValue(meta, "display_name")
@@ -116,33 +158,33 @@ func maybeRespawn(paneID, backend, cwd string) bool {
 		return false
 	}
 	agentPID := intFromAny(meta["agent_pid"])
-	return startWSHook(paneID, stringValue(meta, "peer_id"), displayName, metaBackend, metaCWD, agentPID, lock) == nil
+	return startWSHook(pane, stringValue(meta, "peer_id"), displayName, metaBackend, metaCWD, agentPID, lock) == nil
 }
 
 // ReplaceWSHook replaces a live, healthy pane hook that runs an older binary
 // (#703). Unlike a repair, it stops the running hook only when that hook's
 // own metadata names this peer: the daemon proved the pane, and a hook it
 // cannot place as this peer's is left running.
-func ReplaceWSHook(paneID, peerID, displayName, backend, cwd string, agentPID int) (bool, error) {
-	if owner := stringValue(ReadPaneRuntimeMetadata(paneID), "peer_id"); owner != peerID {
+func ReplaceWSHook(pane proto.Pane, peerID, displayName, backend, cwd string, agentPID int) (bool, error) {
+	if owner := stringValue(ReadPaneRuntimeMetadata(pane), "peer_id"); owner != peerID {
 		return false, fmt.Errorf("the pane's running hook is recorded for peer %q, not %s; it was left running", owner, peerID)
 	}
-	return ReconcileWSHook(paneID, peerID, displayName, backend, cwd, agentPID)
+	return ReconcileWSHook(pane, peerID, displayName, backend, cwd, agentPID)
 }
 
 // ReconcileWSHook replaces a disconnected pane hook after the daemon has
 // independently proven pane ownership. It is the apply half of peer rehook.
-func ReconcileWSHook(paneID, peerID, displayName, backend, cwd string, agentPID int) (bool, error) {
-	if paneID == "" || peerID == "" || cwd == "" {
-		return false, fmt.Errorf("incomplete hook identity")
+func ReconcileWSHook(pane proto.Pane, peerID, displayName, backend, cwd string, agentPID int) (bool, error) {
+	if wsHookPath(pane, "") == "" || peerID == "" || cwd == "" {
+		return false, fmt.Errorf("incomplete hook identity (a pane needs a known tmux server, #1399)")
 	}
-	lock, err := os.OpenFile(wsHookPath(paneID, ".lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	lock, err := os.OpenFile(wsHookPath(pane, ".lock"), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return false, err
 	}
 	defer lock.Close()
 	if syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
-		killPIDFile(wsHookPath(paneID, ".pid"), syscall.SIGTERM)
+		signalHook(pane, syscall.SIGTERM)
 		acquired := false
 		for i := 0; i < 20; i++ {
 			if syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) == nil {
@@ -155,13 +197,13 @@ func ReconcileWSHook(paneID, peerID, displayName, backend, cwd string, agentPID 
 			return false, fmt.Errorf("ws-hook lock remained contested")
 		}
 	}
-	meta := ReadPaneRuntimeMetadata(paneID)
+	meta := ReadPaneRuntimeMetadata(pane)
 	delete(meta, "birth_certificate")
 	meta["backend"], meta["cwd"], meta["display_name"], meta["peer_id"], meta["agent_pid"] = backend, cwd, displayName, peerID, agentPID
-	if err := writeMetadata(paneID, meta); err != nil {
+	if err := writeMetadata(pane, meta); err != nil {
 		return false, err
 	}
-	if err := startWSHook(paneID, peerID, displayName, backend, cwd, agentPID, lock); err != nil {
+	if err := startWSHook(pane, peerID, displayName, backend, cwd, agentPID, lock); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -210,6 +252,11 @@ func RunWS() int {
 		return 1
 	}
 	info := getTmuxInfo()
+	pane := info.Pane
+	if wsHookPath(pane, "") == "" {
+		errf("ws-hook: pane %s has no known tmux server; its state cannot be kept apart from other servers' panes (#1399)", paneID)
+		return 1
+	}
 	boundary, circle, source, err := tmuxPlacement(info)
 	if err != nil {
 		errf("ws-hook: load circle boundary: %v", err)
@@ -234,12 +281,12 @@ func RunWS() int {
 	cwd, _ := os.Getwd()
 	peerID := os.Getenv("REPOWIRE_PEER_ID")
 	lastPeerID := peerID
-	expectedCommand, replacementPID := capturePaneBaseline(paneID)
+	expectedCommand, replacementPID := capturePaneBaseline(pane)
 	if replacementPID > 0 {
 		agentPID = replacementPID
 	}
 	if expectedCommand == "" {
-		if command, ok := tmuxValue(paneID, "#{pane_current_command}"); ok {
+		if command, ok := tmuxValue(pane, "#{pane_current_command}"); ok {
 			command = strings.TrimPrefix(strings.ToLower(command), "-")
 			if !shellCommands[command] {
 				expectedCommand = command
@@ -255,17 +302,17 @@ func RunWS() int {
 		// two retries in a row: a terminal offline retires the peer, and
 		// every hook reconnects at once after a daemon restart.
 		var gone bool
-		if goneStrikes, gone = nextGoneStrikes(goneStrikes, paneGone(paneID)); gone {
+		if goneStrikes, gone = nextGoneStrikes(goneStrikes, paneGone(pane)); gone {
 			markOffline(lastPeerID, "pane_gone", "ws_hook", fmt.Sprintf("pane %s is gone", paneID), paneID, agentPID)
-			ClearPaneRuntimeState(paneID)
+			ClearPaneRuntimeState(pane)
 			return 0
 		}
 		if agentPID > 0 && !pidAlive(agentPID) {
-			if replacement := findExpectedAgentPID(paneID, expectedCommand); replacement > 0 && replacement != agentPID {
+			if replacement := findExpectedAgentPID(pane, expectedCommand); replacement > 0 && replacement != agentPID {
 				agentPID = replacement
-			} else if safe := paneSafe(paneID, expectedCommand); safe != nil && !*safe {
+			} else if safe := paneSafe(pane, expectedCommand); safe != nil && !*safe {
 				markOffline(lastPeerID, "agent_exited", "ws_hook", fmt.Sprintf("agent pid %d for pane %s exited", agentPID, paneID), paneID, agentPID)
-				ClearPaneRuntimeState(paneID)
+				ClearPaneRuntimeState(pane)
 				return 0
 			}
 		}
@@ -317,7 +364,7 @@ func RunWS() int {
 		if stringValue(response, "type") == "error" && stringValue(response, "code") == "peer_retired" {
 			_ = conn.Close(websocket.StatusNormalClosure, "retired")
 			cancel()
-			ClearPaneRuntimeState(paneID)
+			ClearPaneRuntimeState(pane)
 			return 0
 		}
 		// The daemon refused this hook's claim on the pane (#1200): its agent is
@@ -340,16 +387,16 @@ func RunWS() int {
 		failures = 0
 		lastPeerID = stringValue(response, "session_id")
 		peerID, displayName = confirmedIdentity(peerID, displayName, response)
-		meta := ReadPaneRuntimeMetadata(paneID)
+		meta := ReadPaneRuntimeMetadata(pane)
 		meta["backend"], meta["cwd"], meta["display_name"], meta["peer_id"] = backend, cwd, firstNonempty(stringValue(response, "display_name"), displayName), lastPeerID
 		if pid := reportedPID(session, agentPID); pid > 0 {
 			meta["agent_pid"] = pid
 		}
-		_ = writeMetadata(paneID, meta)
+		_ = writeMetadata(pane, meta)
 
 		exited := make(chan bool, 1)
 		if agentPID > 0 {
-			go watchAgent(ctx, conn, paneID, agentPID, expectedCommand, exited)
+			go watchAgent(ctx, conn, pane, agentPID, expectedCommand, exited)
 		}
 		stop := false
 		for !stop {
@@ -359,7 +406,7 @@ func RunWS() int {
 				case gone := <-exited:
 					if gone {
 						markOffline(lastPeerID, "agent_exited", "ws_hook", fmt.Sprintf("agent pid %d for pane %s exited", agentPID, paneID), paneID, agentPID)
-						ClearPaneRuntimeState(paneID)
+						ClearPaneRuntimeState(pane)
 						_ = conn.CloseNow()
 						cancel()
 						return 0
@@ -368,12 +415,12 @@ func RunWS() int {
 				}
 				break
 			}
-			stop, unsafeStrikes = handleMessage(ctx, conn, message, paneID, expectedCommand, boundary, unsafeStrikes)
+			stop, unsafeStrikes = handleMessage(ctx, conn, message, pane, expectedCommand, boundary, unsafeStrikes)
 		}
 		_ = conn.CloseNow()
 		cancel()
 		if stop {
-			ClearPaneRuntimeState(paneID)
+			ClearPaneRuntimeState(pane)
 			return 0
 		}
 		time.Sleep(2 * time.Second)
@@ -410,7 +457,7 @@ func reportedPID(session agentProcess, watched int) int {
 	return watched
 }
 
-func watchAgent(ctx context.Context, conn *websocket.Conn, paneID string, agentPID int, expectedCommand string, exited chan<- bool) {
+func watchAgent(ctx context.Context, conn *websocket.Conn, pane proto.Pane, agentPID int, expectedCommand string, exited chan<- bool) {
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
 	watched := agentPID
@@ -422,11 +469,11 @@ func watchAgent(ctx context.Context, conn *websocket.Conn, paneID string, agentP
 			if pidAlive(watched) {
 				continue
 			}
-			if replacement := findExpectedAgentPID(paneID, expectedCommand); replacement > 0 && replacement != watched {
+			if replacement := findExpectedAgentPID(pane, expectedCommand); replacement > 0 && replacement != watched {
 				watched = replacement
 				continue
 			}
-			if safe := paneSafe(paneID, expectedCommand); safe != nil && !*safe {
+			if safe := paneSafe(pane, expectedCommand); safe != nil && !*safe {
 				select {
 				case exited <- true:
 				default:
@@ -438,10 +485,10 @@ func watchAgent(ctx context.Context, conn *websocket.Conn, paneID string, agentP
 	}
 }
 
-func handleMessage(ctx context.Context, conn *websocket.Conn, data map[string]any, paneID, expectedCommand string, boundary proto.CircleBoundary, unsafeStrikes int) (bool, int) {
+func handleMessage(ctx context.Context, conn *websocket.Conn, data map[string]any, pane proto.Pane, expectedCommand string, boundary proto.CircleBoundary, unsafeStrikes int) (bool, int) {
 	typ := stringValue(data, "type")
 	if typ == "ping" {
-		safe := paneSafe(paneID, expectedCommand)
+		safe := paneSafe(pane, expectedCommand)
 		info := getTmuxInfo()
 		pong := map[string]any{"type": "pong", "circle": proto.TmuxCircle(boundary, info.SessionName, info.WindowID)}
 		if safe != nil {

@@ -109,6 +109,8 @@ export interface TmuxPlacement {
   circle: string;
   circleSource: "tmux" | "tmux_window" | "fallback";
   pane?: string;
+  // The tmux server the pane is on: a pane id is unique only within it (#1399).
+  tmuxSocket?: string;
   tmuxSession?: string;
 }
 
@@ -144,6 +146,7 @@ async function tmuxPlacement(): Promise<TmuxPlacement> {
     const [session, window, windowId] = output.split("\t");
     const id = /^@(\d+)$/.exec(windowId ?? "");
     placement.pane = pane;
+    placement.tmuxSocket = process.env.TMUX.split(",")[0];
     if (session && window) placement.tmuxSession = `${session}:${window}`;
     if (!explicitCircle) {
       placement.circle = boundary === "window" ? (id ? `window-${id[1]}` : "") : session;
@@ -178,7 +181,10 @@ export function connectFrame(
     backend: "claude-code",
     path: opts.projectPath ?? PROJECT_PATH,
     ...(claimedPeerId ? { peer_id: claimedPeerId } : {}),
+    // A pane id is unique only within its tmux server, so the server's socket
+    // goes with it; the daemon canonicalizes it (#1399).
     ...(placement.pane ? { pane_id: placement.pane } : {}),
+    ...(placement.pane && placement.tmuxSocket ? { tmux_socket: placement.tmuxSocket } : {}),
     ...(placement.tmuxSession ? { tmux_session: placement.tmuxSession } : {}),
     ...(authToken ? { auth_token: authToken } : {}),
   };

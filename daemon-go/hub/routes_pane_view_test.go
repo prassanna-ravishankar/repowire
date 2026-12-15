@@ -68,7 +68,7 @@ func paneViewRigAt(t *testing.T, pane string, occupant int, agentPID *int) (*htt
 		agentPID = &occupant
 	}
 	p := &proto.Peer{PeerID: "repow-1-pane0001", DisplayName: "viewed", Backend: proto.AgentClaudeCode,
-		Circle: "1", Role: proto.RoleAgent, Path: path, AgentPID: agentPID, PaneID: &pane}
+		Circle: "1", Role: proto.RoleAgent, Path: path, AgentPID: agentPID, PaneID: &pane, TmuxSocket: daemonSocket()}
 	reg := &fakeSpawnRegistry{peers: []*proto.Peer{p}}
 	tmux := &fakeTmux{evidence: map[string]*service.TmuxPaneEvidence{
 		pane: {PaneID: pane, SessionName: "1", TmuxSession: "1:view", CurrentPath: path, PanePID: strconv.Itoa(occupant), WindowPanes: 1},
@@ -104,6 +104,7 @@ func getPane(t *testing.T, url string) (int, map[string]any) {
 func sandboxPane(t *testing.T, script string) (*tmuxtest.Server, string, int) {
 	t.Helper()
 	srv := tmuxtest.New(t)
+	pinDaemonServer(t, srv)
 	if _, err := srv.Run("new-session", "-d", "-s", "view", "-x", "40", "-y", "6", script); err != nil {
 		t.Fatal(err)
 	}
@@ -166,7 +167,7 @@ func TestPaneViewRefusesWithoutProof(t *testing.T) {
 // TestPaneSnapshotReportsATmuxFailure: a proven pane tmux cannot capture is
 // tmux_failed, not an empty screen.
 func TestPaneSnapshotReportsATmuxFailure(t *testing.T) {
-	tmuxtest.New(t) // tmux reaches only an empty sandbox
+	pinDaemonServer(t, tmuxtest.New(t)) // tmux reaches only an empty sandbox
 	srv, p, _ := paneViewRig(t, "%4242", nil)
 	if status, body := getPane(t, srv.URL+"/peers/"+string(p.PeerID)+"/pane"); status != http.StatusBadGateway || body["error"] != "tmux_failed" {
 		t.Fatalf("capture failure = %d %v", status, body)

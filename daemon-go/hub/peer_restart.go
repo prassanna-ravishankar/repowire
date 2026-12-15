@@ -800,9 +800,9 @@ func (h *Hub) runRestart(ctx context.Context, run *restartRun, plan *restartPlan
 			return
 		}
 		if plan.proof.PaneID != "" {
-			svc.Container().Stop(plan.proof.PaneID) // the runtime is gone; clear its leftover shell
-			svc.Ownership().Forget(plan.proof.PaneID)
-			clienthooks.ClearPaneRuntimeState(plan.proof.PaneID)
+			svc.Container().Stop(plan.proof.PaneID)                      // the runtime is gone; clear its leftover shell
+			svc.Ownership().Forget(service.LocalPane(plan.proof.PaneID)) // a proof is always the daemon's own server's
+			clienthooks.ClearPaneRuntimeState(service.LocalPane(plan.proof.PaneID))
 		}
 		if cancelled {
 			h.goneOffline(cleanup, run, plan)

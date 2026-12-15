@@ -421,7 +421,7 @@ func runDaemon() {
 	// every registration and once now for the restored peers (adopt).
 	exitWatch := service.NewExitWatch(func(p *proto.Peer) bool {
 		own := spawnService.Ownership()
-		return (p.PaneID != nil && own.IsSpawned(*p.PaneID)) || own.ValidateForPeer(p).OK
+		return (p.PaneID != nil && own.IsSpawned(proto.PeerPane(p))) || own.ValidateForPeer(p).OK
 	}, reg.AddEvent, func(id proto.PeerID) (proto.PeerStatus, bool) {
 		p, ok := reg.GetPeer(id)
 		if !ok || p == nil {

@@ -186,7 +186,7 @@ func (h *Hub) HandleWS(w http.ResponseWriter, r *http.Request) {
 	}
 	circleSource := derefString(cf.CircleSource)
 	if cf.PaneID != nil && *cf.PaneID != "" {
-		verifiedCircle, verifiedRole, code, detail := h.verifiedPaneIdentity(*cf.PaneID, backend, derefString(path), circle, requestedRole)
+		verifiedCircle, verifiedRole, code, detail := h.verifiedPaneIdentity(proto.PaneOf(derefString(cf.TmuxSocket), *cf.PaneID), backend, derefString(path), circle, requestedRole)
 		if code != http.StatusOK {
 			_ = wsjson.Write(ctx, conn, proto.ErrorFrame{Type: proto.FrameError, Error: detail})
 			_ = conn.Close(4003, "Unverified pane identity")
@@ -257,7 +257,7 @@ func (h *Hub) HandleWS(w http.ResponseWriter, r *http.Request) {
 		params.Metadata = md
 	}
 
-	params.ClaimedPeerID = paneConfirmedClaim(cf.PaneID, cf.AgentPID, cf.PeerID)
+	params.ClaimedPeerID = paneConfirmedClaim(cf.PaneID, cf.TmuxSocket, cf.AgentPID, cf.PeerID)
 	if cf.PaneID != nil && *cf.PaneID != "" {
 		if code := h.paneConnectRefusal(ctx, *cf.PaneID, cf.AgentPID, params.ClaimedPeerID, derefString(cf.HookBuild), slices.Contains(cf.Capabilities, proto.CapThreadSteering)); code != "" {
 			h.refusePaneConnect(ctx, conn, code, params.ClaimedPeerID)
@@ -913,11 +913,11 @@ func decodeMap(raw []byte) map[string]any {
 // contradicts it, and the registry's name reclaim then picks whichever mapping
 // holds the folder name, so the session came back under an identity it once
 // held. The registry's claim checks still apply to the result.
-func paneConfirmedClaim(paneID *string, agentPID *int, claim *proto.PeerID) *proto.PeerID {
+func paneConfirmedClaim(paneID, socket *string, agentPID *int, claim *proto.PeerID) *proto.PeerID {
 	if paneID == nil || agentPID == nil {
 		return claim
 	}
-	confirmed, ok := service.PaneConfirmedPeer(*paneID, *agentPID)
+	confirmed, ok := service.PaneConfirmedPeer(proto.PaneOf(derefString(socket), *paneID), *agentPID)
 	if !ok || (claim != nil && *claim == confirmed) {
 		return claim
 	}

@@ -815,7 +815,33 @@ func (h *Hub) rehookPeer(ctx context.Context, peerCopy *proto.Peer, apply bool) 
 	// Ownership gate: prove the pane is real AND belongs to THIS peer. Accept
 	// durable spawn-ownership proof OR live tmux evidence whose current_path
 	// matches the peer's path.
-	paneVerified := h.spawn.svc.Ownership().IsSpawned(*peerCopy.PaneID) ||
+	//
+	// Every proof here is on the daemon's own tmux server (#1399). A pane on
+	// another server is refused by name. A peer that never named its server
+	// (an older hook) is what rehook repairs: as at registration, its pane is
+	// taken to be on the daemon's server and must prove itself there; the new
+	// hook then names the server.
+	pane, local := proto.PeerPane(peerCopy), service.LocalPane(*peerCopy.PaneID)
+	if local.Socket == "" {
+		return resp, routeErr(http.StatusConflict, map[string]any{
+			"error": "pane_not_live", "hint": "The daemon has no tmux server running, so the peer's pane is not on it.",
+			"pane_id": pane.ID,
+		})
+	}
+	if pane.Socket == "" {
+		pane = local
+		cp := *peerCopy
+		cp.TmuxSocket = &pane.Socket
+		peerCopy = &cp
+	}
+	if !pane.Same(local) {
+		return resp, routeErr(http.StatusConflict, map[string]any{
+			"error":   "foreign_tmux_server",
+			"hint":    "The peer's pane is on tmux server " + pane.Socket + ", not the daemon's; rehook it from its own tmux session (restart the agent there). See #1400.",
+			"pane_id": pane.ID,
+		})
+	}
+	paneVerified := h.spawn.svc.Ownership().IsSpawned(pane) ||
 		h.spawn.svc.Ownership().ValidateForPeer(peerCopy).OK
 	if !paneVerified {
 		if ev := h.spawn.svc.Container().Probe(*peerCopy.PaneID); ev != nil &&
@@ -848,7 +874,7 @@ func (h *Hub) rehookPeer(ctx context.Context, peerCopy *proto.Peer, apply bool) 
 	if stale {
 		repair = replacePane // a healthy hook: only one recorded as this peer's
 	}
-	respawned, err := repair(*peerCopy.PaneID, string(peerCopy.PeerID), string(peerCopy.DisplayName), string(peerCopy.Backend), peerCopy.Path, agentPID)
+	respawned, err := repair(pane, string(peerCopy.PeerID), string(peerCopy.DisplayName), string(peerCopy.Backend), peerCopy.Path, agentPID)
 	if err != nil {
 		return resp, routeErr(http.StatusConflict, map[string]any{"error": "rehook_failed", "hint": err.Error()})
 	}
@@ -971,9 +997,11 @@ func (h *Hub) peerWithAdoptedOwnership(p *proto.Peer) *proto.Peer {
 		return p
 	}
 	cp := *p
-	paneID := v.Record.PaneID
+	// Ownership adopts records of the daemon's own tmux server only, so the
+	// adopted pane is on that server (#1399).
+	pane := service.LocalPane(v.Record.PaneID)
 	tmux := v.Record.TmuxSession
-	cp.PaneID = &paneID
+	cp.PaneID, cp.TmuxSocket = &pane.ID, &pane.Socket
 	cp.TmuxSession = &tmux
 	cp.Machine = v.Record.Machine
 	return &cp

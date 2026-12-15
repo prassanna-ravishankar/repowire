@@ -78,7 +78,7 @@ type LifecycleHandler struct {
 	transport       LifecycleTransport
 	panes           PaneLister
 	boundary        proto.CircleBoundary
-	updatePlacement func(paneID, tmuxSession, circle string)
+	updatePlacement func(pane proto.Pane, tmuxSession, circle string)
 
 	// forgetSpawnedPane removes a pane id from the spawn-ownership set on pane
 	// death, so a tmux server restart can't reuse the id and match an externally
@@ -89,8 +89,8 @@ type LifecycleHandler struct {
 	// clearPaneRuntimeState: nil defaults to the real ClearPaneRuntimeState in
 	// NewLifecycleHandler (so pane death drops the stale meta.json that would
 	// otherwise re-prove a reused pane) — main need not wire it.
-	forgetSpawnedPane     func(paneID string)
-	clearPaneRuntimeState func(paneID string)
+	forgetSpawnedPane     func(pane proto.Pane)
+	clearPaneRuntimeState func(pane proto.Pane)
 
 	// exitWatch records whether a peer's agent was still running when a tmux
 	// signal offlined it (rfcs/agent-container.md, step 2). Optional.
@@ -118,7 +118,7 @@ func (h *LifecycleHandler) checkSignal(signal string, p *proto.Peer) {
 
 // WithPlacementUpdater keeps durable pane ownership in sync with tmux rename
 // events. It is optional because lifecycle tests and non-spawn hubs have none.
-func (h *LifecycleHandler) WithPlacementUpdater(fn func(paneID, tmuxSession, circle string)) *LifecycleHandler {
+func (h *LifecycleHandler) WithPlacementUpdater(fn func(pane proto.Pane, tmuxSession, circle string)) *LifecycleHandler {
 	h.updatePlacement = fn
 	return h
 }
@@ -130,12 +130,12 @@ func NewLifecycleHandler(
 	reg *peer.Registry,
 	transport LifecycleTransport,
 	panes PaneLister,
-	forgetSpawnedPane func(paneID string),
-	clearRuntime func(paneID string),
+	forgetSpawnedPane func(pane proto.Pane),
+	clearRuntime func(pane proto.Pane),
 	boundary proto.CircleBoundary,
 ) *LifecycleHandler {
 	if forgetSpawnedPane == nil {
-		forgetSpawnedPane = func(string) {}
+		forgetSpawnedPane = func(proto.Pane) {}
 	}
 	if clearRuntime == nil {
 		// Default to the real pane-runtime cleanup so pane death drops the stale
@@ -167,13 +167,13 @@ func (h *LifecycleHandler) HandlePaneDied(ctx context.Context, socket, paneID st
 	own := service.TmuxServerSocket()
 	local := pane.Socket == "" || own == "" || pane.Socket == own
 	if local {
-		h.forgetSpawnedPane(paneID)
+		h.forgetSpawnedPane(service.LocalPane(paneID))
 	}
 
 	p, ok := h.reg.GetPeerByPane(pane)
 	if !ok {
 		if local {
-			h.clearPaneRuntimeState(paneID)
+			h.clearPaneRuntimeState(service.LocalPane(paneID))
 		}
 		return
 	}
@@ -189,7 +189,7 @@ func (h *LifecycleHandler) HandlePaneDied(ctx context.Context, socket, paneID st
 		_ = h.transport.Close(p.PeerID)
 	}
 	if local {
-		h.clearPaneRuntimeState(paneID)
+		h.clearPaneRuntimeState(service.LocalPane(paneID))
 	}
 	log.Printf("pane_died: %s (%s) marked offline", p.DisplayName, paneID)
 }
@@ -276,7 +276,7 @@ func (h *LifecycleHandler) HandleSessionClosed(ctx context.Context, sessionName 
 			_ = h.transport.Close(p.PeerID)
 		}
 		if p.PaneID != nil && *p.PaneID != "" {
-			h.clearPaneRuntimeState(*p.PaneID)
+			h.clearPaneRuntimeState(proto.PeerPane(p))
 		}
 	}
 	log.Printf("session_closed: marked %d peers offline in circle %s (%d spared)",
@@ -309,7 +309,7 @@ func (h *LifecycleHandler) HandleSessionRenamed(ctx context.Context, socket, new
 			circle = newName
 		}
 		if h.updatePlacement != nil {
-			h.updatePlacement(paneID, tmuxSession, circle)
+			h.updatePlacement(proto.PaneOf(socket, paneID), tmuxSession, circle)
 		}
 		count++
 	}
@@ -327,7 +327,7 @@ func (h *LifecycleHandler) HandleWindowRenamed(ctx context.Context, socket, sess
 			tmuxSession := sessionName + ":" + newName
 			h.reg.UpdateTmuxSession(ctx, p.PeerID, tmuxSession)
 			if h.updatePlacement != nil {
-				h.updatePlacement(paneID, tmuxSession, p.Circle)
+				h.updatePlacement(proto.PaneOf(socket, paneID), tmuxSession, p.Circle)
 			}
 		}
 	}

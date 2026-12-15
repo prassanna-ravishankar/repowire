@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterRefusal, attachmentText, connectFrame, daemonAuthToken, daemonUrl, formatInboundContent, permissionQuestion, permissionVerdict, type InboundMessage } from "./daemon-session";
 
-const placement = { circle: "1", circleSource: "tmux" as const, pane: "%3" };
+const placement = { circle: "1", circleSource: "tmux" as const, pane: "%3", tmuxSocket: "/tmp/tmux-501/default" };
 const opts = { proposedName: "channel", projectPath: "/work/app", authToken: "" };
 
 describe("connectFrame", () => {
@@ -17,6 +17,13 @@ describe("connectFrame", () => {
   test("a reconnect claims the assigned peer_id", () => {
     const frame = connectFrame(placement, "repow-1-abcd1234", opts);
     expect(frame).toMatchObject({ type: "connect", backend: "claude-code", path: "/work/app", peer_id: "repow-1-abcd1234", pane_id: "%3" });
+  });
+
+  // #1399: a pane id names a pane only within one tmux server.
+  test("a pane goes with its tmux server", () => {
+    expect(connectFrame(placement, null, opts)).toMatchObject({ pane_id: "%3", tmux_socket: "/tmp/tmux-501/default" });
+    const { pane: _, ...paneless } = placement;
+    expect(connectFrame(paneless, null, opts)).not.toHaveProperty("tmux_socket");
   });
 });
 

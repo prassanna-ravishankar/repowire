@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/repowire/repowire/daemon-go/birthcert"
+	"github.com/repowire/repowire/daemon-go/proto"
 )
 
 // MCPIdentity resolves or lazily registers the runtime hosting the stdio shim.
@@ -24,9 +25,10 @@ func resolveMCPIdentity(codexThreadID string) (string, string, string) {
 	claimedPeerID := os.Getenv("REPOWIRE_PEER_ID")
 	backend := firstNonempty(os.Getenv("REPOWIRE_BACKEND"), "claude-code")
 	cwd := mustGetwd()
-	paneID := getPaneID()
+	pane := ownPane()
+	paneID := pane.ID
 	agentPID := os.Getppid()
-	paneMeta := ReadPaneRuntimeMetadata(paneID)
+	paneMeta := ReadPaneRuntimeMetadata(pane)
 	if backend == "codex" {
 		threadID := firstNonempty(codexThreadID, os.Getenv("CODEX_THREAD_ID"))
 		if cert, ok := ReadRuntimeIdentity(backend, threadID)["birth_certificate"].(map[string]any); ok {
@@ -46,12 +48,12 @@ func resolveMCPIdentity(codexThreadID string) (string, string, string) {
 		// threads. A pane/PID certificate belongs to some other thread and must
 		// never be used as fallback identity for this thread.
 		if threadID == "" {
-			if peer, cert := validateCertificateIdentityWithCert(backend, cwd, paneID, agentPID); peer != nil {
+			if peer, cert := validateCertificateIdentityWithCert(backend, cwd, pane, agentPID); peer != nil {
 				return firstNonempty(stringValue(peer, "peer_id"), stringValue(peer, "display_name")), stringValue(cert, "nonce"), ""
 			}
 		}
 	} else {
-		if peer, cert := validateCertificateIdentityWithCert(backend, cwd, paneID, agentPID); peer != nil {
+		if peer, cert := validateCertificateIdentityWithCert(backend, cwd, pane, agentPID); peer != nil {
 			return firstNonempty(stringValue(peer, "peer_id"), stringValue(peer, "display_name")), stringValue(cert, "nonce"), ""
 		}
 	}
@@ -112,9 +114,9 @@ func resolveMCPIdentity(codexThreadID string) (string, string, string) {
 		if panePeerID != "" && resultPeerID == panePeerID {
 			paneMeta["birth_certificate"] = cert
 			paneMeta["display_name"] = stringValue(result, "display_name")
-			_ = writeMetadata(paneID, paneMeta)
+			_ = writeMetadata(pane, paneMeta)
 		} else {
-			writeBirthCertificate(backend, agentPID, paneID, cert)
+			writeBirthCertificate(backend, agentPID, pane, cert)
 		}
 		proof = stringValue(cert, "nonce")
 	}
@@ -157,18 +159,18 @@ func certificateProblem(cert map[string]any) string {
 	return "invalid"
 }
 
-func validateCertificateIdentity(backend, cwd, paneID string, agentPID int) map[string]any {
-	peer, _ := validateCertificateIdentityWithCert(backend, cwd, paneID, agentPID)
+func validateCertificateIdentity(backend, cwd string, pane proto.Pane, agentPID int) map[string]any {
+	peer, _ := validateCertificateIdentityWithCert(backend, cwd, pane, agentPID)
 	return peer
 }
 
-func validateCertificateIdentityWithCert(backend, cwd, paneID string, agentPID int) (map[string]any, map[string]any) {
+func validateCertificateIdentityWithCert(backend, cwd string, pane proto.Pane, agentPID int) (map[string]any, map[string]any) {
 	var certificates []map[string]any
-	if cert, ok := ReadPaneRuntimeMetadata(paneID)["birth_certificate"].(map[string]any); ok {
+	if cert, ok := ReadPaneRuntimeMetadata(pane)["birth_certificate"].(map[string]any); ok {
 		certificates = append(certificates, cert)
 	}
 	certificates = append(certificates, birthcert.ForPID(backend, agentPID)...)
-	return validateCertificates(backend, cwd, paneID, agentPID, certificates)
+	return validateCertificates(backend, cwd, pane.ID, agentPID, certificates)
 }
 
 func validateCertificates(backend, cwd, paneID string, agentPID int, certificates []map[string]any) (map[string]any, map[string]any) {

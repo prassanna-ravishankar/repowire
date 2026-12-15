@@ -1,6 +1,8 @@
 package proto
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -46,6 +48,29 @@ func (held Pane) Matches(want Pane) (match, legacy bool) {
 		return true, true
 	}
 	return held.Socket == want.Socket, false
+}
+
+// Same reports whether a and b are one pane on one known server: the ids
+// equal and both sockets known and equal. Unlike Matches it never decides on
+// the id alone, so destructive control and hook takeover use it (#1399).
+func (a Pane) Same(b Pane) bool {
+	return a.ID != "" && a.ID == b.ID && a.Socket != "" && b.Socket != "" &&
+		CanonicalSocket(a.Socket) == CanonicalSocket(b.Socket)
+}
+
+// PaneToken names a pane's local hook state (lock, metadata, pid, streamer,
+// birth certificate): a hash of its server's canonical socket, then the
+// pane's number. Pane ids are unique only within one tmux server, so a bare
+// number would let two servers' same-numbered panes share state (#1399). ""
+// for a pane whose server or id is not known, or whose id is not %N: such a
+// pane has no pane-scoped state.
+func PaneToken(p Pane) string {
+	n, ok := strings.CutPrefix(p.ID, "%")
+	if !ok || n == "" || strings.Trim(n, "0123456789") != "" || p.Socket == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(CanonicalSocket(p.Socket)))
+	return hex.EncodeToString(sum[:8]) + "-" + n
 }
 
 // CanonicalSocket makes a tmux socket path comparable across the ways it is

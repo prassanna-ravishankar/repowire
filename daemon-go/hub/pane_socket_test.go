@@ -44,8 +44,8 @@ func TestPaneDiedInAnotherServerLeavesNamesakeAlone(t *testing.T) {
 	mux := http.NewServeMux()
 	var forgotten, cleared []string
 	h.WithLifecycle(NewLifecycleHandler(h.reg, h.transport, fakePaneLister{},
-		func(pane string) { forgotten = append(forgotten, pane) },
-		func(pane string) { cleared = append(cleared, pane) }, proto.CircleBoundarySession))
+		func(pane proto.Pane) { forgotten = append(forgotten, pane.ID) },
+		func(pane proto.Pane) { cleared = append(cleared, pane.ID) }, proto.CircleBoundarySession))
 	h.Routes(mux)
 
 	a := registerSocketPeer(t, h.reg, "/w/a", "/srv/a", "%3")
