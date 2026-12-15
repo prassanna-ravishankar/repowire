@@ -13,6 +13,10 @@ import (
 // the rest drop their runtime suffix and separators. A label two agents would
 // share is not used for either (Labels), so a label never points at the
 // wrong agent. Handles and addresses keep the display name.
+//
+// A session that has a title of its own reads by that title instead
+// (TitleLabel): the display name is derived from the title and loses its
+// case, spaces, punctuation and script on the way.
 
 // runtimeSuffixes are the suffixes the mesh appends to a display name.
 var runtimeSuffixes = []string{"-claude-code", "-claude", "-codex", "-opencode", "-pi"}
@@ -49,6 +53,64 @@ func FriendlyName(name string, orchestrator bool) string {
 type LabelPeer struct {
 	ID, Name     string
 	Orchestrator bool
+	// Title is the session's own name as its runtime reported it, before it
+	// was normalized into the display name. A person reads it as written
+	// (TitleLabel); the display name stays the address.
+	Title string
+}
+
+// titleLabelMax bounds a label taken from a session title, in runes.
+const titleLabelMax = 80
+
+// reservedLabels are labels no session title may claim: they read as the
+// coordinating agent or as the human and its surfaces.
+var reservedLabels = map[string]bool{"orchestrator": true, "human": true, "dashboard": true, "telegram": true, "slack": true}
+
+// TitleLabel is the label a session title gives, or "" when the label should
+// come from the display name instead. Whitespace runs collapse to one space,
+// control and other non-printing runes are dropped, and the text is cut to
+// titleLabelMax runes. A title that is already an address (only letters,
+// digits, '.', '_' and '-' of ASCII, as a runtime's default session name is)
+// keeps reading through FriendlyName. A title that starts like a handle or
+// reads as the orchestrator or the human gives no label.
+func TitleLabel(title string) string {
+	text := strings.Join(strings.FieldsFunc(title, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }), " ")
+	text = strings.Map(func(r rune) rune {
+		if !unicode.IsPrint(r) {
+			return -1
+		}
+		return r
+	}, text)
+	text = strings.TrimSpace(text)
+	if text == "" || strings.HasPrefix(text, "@") || reservedLabels[strings.ToLower(text)] {
+		return ""
+	}
+	address := true
+	for _, r := range text {
+		if !(r == '.' || r == '_' || r == '-' || (r >= '0' && r <= '9') || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z')) {
+			address = false
+			break
+		}
+	}
+	if address {
+		return ""
+	}
+	if runes := []rune(text); len(runes) > titleLabelMax {
+		text = strings.TrimSpace(string(runes[:titleLabelMax-1])) + "…"
+	}
+	return text
+}
+
+// friendlyLabel is one peer's label before collisions: its session title
+// when that reads as a title, else its display name made friendly. An
+// orchestrator always reads "Orchestrator".
+func friendlyLabel(p LabelPeer) string {
+	if !p.Orchestrator {
+		if text := TitleLabel(p.Title); text != "" {
+			return text
+		}
+	}
+	return FriendlyName(p.Name, p.Orchestrator)
 }
 
 // Label is one peer's label: its text, and whether it fell back to the
@@ -70,7 +132,7 @@ func Labels(roster []LabelPeer) map[string]Label {
 		if p.Name == "" {
 			continue
 		}
-		friendly[i] = FriendlyName(p.Name, p.Orchestrator)
+		friendly[i] = friendlyLabel(p)
 		counts[strings.ToLower(friendly[i])]++
 	}
 	out := make(map[string]Label, len(roster))

@@ -149,3 +149,25 @@ func TestNoRenameTakesTheHumansName(t *testing.T) {
 }
 
 func ptrName(s string) *proto.DisplayName { n := proto.DisplayName(s); return &n }
+
+// The name is kept as the runtime wrote it, next to the address derived from
+// it: labels read it (hub.peerLabels).
+func TestNativeNameIsTheNameAsReported(t *testing.T) {
+	ctx := context.Background()
+	r, _ := newRegistry(t)
+	id := registerAt(t, r, "/work/a", proto.AgentClaudeCode)
+	p, _ := r.GetPeer(id)
+	if got := NativeName(p); got != "" {
+		t.Fatalf("NativeName before any report = %q, want none", got)
+	}
+	if name, _ := r.ApplyNativeName(ctx, id, "Fix: the login flow"); name != "fix-the-login-flow" {
+		t.Fatalf("address = %q, want fix-the-login-flow", name)
+	}
+	p, _ = r.GetPeer(id)
+	if got := NativeName(p); got != "Fix: the login flow" {
+		t.Fatalf("NativeName = %q, want the name as written", got)
+	}
+	if NativeName(nil) != "" || NativeName(&proto.Peer{}) != "" {
+		t.Fatal("a peer without a reported name has one")
+	}
+}

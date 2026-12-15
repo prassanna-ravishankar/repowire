@@ -1588,6 +1588,16 @@ func (r *Registry) UpdateDisplayName(ctx context.Context, id proto.PeerID, name 
 // reported, so a report that did not change is not re-derived.
 const nativeNameKey = "native_name"
 
+// NativeName is the session name the peer's runtime last reported, as
+// written, or "" when it reported none. The display name is derived from it.
+func NativeName(p *proto.Peer) string {
+	if p == nil || p.Metadata == nil {
+		return ""
+	}
+	name, _ := p.Metadata[nativeNameKey].(string)
+	return name
+}
+
 // humanSurfaceNames are the addresses agents are told speak for the human
 // (@dashboard, @telegram, @slack). No peer is renamed to one of them, nor to
 // "human" or the human peer's own name (see reservedNameLocked), so an agent

@@ -1,6 +1,9 @@
 package proto
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // The iOS PeerNameTests, case for case.
 func TestFriendlyName(t *testing.T) {
@@ -62,5 +65,50 @@ func TestANameThatIsItsLabelIsNotAFallback(t *testing.T) {
 	}
 	if got := RemoteLabel(desk["a"], "Alice", "desk"); got != "Alice on desk" {
 		t.Fatalf("Alice elsewhere = %q", got)
+	}
+}
+
+func TestTitleLabel(t *testing.T) {
+	for _, c := range []struct{ title, want string }{
+		{"Отчёт: экспорт в PDF", "Отчёт: экспорт в PDF"},
+		{"  Fix   the\tlogin\nflow ", "Fix the login flow"},
+		{"zero\u200bwidth\u202e override", "zerowidth override"},
+		{"repowire-5c", ""},    // a runtime's default name is an address
+		{"backend", ""},        // so is a one-word name
+		{"Orchestrator", ""},   // never reads as the coordinating agent
+		{"HUMAN", ""},          // nor as the human
+		{"@telegram says", ""}, // nor as a handle
+		{"", ""},
+		{" \n ", ""},
+	} {
+		if got := TitleLabel(c.title); got != c.want {
+			t.Errorf("TitleLabel(%q) = %q, want %q", c.title, got, c.want)
+		}
+	}
+	long := TitleLabel(strings.Repeat("я", 200))
+	if n := len([]rune(long)); n != titleLabelMax || !strings.HasSuffix(long, "…") {
+		t.Errorf("long title label has %d runes (%q), want %d ending in an ellipsis", n, long, titleLabelMax)
+	}
+}
+
+func TestLabelsReadTheSessionTitle(t *testing.T) {
+	got := Labels([]LabelPeer{
+		{ID: "a", Name: "pdf", Title: "Отчёт: экспорт в PDF"},
+		{ID: "b", Name: "repowire-5c", Title: "repowire-5c"},
+		{ID: "o", Name: "plan-the-week", Title: "Plan the week", Orchestrator: true},
+		{ID: "x", Name: "same-title", Title: "Same title"},
+		{ID: "y", Name: "same-title-2", Title: "same TITLE"},
+	})
+	want := map[string]Label{
+		"a": {Text: "Отчёт: экспорт в PDF"},
+		"b": {Text: "Repowire 5c"},
+		"o": {Text: "Orchestrator"},
+		"x": {Text: "same-title", FellBack: true},
+		"y": {Text: "same-title-2", FellBack: true},
+	}
+	for id, w := range want {
+		if got[id] != w {
+			t.Errorf("label of %s = %+v, want %+v", id, got[id], w)
+		}
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/repowire/repowire/daemon-go/peer"
 	"github.com/repowire/repowire/daemon-go/proto"
 )
 
@@ -33,7 +34,7 @@ func (h *Hub) peerLabels(ctx context.Context) map[string]proto.Label {
 			if p.PeerID == human || p.Role == proto.RoleHuman || proto.IsInboxSurface(p) {
 				continue
 			}
-			local = append(local, proto.LabelPeer{ID: string(p.PeerID), Name: string(p.DisplayName), Orchestrator: p.Role == proto.RoleOrchestrator})
+			local = append(local, proto.LabelPeer{ID: string(p.PeerID), Name: string(p.DisplayName), Orchestrator: p.Role == proto.RoleOrchestrator, Title: peer.NativeName(p)})
 		}
 	}
 	out := proto.Labels(local)
