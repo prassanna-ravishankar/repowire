@@ -668,14 +668,18 @@ func scanInboxItem(row rowScanner) (*InboxItem, error) {
 	item.FromPeerID, item.ToPeerID, item.CorrelationID = fromID.String, toID.String, cid.String
 	item.ReadAt, item.ReadSurface = readAt.String, readSurface.String
 	// The agent's own read receipt settles the doubt; the trace keeps it.
-	if uncertain.Valid && item.ReadSurface != ReadByRecipient {
-		item.Delivery, item.DeliveryWarning = DeliveryUncertain, uncertain.String
-	}
+
 	item.RepliedAt, item.ReplySurface = repliedAt.String, replySurface.String
 	item.ReplyText, item.ReplyOptionID = replyText.String, replyOption.String
 	item.InReplyTo = inReplyTo.String
 	item.ResolvedAt, item.Resolution = resolvedAt.String, resolution.String
 	item.ResolvedBy, item.ResolutionReason = resolvedBy.String, resolutionReason.String
+	// The doubt holds until something settles it: the agent's own read
+	// receipt, or the item's resolution (a delegated ask answered). The
+	// trace keeps it either way.
+	if uncertain.Valid && item.ReadSurface != ReadByRecipient && item.Resolution == "" {
+		item.Delivery, item.DeliveryWarning = DeliveryUncertain, uncertain.String
+	}
 	if err := json.Unmarshal([]byte(attachments), &item.Attachments); err != nil {
 		return nil, fmt.Errorf("decode inbox attachments: %w", err)
 	}

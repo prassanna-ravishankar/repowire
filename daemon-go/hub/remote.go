@@ -364,13 +364,6 @@ func (h *Hub) remoteCreate(kind string) http.HandlerFunc {
 				writeJSONError(w, http.StatusInternalServerError, "outcome not recorded: "+err.Error())
 				return
 			}
-			if out.uncertain {
-				// Kept on the record's trace, so an identical repeat create
-				// returns the same outcome (#1435).
-				if err := h.store.RecordTrace(ctx, record.ID, kind, state.StageDeliveryUncertain, "uncertain", record.ID, record.ToPeerID, "", nil); err != nil {
-					log.Printf("remote: record %s uncertain: %v", record.ID, err)
-				}
-			}
 		} else if record.State == state.RemoteOpen {
 			out.uncertain = h.deliveryWasUncertain(ctx, record.ID)
 		}
@@ -493,6 +486,13 @@ func (h *Hub) dispatchRemote(ctx context.Context, record state.RemoteInbound, ta
 		}
 		got, err := h.store.GetInbound(ctx, record.ID)
 		return got, dispatchOutcome{}, err
+	}
+	if sendErr != nil {
+		// Kept on the record's trace before it opens, so no repeat create
+		// ever finds it open without its doubt (#1435).
+		if err := h.store.RecordTrace(context.WithoutCancel(ctx), record.ID, "ask", state.StageDeliveryUncertain, "uncertain", record.ID, record.ToPeerID, "", nil); err != nil {
+			log.Printf("remote: record %s uncertain: %v", record.ID, err)
+		}
 	}
 	if _, err := h.store.AdvanceInbound(ctx, record.ID, state.RemoteDispatching, state.RemoteOpen); err != nil {
 		return record, dispatchOutcome{}, err

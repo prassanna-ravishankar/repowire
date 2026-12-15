@@ -295,6 +295,13 @@ func TestAnInboxItemReadsItsDeliveryCaveatFromItsTrace(t *testing.T) {
 	if got, err := store.InboxItem(ctx, ids[2]); err != nil || got.Delivery != "" || got.DeliveryWarning != "" {
 		t.Fatalf("read by its recipient: %+v %v", got, err)
 	}
+	// So does its resolution: a delegated ask answered.
+	if _, err := store.db.ExecContext(ctx, `UPDATE inbox_items SET resolution = 'answered' WHERE id = ?`, ids[4]); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := store.InboxItem(ctx, ids[4]); err != nil || got.Delivery != "" {
+		t.Fatalf("resolved: %+v %v", got, err)
+	}
 	// A trace pruned under the item: no caveat, no error.
 	if _, err := store.db.ExecContext(ctx, `DELETE FROM delivery_traces WHERE trace_id = 'notif-0'`); err != nil {
 		t.Fatal(err)

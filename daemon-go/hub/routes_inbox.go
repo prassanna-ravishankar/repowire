@@ -367,6 +367,9 @@ func (h *Hub) replyToInboxItem(ctx context.Context, item *state.InboxItem, req I
 		// receipt on the message the reply was written in.
 		result["sent_item"] = sent.ID
 	}
+	if sent.Warning != "" {
+		result["warning"] = sent.Warning // its item carries it too (#1435)
+	}
 	h.markInboxReplied(ctx, item, state.InboxReply{Surface: surface, Text: req.Text})
 	return result, nil
 }

@@ -219,11 +219,6 @@ func (h *Hub) handleConversationPost(w http.ResponseWriter, r *http.Request) {
 			// The notify path wrote its own error response.
 			err = routeErr(rec.status, "send failed")
 		}
-		if err == nil && result.Warning != "" && h.inbox != nil {
-			// On the record before the answer: the item the response names
-			// carries the caveat from the first read of it (#1435).
-			h.inbox.MarkSentUncertain(context.WithoutCancel(r.Context()), result.ID, result.Warning)
-		}
 		h.sent.finish(req.IdempotencyKey, entry, result, err)
 		finished = true
 	}()
@@ -392,7 +387,16 @@ func (h *Hub) humanMail(ctx context.Context, human proto.PeerID, to, text string
 	if item, p := h.sentItem(ctx, id); item != "" {
 		resp.ID, resp.Peer = item, p
 	}
+	h.markUncertain(ctx, resp)
 	return resp, nil
+}
+
+// markUncertain puts a send's caveat on the item its answer names, before
+// the answer goes, so every read of that item carries it (#1435).
+func (h *Hub) markUncertain(ctx context.Context, resp ConversationPostResponse) {
+	if resp.Warning != "" && h.inbox != nil {
+		h.inbox.MarkSentUncertain(context.WithoutCancel(ctx), resp.ID, resp.Warning)
+	}
 }
 
 // conversationForward passes an item to another agent. An open ask the human
@@ -428,7 +432,9 @@ func (h *Hub) conversationForward(ctx context.Context, ix convIndex, human proto
 			peer = item.FromPeerID
 		}
 		// An uncertain delivery to another machine stays delegated, and says so.
-		return ConversationPostResponse{OK: true, ID: item.ID, Peer: peer, Forwarded: "delegated", CorrelationID: item.CorrelationID, Warning: delegated.Warning}, nil
+		resp := ConversationPostResponse{OK: true, ID: item.ID, Peer: peer, Forwarded: "delegated", CorrelationID: item.CorrelationID, Warning: delegated.Warning}
+		h.markUncertain(ctx, resp)
+		return resp, nil
 	}
 	from, body, err := h.forwardedBody(ctx, req.Forward)
 	if err != nil {

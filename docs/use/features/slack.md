@@ -54,7 +54,7 @@ In the configured channel:
 | Reply in an item's thread | Answer it (see Threads below) |
 | `fwd @peer [note]` in an item's thread | Forward that item to another agent: an open ask you hold moves to it, anything else is sent on, quoted; to `name@machine` it is always sent on, quoted, and an open ask stays yours |
 | `inbox` | What needs you (open asks, oldest first), then what is unread |
-| `all [n]` | A digest of the last `n` items (default 10, at most 50) across every agent |
+| `all [n]` | A digest of the last `n` items (default 10, at most 50) across every agent. A send of yours whose delivery is uncertain carries its warning on the next line; it is never sent again |
 | `agents` (or `peers`) | Who is online |
 | `help` | What the channel does |
 

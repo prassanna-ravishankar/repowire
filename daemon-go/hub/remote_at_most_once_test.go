@@ -372,3 +372,47 @@ func TestAnOlderSourceHearsAnUncertainAskAsAnUnknownOutcome(t *testing.T) {
 	}
 	back.quiet(t, 300*time.Millisecond)
 }
+
+// A reply through /inbox/{id}/reply to an agent on another machine whose
+// connection ended before it confirmed answers with the warning, and its
+// item carries it, as a send through /conversation does (#1435 review).
+func TestAnInboxReplyAcrossMachinesWhoseReceiptWasLostKeepsItsCaveat(t *testing.T) {
+	_, alpha, beta := humanMesh(t)
+	bobID, _, frames := beta.silentAgent(t, "bob", "1")
+	if code, out := beta.post(t, "/notify", map[string]any{"from_peer": string(bobID), "to_peer": "human", "text": "fyi: merged"}); code != 200 {
+		t.Fatalf("note = %d %+v", code, out)
+	}
+	merged := waitInbox(t, alpha, func(it state.InboxItem) bool { return it.Text == "fyi: merged" })
+	type result struct {
+		code int
+		out  map[string]any
+	}
+	done := make(chan result, 1)
+	go func() {
+		code, out := alpha.post(t, "/inbox/"+merged.ID+"/reply", map[string]any{"surface": "dashboard", "text": "thanks, ship it"})
+		done <- result{code, out}
+	}()
+	select {
+	case <-frames:
+	case <-time.After(3 * time.Second):
+		t.Fatal("bob never got the reply")
+	}
+	beta.agent(t, "bob", "1", &bobID)
+	select {
+	case r := <-done:
+		warning, _ := r.out["warning"].(string)
+		if r.code != 200 || !strings.Contains(warning, "uncertain") {
+			t.Fatalf("reply = %d %+v", r.code, r.out)
+		}
+		id, _ := r.out["sent_item"].(string)
+		resp, err := http.Get(alpha.srv.URL + "/inbox/" + id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if item := decodeBody(t, resp); item["delivery"] != "uncertain" || item["delivery_warning"] != warning {
+			t.Fatalf("GET /inbox/%s = %+v, want delivery uncertain with the warning", id, item)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the reply never returned")
+	}
+}
