@@ -24,7 +24,7 @@ func TestBadSpawnCommandsDisableSpawnInsteadOfExiting(t *testing.T) {
 // main's remaining Fatalf calls are the pre-mesh conditions only.
 func TestOnlyPreMeshConditionsAreFatal(t *testing.T) {
 	src := readMain(t)
-	allowed := []string{"codexbridge.Run", `"load config: %v"`, `"parse daemon addr %q: %v"`, `"open state db %q: %v"`, `"hydrate registry: %v"`, `"machine name: %v"`, `"serve: %v"`}
+	allowed := []string{"codexbridge.Run", `"load config: %v"`, `"parse daemon addr %q: %v"`, `"open state db %q: %v"`, `"hydrate registry: %v"`, `"serve: %v"`}
 	lines := strings.Split(src, "\n")
 	for i, line := range lines {
 		if !strings.Contains(line, "log.Fatal") {

@@ -304,13 +304,15 @@ func runDaemon() {
 	// QueryTracker + MessageRouter the delivery/session groups need.
 	h := hub.NewHubWithTransport(reg, transport, *authToken)
 	// This machine's name on the mesh and the relay: daemon.machine_name, else
-	// the hostname (#1403). An invalid configured name stops the daemon here
-	// rather than change the machine's identity silently.
-	selfMachine, err := config.ResolveMachineName(cfg.Daemon)
+	// the hostname (#1403). A machine_name that cannot be used keeps the name
+	// the machine ran as (the load warned, and /health says so): it neither
+	// stops the daemon nor renames the machine.
+	recordedMachine, _, err := store.MachineNames(ctx)
 	if err != nil {
-		log.Fatalf("machine name: %v", err)
+		log.Printf("machine name: could not read the recorded name: %v", err)
 	}
-	h.WithMachine(selfMachine)
+	selfMachine := config.ResolveMachineName(cfg.Daemon, recordedMachine)
+	h.WithMachine(selfMachine).WithConfigWarnings(cfg.Warnings)
 
 	// (6) Application services. AskTracker is the in-memory open-ask store;
 	// PeerDelivery composes registry-access + transport-choice + ask/notify

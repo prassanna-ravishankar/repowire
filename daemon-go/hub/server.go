@@ -42,6 +42,9 @@ type Hub struct {
 	// machine is this machine's name on the mesh (daemon.machine_name or the
 	// hostname, #1403); see machineName.
 	machine string
+	// configWarnings are the config load's warnings, which /health reports
+	// (a setting the daemon ignored, such as an unusable machine_name).
+	configWarnings []string
 	// paneGoneProbe replaces paneGone's tmux query in tests.
 	paneGoneProbe func(proto.Pane) bool
 
@@ -236,6 +239,12 @@ func (h *Hub) WithMachine(name string) *Hub {
 	return h
 }
 
+// WithConfigWarnings sets the config load's warnings for /health.
+func (h *Hub) WithConfigWarnings(warnings []string) *Hub {
+	h.configWarnings = warnings
+	return h
+}
+
 // machineName is this machine's name on the mesh: the one main set, else the
 // hostname (a hub built without WithMachine, as in tests).
 func (h *Hub) machineName() string {
@@ -423,6 +432,9 @@ func (h *Hub) health(w http.ResponseWriter, r *http.Request) {
 	}
 	if h.relayStatus != nil {
 		out["relay"] = h.relayStatus() // also triggers relay lazy self-heal
+	}
+	if len(h.configWarnings) > 0 {
+		out["config_warnings"] = h.configWarnings
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)

@@ -1,7 +1,6 @@
 package config
 
 import (
-	"fmt"
 	"os"
 	"regexp"
 	"strings"
@@ -11,20 +10,33 @@ import (
 // (peer_id@machine) and the relay's daemon id, so no separators or spaces.
 var machineNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$`)
 
-// ResolveMachineName is this machine's name on the mesh: daemon.machine_name
-// when set, else the hostname (#1403). A configured name that is not a valid
-// machine name is an error, never a fallback to the hostname: the machine's
-// identity must not change silently.
-func ResolveMachineName(d DaemonConfig) (string, error) {
-	if name := strings.TrimSpace(d.MachineName); name != "" {
-		if !machineNamePattern.MatchString(name) {
-			return "", fmt.Errorf("daemon.machine_name %q is not a valid machine name: use letters, digits, '.', '_' and '-' (at most 63, starting with a letter or digit)", name)
-		}
-		return name, nil
+// machineNameProblem says what is wrong with a configured machine name, or
+// "" for none (unset, or valid). It never quotes the value.
+func machineNameProblem(name string) string {
+	name = strings.TrimSpace(name)
+	if name == "" || machineNamePattern.MatchString(name) {
+		return ""
 	}
-	host, err := os.Hostname()
-	if err != nil || host == "" {
-		return "", fmt.Errorf("this machine has no hostname; set daemon.machine_name (%v)", err)
+	return "it is not a valid machine name (letters, digits, '.', '_' and '-', at most 63, starting with a letter or digit)"
+}
+
+// ResolveMachineName is this machine's name on the mesh (#1403):
+// daemon.machine_name when set, else the hostname. When machine_name is set
+// but could not be used (the load warned), the machine keeps recorded, the
+// name it last ran as, so a mistake neither stops the daemon nor renames the
+// machine; on a first start, with nothing recorded, that is the hostname.
+func ResolveMachineName(d DaemonConfig, recorded string) string {
+	if d.MachineNameInvalid && recorded != "" {
+		return recorded
 	}
-	return host, nil
+	if name := strings.TrimSpace(d.MachineName); name != "" && !d.MachineNameInvalid {
+		return name
+	}
+	if host, err := os.Hostname(); err == nil && host != "" {
+		return host
+	}
+	if recorded != "" {
+		return recorded
+	}
+	return "unknown"
 }
