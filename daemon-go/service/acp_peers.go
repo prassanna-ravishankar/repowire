@@ -136,6 +136,9 @@ func acpInboxLimits(ttlSeconds float64, maxPerPeer int) (float64, int) {
 
 // IsACPPeer reports whether p runs over this plug, running or not.
 func IsACPPeer(p *proto.Peer) bool {
+	if p == nil {
+		return false
+	}
 	in, _ := p.Metadata["in_process"].(string)
 	return in == ACPInProcess
 }
@@ -495,6 +498,15 @@ func (a *ACPPeers) forget(p *acpPeer) {
 // own.
 func (p *acpPeer) watch() {
 	<-p.proc.Exited()
+	if p.broken.Load() && !p.stopping.Load() {
+		// Stopped for a prompt it could not take: the plug keeps it and its
+		// binding stays active, so a restart, or the next daemon, loads the
+		// session in a new process and runs its inbox, given back in order.
+		p.transcript.close()
+		log.Printf("acp: %s stopped after a broken prompt pipe (%v); restart it to resume its inbox", p.id, p.proc.ExitErr())
+		_, _ = p.plug.reg.MarkOfflineWithReason(context.Background(), p.id, false, "acp_transport_broken")
+		return
+	}
 	p.plug.forget(p)
 	if p.stopping.Load() {
 		return
@@ -691,13 +703,17 @@ func (p *acpPeer) next(ctx context.Context) (acpTurn, bool) {
 		}
 		if seen {
 			log.Printf("acp: %s for %s was handed over already; dropped as a repeat", d.DeliveryID, p.id)
-			p.remove(ctx, *d)
+			if p.remove(ctx, *d) != nil {
+				break // yield: the next wake tries again, never a spin under takeMu
+			}
 			continue
 		}
 		frame, ok := p.plug.render(ctx, p.id, p.name, *d)
 		if !ok {
 			done(false)
-			p.remove(ctx, *d)
+			if p.remove(ctx, *d) != nil {
+				break
+			}
 			continue
 		}
 		str := func(k string) string { v, _ := frame[k].(string); return v }
@@ -718,10 +734,12 @@ func (p *acpPeer) next(ctx context.Context) (acpTurn, bool) {
 	return acpTurn{}, false
 }
 
-func (p *acpPeer) remove(ctx context.Context, d state.QueuedDelivery) {
-	if _, err := p.plug.store.DeleteDelivery(ctx, d.DeliveryID); err != nil {
+func (p *acpPeer) remove(ctx context.Context, d state.QueuedDelivery) error {
+	_, err := p.plug.store.DeleteDelivery(ctx, d.DeliveryID)
+	if err != nil {
 		log.Printf("acp: remove %s from %s's inbox: %v", d.DeliveryID, p.id, err)
 	}
+	return err
 }
 
 func (p *acpPeer) release(ctx context.Context, d state.QueuedDelivery) {
@@ -750,7 +768,7 @@ func (p *acpPeer) handedOver(ctx context.Context, t acpTurn, written bool) {
 		}
 		return
 	}
-	p.remove(ctx, *d)
+	_ = p.remove(ctx, *d) // a failed one is a repeat the ledger drops
 	p.trace(ctx, *d, "thread_input_accepted", map[string]any{"transport": "acp"})
 	if p.plug.taken != nil {
 		p.plug.taken(ctx, *d)

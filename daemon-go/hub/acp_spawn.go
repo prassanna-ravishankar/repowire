@@ -65,6 +65,7 @@ func (h *Hub) spawnACP(ctx context.Context, req SpawnRequest, backend proto.Agen
 	if err == nil && res.Queued() {
 		// In the agent's inbox, its first prompt once the session is up.
 		resp.SeedState = "queued"
+		h.reg.SeedDescription(ctx, spawned.PeerID, taskLine(*req.Message))
 		return resp, nil
 	}
 	if err != nil || res.DeliveryState != "delivered" {

@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/repowire/repowire/daemon-go/config"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -114,6 +116,11 @@ func TestSpawningAgyRunsItOverACPAndDeliversTheOpeningMessage(t *testing.T) {
 		t.Fatalf("spawn answered %+v", resp)
 	}
 	id := proto.PeerID(*resp.PeerID)
+	// Accepted into its inbox, the task is its description, as a delivered
+	// seed's is (#1433 review).
+	if p, _ := s.reg.GetPeer(id); p == nil || p.Description != taskLine(message) {
+		t.Fatalf("description %+v, want the task", p)
+	}
 	turns := s.chatTurns(t, id, 2)
 	if !strings.HasPrefix(turns[0], "user: ") || !strings.Contains(turns[0], message) || !strings.Contains(turns[0], "orchestrator") {
 		t.Fatalf("first prompt %q, want the opening message from its sender", turns[0])
@@ -617,4 +624,54 @@ func TestAgyPushIsReadOnlyWhenHandedOver(t *testing.T) {
 		t.Fatalf("restart: %+v", r)
 	}
 	eventually(t, func() bool { return unread() == 0 })
+}
+
+// An agy peer's queue is its inbox, read only by its worker: a Stop-hook or
+// CLI drain takes nothing from it, and an ask queued behind a turn answers
+// deferred, not yet delivered (#1433 review).
+func TestAgyInboxHasOneReaderAndQueuedAsksAreDeferred(t *testing.T) {
+	s := newACPStack(t)
+	ctx := context.Background()
+	id := s.spawnAgy(t)
+	s.prompt(t, id, "hang")
+	eventually(t, func() bool { rows, _ := s.store.ListDeliveries(ctx, string(id), 5, time.Time{}); return len(rows) == 0 })
+	res, err := s.h.ask.delivery.DeliverAsk(ctx, service.DeliverAskParams{FromPeer: "orchestrator", ToPeer: string(id), Text: "which port?", CorrelationID: "ask-deferred-1", BypassCircle: true})
+	if err != nil || res.Transport != "deferred" {
+		t.Fatalf("ask behind a turn: %+v %v, want deferred", res, err)
+	}
+	drained, err := s.h.drainReadable(ctx, id, 10)
+	if err != nil || len(drained) != 0 {
+		t.Fatalf("drain took %+v %v from an agy inbox", drained, err)
+	}
+	if rows, _ := s.store.ListDeliveries(ctx, string(id), 5, time.Time{}); len(rows) != 1 {
+		t.Fatalf("inbox %+v, want the ask still waiting", rows)
+	}
+}
+
+// The human's notify to an idle agy peer is its conversation's sent item,
+// read once agy takes it, however soon the inbox hands it over after the
+// send (#1433 review).
+func TestAHumansNotifyToAgyReadsWhenHandedOver(t *testing.T) {
+	s := newACPStack(t)
+	ctx := context.Background()
+	inbox := service.NewInbox(s.store, s.reg, s.h.DeliveryTransport(), s.h.ask.asks, config.HumanConfig{})
+	humanID, humanName, err := service.RegisterHumanPeer(ctx, s.reg, "prass", "m")
+	if err != nil {
+		t.Fatal(err)
+	}
+	inbox.SetHuman(humanID, humanName)
+	s.h.ask.delivery.WithInbox(inbox)
+	s.h.WithInbox(inbox)
+	s.h.registerConversationRoutes(http.NewServeMux()) // the read receipt hook, as main wires it
+	id := s.spawnAgy(t)
+	for i := 0; i < 5; i++ {
+		res, err := s.h.ask.delivery.Notify(ctx, service.NotifyParams{FromPeer: "prass", ToPeer: string(id), Text: fmt.Sprintf("note %d", i), BypassCircle: true})
+		if err != nil || !res.Queued() {
+			t.Fatalf("notify: %+v %v", res, err)
+		}
+		eventually(t, func() bool {
+			item, _ := s.store.OutboundItemByTrace(ctx, res.DeliveryID)
+			return item != nil && item.ReadAt != ""
+		})
+	}
 }

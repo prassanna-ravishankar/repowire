@@ -417,9 +417,11 @@ func (d *PeerDelivery) Notify(ctx context.Context, params NotifyParams) (_ Notif
 			defer func() {
 				if err == nil {
 					d.inbox.RecordOutboundNotify(ctx, sent.DeliveryID, target, sent.Text, surface, sent.SurfaceRef, sent.InReplyTo)
-					// Pushed into the agent's context before the item existed:
-					// its read receipt is recorded now.
-					if msg != nil && msg.ReadAt != "" {
+					// Read before the item existed (pushed into the agent's
+					// context, or an ACP peer's inbox handing it over at
+					// once): its read receipt is recorded now, from the
+					// stored record.
+					if d.messages.Read(ctx, msg) {
 						d.inbox.MarkSentRead(ctx, sent.DeliveryID)
 					}
 				}
@@ -460,8 +462,9 @@ func (d *PeerDelivery) Notify(ctx context.Context, params NotifyParams) (_ Notif
 	status, state, reason := "sent", "not_delivered", "injection_failed"
 	switch {
 	case ReceiptQueued(hookDelivery):
-		// In the peer's own inbox (an ACP peer): accepted, not yet delivered.
-		recall.Shown()
+		// In the peer's own inbox (an ACP peer): accepted, not yet
+		// delivered. Its recall is not counted shown: a row that never
+		// runs uses nothing.
 		status, state, reason = "queued", "queued", "transport_queued"
 	case !ReceiptFailed(hookDelivery):
 		d.markPushed(ctx, msg, pull, target)
@@ -810,6 +813,12 @@ func (d *PeerDelivery) DeliverAsk(ctx context.Context, params DeliverAskParams) 
 		return AskResult{}, err
 	}
 
+	if ReceiptQueued(hookDelivery) {
+		// In the peer's own inbox (an ACP peer): it has not reached it yet.
+		// Its recall counts once shown, so a row that never runs uses
+		// nothing.
+		return AskResult{Transport: "deferred", HookDelivery: hookDelivery, MessageID: messageID(msg)}, nil
+	}
 	d.markPushed(ctx, msg, pull, target)
 	recall.Shown()
 	return AskResult{Transport: "ws", HookDelivery: hookDelivery, MessageID: messageID(msg)}, nil

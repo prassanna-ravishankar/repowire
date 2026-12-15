@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -164,13 +165,15 @@ type acpRig struct {
 	dir    string
 	store  *state.Store
 	qs     *BlockingQuestions
+	dbPath string
 }
 
 func newACPRig(t *testing.T) *acpRig {
 	t.Helper()
 	t.Setenv("HOME", t.TempDir())
-	store := statetest.NewStore(t, filepath.Join(t.TempDir(), "state.db"))
-	rig := &acpRig{reg: newACPRegistryFake(), asks: NewAskTracker(0), events: &acpEvents{}, chat: &chatLog{}, dir: t.TempDir(), store: store}
+	dbPath := filepath.Join(t.TempDir(), "state.db")
+	store := statetest.NewStore(t, dbPath)
+	rig := &acpRig{reg: newACPRegistryFake(), asks: NewAskTracker(0), events: &acpEvents{}, chat: &chatLog{}, dir: t.TempDir(), store: store, dbPath: dbPath}
 	rig.grants = &ApprovalGrants{}
 	rig.qs = NewBlockingQuestions(rig.asks, rig.events, rig.grants)
 	rig.plug = NewACPPeers(rig.reg, store, rig.asks, rig.qs, rig.chat.record, "/usr/bin/true")
@@ -1199,5 +1202,85 @@ func TestACPStaleClaimRunsFirstInTheNextProcess(t *testing.T) {
 	}
 	if len(order) != 2 || order[0] != "claimed-then-lost" {
 		t.Fatalf("ran %v, want the lost claim first", order)
+	}
+}
+
+// A prompt pipe that breaks under a running agy stops its process but keeps
+// the peer recoverable: the plug still holds it, its binding stays active,
+// and a restart loads the session and runs the inbox, the given-back row
+// first (#1433 review).
+func TestACPBrokenPipeLeavesThePeerRestartable(t *testing.T) {
+	rig := newACPRig(t)
+	_, p := rig.mustSpawn(t)
+	ctx := context.Background()
+	p.takeMu.Lock() // the worker waits; this test takes
+	rig.queueRow(t, p, "given-back")
+	d, err := rig.store.ClaimDelivery(ctx, string(p.id), p.token, time.Time{})
+	if err != nil || d == nil {
+		p.takeMu.Unlock()
+		t.Fatalf("claim: %+v %v", d, err)
+	}
+	p.handedOver(ctx, acpTurn{row: d, done: func(bool) {}}, false)
+	p.takeMu.Unlock()
+	<-p.proc.Exited()
+	acpWait(t, "the broken process's exit to be handled", func() bool { return rig.plug.get(p.id) == p })
+	time.Sleep(100 * time.Millisecond) // watch has run
+	if rig.plug.get(p.id) != p || rig.bindingStatus(t, p.id) == state.BindingLost {
+		t.Fatalf("a broken pipe lost the peer: held %v, binding %s", rig.plug.get(p.id) != nil, rig.bindingStatus(t, p.id))
+	}
+	if _, err := rig.plug.Restart(ctx, p.id); err != nil {
+		t.Fatalf("restart: %v", err)
+	}
+	acpWait(t, "the given-back row to run", func() bool {
+		rig.chat.mu.Lock()
+		defer rig.chat.mu.Unlock()
+		for _, turn := range rig.chat.turns {
+			if strings.Contains(turn, "given-back") {
+				return true
+			}
+		}
+		return false
+	})
+}
+
+// A head the store cannot delete (a repeat, a settled ask) is not retried
+// in a loop under takeMu: the worker yields, and a stop still gets the lock
+// (#1433 review).
+func TestACPInboxYieldsWhenItCannotRemoveItsHead(t *testing.T) {
+	rig := newACPRig(t)
+	_, p := rig.mustSpawn(t)
+	ctx := context.Background()
+	stopWorker(t, p)
+	id := rig.queueRow(t, p, "stuck")
+	_, done, _ := rig.plug.delivered.Begin(ctx, id)
+	done(true) // handed over already: a repeat to remove
+	db, err := sql.Open("sqlite", "file:"+rig.dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`CREATE TRIGGER no_delete BEFORE DELETE ON queued_deliveries BEGIN SELECT RAISE(ABORT, 'no delete'); END`); err != nil {
+		t.Fatal(err)
+	}
+	took := make(chan bool, 1)
+	go func() {
+		p.takeMu.Lock()
+		_, ok := p.next(ctx)
+		p.takeMu.Unlock()
+		took <- ok
+	}()
+	select {
+	case ok := <-took:
+		if ok {
+			t.Fatal("took a row it could not remove")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("next spun on a head it could not remove")
+	}
+}
+
+func TestIsACPPeerOfNoPeer(t *testing.T) {
+	if IsACPPeer(nil) {
+		t.Fatal("no peer is not an ACP peer")
 	}
 }

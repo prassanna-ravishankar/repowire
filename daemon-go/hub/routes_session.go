@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/repowire/repowire/daemon-go/proto"
+	"github.com/repowire/repowire/daemon-go/service"
 	"github.com/repowire/repowire/daemon-go/state"
 )
 
@@ -384,6 +385,13 @@ type readableDrainer interface {
 // rule 3). The check and the delete are one transaction, so no row leaves
 // the queue unchecked.
 func (h *Hub) drainReadable(ctx context.Context, id proto.PeerID, maxResults int) ([]state.QueuedDelivery, error) {
+	// An ACP peer's queue is its inbox, and its worker the one reader
+	// (#1433): a drain here would take rows it never hands to the agent.
+	if h.reg != nil {
+		if p, ok := h.reg.GetPeer(id); ok && service.IsACPPeer(p) {
+			return nil, nil
+		}
+	}
 	// The socket replay lists, writes, then deletes: holding the peer's queue
 	// lock keeps this drain from handing out a row it is writing.
 	unlock := h.lockQueue(id)

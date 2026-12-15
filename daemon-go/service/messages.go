@@ -240,6 +240,19 @@ func (m *Messages) MarkRead(ctx context.Context, msg *state.PeerMessage) {
 	}
 }
 
+// Read reports whether msg is read, as stored now: a reader elsewhere (an
+// ACP inbox's handoff) may have read it since msg was loaded.
+func (m *Messages) Read(ctx context.Context, msg *state.PeerMessage) bool {
+	if msg == nil {
+		return false
+	}
+	if msg.ReadAt != "" || m == nil {
+		return msg.ReadAt != ""
+	}
+	cur, err := m.store.PeerMessage(ctx, msg.ID)
+	return err == nil && cur != nil && cur.ReadAt != ""
+}
+
 // MarkReadByID is MarkRead for a message known by its id.
 func (m *Messages) MarkReadByID(ctx context.Context, id string) {
 	if m == nil || id == "" {
