@@ -258,6 +258,18 @@ func (h *Hub) HandleWS(w http.ResponseWriter, r *http.Request) {
 	}
 
 	params.ClaimedPeerID = paneConfirmedClaim(cf.PaneID, cf.TmuxSocket, cf.AgentPID, cf.PeerID)
+	var epoch epochVerdict
+	framePane := proto.PaneOf(derefString(cf.TmuxSocket), derefString(cf.PaneID))
+	if framePane.ID != "" {
+		claimed := proto.PeerID("")
+		if params.ClaimedPeerID != nil {
+			claimed = *params.ClaimedPeerID
+		}
+		if epoch = h.epochs.judge(epochConnect{peer: claimed, pane: framePane, epoch: cf.HookEpoch}, h.epochLapse); epoch.refuse {
+			h.refuseStaleHook(ctx, conn, framePane, cf.AgentPID, claimed, derefString(cf.HookBuild))
+			return
+		}
+	}
 	if cf.PaneID != nil && *cf.PaneID != "" {
 		if code := h.paneConnectRefusal(ctx, *cf.PaneID, cf.AgentPID, params.ClaimedPeerID, derefString(cf.HookBuild), slices.Contains(cf.Capabilities, proto.CapThreadSteering)); code != "" {
 			h.refusePaneConnect(ctx, conn, code, params.ClaimedPeerID)
@@ -282,6 +294,11 @@ func (h *Hub) HandleWS(w http.ResponseWriter, r *http.Request) {
 	}
 	sessionID = peerID
 	registered = true
+	if framePane.ID != "" && cf.HookEpoch != nil && (params.ClaimedPeerID == nil || *params.ClaimedPeerID != peerID) {
+		// The registry assigned another identity than the one claimed: the
+		// epoch goes with the identity this connection holds.
+		epoch = h.epochs.judge(epochConnect{peer: peerID, pane: framePane, epoch: cf.HookEpoch}, h.epochLapse)
+	}
 	if cf.NativeName != nil {
 		assignedName, _ = h.reg.ApplyNativeName(ctx, peerID, *cf.NativeName)
 	}
@@ -310,6 +327,9 @@ func (h *Hub) HandleWS(w http.ResponseWriter, r *http.Request) {
 		AwaitReady:  true,
 	})
 	h.reg.SocketAttached(peerID) // registered attaching, so lazy repair could not demote it meanwhile
+	if epoch.handover {
+		h.endOtherHooksOnPane(peerID, framePane)
+	}
 
 	// Every frame to this socket waits for Ready, so the handshake is
 	// bounded: a client that does not take its connected frame in time ends
@@ -319,6 +339,7 @@ func (h *Hub) HandleWS(w http.ResponseWriter, r *http.Request) {
 		Type:        proto.FrameConnected,
 		SessionID:   peerID,
 		DisplayName: assignedName,
+		HookEpoch:   epoch.current,
 	})
 	cancelConnected()
 	if err != nil {

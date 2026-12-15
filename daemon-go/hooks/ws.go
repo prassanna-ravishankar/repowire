@@ -22,7 +22,12 @@ const (
 	claudeMessagingTokenEnv  = "CLAUDE_CODE_MESSAGING_TOKEN"
 )
 
-func startWSHook(pane proto.Pane, peerID, displayName, backend, cwd string, agentPID int, lock *os.File) error {
+// startWSHook starts pane's ws-hook for peerID. epoch is the one the hook
+// presents on connect: a fresh one hands it the peer's socket (#1399). lock
+// is the pane's hook lock, held, when the caller took it; without it (an
+// older hook still holds it) the new hook takes it once connected, as the
+// daemon's handover retires the older one.
+func startWSHook(pane proto.Pane, peerID, displayName, backend, cwd string, agentPID int, epoch string, lock *os.File) error {
 	if wsHookPath(pane, "") == "" {
 		return fmt.Errorf("pane %q has no known tmux server; a ws-hook needs one (#1399)", pane.ID)
 	}
@@ -40,9 +45,12 @@ func startWSHook(pane proto.Pane, peerID, displayName, backend, cwd string, agen
 		"REPOWIRE_PEER_ID="+peerID,
 		"REPOWIRE_AGENT_PID="+strconv.Itoa(agentPID),
 		"REPOWIRE_BACKEND="+backend,
-		"REPOWIRE_HOOK_LOCK_FD=3",
+		"REPOWIRE_HOOK_EPOCH="+epoch,
 		"TMUX_PANE="+pane.ID,
 	)
+	if lock != nil {
+		env = append(env, "REPOWIRE_HOOK_LOCK_FD=3")
+	}
 	// The hook's own tmux calls name pane's server with -S; $TMUX is set for
 	// whatever reads it instead (a hook started by the daemon has none).
 	if proto.EnvTmuxSocket() != proto.CanonicalSocket(pane.Socket) {
@@ -59,7 +67,9 @@ func startWSHook(pane proto.Pane, peerID, displayName, backend, cwd string, agen
 	cmd.Dir = cwd
 	cmd.Env = env
 	cmd.Stdout, cmd.Stderr = logFile, logFile
-	cmd.ExtraFiles = []*os.File{lock}
+	if lock != nil {
+		cmd.ExtraFiles = []*os.File{lock}
+	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {
 		return err
@@ -158,23 +168,28 @@ func maybeRespawn(pane proto.Pane, backend, cwd string) bool {
 		return false
 	}
 	agentPID := intFromAny(meta["agent_pid"])
-	return startWSHook(pane, stringValue(meta, "peer_id"), displayName, metaBackend, metaCWD, agentPID, lock) == nil
+	// The dead hook's epoch: the daemon still has it as the peer's current one.
+	return startHook(pane, stringValue(meta, "peer_id"), displayName, metaBackend, metaCWD, agentPID, stringValue(meta, "hook_epoch"), lock) == nil
 }
 
 // ReplaceWSHook replaces a live, healthy pane hook that runs an older binary
 // (#703). Unlike a repair, it stops the running hook only when that hook's
 // own metadata names this peer: the daemon proved the pane, and a hook it
 // cannot place as this peer's is left running.
-func ReplaceWSHook(pane proto.Pane, peerID, displayName, backend, cwd string, agentPID int) (bool, error) {
+func ReplaceWSHook(pane proto.Pane, peerID, displayName, backend, cwd string, agentPID int, epoch string) (bool, error) {
 	if owner := stringValue(ReadPaneRuntimeMetadata(pane), "peer_id"); owner != peerID {
 		return false, fmt.Errorf("the pane's running hook is recorded for peer %q, not %s; it was left running", owner, peerID)
 	}
-	return ReconcileWSHook(pane, peerID, displayName, backend, cwd, agentPID)
+	return ReconcileWSHook(pane, peerID, displayName, backend, cwd, agentPID, epoch)
 }
 
 // ReconcileWSHook replaces a disconnected pane hook after the daemon has
 // independently proven pane ownership. It is the apply half of peer rehook.
-func ReconcileWSHook(pane proto.Pane, peerID, displayName, backend, cwd string, agentPID int) (bool, error) {
+// With an epoch from the daemon, a hook still holding the pane is left to
+// the handover: the new hook presents the epoch and the daemon retires the
+// old one (#1399). Without one, the old hook is signalled, and only when its
+// pid record proves it.
+func ReconcileWSHook(pane proto.Pane, peerID, displayName, backend, cwd string, agentPID int, epoch string) (bool, error) {
 	if wsHookPath(pane, "") == "" || peerID == "" || cwd == "" {
 		return false, fmt.Errorf("incomplete hook identity (a pane needs a known tmux server, #1399)")
 	}
@@ -183,7 +198,12 @@ func ReconcileWSHook(pane proto.Pane, peerID, displayName, backend, cwd string, 
 		return false, err
 	}
 	defer lock.Close()
-	if syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
+	held := lock
+	switch {
+	case syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) == nil:
+	case epoch != "":
+		held = nil // the handover retires the hook holding it
+	default:
 		signalHook(pane, syscall.SIGTERM)
 		acquired := false
 		for i := 0; i < 20; i++ {
@@ -200,10 +220,13 @@ func ReconcileWSHook(pane proto.Pane, peerID, displayName, backend, cwd string, 
 	meta := ReadPaneRuntimeMetadata(pane)
 	delete(meta, "birth_certificate")
 	meta["backend"], meta["cwd"], meta["display_name"], meta["peer_id"], meta["agent_pid"] = backend, cwd, displayName, peerID, agentPID
+	if epoch != "" {
+		meta["hook_epoch"] = epoch
+	}
 	if err := writeMetadata(pane, meta); err != nil {
 		return false, err
 	}
-	if err := startWSHook(pane, peerID, displayName, backend, cwd, agentPID, lock); err != nil {
+	if err := startHook(pane, peerID, displayName, backend, cwd, agentPID, epoch, held); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -253,6 +276,11 @@ func RunWS() int {
 	}
 	info := getTmuxInfo()
 	pane := info.Pane
+	// The hook's epoch (#1399): presented on every connect, replaced by the
+	// one the daemon confirms. Without an inherited lock, the hook takes the
+	// pane's lock once connected (its predecessor exits on the handover).
+	epoch := os.Getenv("REPOWIRE_HOOK_EPOCH")
+	lockHeld := os.Getenv("REPOWIRE_HOOK_LOCK_FD") != ""
 	if wsHookPath(pane, "") == "" {
 		errf("ws-hook: pane %s has no known tmux server; its state cannot be kept apart from other servers' panes (#1399)", paneID)
 		return 1
@@ -303,16 +331,16 @@ func RunWS() int {
 		// every hook reconnects at once after a daemon restart.
 		var gone bool
 		if goneStrikes, gone = nextGoneStrikes(goneStrikes, paneGone(pane)); gone {
-			markOffline(lastPeerID, "pane_gone", "ws_hook", fmt.Sprintf("pane %s is gone", paneID), paneID, agentPID)
-			ClearPaneRuntimeState(pane)
+			markOffline(lastPeerID, "pane_gone", "ws_hook", fmt.Sprintf("pane %s is gone", paneID), paneID, agentPID, epoch)
+			clearOwnPaneState(pane, epoch)
 			return 0
 		}
 		if agentPID > 0 && !pidAlive(agentPID) {
 			if replacement := findExpectedAgentPID(pane, expectedCommand); replacement > 0 && replacement != agentPID {
 				agentPID = replacement
 			} else if safe := paneSafe(pane, expectedCommand); safe != nil && !*safe {
-				markOffline(lastPeerID, "agent_exited", "ws_hook", fmt.Sprintf("agent pid %d for pane %s exited", agentPID, paneID), paneID, agentPID)
-				ClearPaneRuntimeState(pane)
+				markOffline(lastPeerID, "agent_exited", "ws_hook", fmt.Sprintf("agent pid %d for pane %s exited", agentPID, paneID), paneID, agentPID, epoch)
+				clearOwnPaneState(pane, epoch)
 				return 0
 			}
 		}
@@ -328,6 +356,7 @@ func RunWS() int {
 		}
 		conn.SetReadLimit(proto.FrameReadLimit)
 		connect := wsConnectFrame(displayName, circle, backend, cwd, paneID, source)
+		connect["hook_epoch"] = epoch
 		if target := tmuxSession(info); target != "" {
 			connect["tmux_session"] = target
 		}
@@ -364,7 +393,7 @@ func RunWS() int {
 		if stringValue(response, "type") == "error" && stringValue(response, "code") == "peer_retired" {
 			_ = conn.Close(websocket.StatusNormalClosure, "retired")
 			cancel()
-			ClearPaneRuntimeState(pane)
+			clearOwnPaneState(pane, epoch)
 			return 0
 		}
 		// The daemon refused this hook's claim on the pane (#1200): its agent is
@@ -387,8 +416,16 @@ func RunWS() int {
 		failures = 0
 		lastPeerID = stringValue(response, "session_id")
 		peerID, displayName = confirmedIdentity(peerID, displayName, response)
+		epoch = firstNonempty(stringValue(response, "hook_epoch"), epoch)
+		if !lockHeld {
+			lockHeld = true
+			go holdPaneLock(pane)
+		}
 		meta := ReadPaneRuntimeMetadata(pane)
 		meta["backend"], meta["cwd"], meta["display_name"], meta["peer_id"] = backend, cwd, firstNonempty(stringValue(response, "display_name"), displayName), lastPeerID
+		if epoch != "" {
+			meta["hook_epoch"] = epoch
+		}
 		if pid := reportedPID(session, agentPID); pid > 0 {
 			meta["agent_pid"] = pid
 		}
@@ -405,8 +442,8 @@ func RunWS() int {
 				select {
 				case gone := <-exited:
 					if gone {
-						markOffline(lastPeerID, "agent_exited", "ws_hook", fmt.Sprintf("agent pid %d for pane %s exited", agentPID, paneID), paneID, agentPID)
-						ClearPaneRuntimeState(pane)
+						markOffline(lastPeerID, "agent_exited", "ws_hook", fmt.Sprintf("agent pid %d for pane %s exited", agentPID, paneID), paneID, agentPID, epoch)
+						clearOwnPaneState(pane, epoch)
 						_ = conn.CloseNow()
 						cancel()
 						return 0
@@ -656,4 +693,27 @@ func confirmedIdentity(peerID, displayName string, connected map[string]any) (st
 		displayName = name
 	}
 	return peerID, displayName
+}
+
+// holdPaneLock takes pane's hook lock for the rest of this hook's life,
+// waiting while an older hook still holds it: a hook started by a handover
+// connects first, and the hook it replaced exits once the daemon refuses
+// its next connect (#1399). The lock keeps a respawn from starting a second
+// hook beside this one.
+func holdPaneLock(pane proto.Pane) {
+	lock, err := os.OpenFile(wsHookPath(pane, ".lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return
+	}
+	_ = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX) // held until exit; never closed
+}
+
+// clearOwnPaneState clears pane's hook state while it is still this hook's:
+// a hook that a newer one replaced leaves the newer one's state alone. A
+// hook without an epoch (its daemon gave none) clears as before.
+func clearOwnPaneState(pane proto.Pane, epoch string) {
+	if recorded := stringValue(ReadPaneRuntimeMetadata(pane), "hook_epoch"); epoch != "" && recorded != "" && recorded != epoch {
+		return
+	}
+	ClearPaneRuntimeState(pane)
 }

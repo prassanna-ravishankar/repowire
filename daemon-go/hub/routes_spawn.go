@@ -874,7 +874,10 @@ func (h *Hub) rehookPeer(ctx context.Context, peerCopy *proto.Peer, apply bool) 
 	if stale {
 		repair = replacePane // a healthy hook: only one recorded as this peer's
 	}
-	respawned, err := repair(pane, string(peerCopy.PeerID), string(peerCopy.DisplayName), string(peerCopy.Backend), peerCopy.Path, agentPID)
+	// The new hook presents a fresh epoch: its connect hands it the peer's
+	// socket and retires the hook it replaces (#1399).
+	epoch := h.epochs.mint(peerCopy.PeerID, pane, time.Now())
+	respawned, err := repair(pane, string(peerCopy.PeerID), string(peerCopy.DisplayName), string(peerCopy.Backend), peerCopy.Path, agentPID, epoch)
 	if err != nil {
 		return resp, routeErr(http.StatusConflict, map[string]any{"error": "rehook_failed", "hint": err.Error()})
 	}

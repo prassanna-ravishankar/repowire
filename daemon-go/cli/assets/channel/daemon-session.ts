@@ -170,7 +170,7 @@ async function tmuxPlacement(): Promise<TmuxPlacement> {
 export function connectFrame(
   placement: TmuxPlacement,
   claimedPeerId: string | null,
-  opts: { proposedName?: string; projectPath?: string; authToken?: string } = {},
+  opts: { proposedName?: string; projectPath?: string; authToken?: string; hookEpoch?: string } = {},
 ): Record<string, unknown> {
   const authToken = opts.authToken ?? daemonAuthToken();
   return {
@@ -187,15 +187,20 @@ export function connectFrame(
     ...(placement.pane && placement.tmuxSocket ? { tmux_socket: placement.tmuxSocket } : {}),
     ...(placement.tmuxSession ? { tmux_session: placement.tmuxSession } : {}),
     ...(authToken ? { auth_token: authToken } : {}),
+    // The epoch this connection holds for its peer and pane, "" before the
+    // daemon gave one: a newer holder makes the daemon refuse this one (#1399).
+    hook_epoch: opts.hookEpoch ?? "",
   };
 }
 
 /**
  * What a refused connect means for the next one: a final refusal (an operator
  * closed the peer) stops reconnecting, as running ws-hooks do; a soft
- * retirement drops the claim, so the next connect registers afresh.
+ * retirement drops the claim, so the next connect registers afresh; and a
+ * newer connection holding the session's pane (#1399) stops it too.
  */
-export function afterRefusal(msg: { code?: string; final?: boolean }): "stop" | "forget" | null {
+export function afterRefusal(msg: { code?: string; final?: boolean }): "stop" | "forget" | "replaced" | null {
+  if (msg.code === "unproven_takeover" && msg.final) return "replaced";
   if (msg.code !== "peer_retired") return null;
   return msg.final ? "stop" : "forget";
 }
@@ -256,6 +261,7 @@ export function attachmentText(attachments: unknown): string {
 export class DaemonSession {
   private ws: WebSocket | null = null;
   private sessionId: string | null = null;
+  private hookEpoch = "";
   private displayName: string = PROPOSED_NAME;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private stopped = false;
@@ -297,7 +303,7 @@ export class DaemonSession {
     this.ws = new WebSocket(url);
 
     this.ws.on("open", () => {
-      this.ws!.send(JSON.stringify(connectFrame(placement, this.sessionId)));
+      this.ws!.send(JSON.stringify(connectFrame(placement, this.sessionId, { hookEpoch: this.hookEpoch })));
     });
 
     this.ws.on("message", async (data: WebSocket.Data) => {
@@ -311,7 +317,18 @@ export class DaemonSession {
 
       if (msg.type === "error") {
         const next = afterRefusal(msg);
-        if (next === "stop") {
+        if (next === "replaced") {
+          this.stopped = true;
+          console.error(`repowire: a newer connection holds this session's pane (${this.sessionId}); not reconnecting`);
+          try {
+            await this.onStop(
+              "Another Repowire connection now holds this session's tmux pane, so this one left the mesh and will not reconnect. " +
+                "If this session is the one in use, restart it to rejoin.",
+            );
+          } catch (err) {
+            console.error(`repowire: could not tell the session it left the mesh: ${err instanceof Error ? err.message : String(err)}`);
+          }
+        } else if (next === "stop") {
           this.stopped = true;
           console.error(`repowire: peer ${this.sessionId} was closed by the operator; not reconnecting`);
           const notice =
@@ -328,12 +345,14 @@ export class DaemonSession {
         } else if (next === "forget") {
           console.error(`repowire: peer ${this.sessionId} is retired; registering afresh`);
           this.sessionId = null;
+          this.hookEpoch = "";
         }
         return;
       }
 
       if (msg.type === "connected") {
         this.sessionId = msg.session_id;
+        if (typeof msg.hook_epoch === "string" && msg.hook_epoch) this.hookEpoch = msg.hook_epoch;
         if (msg.display_name) this.displayName = msg.display_name;
         console.error(`repowire: connected as ${this.displayName} (${this.sessionId})`);
         return;

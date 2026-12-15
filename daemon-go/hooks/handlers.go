@@ -17,7 +17,9 @@ import (
 )
 
 var (
-	startSessionWSHook  = startWSHook
+	// startHook is every ws-hook start: the session hook's, a rehook's and a
+	// respawn's. Tests replace it so nothing launches a real hook.
+	startHook           = startWSHook
 	repairPromptSession = handleSession
 )
 
@@ -82,7 +84,7 @@ func handleSession(raw map[string]any, backend string, emitContext bool) int {
 		if stringValue(raw, "reason") != "clear" {
 			meta := ReadPaneRuntimeMetadata(info.Pane)
 			peerID := firstNonempty(stringValue(meta, "peer_id"), peerForPane(info.PaneID))
-			markOffline(peerID, "session_end", "session_end_hook", "SessionEnd reason="+firstNonempty(stringValue(raw, "reason"), "unknown"), info.PaneID, hookAgentPID(info.Pane))
+			markOffline(peerID, "session_end", "session_end_hook", "SessionEnd reason="+firstNonempty(stringValue(raw, "reason"), "unknown"), info.PaneID, hookAgentPID(info.Pane), "")
 		}
 		return 0
 	}
@@ -207,21 +209,33 @@ func handleSession(raw map[string]any, backend string, emitContext bool) int {
 		lock.Close()
 		return 0
 	}
+	// The registration's epoch hands the pane's socket to the hook started
+	// below when it connects; the daemon then ends the older hook's connection
+	// and refuses its reconnect, so it exits and frees the lock, which the new
+	// hook takes (#1399). Without an epoch (a daemon older than that), the
+	// older hook is signalled, and only when its pid record proves it.
+	epoch := stringValue(registered, "hook_epoch")
+	held := lock
 	if needsTakeover {
-		signalHook(info.Pane, syscall.SIGTERM)
-		for i := 0; i < 10; i++ {
-			if syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) == nil {
-				locked = true
-				break
+		switch {
+		case epoch != "":
+			held = nil
+		default:
+			signalHook(info.Pane, syscall.SIGTERM)
+			for i := 0; i < 10; i++ {
+				if syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) == nil {
+					locked = true
+					break
+				}
+				time.Sleep(500 * time.Millisecond)
 			}
-			time.Sleep(500 * time.Millisecond)
-		}
-		if !locked {
-			signalHook(info.Pane, syscall.SIGKILL)
-			_ = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX)
+			if !locked {
+				signalHook(info.Pane, syscall.SIGKILL)
+				_ = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX)
+			}
 		}
 		if priorPeerID != "" && priorPeerID != peerID {
-			markOffline(priorPeerID, "pane_takeover", "session_start_takeover", "pane "+info.PaneID+" taken over by "+peerID, info.PaneID, intValue(prior, "agent_pid"))
+			markOffline(priorPeerID, "pane_takeover", "session_start_takeover", "pane "+info.PaneID+" taken over by "+peerID, info.PaneID, intValue(prior, "agent_pid"), "")
 		}
 		ClearPaneRuntimeState(info.Pane)
 	}
@@ -239,8 +253,11 @@ func handleSession(raw map[string]any, backend string, emitContext bool) int {
 	if cert, ok := registered["birth_certificate"].(map[string]any); ok {
 		meta["birth_certificate"] = cert
 	}
+	if epoch != "" {
+		meta["hook_epoch"] = epoch
+	}
 	_ = writeMetadata(info.Pane, meta)
-	if err := startSessionWSHook(info.Pane, peerID, displayName, backend, cwd, agentPID, lock); err != nil {
+	if err := startHook(info.Pane, peerID, displayName, backend, cwd, agentPID, epoch, held); err != nil {
 		errf("failed to start WebSocket hook: %v", err)
 	}
 	lock.Close()

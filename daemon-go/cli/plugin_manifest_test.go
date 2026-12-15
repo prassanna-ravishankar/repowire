@@ -111,8 +111,8 @@ func TestWriteBakedPluginsForTheTypeCheck(t *testing.T) {
 }
 
 // A pane id names a pane only within one tmux server, so each plugin sends
-// its server's socket wherever it sends its pane: registration and connect
-// (#1399). The daemon refuses destructive control of a pane whose server it
+// its server's socket wherever it sends its pane: registration and connect;
+// and it presents its hook epoch on connect (#1399). The daemon refuses destructive control of a pane whose server it
 // does not know.
 func TestPluginsSendTheirTmuxServerWithThePane(t *testing.T) {
 	for _, name := range []string{"opencode", "pi"} {
@@ -135,6 +135,13 @@ func TestPluginsSendTheirTmuxServerWithThePane(t *testing.T) {
 		}
 		if !strings.Contains(source, `(process.env.TMUX ?? "").split(",")[0]`) {
 			t.Fatalf("%s does not take its server from $TMUX", name)
+		}
+		// It holds an epoch for its peer and pane: the registration's, then the
+		// one the daemon confirms, presented on every connect (#1399).
+		for _, want := range []string{"conn.hookEpoch = registered.hook_epoch", "conn.hookEpoch = data.hook_epoch", "connectMsg.hook_epoch = conn.hookEpoch"} {
+			if !strings.Contains(source, want) {
+				t.Fatalf("%s lacks %q", name, want)
+			}
 		}
 	}
 }

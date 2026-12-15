@@ -415,6 +415,7 @@ function AgentRow({
   } else {
     line = peer.description || activityLabel(peer);
   }
+  if (!offline && peer.handover_pending_since) line = `${line} · Hook handover stalled`;
   if (circle) line = `${circle} · ${line}`;
   const changed = noChanges(changes) ? null : changes!;
   return (

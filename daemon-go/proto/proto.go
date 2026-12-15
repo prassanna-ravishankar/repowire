@@ -321,6 +321,10 @@ type ConnectFrame struct {
 	PeerID       *PeerID        `json:"peer_id,omitempty"` // claimed on reconnect
 	// NativeName is the runtime's own session name; it becomes the address.
 	NativeName *string `json:"native_name,omitempty"`
+	// HookEpoch is the epoch the connecting hook holds for its peer and pane
+	// (#1399): "" for an epoch-aware client that has none yet, absent for one
+	// that predates epochs.
+	HookEpoch *string `json:"hook_epoch,omitempty"`
 	// Provenance is explicit source evidence from native clients (OpenCode and
 	// Pi send {source: "hook"}); absent keeps what the daemon knows.
 	Provenance *Provenance `json:"provenance,omitempty"`
@@ -331,6 +335,9 @@ type ConnectedFrame struct {
 	Type        FrameType   `json:"type"` // "connected"
 	SessionID   PeerID      `json:"session_id"`
 	DisplayName DisplayName `json:"display_name"`
+	// HookEpoch is the epoch this connection now holds, which its reconnects
+	// present (#1399); absent for a client that predates epochs.
+	HookEpoch string `json:"hook_epoch,omitempty"`
 }
 
 // StatusFrame reports liveness/turn (client -> daemon).

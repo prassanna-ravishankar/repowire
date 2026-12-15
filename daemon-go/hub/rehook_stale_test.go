@@ -31,7 +31,7 @@ func staleStack(t *testing.T, panes map[string]string, spawned ...string) (*inbo
 	s.h.WithSpawn(service.NewSpawnService(tmux, ownership, nil, nil), s.h.reg, nil, host, proto.CircleBoundarySession).WithBuild("0.23.8")
 	var replaced []string
 	old := replacePane
-	replacePane = func(pane proto.Pane, _, _, _, _ string, _ int) (bool, error) {
+	replacePane = func(pane proto.Pane, _, _, _, _ string, _ int, _ string) (bool, error) {
 		replaced = append(replaced, pane.ID)
 		return true, nil
 	}

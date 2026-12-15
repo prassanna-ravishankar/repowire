@@ -66,6 +66,9 @@ interface PeerConn {
   reconnectTimeout: ReturnType<typeof setTimeout> | null
   reconnectAttempts: number
   closed: boolean
+  // hookEpoch is what this connection presents for its peer and pane: the
+  // registration's, then the one the daemon confirms (#1399).
+  hookEpoch: string
 }
 
 // Configuration
@@ -221,6 +224,7 @@ async function registerPeer(conn: PeerConn): Promise<void> {
   }
   conn.peerId = typeof registered.peer_id === "string" ? registered.peer_id : conn.peerId
   conn.peerName = typeof registered.display_name === "string" ? registered.display_name : conn.peerName
+  if (typeof registered.hook_epoch === "string" && registered.hook_epoch) conn.hookEpoch = registered.hook_epoch
   conn.birthCertificate = registered.birth_certificate && typeof registered.birth_certificate === "object"
     ? registered.birth_certificate as Record<string, unknown>
     : conn.birthCertificate
@@ -339,6 +343,7 @@ function connectPeerWebSocket(conn: PeerConn) {
     conn.publishedName = conn.sessionTitle
     if (tmuxSession) connectMsg.tmux_session = tmuxSession
     if (tmuxPane) { connectMsg.pane_id = tmuxPane; connectMsg.tmux_socket = tmuxSocket() }
+    connectMsg.hook_epoch = conn.hookEpoch
     if (activeModel) {
       connectMsg.model = activeModel.modelID
       connectMsg.model_details = activeModelMetadata()?.model_details
@@ -406,6 +411,7 @@ async function handleDaemonMessage(conn: PeerConn, data: Record<string, unknown>
 
   if (msgType === "connected") {
     if (typeof data.display_name === "string") conn.peerName = data.display_name
+    if (typeof data.hook_epoch === "string" && data.hook_epoch) conn.hookEpoch = data.hook_epoch
     if (data.session_id) {
       conn.peerId = data.session_id as string
       dbg(`[repowire] ${conn.peerName} connected with peer_id: ${conn.peerId}`)
@@ -415,8 +421,9 @@ async function handleDaemonMessage(conn: PeerConn, data: Record<string, unknown>
     sendStatus(conn, conn.busy ? "busy" : "idle")
   } else if (msgType === "error") {
     console.error(`[repowire] Daemon rejected ${conn.peerName}: ${String(data.error || "unknown error")}`)
-    if (data.code === "peer_retired" && data.final === true) {
-      // An operator closed this peer (kill_peer): stay off the mesh, don't retry.
+    if ((data.code === "peer_retired" || data.code === "unproven_takeover") && data.final === true) {
+      // An operator closed this peer (kill_peer), or a newer instance holds
+      // its pane (#1399): stay off the mesh, don't retry.
       conn.closed = true
       if (conn.reconnectTimeout) clearTimeout(conn.reconnectTimeout)
       conn.reconnectTimeout = null
@@ -511,6 +518,7 @@ function ensurePeer(session: { id: string; title?: string | null }) {
     reconnectTimeout: null,
     reconnectAttempts: 0,
     closed: false,
+    hookEpoch: "",
   }
   peerBySession.set(session.id, conn)
   void registerPeer(conn).then(() => connectPeerWebSocket(conn)).catch((e) => {

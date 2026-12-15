@@ -25,6 +25,11 @@ describe("connectFrame", () => {
     const { pane: _, ...paneless } = placement;
     expect(connectFrame(paneless, null, opts)).not.toHaveProperty("tmux_socket");
   });
+
+  test("a connect presents the hook epoch it holds, empty before it has one", () => {
+    expect(connectFrame(placement, null, opts)).toMatchObject({ hook_epoch: "" });
+    expect(connectFrame(placement, "repow-1-abcd1234", { ...opts, hookEpoch: "e1" })).toMatchObject({ hook_epoch: "e1" });
+  });
 });
 
 describe("afterRefusal", () => {
@@ -33,6 +38,10 @@ describe("afterRefusal", () => {
   });
   test("a soft retirement drops the claim", () => {
     expect(afterRefusal({ code: "peer_retired", final: false })).toBe("forget");
+  });
+  // #1399: a newer connection holds the session's pane.
+  test("a final takeover refusal stops as replaced", () => {
+    expect(afterRefusal({ code: "unproven_takeover", final: true })).toBe("replaced");
   });
   test("other errors change nothing", () => {
     expect(afterRefusal({ code: "something_else" })).toBeNull();

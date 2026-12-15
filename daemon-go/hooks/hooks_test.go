@@ -147,9 +147,9 @@ func TestSessionStartKeepsFreshTmuxCircleWhenRestoringIdentity(t *testing.T) {
 	defer server.Close()
 	configureHookTestDaemon(t, server.URL)
 
-	previous := startSessionWSHook
-	startSessionWSHook = func(_ proto.Pane, _, _, _, _ string, _ int, _ *os.File) error { return nil }
-	t.Cleanup(func() { startSessionWSHook = previous })
+	previous := startHook
+	startHook = func(_ proto.Pane, _, _, _, _ string, _ int, _ string, _ *os.File) error { return nil }
+	t.Cleanup(func() { startHook = previous })
 
 	handleSession(map[string]any{
 		"hook_event_name": "SessionStart", "session_id": "session-1", "cwd": homeDir,
@@ -189,12 +189,12 @@ func TestPromptRepairsMissingClaudePaneRegistration(t *testing.T) {
 	t.Setenv(claudeMessagingSocketEnv, "uds:/tmp/current-claude.sock")
 	t.Setenv(claudeMessagingTokenEnv, "current-token")
 	startedPeer := ""
-	previous := startSessionWSHook
-	startSessionWSHook = func(_ proto.Pane, peerID, _, _, _ string, _ int, _ *os.File) error {
+	previous := startHook
+	startHook = func(_ proto.Pane, peerID, _, _, _ string, _ int, _ string, _ *os.File) error {
 		startedPeer = peerID
 		return nil
 	}
-	t.Cleanup(func() { startSessionWSHook = previous })
+	t.Cleanup(func() { startHook = previous })
 	handlePrompt(map[string]any{
 		"hook_event_name": "UserPromptSubmit", "session_id": "session-2", "cwd": homeDir, "prompt": "hello",
 	}, "claude-code")

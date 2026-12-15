@@ -67,3 +67,25 @@ func TestRenderPeersShowsRoleInteractively(t *testing.T) {
 		}
 	}
 }
+
+// A peer whose new ws-hook has not taken over (#1399) is flagged in every
+// layout, and its handover time is the TSV's last column.
+func TestRenderPeersFlagsAStalledHookHandover(t *testing.T) {
+	result := map[string]any{"peers": []any{map[string]any{
+		"peer_id": "repow-1-stalled", "display_name": "app-claude-code", "status": "online", "backend": "claude-code",
+		"circle": "1", "path": "/home/dev/app", "handover_pending_since": "2026-12-15T10:00:00Z",
+	}}}
+	var piped bytes.Buffer
+	renderPeers(&piped, result, 0)
+	lines := strings.Split(strings.TrimSpace(piped.String()), "\n")
+	if !strings.HasSuffix(lines[0], "\thandover_pending_since") || !strings.HasSuffix(lines[1], "\t2026-12-15T10:00:00Z") {
+		t.Fatalf("TSV lacks the handover column: %q", piped.String())
+	}
+	for _, width := range []int{140, 100, 60} {
+		var out bytes.Buffer
+		renderPeers(&out, result, width)
+		if !strings.Contains(out.String(), "hook-handover-stalled") {
+			t.Fatalf("width %d does not flag the stalled handover:\n%s", width, out.String())
+		}
+	}
+}

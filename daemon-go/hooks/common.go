@@ -721,13 +721,19 @@ func consumeSpawnHint(path, backend string) map[string]any { return ConsumeSpawn
 // markOffline retires peerID terminally on behalf of the execution in paneID
 // (agentPID when known); the daemon ignores it if a restart replaced that
 // execution.
-func markOffline(peerID, reason, source, detail, paneID string, agentPID int) {
+// markOffline reports peerID offline. epoch is the reporting ws-hook's: the
+// daemon ignores the report from a hook a newer one replaced (#1399). Other
+// reporters (SessionEnd, a takeover) pass "".
+func markOffline(peerID, reason, source, detail, paneID string, agentPID int, epoch string) {
 	if peerID == "" {
 		return
 	}
 	body := map[string]any{"reason": reason, "source": source, "detail": detail, "terminal": true, "pane_id": paneID}
 	if agentPID > 0 {
 		body["agent_pid"] = agentPID
+	}
+	if epoch != "" {
+		body["hook_epoch"] = epoch
 	}
 	daemonPost("/peers/"+url.PathEscape(peerID)+"/offline", body)
 }

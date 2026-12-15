@@ -88,6 +88,9 @@ type RegisterResponse struct {
 	Role             proto.PeerRole `json:"role"`
 	PaneAssigned     bool           `json:"pane_assigned"`
 	BirthCertificate map[string]any `json:"birth_certificate"`
+	// HookEpoch is the pending epoch for the hook this registration starts on
+	// its pane (#1399): presented on connect, it hands the socket over.
+	HookEpoch string `json:"hook_epoch,omitempty"`
 }
 
 type validateBirthCertificateRequest struct {
@@ -123,6 +126,9 @@ type OfflineRequest struct {
 	// from the execution it replaced.
 	PaneID   string `json:"pane_id,omitempty"`
 	AgentPID int    `json:"agent_pid,omitempty"`
+	// HookEpoch is the posting hook's epoch: a hook that no longer holds the
+	// peer's socket does not speak for it (#1399). Absent from older hooks.
+	HookEpoch *string `json:"hook_epoch,omitempty"`
 }
 
 // OfflineResponse mirrors the Python OfflineResponse.
@@ -268,6 +274,12 @@ func (h *Hub) registerPeerImpl(r *http.Request, req RegisterPeerRequest, persist
 		}
 	}
 
+	// The hook this registration starts presents a fresh epoch, which hands
+	// it the peer's socket when it connects (#1399).
+	hookEpoch := ""
+	if req.PaneID != nil && *req.PaneID != "" && paneAssigned {
+		hookEpoch = h.epochs.mint(peerID, proto.PaneOf(derefString(req.TmuxSocket), *req.PaneID), time.Now())
+	}
 	return RegisterResponse{
 		OK:               true,
 		PeerID:           string(peerID),
@@ -276,6 +288,7 @@ func (h *Hub) registerPeerImpl(r *http.Request, req RegisterPeerRequest, persist
 		Role:             role,
 		PaneAssigned:     paneAssigned,
 		BirthCertificate: birthCert,
+		HookEpoch:        hookEpoch,
 	}, http.StatusOK, ""
 }
 
@@ -581,6 +594,16 @@ func (h *Hub) handleMarkOffline(w http.ResponseWriter, r *http.Request) {
 		h.reg.AddEvent(r.Context(), "peer_restart_offline_ignored", map[string]any{
 			"peer_id": name, "restart_id": restartID, "pane_id": body.PaneID, "agent_pid": body.AgentPID,
 			"reason": body.Reason, "source": body.Source, "terminal": body.Terminal,
+		})
+		writeJSON(w, http.StatusOK, OfflineResponse{OK: true})
+		return
+	}
+	if body.HookEpoch != nil && !h.epochs.holds(proto.PeerID(name), *body.HookEpoch) {
+		// From a hook a newer one replaced (#1399): its agent and pane are the
+		// peer's still, so the post must not take the peer offline.
+		h.reg.AddEvent(r.Context(), "peer_offline_ignored", map[string]any{
+			"peer_id": name, "pane_id": body.PaneID, "agent_pid": body.AgentPID,
+			"reason": body.Reason, "source": body.Source, "why": "not_the_current_hook",
 		})
 		writeJSON(w, http.StatusOK, OfflineResponse{OK: true})
 		return
