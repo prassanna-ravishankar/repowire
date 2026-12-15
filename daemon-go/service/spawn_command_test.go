@@ -232,6 +232,8 @@ func TestTmuxStartCommandCarriesLongLiteralAsShellCommand(t *testing.T) {
 	commandPath := filepath.Join(dir, "command.txt")
 	tmuxPath := filepath.Join(dir, "tmux")
 	script := `#!/bin/sh
+test "$1" = "-u" || exit 10
+shift
 test "$1" = "respawn-pane" || exit 9
 test "$2" = "-k" || exit 8
 test "$3" = "-t" || exit 7
