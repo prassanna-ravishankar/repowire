@@ -45,7 +45,7 @@ From a terminal:
 ios/scripts/check.sh --full
 ```
 
-`--fast` runs only the package tests (on the Mac) and the lint; `--smoke` runs the lint and one xcodebuild on the simulator that builds the app and runs the package tests and the one UI smoke test, as CI's PR check does; `--full` adds every UI flow, the accessibility audit and the screenshot tour. `IOS_SIM_DEVICE` and `IOS_SIM_OS` pick the simulator (default `iPhone 17` on iOS 27.2, the shipping toolchain's simulator; CI's PR and merge checks set `iPhone 17 Pro` on iOS 26.5).
+`--fast` runs only the package tests (on the Mac) and the lint; `--smoke` runs the lint and one xcodebuild on the simulator that builds the app and runs the package tests and the one UI smoke test, as CI's PR check does; `--full` adds every UI flow, the accessibility audit and the screenshot tour. If the Mac sleeps during a run (a closed lid sleeps whatever holds it awake), the check says so beside the summary, with how many times and why, from `pmset -g log`: a sleep stalls the simulator and every wait across it overruns its budget. `IOS_SIM_DEVICE` and `IOS_SIM_OS` pick the simulator (default `iPhone 17` on iOS 27.2, the shipping toolchain's simulator; CI's PR and merge checks set `iPhone 17 Pro` on iOS 26.5).
 
 ## How it talks to the mesh
 
