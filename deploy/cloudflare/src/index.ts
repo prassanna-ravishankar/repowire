@@ -5,10 +5,12 @@
 // WebSocket upgrades included, to the relay with the caller's address vouched
 // for by the edge secret (REPOWIRE_RELAY_OAUTH_PROXY_MODE=cloudflare-worker).
 import { DurableObject } from "cloudflare:workers";
+import { requestLog } from "./reqlog";
 
 interface Env {
 	RELAY: DurableObjectNamespace<Relay>;
 	ASSETS: Fetcher;
+	CF_VERSION_METADATA?: WorkerVersionMetadata; // the version-metadata binding: which deploy answered
 	// Vars.
 	OAUTH_ISSUER: string; // this relay's own URL, e.g. https://<name>.<sub>.workers.dev
 	REPLICA_URL: string; // s3://<bucket>/<path>?endpoint=<account>.r2.cloudflarestorage.com
@@ -98,7 +100,17 @@ async function dashboardAsset(request: Request, env: Env): Promise<Response | nu
 
 export default {
 	async fetch(request: Request, env: Env): Promise<Response> {
-		const response = await route(request, env);
+		const startedAt = Date.now();
+		const version = env.CF_VERSION_METADATA?.id ?? "";
+		let response: Response;
+		try {
+			response = await route(request, env);
+		} catch (error) {
+			// The error itself is not logged: it may quote the request.
+			console.error(JSON.stringify(requestLog(request, 500, "exception", startedAt, version)));
+			throw error;
+		}
+		console.log(JSON.stringify(requestLog(request, response.status, "ok", startedAt, version)));
 		if (response.webSocket) {
 			return response; // a 101 keeps its own headers
 		}

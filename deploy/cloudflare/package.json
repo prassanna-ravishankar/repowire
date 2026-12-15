@@ -6,10 +6,12 @@
     "types": "wrangler types",
     "check": "wrangler types && tsc --noEmit",
     "dev": "wrangler dev",
-    "deploy": "wrangler deploy"
+    "deploy": "wrangler deploy",
+    "test": "vitest run"
   },
   "devDependencies": {
     "typescript": "^5.9.0",
-    "wrangler": "4.173.1"
+    "wrangler": "4.173.1",
+    "vitest": "^5.1.2"
   }
 }
