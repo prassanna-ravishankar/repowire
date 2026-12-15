@@ -326,7 +326,7 @@ final class FlowTests: XCTestCase {
     /// message, and the question stays open. Its Reply attaches it, with a
     /// chip to dismiss, and then a send answers it.
     func testTheComposerAnswersAQuestionOnlyAfterItsReply() {
-        let app = XCUIApplication.fixtures()
+        let app = XCUIApplication.fixtures(extra: ["-speechAudit"])
         app.launch()
         app.chat(with: "infra")
         let card = app.element("question.ask-infra-1").waitToAppear()
@@ -338,7 +338,9 @@ final class FlowTests: XCTestCase {
         app.bubble("Unrelated: is the backup done?").waitToAppear(10)
         XCTAssertTrue(card.exists, "A plain send leaves the question open")
         app.reveal(card.buttons["question.reply"], in: app.list("thread")).tap()
-        app.element("composer.replyTo").waitToAppear()
+        // A tap that once showed no effect on CI (#1384): the trace says
+        // whether the touch reached the app, what it hit, and whether Reply ran.
+        XCTAssertTrue(app.element("composer.replyTo").appears(within: 5), "Reply's tap attached no question; \(app.trace)")
         app.element("composer.reply.dismiss").waitToAppear()
         field.typeText("Yes, after nine")
         app.buttons["composer.send"].tap()

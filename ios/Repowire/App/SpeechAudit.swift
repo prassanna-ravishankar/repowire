@@ -24,7 +24,8 @@
         var onCue: () -> Void = {}
 
         static let enabled = ProcessInfo.processInfo.arguments.contains("-speechAudit")
-        /// The last steps noted, each with the seconds since the first.
+        /// The last steps noted, each with the seconds since the first: forty,
+        /// as each tap notes two touches.
         @MainActor private static var trace: [String] = []
         @MainActor private static var first: TimeInterval?
 
@@ -34,7 +35,7 @@
             let now = ProcessInfo.processInfo.systemUptime
             let seconds = now - (first ?? now)
             if first == nil { first = now }
-            trace = Array((trace + [String(format: "%@ at %.2f s", step, seconds)]).suffix(20))
+            trace = Array((trace + [String(format: "%@ at %.2f s", step, seconds)]).suffix(40))
         }
 
         func makeUIView(context: Context) -> Anchor {
@@ -53,7 +54,8 @@
 
             override func didMoveToWindow() {
                 super.didMoveToWindow()
-                guard overlay == nil, let scene = window?.windowScene else { return }
+                guard overlay == nil, let window, let scene = window.windowScene else { return }
+                window.addGestureRecognizer(TouchReceipt())
                 let overlay = Overlay(windowScene: scene)
                 overlay.windowLevel = .normal + 1
                 overlay.addSubview(probe)
@@ -69,6 +71,45 @@
                 let inset = window.safeAreaInsets
                 let middle = inset.top + (window.bounds.height - inset.top - inset.bottom) / 2
                 probe.frame = CGRect(x: inset.left, y: middle - 22, width: 44, height: 44)
+            }
+        }
+
+        /// Notes each touch the app's window gets: where, and the view it hit,
+        /// so a tap that shows no effect says whether it reached the app and
+        /// what took it (#1384). It only watches: it never recognizes, never
+        /// delays or cancels a touch, and runs beside every other gesture.
+        final class TouchReceipt: UIGestureRecognizer, UIGestureRecognizerDelegate {
+            init() {
+                super.init(target: nil, action: nil)
+                cancelsTouchesInView = false
+                delaysTouchesBegan = false
+                delaysTouchesEnded = false
+                delegate = self
+            }
+
+            override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) { note("began", touches) }
+            override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+                note("ended", touches)
+                state = .failed
+            }
+            override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
+                note("cancelled", touches)
+                state = .failed
+            }
+            override func canPrevent(_ preventedGestureRecognizer: UIGestureRecognizer) -> Bool { false }
+            override func canBePrevented(by preventingGestureRecognizer: UIGestureRecognizer) -> Bool { false }
+            func gestureRecognizer(
+                _ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer
+            ) -> Bool { true }
+
+            private func note(_ phase: String, _ touches: Set<UITouch>) {
+                for touch in touches {
+                    let point = touch.location(in: view)
+                    // The view's type to its first "<": SwiftUI's generic
+                    // hosting types run to hundreds of characters.
+                    let hit = touch.view.map { "\(type(of: $0))".prefix { $0 != "<" } } ?? "nothing"
+                    SpeechAudit.note(String(format: "Touch %@ at (%.0f, %.0f) on %@", phase, point.x, point.y, hit))
+                }
             }
         }
 
