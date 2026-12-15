@@ -417,6 +417,9 @@ func recordDeliveryOutcome(ctx context.Context, traces deliveryTracer, traceID, 
 		rec("pane_injected", "", nil)
 	case "accepted":
 		rec("thread_input_accepted", "", map[string]any{"transport": transport})
+	case "queued":
+		// In an ACP peer's inbox (#1433): it traces acp_queued itself, and
+		// thread_input_accepted when its turn starts.
 	case "failed", "rejected":
 		rec("hook_received", "", nil)
 		rec("injection_failed", "fail", map[string]any{"hook_status": hookStatus})

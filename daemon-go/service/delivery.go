@@ -63,6 +63,7 @@ type accessRegistry interface {
 // instead of silently dropping.
 type queuedDeliveryStore interface {
 	EnqueueDelivery(ctx context.Context, d state.QueuedDelivery, ttlSeconds float64, maxPerPeer int, now time.Time) (*state.QueuedDelivery, error)
+	AppendDelivery(ctx context.Context, d state.QueuedDelivery, ttlSeconds float64, maxPerPeer int, now time.Time) (*state.QueuedDelivery, error)
 }
 
 // PeerDelivery coordinates peer-to-peer delivery. Mirrors
@@ -77,7 +78,10 @@ type PeerDelivery struct {
 
 	queueTTLSeconds float64
 	queueMax        int
-	recall          *orchestratorRecall
+	// queued is told each peer a row was queued for while it had no live
+	// transport (an ACP peer starting up wakes its inbox worker).
+	queued func(proto.PeerID)
+	recall *orchestratorRecall
 	// inbox, when wired, owns delivery to the human peer: a message to the
 	// human is stored there instead of written to a socket.
 	inbox *Inbox
@@ -160,6 +164,32 @@ func (d *PeerDelivery) WithQueueConfig(ttlSeconds float64, maxPerPeer int) *Peer
 	d.queueTTLSeconds = ttlSeconds
 	d.queueMax = maxPerPeer
 	return d
+}
+
+// WithQueuedHook sets what is told of each row queued for a peer with no
+// live transport.
+func (d *PeerDelivery) WithQueuedHook(queued func(proto.PeerID)) *PeerDelivery {
+	d.queued = queued
+	return d
+}
+
+// enqueue stores a delivery for target. An ACP peer's queue is its only
+// inbox (#1433), so it keeps the inbox's policy whether or not its process
+// runs: a disabled setting means the inbox default, and at the cap the
+// delivery is refused, never an accepted one dropped.
+func (d *PeerDelivery) enqueue(ctx context.Context, row state.QueuedDelivery, target *proto.Peer) (*state.QueuedDelivery, error) {
+	if !IsACPPeer(target) {
+		return d.store.EnqueueDelivery(ctx, row, d.queueTTLSeconds, d.queueMax, time.Time{})
+	}
+	ttl, max := acpInboxLimits(d.queueTTLSeconds, d.queueMax)
+	queued, err := d.store.AppendDelivery(ctx, row, ttl, max, time.Time{})
+	if errors.Is(err, state.ErrInboxFull) {
+		return nil, errACPInboxFull()
+	}
+	if err == nil && d.queued != nil {
+		d.queued(target.PeerID)
+	}
+	return queued, err
 }
 
 // WithOperationStore gives delivery the session bindings, so frames and
@@ -518,7 +548,7 @@ func (d *PeerDelivery) queueAsk(ctx context.Context, params DeliverAskParams, de
 		attachments = []map[string]any{}
 	}
 	cid := params.CorrelationID
-	queued, err := d.store.EnqueueDelivery(ctx, state.QueuedDelivery{
+	queued, err := d.enqueue(ctx, state.QueuedDelivery{
 		DeliveryID:        deliveryID, // the live send's id, so a receiver that took it skips the replay
 		PeerID:            string(target.PeerID),
 		RepowireSessionID: d.sessionIDForPeer(ctx, &target.PeerID),
@@ -530,7 +560,11 @@ func (d *PeerDelivery) queueAsk(ctx context.Context, params DeliverAskParams, de
 		Text:              params.Text,
 		Attachments:       attachments,
 		Metadata:          messageMetadata(msg, pull),
-	}, d.queueTTLSeconds, d.queueMax, time.Time{})
+	}, target)
+	var refused *DeliveryInjectionError
+	if errors.As(err, &refused) {
+		return err // a full agent inbox, said as such
+	}
 	if err != nil {
 		return fmt.Errorf("%w: ask %s for %s: %v", ErrQueueUnavailable, cid, target.PeerID, err)
 	}
@@ -571,7 +605,7 @@ func (d *PeerDelivery) queueNotify(
 	if attachments == nil {
 		attachments = []map[string]any{}
 	}
-	queued, err := d.store.EnqueueDelivery(ctx, state.QueuedDelivery{
+	queued, err := d.enqueue(ctx, state.QueuedDelivery{
 		DeliveryID:        params.DeliveryID, // the trace's id, so the queue answers for it
 		PeerID:            string(target.PeerID),
 		RepowireSessionID: d.sessionIDForPeer(ctx, &target.PeerID),
@@ -582,7 +616,7 @@ func (d *PeerDelivery) queueNotify(
 		Text:              params.Text,
 		Attachments:       attachments,
 		Metadata:          messageMetadata(msg, pull),
-	}, d.queueTTLSeconds, d.queueMax, time.Time{})
+	}, target)
 	if err != nil {
 		return NotifyResult{}, err
 	}

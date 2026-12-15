@@ -264,7 +264,7 @@ func TestACPDeliveryIsTheNextPromptAndItsTurnIsRecorded(t *testing.T) {
 	spawned, _ := rig.mustSpawn(t)
 	frame := map[string]any{"type": "notify", "from_peer": "alpha", "to_peer": string(spawned.DisplayName), "text": "build it", "delivery_id": "d1"}
 	ack, err := rig.plug.Transport().SendAndWaitDeliveryAck(context.Background(), spawned.PeerID, frame, time.Second)
-	if err != nil || ack["status"] != "accepted" || ack["delivery_id"] != "d1" {
+	if err != nil || ack["status"] != "queued" || ack["delivery_id"] != "d1" {
 		t.Fatalf("ack %v, %v", ack, err)
 	}
 	turns := rig.chat.waitFor(t, 2)
@@ -993,7 +993,7 @@ func exists(path string) bool { _, err := os.Stat(path); return err == nil }
 func acpSend(t *testing.T, p *acpPeer, text string) {
 	t.Helper()
 	ack, err := acpTransport{p.plug}.SendAndWaitDeliveryAck(context.Background(), p.id, map[string]any{"type": "notify", "from_peer": "tester", "text": text}, time.Second)
-	if err != nil || ack["status"] != "accepted" {
+	if err != nil || ack["status"] != "queued" {
 		t.Fatalf("send %q: %v %v", text, ack, err)
 	}
 }
@@ -1009,7 +1009,7 @@ func TestACPInboxTracesAcceptanceTurnStartAndExpiry(t *testing.T) {
 	send := func(text string) string {
 		t.Helper()
 		ack, err := rig.plug.Transport().SendAndWaitDeliveryAck(ctx, p.id, map[string]any{"type": "notify", "from_peer": "tester", "text": text}, time.Second)
-		if err != nil || ack["status"] != "accepted" || ack["detail"] != "queued in the agent's inbox" {
+		if err != nil || ack["status"] != "queued" || ack["detail"] != "queued in the agent's inbox" {
 			t.Fatalf("send %q: %v %v", text, ack, err)
 		}
 		return ack["delivery_id"].(string)
@@ -1024,7 +1024,7 @@ func TestACPInboxTracesAcceptanceTurnStartAndExpiry(t *testing.T) {
 		return out
 	}
 	hang := send("hang")
-	acpWait(t, "hang's turn to start", func() bool { _, ok := stages(hang)["acp_turn_started"]; return ok })
+	acpWait(t, "hang's handoff", func() bool { _, ok := stages(hang)["thread_input_accepted"]; return ok })
 	if note := stages(hang)["acp_queued"]; note != "queued in the agent's inbox" {
 		t.Fatalf("hang's stages %v", stages(hang))
 	}
@@ -1033,7 +1033,7 @@ func TestACPInboxTracesAcceptanceTurnStartAndExpiry(t *testing.T) {
 	rig.restartDaemon(t)
 	rig.adoptAll(t)
 	acpWait(t, "the late row to be reported expired", func() bool { _, ok := stages(late)["expired"]; return ok })
-	if _, ran := stages(late)["acp_turn_started"]; ran {
+	if _, ran := stages(late)["thread_input_accepted"]; ran {
 		t.Fatalf("an expired row ran: %v", stages(late))
 	}
 }
@@ -1069,34 +1069,38 @@ func TestACPReminderIsReadWhenItRuns(t *testing.T) {
 	}
 }
 
-// Only a row queued while the peer was away is read when its turn starts: a
-// live frame's receipt was the sender's call on acceptance, so a pull-mode
-// nudge leaves its message unread (#1433 review).
-func TestACPTurnStartReadsOnlyRowsQueuedWhileAway(t *testing.T) {
+// A row leaves the inbox only into the agent: a prompt that could not be
+// written (the agent's stdin gone) puts its row back as it was, first in
+// line, for the next process (#1433 review).
+func TestACPRowWhosePromptIsNeverWrittenGoesBack(t *testing.T) {
 	rig := newACPRig(t)
-	var taken []string
-	var mu sync.Mutex
-	rig.plug.WithInbox(func(_ context.Context, _ proto.PeerID, _ proto.DisplayName, d state.QueuedDelivery) (map[string]any, bool) {
-		if f, ok := QueuedFrame(d); ok {
-			return f, true
-		}
-		return map[string]any{"type": "notify", "from_peer": "tester", "text": d.Text}, true
-	}, func(_ context.Context, d state.QueuedDelivery) {
-		mu.Lock()
-		taken = append(taken, d.Text)
-		mu.Unlock()
-	})
 	_, p := rig.mustSpawn(t)
 	ctx := context.Background()
-	acpSend(t, p, "live")
-	if _, err := rig.store.EnqueueDelivery(ctx, state.QueuedDelivery{PeerID: string(p.id), Kind: state.DeliveryNotify, FromPeerName: "tester", ToPeerName: "x", Text: "away"}, 3600, 10, time.Time{}); err != nil {
-		t.Fatal(err)
+	if err := p.proc.Stop(time.Second); err != nil {
+		t.Logf("stop: %v", err)
 	}
-	p.wake <- struct{}{}
-	rig.chat.waitFor(t, 4)
-	mu.Lock()
-	defer mu.Unlock()
-	if len(taken) != 1 || taken[0] != "away" {
-		t.Fatalf("read at turn start: %q, want only the row queued while away", taken)
+	<-p.proc.Exited() // the worker is gone; this test is the taker
+	for _, text := range []string{"first", "second"} {
+		if _, err := rig.store.AppendDelivery(ctx, state.QueuedDelivery{PeerID: string(p.id), Kind: state.DeliveryNotify, FromPeerName: "tester", ToPeerName: "x", Text: text,
+			Metadata: map[string]any{queuedFrameKey: map[string]any{"type": "notify", "from_peer": "tester", "text": text}}}, 3600, 10, time.Time{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p.takeMu.Lock()
+	turn, ok := p.next(ctx)
+	if !ok || turn.row == nil || turn.row.Text != "first" {
+		p.takeMu.Unlock()
+		t.Fatalf("took %+v %v", turn, ok)
+	}
+	p.turn(turn, p.takeMu.Unlock)
+	rows, _ := rig.store.ListDeliveries(ctx, string(p.id), 10, time.Time{})
+	if len(rows) != 2 || rows[0].Text != "first" || rows[1].Text != "second" {
+		t.Fatalf("inbox %+v, want first back ahead of second", rows)
+	}
+	stages, _ := rig.store.StagesFor(ctx, rows[0].DeliveryID)
+	for _, st := range stages {
+		if st.Stage == "thread_input_accepted" {
+			t.Fatalf("a prompt never written traced as handed over: %+v", stages)
+		}
 	}
 }

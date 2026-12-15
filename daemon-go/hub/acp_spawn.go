@@ -9,29 +9,23 @@ import (
 
 	"github.com/repowire/repowire/daemon-go/proto"
 	"github.com/repowire/repowire/daemon-go/service"
-	"github.com/repowire/repowire/daemon-go/state"
 )
 
 // WithACPPeers plugs in the runtimes the daemon runs over ACP (agy): they
 // spawn through acp, receive deliveries through it, and stop through it. Call
 // after WithSpawn and WithAskLifecycle, before Routes.
 func (h *Hub) WithACPPeers(plug *service.ACPPeers) *Hub {
-	h.acp = plug.WithInbox(h.acpInboxFrame, h.queuedDelivered)
+	// The peer's inbox gates on addressability before each take, as a
+	// replay does, and renders a row as a replay would.
+	h.acp = plug.WithInbox(func(ctx context.Context, id proto.PeerID) bool { return h.replayGate(ctx, id, "acp_inbox") }, h.queuedFrame, h.queuedDelivered)
+	if h.ask != nil && h.ask.delivery != nil {
+		h.ask.delivery.WithQueuedHook(plug.Wake) // a row queued while it starts still wakes it
+	}
 	h.delivering.Plug(plug.Transport())
 	if h.spawn != nil && h.spawn.svc != nil {
 		h.spawn.svc.WithPeerContainers(plug)
 	}
 	return h
-}
-
-// acpInboxFrame is the frame an ACP peer's inbox row runs as: none once the
-// peer cannot take input (its rows are dropped, as a replay drops them), or
-// for an ask settled while it waited.
-func (h *Hub) acpInboxFrame(ctx context.Context, id proto.PeerID, name proto.DisplayName, d state.QueuedDelivery) (map[string]any, bool) {
-	if h.replayGate(ctx, id, "acp_inbox") {
-		return nil, false
-	}
-	return h.queuedFrame(ctx, id, name, d)
 }
 
 // acpBackend reports whether backend runs over ACP rather than in a pane.

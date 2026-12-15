@@ -769,6 +769,11 @@ func (h *Hub) queuedDelivered(ctx context.Context, d state.QueuedDelivery) {
 	if nudge, _ := d.Metadata[service.QueuedNudgeKey].(bool); nudge {
 		return
 	}
+	if _, live := service.QueuedFrame(d); live {
+		// An ACP inbox row from a live send: its read was the sender's call
+		// when the frame was accepted, and a pull-mode nudge stays unread.
+		return
+	}
 	h.messages.MarkReadByID(ctx, queuedMessageID(d))
 }
 

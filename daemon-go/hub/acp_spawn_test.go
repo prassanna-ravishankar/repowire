@@ -2,6 +2,7 @@ package hub
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -489,26 +490,91 @@ func (s *acpStack) userTurns(t *testing.T, id proto.PeerID, n int) []string {
 }
 
 // A row whose peer can no longer take input when its turn comes is never
-// started: the handoff applies the same gate a replay does (#1433 review).
-func TestAgyInboxGatesAddressabilityAtTheHandoff(t *testing.T) {
+// taken: the gate runs before the take, as before a replay, and drops the
+// rows itself, so none reads as handed over (#1433 review).
+func TestAgyInboxGatesAddressabilityBeforeTheTake(t *testing.T) {
 	s := newACPStack(t)
 	ctx := context.Background()
 	id := s.spawnAgy(t)
 	s.prompt(t, id, "hang")
 	eventually(t, func() bool { rows, _ := s.store.ListDeliveries(ctx, string(id), 5, time.Time{}); return len(rows) == 0 })
 	s.prompt(t, id, "late")
+	rows, _ := s.store.ListDeliveries(ctx, string(id), 5, time.Time{})
+	if len(rows) != 1 {
+		t.Fatalf("inbox %+v", rows)
+	}
+	late := rows[0].DeliveryID
 	var gated atomic.Bool
-	s.h.replayGateOverride = func(context.Context, proto.PeerID, string) bool { gated.Store(true); return true }
+	s.h.replayGateOverride = func(ctx context.Context, id proto.PeerID, _ string) bool {
+		_, _ = s.store.DeleteDeliveriesForPeer(ctx, string(id)) // as dropQueuedIfNotAddressable
+		gated.Store(true)
+		return true
+	}
 	p, _ := s.reg.GetPeer(id)
 	if res := s.h.restartACP(ctx, p, RestartPeerRequest{}); res.Outcome != restartOutcomeRestarted {
 		t.Fatalf("restart: %+v", res)
 	}
 	eventually(t, gated.Load)
-	eventually(t, func() bool { rows, _ := s.store.ListDeliveries(ctx, string(id), 5, time.Time{}); return len(rows) == 0 })
 	time.Sleep(200 * time.Millisecond)
 	for _, turn := range s.userTurns(t, id, 1) {
 		if strings.Contains(turn, "late") {
 			t.Fatalf("a row for a peer that cannot take input ran: %q", turn)
 		}
+	}
+	stages, _ := s.store.StagesFor(ctx, late)
+	for _, st := range stages {
+		if st.Stage == "dequeued" || st.Stage == "thread_input_accepted" {
+			t.Fatalf("a gated row read as taken: %+v", stages)
+		}
+	}
+}
+
+// A message to an agy peer in pull mode arrives as a nudge, and stays
+// unread until fetched: the inbox's handoff does not mark it read (#1433
+// review).
+func TestAgyPullNudgeLeavesItsMessageUnread(t *testing.T) {
+	s := newACPStack(t)
+	ctx := context.Background()
+	id := s.spawnAgy(t)
+	if _, err := s.h.setMessageDelivery(ctx, string(id), "pull"); err != nil {
+		t.Fatal(err)
+	}
+	res, err := s.h.ask.delivery.Notify(ctx, service.NotifyParams{FromPeer: "orchestrator", ToPeer: string(id), Text: "the body", BypassCircle: true})
+	if err != nil || res.MessageID == "" {
+		t.Fatalf("notify: %+v %v", res, err)
+	}
+	turns := s.userTurns(t, id, 1)
+	if !strings.Contains(turns[0], "read(") {
+		t.Fatalf("pull mode prompt %q, want the nudge", turns[0])
+	}
+	time.Sleep(100 * time.Millisecond) // past the handoff
+	if msg, err := s.store.PeerMessage(ctx, res.MessageID); err != nil || msg == nil || msg.ReadAt != "" {
+		t.Fatalf("message after the nudge ran: %+v %v, want unread", msg, err)
+	}
+}
+
+// An agy peer that is not running keeps its inbox's policy: a setting that
+// disables queueing means the inbox default, the cap refuses rather than
+// drops, and a row queued while it starts wakes it (#1433 review).
+func TestAgyInboxPolicyHoldsWhileItIsDown(t *testing.T) {
+	s := newACPStack(t)
+	ctx := context.Background()
+	id := s.spawnAgy(t)
+	s.plug.Close(ctx) // down
+	var woken []proto.PeerID
+	s.h.ask.delivery.WithQueueConfig(0, 2).WithQueuedHook(func(id proto.PeerID) { woken = append(woken, id) })
+	for _, text := range []string{"one", "two"} {
+		if res, err := s.h.ask.delivery.Notify(ctx, service.NotifyParams{FromPeer: "orchestrator", ToPeer: string(id), Text: text, BypassCircle: true}); err != nil || res.DeliveryState != "queued" {
+			t.Fatalf("notify %s while down: %+v %v", text, res, err)
+		}
+	}
+	_, err := s.h.ask.delivery.Notify(ctx, service.NotifyParams{FromPeer: "orchestrator", ToPeer: string(id), Text: "three", BypassCircle: true})
+	var refused *service.DeliveryInjectionError
+	if !errors.As(err, &refused) || refused.Detail != "the agent's inbox is full" {
+		t.Fatalf("past the cap: %v", err)
+	}
+	rows, _ := s.store.ListDeliveries(ctx, string(id), 10, time.Time{})
+	if len(rows) != 2 || rows[0].Text != "one" || len(woken) != 2 || woken[0] != id {
+		t.Fatalf("inbox %+v woken %v, want one and two kept and each one's wake", rows, woken)
 	}
 }

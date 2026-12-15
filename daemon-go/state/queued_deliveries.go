@@ -63,6 +63,28 @@ func (s *Store) EnqueueDelivery(
 	return s.enqueue(ctx, d, ttlSeconds, maxPerPeer, now, false)
 }
 
+// RequeueDelivery puts back a row taken and never handed over, as it was:
+// its own id, times and order (#1433).
+func (s *Store) RequeueDelivery(ctx context.Context, d QueuedDelivery) error {
+	attachments, err := json.Marshal(d.Attachments)
+	if err != nil {
+		return err
+	}
+	metadata, err := json.Marshal(d.Metadata)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, `INSERT OR IGNORE INTO queued_deliveries(
+		delivery_id, peer_id, repowire_session_id, kind, from_peer_id,
+		from_peer_name, to_peer_name, correlation_id, text,
+		attachments_json, metadata_json, created_at, expires_at
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		d.DeliveryID, d.PeerID, strOrNil(d.RepowireSessionID), string(d.Kind), strOrNil(d.FromPeerID),
+		d.FromPeerName, d.ToPeerName, strOrNil(d.CorrelationID), d.Text,
+		string(attachments), string(metadata), d.CreatedAt, d.ExpiresAt)
+	return err
+}
+
 // ErrInboxFull is AppendDelivery's refusal at the peer's cap.
 var ErrInboxFull = errors.New("the agent's inbox is full")
 

@@ -38,6 +38,7 @@ type ACPPeers struct {
 	// The inbox (#1433): each peer's queued_deliveries rows are its one
 	// ordered inbox, capped at queueMax, rendered by render and reported
 	// taken by taken (WithInbox).
+	gate     func(ctx context.Context, id proto.PeerID) bool
 	render   ACPRender
 	taken    func(ctx context.Context, d state.QueuedDelivery)
 	queueTTL float64
@@ -84,23 +85,57 @@ func NewACPPeers(reg acpRegistry, store *state.Store, asks *AskTracker, question
 // ask settled while it waited).
 type ACPRender func(ctx context.Context, id proto.PeerID, name proto.DisplayName, d state.QueuedDelivery) (map[string]any, bool)
 
-// WithInbox plugs in how rows render and what taking one records (the
-// hub's queuedFrame and read receipt).
-func (a *ACPPeers) WithInbox(render ACPRender, taken func(ctx context.Context, d state.QueuedDelivery)) *ACPPeers {
-	a.render, a.taken = render, taken
+// WithInbox plugs in the hub's side of the inbox: gate, whether the peer
+// can take input at all (its rows are dropped when not), checked before a
+// row is taken; render, the frame a row runs as; taken, a row's read
+// receipt once its prompt is handed over.
+func (a *ACPPeers) WithInbox(gate func(ctx context.Context, id proto.PeerID) bool, render ACPRender, taken func(ctx context.Context, d state.QueuedDelivery)) *ACPPeers {
+	a.gate, a.render, a.taken = gate, render, taken
 	return a
 }
 
-// WithQueueConfig sets the inbox's ttl and cap, the daemon's queue config;
-// a value <= 0 keeps the default.
+// WithQueueConfig sets the inbox's ttl and cap from the daemon's queue
+// config (acpInboxLimits).
 func (a *ACPPeers) WithQueueConfig(ttlSeconds float64, maxPerPeer int) *ACPPeers {
-	if ttlSeconds > 0 {
-		a.queueTTL = ttlSeconds
-	}
-	if maxPerPeer > 0 {
-		a.queueMax = maxPerPeer
-	}
+	a.queueTTL, a.queueMax = ttlSeconds, maxPerPeer
 	return a
+}
+
+// Wake tells id's inbox worker, if it runs, that a row was queued.
+func (a *ACPPeers) Wake(id proto.PeerID) {
+	if p := a.get(id); p != nil {
+		select {
+		case p.wake <- struct{}{}:
+		default: // already woken
+		}
+	}
+}
+
+// The inbox's defaults, the daemon's queue config defaults: an ACP peer has
+// no inbox but its queue, so a setting that disables queueing means these.
+const (
+	acpInboxTTLSeconds = 86400
+	acpInboxMax        = 100
+)
+
+func acpInboxLimits(ttlSeconds float64, maxPerPeer int) (float64, int) {
+	if ttlSeconds <= 0 {
+		ttlSeconds = acpInboxTTLSeconds
+	}
+	if maxPerPeer <= 0 {
+		maxPerPeer = acpInboxMax
+	}
+	return ttlSeconds, maxPerPeer
+}
+
+// IsACPPeer reports whether p runs over this plug, running or not.
+func IsACPPeer(p *proto.Peer) bool {
+	in, _ := p.Metadata["in_process"].(string)
+	return in == ACPInProcess
+}
+
+func errACPInboxFull() error {
+	return &DeliveryInjectionError{Status: "rejected", Detail: "the agent's inbox is full", HookDelivery: map[string]any{"status": "rejected"}}
 }
 
 // queuedFrameKey keeps a live frame on its row, so the row is sent exactly
@@ -165,6 +200,8 @@ type acpTurn struct {
 	reminder bool
 	// The delivered frame's ids, for the transcript's provenance.
 	messageID, correlationID string
+	// row is the inbox row it was taken from; nil for a reminder.
+	row *state.QueuedDelivery
 }
 
 type acpPeer struct {
@@ -507,19 +544,20 @@ func (t acpTransport) SendAndWaitDeliveryAck(ctx context.Context, id proto.PeerI
 	if atts, ok := frame["attachments"].([]map[string]any); ok {
 		row.Attachments = atts
 	}
-	queued, err := t.store.AppendDelivery(ctx, row, t.queueTTL, t.queueMax, time.Time{})
+	ttl, max := acpInboxLimits(t.queueTTL, t.queueMax)
+	queued, err := t.store.AppendDelivery(ctx, row, ttl, max, time.Time{})
 	if errors.Is(err, state.ErrInboxFull) {
-		return nil, &DeliveryInjectionError{Status: "rejected", Detail: "the agent's inbox is full", HookDelivery: map[string]any{"status": "rejected"}}
+		return nil, errACPInboxFull()
 	}
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrQueueUnavailable, err)
 	}
 	p.trace(ctx, *queued, "acp_queued", map[string]any{"note": acpQueuedNote})
-	select {
-	case p.wake <- struct{}{}:
-	default: // already woken
-	}
-	return map[string]any{"type": "delivery_ack", "delivery_id": queued.DeliveryID, "message_type": typ, "status": "accepted", "detail": acpQueuedNote}, nil
+	// Whichever process runs it now: a restart may have replaced p.
+	t.Wake(id)
+	// Queued, not yet delivered: its turn's start is the handoff
+	// (thread_input_accepted), so one that expires first reads expired.
+	return map[string]any{"type": "delivery_ack", "delivery_id": queued.DeliveryID, "message_type": typ, "status": "queued", "detail": acpQueuedNote}, nil
 }
 
 const acpQueuedNote = "queued in the agent's inbox"
@@ -575,7 +613,9 @@ func renderFrame(frame map[string]any) string {
 // --- the turn ---------------------------------------------------------------
 
 // work runs the inbox one turn at a time, oldest first, until the process
-// ends.
+// ends. A row is taken under takeMu, held until its prompt is written, so a
+// stop never falls between a row leaving the inbox and the agent getting
+// it.
 func (p *acpPeer) work() {
 	for {
 		select {
@@ -583,10 +623,12 @@ func (p *acpPeer) work() {
 			return
 		default:
 		}
+		p.takeMu.Lock()
 		if t, ok := p.next(context.Background()); ok {
-			p.turn(t)
+			p.turn(t, p.takeMu.Unlock)
 			continue
 		}
+		p.takeMu.Unlock()
 		select {
 		case <-p.proc.Exited():
 			return
@@ -595,18 +637,21 @@ func (p *acpPeer) work() {
 	}
 }
 
-// next takes the inbox's head row, deleting it as its turn starts (one
-// transaction, so two takers never share a row), or, with the inbox empty,
-// the pending reminder. A row the render drops (an ask settled while it
-// waited) is skipped; an expired one goes as the queue reports expiry. A
-// stopping peer takes nothing: its rows stay for the next process.
+// next takes the inbox's head row (one transaction, so two takers never
+// share a row), or, with the inbox empty and a reminder due, the open-asks
+// reminder, read now. A peer that cannot take input takes nothing (the gate
+// drops its rows, as a replay does); a row the render drops (an ask settled
+// while it waited) is skipped; an expired one goes as the queue reports
+// expiry. A stopping peer takes nothing: its rows stay for the next
+// process. The caller holds takeMu.
 func (p *acpPeer) next(ctx context.Context) (acpTurn, bool) {
-	p.takeMu.Lock()
-	defer p.takeMu.Unlock()
 	if p.stopping.Load() {
 		return acpTurn{}, false
 	}
 	for p.plug.store != nil {
+		if p.plug.gate != nil && p.plug.gate(ctx, p.id) {
+			return acpTurn{}, false
+		}
 		rows, err := p.plug.store.DrainDeliveries(ctx, string(p.id), 1, time.Time{})
 		if err != nil {
 			log.Printf("acp: take from %s's inbox: %v", p.id, err)
@@ -620,32 +665,48 @@ func (p *acpPeer) next(ctx context.Context) (acpTurn, bool) {
 		if !ok {
 			continue
 		}
-		p.trace(ctx, d, "acp_turn_started", nil)
-		// A live frame's read receipt was the sender's call when it was
-		// accepted (a pull-mode nudge leaves its message unread); a row
-		// queued while the peer was away is read now.
-		if _, live := QueuedFrame(d); !live && p.plug.taken != nil {
-			p.plug.taken(ctx, d)
-		}
 		str := func(k string) string { v, _ := frame[k].(string); return v }
-		return acpTurn{text: renderFrame(frame), messageID: str("message_id"), correlationID: str("correlation_id")}, true
+		return acpTurn{text: renderFrame(frame), messageID: str("message_id"), correlationID: str("correlation_id"), row: &d}, true
 	}
 	p.mu.Lock()
 	due := p.reminderDue
 	p.reminderDue = false
 	p.mu.Unlock()
-	// Read now, not when it fell due: a turn in between may have answered
-	// the asks it would name.
 	if !due {
 		return acpTurn{}, false
 	}
+	// Read now, not when it fell due: a turn in between may have answered
+	// the asks it would name.
 	if r := p.openAsksReminder(ctx); r != "" {
 		return acpTurn{text: r, reminder: true}, true
 	}
 	return acpTurn{}, false
 }
 
-func (p *acpPeer) turn(t acpTurn) {
+// handedOver is the moment a row's prompt reached the agent: its delivery
+// (thread_input_accepted) and read receipt, or, when it never did, the row
+// back in the inbox as it was.
+func (p *acpPeer) handedOver(ctx context.Context, d *state.QueuedDelivery, written bool) {
+	if d == nil {
+		return
+	}
+	if !written {
+		if err := p.plug.store.RequeueDelivery(ctx, *d); err != nil {
+			log.Printf("acp: put back %s for %s: %v", d.DeliveryID, p.id, err)
+		}
+		return
+	}
+	p.trace(ctx, *d, "thread_input_accepted", map[string]any{"transport": "acp"})
+	if p.plug.taken != nil {
+		p.plug.taken(ctx, *d)
+	}
+}
+
+// turn runs one prompt. release is called once, as soon as the prompt was
+// written or could not be.
+func (p *acpPeer) turn(t acpTurn, release func()) {
+	release = sync.OnceFunc(release)
+	defer release()
 	ctx := context.Background()
 	if err := p.renewCertificate(ctx); err != nil {
 		log.Printf("acp: renew identity for %s: %v", p.id, err)
@@ -662,7 +723,10 @@ func (p *acpPeer) turn(t acpTurn) {
 		kind = "reminder"
 	}
 	p.transcript.write(map[string]any{"type": "prompt", "turn_id": turnID, "kind": kind, "text": t.text, "message_id": t.messageID, "correlation_id": t.correlationID})
-	stop, err := p.proc.Prompt(ctx, p.session, t.text)
+	stop, err := p.proc.PromptWritten(ctx, p.session, t.text, func(written bool) {
+		p.handedOver(ctx, t.row, written)
+		release()
+	})
 	end := map[string]any{"type": "turn_end", "turn_id": turnID, "stop_reason": stop}
 	if err != nil {
 		end["error"] = err.Error()
