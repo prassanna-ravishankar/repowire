@@ -284,6 +284,9 @@ func (mr *MessagingRoutes) notifyTraced(ctx context.Context, params service.Noti
 func (mr *MessagingRoutes) writeNotifyError(w http.ResponseWriter, ctx context.Context, req notifyRequest, deliveryID string, err error) {
 	msg := err.Error()
 	switch {
+	case service.IsInboxFull(err):
+		// Backpressure, not a refusal of the sender: retry later.
+		writeJSON(w, http.StatusTooManyRequests, accessErrorBody("inbox_full", "failed", "inbox_full", msg, req))
 	case isTransportUnavailable(err):
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
 			"ok":             false,
@@ -417,6 +420,9 @@ func recordDeliveryOutcome(ctx context.Context, traces deliveryTracer, traceID, 
 		rec("pane_injected", "", nil)
 	case "accepted":
 		rec("thread_input_accepted", "", map[string]any{"transport": transport})
+	case "queued":
+		// In an ACP peer's inbox (#1433): it traces acp_queued itself, and
+		// thread_input_accepted when its turn starts.
 	case "failed", "rejected":
 		rec("hook_received", "", nil)
 		rec("injection_failed", "fail", map[string]any{"hook_status": hookStatus})

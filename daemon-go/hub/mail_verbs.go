@@ -363,8 +363,11 @@ func (h *Hub) sendMail(ctx context.Context, delivery *service.PeerDelivery, req 
 		result = SendResult{ThreadID: many.ParentID}
 		for _, child := range many.Children {
 			sent := MailDelivery{To: child.Peer, State: "delivered"}
-			if child.Error != nil {
+			switch {
+			case child.Error != nil:
 				sent.State, sent.Error = "", *child.Error
+			case child.Deferred:
+				sent.State = "deferred" // waiting in its inbox, as one recipient's would
 			}
 			result.Recipients = append(result.Recipients, sent)
 		}

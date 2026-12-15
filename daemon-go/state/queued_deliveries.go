@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 )
@@ -59,6 +60,122 @@ func (s *Store) EnqueueDelivery(
 	maxPerPeer int,
 	now time.Time,
 ) (*QueuedDelivery, error) {
+	return s.enqueue(ctx, d, ttlSeconds, maxPerPeer, now, false)
+}
+
+// ClaimDelivery is a single consumer's take of a peer's head row (an ACP
+// peer's inbox, #1433): in one transaction it marks the oldest unexpired,
+// unparked row claimed by token and returns it, leaving it in place until
+// the consumer deletes it (DeleteDelivery) once it is handed over. A row
+// that never is stays where it was: ReleaseClaim, or ReleaseStaleClaims by
+// the next consumer. A head claimed under another token is busy: nil. The
+// head claimed under token itself comes again (its delete failed).
+func (s *Store) ClaimDelivery(ctx context.Context, peerID, token string, now time.Time) (*QueuedDelivery, error) {
+	if now.IsZero() {
+		now = time.Now()
+	}
+	cutoff := formatISO(now.UTC())
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("begin claim tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := deleteExpiredTx(ctx, tx, cutoff); err != nil {
+		return nil, err
+	}
+	// The head in insertion order (rowid), not by created_at: a send whose
+	// timestamp was taken before another's commit never jumps it (#1433
+	// review).
+	rows, err := selectForPeerTx(ctx, tx, peerID, cutoff, 1, "rowid ASC")
+	if err != nil {
+		return nil, err
+	}
+	var d QueuedDelivery
+	claimed := false
+	if len(rows) > 0 {
+		d = rows[0]
+		if held, _ := d.Metadata[claimKey].(string); held == "" || held == token {
+			if _, err := tx.ExecContext(ctx, `UPDATE queued_deliveries
+				SET metadata_json = json_set(`+validMetadata+`, '$.`+claimKey+`', ?, '$.`+claimedAtKey+`', ?)
+				WHERE delivery_id = ?`, token, cutoff, d.DeliveryID); err != nil {
+				return nil, fmt.Errorf("claim delivery %s: %w", d.DeliveryID, err)
+			}
+			claimed = true
+		}
+	}
+	// Committed whether or not a row was claimed: the expiry sweep stands.
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit claim: %w", err)
+	}
+	if !claimed {
+		return nil, nil
+	}
+	if d.Metadata == nil {
+		d.Metadata = map[string]any{}
+	}
+	d.Metadata[claimKey] = token
+	return &d, nil
+}
+
+// claimKey is the metadata field ClaimDelivery sets, claimedAtKey when.
+const (
+	claimKey     = "claim"
+	claimedAtKey = "claimed_at"
+	// claimGrace is how long a claim keeps its row from the expiry sweep.
+	claimGrace = 10 * time.Minute
+)
+
+// freshClaim selects rows claimed within claimGrace of the sweep's cutoff
+// (its one argument, claimCutoff).
+const freshClaim = `json_extract(` + validMetadata + `, '$.` + claimKey + `') IS NOT NULL
+	AND COALESCE(json_extract(` + validMetadata + `, '$.` + claimedAtKey + `'), '') > ?`
+
+func claimCutoff(cutoffISO string) string {
+	t, err := time.Parse(isoLayout, cutoffISO)
+	if err != nil {
+		return cutoffISO
+	}
+	return formatISO(t.Add(-claimGrace))
+}
+
+// ReleaseClaim gives back a row token claimed and never handed over, in
+// place.
+func (s *Store) ReleaseClaim(ctx context.Context, deliveryID, token string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE queued_deliveries
+		SET metadata_json = json_remove(`+validMetadata+`, '$.`+claimKey+`', '$.`+claimedAtKey+`')
+		WHERE delivery_id = ? AND json_extract(`+validMetadata+`, '$.`+claimKey+`') = ?`, deliveryID, token)
+	if err != nil {
+		return fmt.Errorf("release delivery %s: %w", deliveryID, err)
+	}
+	return nil
+}
+
+// ReleaseStaleClaims gives back the peer's rows claimed under any token but
+// token: a consumer that takes over the peer's inbox (a restart, the next
+// daemon) runs them first again, in their places.
+func (s *Store) ReleaseStaleClaims(ctx context.Context, peerID, token string) (int, error) {
+	res, err := s.db.ExecContext(ctx, `UPDATE queued_deliveries
+		SET metadata_json = json_remove(`+validMetadata+`, '$.`+claimKey+`', '$.`+claimedAtKey+`')
+		WHERE peer_id = ? AND COALESCE(json_extract(`+validMetadata+`, '$.`+claimKey+`'), ?) != ?`, peerID, token, token)
+	if err != nil {
+		return 0, fmt.Errorf("release stale claims for %s: %w", peerID, err)
+	}
+	n, err := res.RowsAffected()
+	return int(n), err
+}
+
+// ErrInboxFull is AppendDelivery's refusal at the peer's cap.
+var ErrInboxFull = errors.New("the agent's inbox is full")
+
+// AppendDelivery is EnqueueDelivery for a peer whose queue is its only
+// inbox (an ACP peer, #1433): at the cap it refuses the new row with
+// ErrInboxFull instead of dropping the oldest, so a delivery once accepted
+// is never dropped for a later one.
+func (s *Store) AppendDelivery(ctx context.Context, d QueuedDelivery, ttlSeconds float64, maxPerPeer int, now time.Time) (*QueuedDelivery, error) {
+	return s.enqueue(ctx, d, ttlSeconds, maxPerPeer, now, true)
+}
+
+func (s *Store) enqueue(ctx context.Context, d QueuedDelivery, ttlSeconds float64, maxPerPeer int, now time.Time, refuseFull bool) (*QueuedDelivery, error) {
 	if maxPerPeer <= 0 || ttlSeconds <= 0 {
 		return nil, nil
 	}
@@ -105,6 +222,15 @@ func (s *Store) EnqueueDelivery(
 
 	if err := deleteExpiredTx(ctx, tx, out.CreatedAt); err != nil {
 		return nil, err
+	}
+	if refuseFull {
+		var n int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM queued_deliveries WHERE peer_id = ?`, out.PeerID).Scan(&n); err != nil {
+			return nil, fmt.Errorf("count queued deliveries: %w", err)
+		}
+		if n >= maxPerPeer {
+			return nil, ErrInboxFull
+		}
 	}
 
 	const insert = `INSERT INTO queued_deliveries(
@@ -330,7 +456,10 @@ const validMetadata = `CASE WHEN json_valid(metadata_json) THEN
 const notParked = `COALESCE(json_extract(` + validMetadata + `, '$.parked'), 0) = 0`
 
 func deleteExpiredTx(ctx context.Context, tx *sql.Tx, cutoffISO string) error {
-	if _, err := removeQueuedTx(ctx, tx, QueueExpired, "", "expires_at <= ?", cutoffISO); err != nil {
+	// A row claimed for a handoff in progress is not swept under it: it is
+	// handed over or given back within moments, and swept after. A claim
+	// older than claimGrace is one whose taker is gone (#1433 review).
+	if _, err := removeQueuedTx(ctx, tx, QueueExpired, "", "expires_at <= ? AND NOT ("+freshClaim+")", cutoffISO, claimCutoff(cutoffISO)); err != nil {
 		return fmt.Errorf("delete expired deliveries: %w", err)
 	}
 	return nil
@@ -472,7 +601,11 @@ func enforceCapTx(ctx context.Context, tx *sql.Tx, peerID string, maxPerPeer int
 	return nil
 }
 
-func selectForPeerTx(ctx context.Context, tx *sql.Tx, peerID, cutoffISO string, limit int) ([]QueuedDelivery, error) {
+func selectForPeerTx(ctx context.Context, tx *sql.Tx, peerID, cutoffISO string, limit int, order ...string) ([]QueuedDelivery, error) {
+	orderBy := "created_at ASC, rowid ASC"
+	if len(order) > 0 {
+		orderBy = order[0]
+	}
 	rows, err := tx.QueryContext(ctx, `
 		SELECT delivery_id, peer_id, repowire_session_id, kind, from_peer_id,
 			from_peer_name, to_peer_name, correlation_id, text,
@@ -480,7 +613,7 @@ func selectForPeerTx(ctx context.Context, tx *sql.Tx, peerID, cutoffISO string, 
 		FROM queued_deliveries
 		WHERE peer_id = ? AND expires_at > ?
 		  AND `+notParked+`
-		ORDER BY created_at ASC, delivery_id ASC
+		ORDER BY `+orderBy+`
 		LIMIT ?
 	`, peerID, cutoffISO, limit)
 	if err != nil {

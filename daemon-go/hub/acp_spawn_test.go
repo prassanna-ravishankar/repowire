@@ -2,10 +2,15 @@ package hub
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"github.com/repowire/repowire/daemon-go/config"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -108,10 +113,15 @@ func TestSpawningAgyRunsItOverACPAndDeliversTheOpeningMessage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("spawn: %v", err)
 	}
-	if !resp.OK || resp.PeerID == nil || resp.RegistrationState != "registered" || resp.SeedState != "delivered" || resp.TmuxSession != "" {
+	if !resp.OK || resp.PeerID == nil || resp.RegistrationState != "registered" || resp.SeedState != "queued" || resp.TmuxSession != "" {
 		t.Fatalf("spawn answered %+v", resp)
 	}
 	id := proto.PeerID(*resp.PeerID)
+	// Accepted into its inbox, the task is its description, as a delivered
+	// seed's is (#1433 review).
+	if p, _ := s.reg.GetPeer(id); p == nil || p.Description != taskLine(message) {
+		t.Fatalf("description %+v, want the task", p)
+	}
 	turns := s.chatTurns(t, id, 2)
 	if !strings.HasPrefix(turns[0], "user: ") || !strings.Contains(turns[0], message) || !strings.Contains(turns[0], "orchestrator") {
 		t.Fatalf("first prompt %q, want the opening message from its sender", turns[0])
@@ -167,9 +177,10 @@ func TestSpawningAgyOutsideTheAllowedPathsIsRefused(t *testing.T) {
 	}
 }
 
-// A seed the transport could not take is reported, not called delivered: an
-// ACP peer never connects a socket, so nothing would replay a queued one.
-func TestAnAgySeedThatCouldNotBeDeliveredIsReported(t *testing.T) {
+// A seed the live transport could not take still lands in the peer's
+// inbox, its queue, which its worker reads (#1433): reported queued, never
+// delivered, and waiting there.
+func TestAnAgySeedTheTransportMissedWaitsInItsInbox(t *testing.T) {
 	s := newACPStack(t)
 	// A plug the delivery path does not carry: the seed finds no transport.
 	stray := service.NewACPPeers(s.reg, s.store, s.h.ask.asks, s.h.BlockingQuestions(), s.h.RecordChatTurn, "/usr/bin/true")
@@ -180,8 +191,12 @@ func TestAnAgySeedThatCouldNotBeDeliveredIsReported(t *testing.T) {
 	if err != nil {
 		t.Fatalf("spawn: %v", err)
 	}
-	if resp.SeedState != "undeliverable" || len(resp.Warnings) != 1 || !strings.Contains(resp.Warnings[0], "queued") {
-		t.Fatalf("spawn answered %+v, want the seed reported undeliverable", resp)
+	if resp.SeedState != "queued" || len(resp.Warnings) != 0 {
+		t.Fatalf("spawn answered %+v, want the seed reported queued", resp)
+	}
+	rows, _ := s.store.ListDeliveries(context.Background(), string(*resp.PeerID), 5, time.Time{})
+	if len(rows) != 1 || rows[0].Text != message {
+		t.Fatalf("inbox %+v, want the seed waiting", rows)
 	}
 }
 
@@ -198,7 +213,8 @@ func (s *acpStack) spawnAgy(t *testing.T) proto.PeerID {
 func (s *acpStack) prompt(t *testing.T, id proto.PeerID, text string) {
 	t.Helper()
 	res, err := s.h.ask.delivery.Notify(context.Background(), service.NotifyParams{FromPeer: "orchestrator", ToPeer: string(id), Text: text, BypassCircle: true})
-	if err != nil || res.DeliveryState != "delivered" {
+	// Accepted into the agent's inbox: queued, not yet delivered (#1433).
+	if err != nil || res.Status != "queued" || res.DeliveryState != "queued" || res.Reason != "transport_queued" {
 		t.Fatalf("notify %s: %+v %v", id, res, err)
 	}
 }
@@ -393,5 +409,352 @@ func TestAnAgySessionWithAProfileIsTakenBack(t *testing.T) {
 	s.h.AdoptACPPeers(ctx)
 	if p, _ := s.reg.GetPeer(id); !next.Owns(p) {
 		t.Fatalf("profiled peer %+v not taken back", p)
+	}
+}
+
+// An agy peer's inbox is its durable queue, one order for everything
+// (#1433). A stop leaves every row for the next process, in order; mail
+// queued while it was away joins behind them; an ask settled while it
+// waited is dropped when its turn comes, never raised; and a restart's
+// opening message runs after the backlog.
+func TestAgyInboxKeepsOneOrderAcrossStopsAndRestarts(t *testing.T) {
+	s := newACPStack(t)
+	ctx := context.Background()
+	id := s.spawnAgy(t)
+	send := func(frame map[string]any) {
+		t.Helper()
+		if ack, err := s.plug.Transport().SendAndWaitDeliveryAck(ctx, id, frame, time.Second); err != nil || ack["detail"] != "queued in the agent's inbox" {
+			t.Fatalf("send %v: %v %v", frame, ack, err)
+		}
+	}
+	send(map[string]any{"type": "notify", "from_peer": "orchestrator", "text": "hang"}) // holds the worker
+	inbox := func() []string {
+		rows, _ := s.store.ListDeliveries(ctx, string(id), 20, time.Time{})
+		var texts []string
+		for _, r := range rows {
+			texts = append(texts, r.Text)
+		}
+		return texts
+	}
+	eventually(t, func() bool { return len(inbox()) == 0 })
+	send(map[string]any{"type": "notify", "from_peer": "orchestrator", "text": "first"})
+	cid, err := s.h.ask.asks.Register(ctx, service.RegisterAskParams{FromPeerName: "orchestrator", ToPeerID: id, Text: "settled"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	send(map[string]any{"type": "ask", "from_peer": "orchestrator", "text": "settled", "correlation_id": cid})
+	send(map[string]any{"type": "notify", "from_peer": "orchestrator", "text": "second"})
+	if _, ok := s.h.ask.asks.Close(ctx, cid, "cancelled"); !ok {
+		t.Fatal("close the ask")
+	}
+
+	s.plug.Close(ctx) // the daemon stops mid-turn
+	if got := inbox(); strings.Join(got, ",") != "first,settled,second" {
+		t.Fatalf("inbox after the stop %q, want every row kept in order", got)
+	}
+	if res, err := s.h.ask.delivery.Notify(ctx, service.NotifyParams{FromPeer: "orchestrator", ToPeer: string(id), Text: "while away", BypassCircle: true}); err != nil || res.DeliveryState != "queued" {
+		t.Fatalf("notify while away: %+v %v", res, err)
+	}
+	next := service.NewACPPeers(s.reg, s.store, s.h.ask.asks, s.h.BlockingQuestions(), s.h.RecordChatTurn, "/usr/bin/true")
+	s.h.WithACPPeers(next)
+	t.Cleanup(func() { next.Close(context.Background()) })
+	s.h.AdoptACPPeers(ctx)
+	turns := s.userTurns(t, id, 4)
+	for i, want := range []string{"hang", "first", "second", "while away"} {
+		if !strings.Contains(turns[i], want) || strings.Contains(turns[i], "settled") {
+			t.Fatalf("prompts %q: want hang, first, second, while away, and never the settled ask", turns)
+		}
+	}
+
+	// A restart's opening message joins behind the backlog.
+	s.plug = next
+	s.prompt(t, id, "hang")
+	eventually(t, func() bool { return len(inbox()) == 0 })
+	send(map[string]any{"type": "notify", "from_peer": "orchestrator", "text": "backlog"})
+	p, _ := s.reg.GetPeer(id)
+	opening := "opening"
+	if res := s.h.restartACP(ctx, p, RestartPeerRequest{Message: &opening}); res.Outcome != restartOutcomeRestarted {
+		t.Fatalf("restart: %+v", res)
+	}
+	turns = s.userTurns(t, id, 7)
+	if !strings.Contains(turns[5], "backlog") || !strings.Contains(turns[6], "opening") {
+		t.Fatalf("prompts %q: the backlog, then the opening message", turns)
+	}
+}
+
+// userTurns is the prompts a peer's chat recorded, once there are n.
+func (s *acpStack) userTurns(t *testing.T, id proto.PeerID, n int) []string {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		var turns []string
+		for _, e := range s.reg.GetEvents() {
+			if e["type"] == "chat_turn" && e["peer_id"] == string(id) && e["role"] == "user" {
+				turns = append(turns, fmt.Sprint(e["text"]))
+			}
+		}
+		if len(turns) >= n {
+			return turns
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("prompts %q, want %d", turns, n)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// A row whose peer can no longer take input when its turn comes is never
+// taken: the gate runs before the take, as before a replay, and drops the
+// rows itself, so none reads as handed over (#1433 review).
+func TestAgyInboxGatesAddressabilityBeforeTheTake(t *testing.T) {
+	s := newACPStack(t)
+	ctx := context.Background()
+	id := s.spawnAgy(t)
+	s.prompt(t, id, "hang")
+	eventually(t, func() bool { rows, _ := s.store.ListDeliveries(ctx, string(id), 5, time.Time{}); return len(rows) == 0 })
+	s.prompt(t, id, "late")
+	rows, _ := s.store.ListDeliveries(ctx, string(id), 5, time.Time{})
+	if len(rows) != 1 {
+		t.Fatalf("inbox %+v", rows)
+	}
+	late := rows[0].DeliveryID
+	var gated atomic.Bool
+	s.h.replayGateOverride = func(ctx context.Context, id proto.PeerID, _ string) bool {
+		_, _ = s.store.DeleteDeliveriesForPeer(ctx, string(id)) // as dropQueuedIfNotAddressable
+		gated.Store(true)
+		return true
+	}
+	p, _ := s.reg.GetPeer(id)
+	if res := s.h.restartACP(ctx, p, RestartPeerRequest{}); res.Outcome != restartOutcomeRestarted {
+		t.Fatalf("restart: %+v", res)
+	}
+	eventually(t, gated.Load)
+	time.Sleep(200 * time.Millisecond)
+	for _, turn := range s.userTurns(t, id, 1) {
+		if strings.Contains(turn, "late") {
+			t.Fatalf("a row for a peer that cannot take input ran: %q", turn)
+		}
+	}
+	stages, _ := s.store.StagesFor(ctx, late)
+	for _, st := range stages {
+		if st.Stage == "dequeued" || st.Stage == "thread_input_accepted" {
+			t.Fatalf("a gated row read as taken: %+v", stages)
+		}
+	}
+}
+
+// A message to an agy peer in pull mode arrives as a nudge, and stays
+// unread until fetched: the inbox's handoff does not mark it read (#1433
+// review).
+func TestAgyPullNudgeLeavesItsMessageUnread(t *testing.T) {
+	s := newACPStack(t)
+	ctx := context.Background()
+	id := s.spawnAgy(t)
+	if _, err := s.h.setMessageDelivery(ctx, string(id), "pull"); err != nil {
+		t.Fatal(err)
+	}
+	res, err := s.h.ask.delivery.Notify(ctx, service.NotifyParams{FromPeer: "orchestrator", ToPeer: string(id), Text: "the body", BypassCircle: true})
+	if err != nil || res.MessageID == "" {
+		t.Fatalf("notify: %+v %v", res, err)
+	}
+	turns := s.userTurns(t, id, 1)
+	if !strings.Contains(turns[0], "read(") {
+		t.Fatalf("pull mode prompt %q, want the nudge", turns[0])
+	}
+	time.Sleep(100 * time.Millisecond) // past the handoff
+	if msg, err := s.store.PeerMessage(ctx, res.MessageID); err != nil || msg == nil || msg.ReadAt != "" {
+		t.Fatalf("message after the nudge ran: %+v %v, want unread", msg, err)
+	}
+}
+
+// An agy peer that is not running keeps its inbox's policy: a setting that
+// disables queueing means the inbox default, the cap refuses rather than
+// drops, and a row queued while it starts wakes it (#1433 review).
+func TestAgyInboxPolicyHoldsWhileItIsDown(t *testing.T) {
+	s := newACPStack(t)
+	ctx := context.Background()
+	id := s.spawnAgy(t)
+	s.plug.Close(ctx) // down
+	var woken []proto.PeerID
+	s.h.ask.delivery.WithQueueConfig(0, 2).WithQueuedHook(func(id proto.PeerID) { woken = append(woken, id) })
+	for _, text := range []string{"one", "two"} {
+		if res, err := s.h.ask.delivery.Notify(ctx, service.NotifyParams{FromPeer: "orchestrator", ToPeer: string(id), Text: text, BypassCircle: true}); err != nil || res.DeliveryState != "queued" {
+			t.Fatalf("notify %s while down: %+v %v", text, res, err)
+		}
+	}
+	_, err := s.h.ask.delivery.Notify(ctx, service.NotifyParams{FromPeer: "orchestrator", ToPeer: string(id), Text: "three", BypassCircle: true})
+	var refused *service.DeliveryInjectionError
+	if !errors.As(err, &refused) || refused.Detail != "the agent's inbox is full" {
+		t.Fatalf("past the cap: %v", err)
+	}
+	rows, _ := s.store.ListDeliveries(ctx, string(id), 10, time.Time{})
+	// Each send wakes the worker, the refused one too (a stalled worker
+	// resumes on it).
+	if len(rows) != 2 || rows[0].Text != "one" || len(woken) != 3 || woken[0] != id {
+		t.Fatalf("inbox %+v woken %v, want one and two kept and every send's wake", rows, woken)
+	}
+}
+
+// A full push to an agy peer is queued in its inbox, not delivered: its
+// message stays unread until its prompt is handed over, then reads
+// (#1433 review).
+func TestAgyPushIsReadOnlyWhenHandedOver(t *testing.T) {
+	s := newACPStack(t)
+	ctx := context.Background()
+	id := s.spawnAgy(t)
+	s.prompt(t, id, "hang")
+	eventually(t, func() bool { rows, _ := s.store.ListDeliveries(ctx, string(id), 5, time.Time{}); return len(rows) == 0 })
+	res, err := s.h.ask.delivery.Notify(ctx, service.NotifyParams{FromPeer: "orchestrator", ToPeer: string(id), Text: "the body", BypassCircle: true})
+	if err != nil || !res.Queued() || res.MessageID == "" {
+		t.Fatalf("notify: %+v %v", res, err)
+	}
+	if msg, _ := s.store.PeerMessage(ctx, res.MessageID); msg == nil || msg.ReadAt != "" {
+		t.Fatalf("queued behind a turn, read already: %+v", msg)
+	}
+	// A broadcast too: sent, and queued behind the same turn.
+	if sent, failed := s.h.ask.delivery.Broadcast(ctx, "orchestrator", "to all", nil, true); len(sent) != 1 || len(failed) != 0 {
+		t.Fatalf("broadcast: %v %v", sent, failed)
+	}
+	unread := func() int {
+		msgs, _ := s.store.ListPeerMessages(ctx, state.PeerMessageFilter{PeerID: string(id), UnreadOnly: true, Limit: 10})
+		return len(msgs)
+	}
+	if n := unread(); n != 2 {
+		t.Fatalf("%d unread, want the notify and the broadcast both waiting", n)
+	}
+	p, _ := s.reg.GetPeer(id)
+	if r := s.h.restartACP(ctx, p, RestartPeerRequest{}); r.Outcome != restartOutcomeRestarted {
+		t.Fatalf("restart: %+v", r)
+	}
+	eventually(t, func() bool { return unread() == 0 })
+}
+
+// An agy peer's queue is its inbox, read only by its worker: a Stop-hook or
+// CLI drain takes nothing from it, and an ask queued behind a turn answers
+// deferred, not yet delivered (#1433 review).
+func TestAgyInboxHasOneReaderAndQueuedAsksAreDeferred(t *testing.T) {
+	s := newACPStack(t)
+	ctx := context.Background()
+	id := s.spawnAgy(t)
+	s.prompt(t, id, "hang")
+	eventually(t, func() bool { rows, _ := s.store.ListDeliveries(ctx, string(id), 5, time.Time{}); return len(rows) == 0 })
+	res, err := s.h.ask.delivery.DeliverAsk(ctx, service.DeliverAskParams{FromPeer: "orchestrator", ToPeer: string(id), Text: "which port?", CorrelationID: "ask-deferred-1", BypassCircle: true})
+	if err != nil || res.Transport != "deferred" {
+		t.Fatalf("ask behind a turn: %+v %v, want deferred", res, err)
+	}
+	drained, err := s.h.drainReadable(ctx, id, 10)
+	if err != nil || len(drained) != 0 {
+		t.Fatalf("drain took %+v %v from an agy inbox", drained, err)
+	}
+	if rows, _ := s.store.ListDeliveries(ctx, string(id), 5, time.Time{}); len(rows) != 1 {
+		t.Fatalf("inbox %+v, want the ask still waiting", rows)
+	}
+}
+
+// The human's notify to an idle agy peer is its conversation's sent item,
+// read once agy takes it, however soon the inbox hands it over after the
+// send (#1433 review).
+func TestAHumansNotifyToAgyReadsWhenHandedOver(t *testing.T) {
+	s := newACPStack(t)
+	ctx := context.Background()
+	inbox := service.NewInbox(s.store, s.reg, s.h.DeliveryTransport(), s.h.ask.asks, config.HumanConfig{})
+	humanID, humanName, err := service.RegisterHumanPeer(ctx, s.reg, "prass", "m")
+	if err != nil {
+		t.Fatal(err)
+	}
+	inbox.SetHuman(humanID, humanName)
+	s.h.ask.delivery.WithInbox(inbox)
+	s.h.WithInbox(inbox)
+	s.h.registerConversationRoutes(http.NewServeMux()) // the read receipt hook, as main wires it
+	id := s.spawnAgy(t)
+	for i := 0; i < 5; i++ {
+		res, err := s.h.ask.delivery.Notify(ctx, service.NotifyParams{FromPeer: "prass", ToPeer: string(id), Text: fmt.Sprintf("note %d", i), BypassCircle: true})
+		if err != nil || !res.Queued() {
+			t.Fatalf("notify: %+v %v", res, err)
+		}
+		eventually(t, func() bool {
+			item, _ := s.store.OutboundItemByTrace(ctx, res.DeliveryID)
+			return item != nil && item.ReadAt != ""
+		})
+	}
+}
+
+// An ask-many child queued in an agy peer's inbox is deferred, not
+// delivered; and a full agy inbox answers 429, backpressure, never 403
+// (#1433 review).
+func TestAgyAskManyChildIsDeferredAndAFullInboxIs429(t *testing.T) {
+	s := newACPStack(t)
+	ctx := context.Background()
+	id := s.spawnAgy(t)
+	s.prompt(t, id, "hang")
+	eventually(t, func() bool { rows, _ := s.store.ListDeliveries(ctx, string(id), 5, time.Time{}); return len(rows) == 0 })
+	out, err := s.h.openAskMany(ctx, AskManyRequest{FromPeer: "orchestrator", ToPeers: []string{string(id)}, Text: "which port?", BypassCircle: true})
+	if err != nil || len(out.Children) != 1 || out.Children[0].Delivered || !out.Children[0].Deferred {
+		t.Fatalf("ask-many %+v %v, want the child deferred", out, err)
+	}
+	s.h.ask.delivery.WithQueueConfig(0, 1)
+	s.plug.WithQueueConfig(0, 1)
+	_, err = s.h.ask.delivery.Notify(ctx, service.NotifyParams{FromPeer: "orchestrator", ToPeer: string(id), Text: "past the cap", BypassCircle: true})
+	if !service.IsInboxFull(err) {
+		t.Fatalf("notify past the cap: %v", err)
+	}
+	rec := httptest.NewRecorder()
+	(&MessagingRoutes{}).writeNotifyError(rec, ctx, notifyRequest{}, "", err)
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("full inbox answered %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// A send expecting replies from several recipients reports an agy child
+// waiting in its inbox as deferred, as a one-recipient send does, never
+// delivered (#1433 review).
+func TestAMultiRecipientSendReportsAnAgyChildDeferred(t *testing.T) {
+	s := newACPStack(t)
+	ctx := context.Background()
+	a, b := s.spawnAgy(t), s.spawnAgy(t)
+	for _, id := range []proto.PeerID{a, b} {
+		s.prompt(t, id, "hang")
+	}
+	eventually(t, func() bool {
+		ra, _ := s.store.ListDeliveries(ctx, string(a), 5, time.Time{})
+		rb, _ := s.store.ListDeliveries(ctx, string(b), 5, time.Time{})
+		return len(ra) == 0 && len(rb) == 0
+	})
+	pa, _ := s.reg.GetPeer(a)
+	pb, _ := s.reg.GetPeer(b)
+	res, err := s.h.sendMail(ctx, s.h.ask.delivery, SendRequest{FromPeer: "orchestrator", To: []any{string(pa.DisplayName), string(pb.DisplayName)}, Message: "which port?", ExpectReply: true})
+	if err != nil || len(res.Recipients) != 2 {
+		t.Fatalf("send: %+v %v", res, err)
+	}
+	for _, r := range res.Recipients {
+		if r.State != "deferred" {
+			t.Fatalf("recipient %+v, want deferred", r)
+		}
+	}
+}
+
+// A socket replay never reads an agy peer's inbox: its worker is the one
+// reader, so a row is neither diverted to a socket nor handed over twice
+// (#1433 review).
+func TestASocketReplayLeavesAnAgyInboxAlone(t *testing.T) {
+	s := newACPStack(t)
+	ctx := context.Background()
+	id := s.spawnAgy(t)
+	s.prompt(t, id, "hang")
+	eventually(t, func() bool { rows, _ := s.store.ListDeliveries(ctx, string(id), 5, time.Time{}); return len(rows) == 0 })
+	if _, err := s.h.ask.delivery.Notify(ctx, service.NotifyParams{FromPeer: "orchestrator", ToPeer: string(id), Text: "waits", BypassCircle: true}); err != nil {
+		t.Fatal(err)
+	}
+	p, _ := s.reg.GetPeer(id)
+	conn, done := dummyConn(t) // a socket attached under its peer_id
+	defer done()
+	s.h.transport.Connect(ctx, &service.ConnectionInfo{SessionID: id, WS: conn})
+	s.h.flushQueuedDeliveries(ctx, conn, id, p.DisplayName)
+	rows, _ := s.store.ListDeliveries(ctx, string(id), 5, time.Time{})
+	if len(rows) != 1 || rows[0].Text != "waits" {
+		t.Fatalf("inbox after a socket replay %+v, want its row left to the worker", rows)
+	}
+	if s.h.heldOn(id, rows[0].DeliveryID, conn) || state.ReplayAttempts(rows[0]) != 0 {
+		t.Fatalf("the socket replay took the agy row: held %v attempts %d", s.h.heldOn(id, rows[0].DeliveryID, conn), state.ReplayAttempts(rows[0]))
 	}
 }

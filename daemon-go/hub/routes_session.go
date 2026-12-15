@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/repowire/repowire/daemon-go/proto"
+	"github.com/repowire/repowire/daemon-go/service"
 	"github.com/repowire/repowire/daemon-go/state"
 )
 
@@ -378,12 +379,26 @@ type readableDrainer interface {
 		unreadable func(state.QueuedDelivery) (int, bool)) (drained, parked []state.QueuedDelivery, err error)
 }
 
+// acpInbox reports whether id's queue is an ACP peer's inbox, whose worker
+// is its one reader (#1433): a drain or a socket replay would take rows it
+// never hands to the agent, or hand one over twice. By canonical peer_id.
+func (h *Hub) acpInbox(id proto.PeerID) bool {
+	if h.reg == nil {
+		return false
+	}
+	p, ok := h.reg.GetPeer(id)
+	return ok && service.IsACPPeer(p)
+}
+
 // drainReadable drains a peer's queue for the Stop hook. A row too large for
 // the hook to read is parked, not handed out: one would make the whole
 // response unreadable, losing every row drained with it (rfcs/text-limits.md
 // rule 3). The check and the delete are one transaction, so no row leaves
 // the queue unchecked.
 func (h *Hub) drainReadable(ctx context.Context, id proto.PeerID, maxResults int) ([]state.QueuedDelivery, error) {
+	if h.acpInbox(id) {
+		return nil, nil
+	}
 	// The socket replay lists, writes, then deletes: holding the peer's queue
 	// lock keeps this drain from handing out a row it is writing.
 	unlock := h.lockQueue(id)

@@ -547,3 +547,22 @@ func TestDeliveryIDsCarryAWholeUUID(t *testing.T) {
 		}
 	}
 }
+
+// Read reads the stored record, so a read recorded elsewhere after msg was
+// loaded (an ACP inbox's handoff) counts (#1433 review).
+func TestMessagesReadSeesALaterRead(t *testing.T) {
+	store := newMessageStore(t)
+	ctx := context.Background()
+	msg := &state.PeerMessage{ID: "msg-read1", Kind: state.MessageNotify, PeerID: "p1", PeerName: "p1", FromName: "x", Text: "hi"}
+	if err := store.InsertPeerMessage(ctx, msg); err != nil {
+		t.Fatal(err)
+	}
+	m := NewMessages(store)
+	if m.Read(ctx, msg) {
+		t.Fatal("unread read as read")
+	}
+	m.MarkReadByID(ctx, msg.ID)
+	if msg.ReadAt != "" || !m.Read(ctx, msg) {
+		t.Fatalf("a later read went unseen: %+v", msg)
+	}
+}

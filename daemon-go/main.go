@@ -566,7 +566,7 @@ func runDaemon() {
 
 	// Runtimes the daemon runs itself over ACP (agy): no pane and no hooks.
 	selfExe, _ := os.Executable()
-	acpPeers := service.NewACPPeers(reg, store, asks, h.BlockingQuestions(), h.RecordChatTurn, selfExe)
+	acpPeers := service.NewACPPeers(reg, store, asks, h.BlockingQuestions(), h.RecordChatTurn, selfExe).WithQueueConfig(cfg.Daemon.DeliveryQueueTTLSeconds, cfg.Daemon.DeliveryQueueMaxPerPeer)
 	h.WithACPPeers(acpPeers)
 
 	// Restored remote-origin asks settle durably on close even with the relay

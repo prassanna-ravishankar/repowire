@@ -84,6 +84,12 @@ func newConn(r io.Reader, w io.Writer, onNotify func(string, json.RawMessage), o
 // call sends a request and waits for its answer, decoding the result into
 // result when it is non-nil.
 func (c *conn) call(ctx context.Context, method string, params, result any) error {
+	return c.callWritten(ctx, method, params, result, nil)
+}
+
+// callWritten is call that reports, as soon as it is known, whether the
+// request was written: written false means the agent never got it.
+func (c *conn) callWritten(ctx context.Context, method string, params, result any, written func(bool)) error {
 	id := c.nextID.Add(1)
 	ch := make(chan envelope, 1)
 	c.mu.Lock()
@@ -94,7 +100,11 @@ func (c *conn) call(ctx context.Context, method string, params, result any) erro
 		delete(c.pending, id)
 		c.mu.Unlock()
 	}()
-	if err := c.write(envelope{JSONRPC: "2.0", ID: json.RawMessage(fmt.Sprint(id)), Method: method, Params: marshal(params)}); err != nil {
+	err := c.write(envelope{JSONRPC: "2.0", ID: json.RawMessage(fmt.Sprint(id)), Method: method, Params: marshal(params)})
+	if written != nil {
+		written(err == nil)
+	}
+	if err != nil {
 		return err
 	}
 	select {

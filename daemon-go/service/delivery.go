@@ -63,6 +63,7 @@ type accessRegistry interface {
 // instead of silently dropping.
 type queuedDeliveryStore interface {
 	EnqueueDelivery(ctx context.Context, d state.QueuedDelivery, ttlSeconds float64, maxPerPeer int, now time.Time) (*state.QueuedDelivery, error)
+	AppendDelivery(ctx context.Context, d state.QueuedDelivery, ttlSeconds float64, maxPerPeer int, now time.Time) (*state.QueuedDelivery, error)
 }
 
 // PeerDelivery coordinates peer-to-peer delivery. Mirrors
@@ -77,7 +78,10 @@ type PeerDelivery struct {
 
 	queueTTLSeconds float64
 	queueMax        int
-	recall          *orchestratorRecall
+	// queued is told each peer a row was queued for while it had no live
+	// transport (an ACP peer starting up wakes its inbox worker).
+	queued func(proto.PeerID)
+	recall *orchestratorRecall
 	// inbox, when wired, owns delivery to the human peer: a message to the
 	// human is stored there instead of written to a socket.
 	inbox *Inbox
@@ -160,6 +164,37 @@ func (d *PeerDelivery) WithQueueConfig(ttlSeconds float64, maxPerPeer int) *Peer
 	d.queueTTLSeconds = ttlSeconds
 	d.queueMax = maxPerPeer
 	return d
+}
+
+// WithQueuedHook sets what is told of each row queued for a peer with no
+// live transport.
+func (d *PeerDelivery) WithQueuedHook(queued func(proto.PeerID)) *PeerDelivery {
+	d.queued = queued
+	return d
+}
+
+// enqueue stores a delivery for target. An ACP peer's queue is its only
+// inbox (#1433), so it keeps the inbox's policy whether or not its process
+// runs: a disabled setting means the inbox default, and at the cap the
+// delivery is refused, never an accepted one dropped.
+func (d *PeerDelivery) enqueue(ctx context.Context, row state.QueuedDelivery, target *proto.Peer) (*state.QueuedDelivery, error) {
+	if !IsACPPeer(target) {
+		return d.store.EnqueueDelivery(ctx, row, d.queueTTLSeconds, d.queueMax, time.Time{})
+	}
+	ttl, max := acpInboxLimits(d.queueTTLSeconds, d.queueMax)
+	queued, err := d.store.AppendDelivery(ctx, row, ttl, max, time.Time{})
+	if errors.Is(err, state.ErrInboxFull) {
+		// A full inbox wakes its worker too: one stalled on a passing store
+		// error resumes on the next send, no poll needed (#1433 review).
+		if d.queued != nil {
+			d.queued(target.PeerID)
+		}
+		return nil, errACPInboxFull()
+	}
+	if err == nil && d.queued != nil {
+		d.queued(target.PeerID)
+	}
+	return queued, err
 }
 
 // WithOperationStore gives delivery the session bindings, so frames and
@@ -388,9 +423,11 @@ func (d *PeerDelivery) Notify(ctx context.Context, params NotifyParams) (_ Notif
 			defer func() {
 				if err == nil {
 					d.inbox.RecordOutboundNotify(ctx, sent.DeliveryID, target, sent.Text, surface, sent.SurfaceRef, sent.InReplyTo)
-					// Pushed into the agent's context before the item existed:
-					// its read receipt is recorded now.
-					if msg != nil && msg.ReadAt != "" {
+					// Read before the item existed (pushed into the agent's
+					// context, or an ACP peer's inbox handing it over at
+					// once): its read receipt is recorded now, from the
+					// stored record.
+					if d.messages.Read(ctx, msg) {
 						d.inbox.MarkSentRead(ctx, sent.DeliveryID)
 					}
 				}
@@ -414,7 +451,7 @@ func (d *PeerDelivery) Notify(ctx context.Context, params NotifyParams) (_ Notif
 
 	hookDelivery, err := d.router.SendNotification(
 		ctx, SenderOf(from, params.FromPeer), target.PeerID, target.DisplayName,
-		proto.DisplayName(params.ToPeer), params.Text, params.Attachments, params.DeliveryID, messageID(msg), recall.Text,
+		proto.DisplayName(params.ToPeer), params.Text, params.Attachments, params.DeliveryID, MessageRef{ID: messageID(msg), Nudge: pull}, recall.Text,
 	)
 	if err != nil {
 		// A frame that may have reached the peer (its receipt lost with its
@@ -428,15 +465,21 @@ func (d *PeerDelivery) Notify(ctx context.Context, params NotifyParams) (_ Notif
 	// A notify receipt that reports failure is returned, not raised: the
 	// session took nothing, so the message stays unread in its inbox and the
 	// recall, never shown, uses up nothing.
-	state, reason := "not_delivered", "injection_failed"
-	if !ReceiptFailed(hookDelivery) {
-		d.markPushed(ctx, msg, pull)
+	status, state, reason := "sent", "not_delivered", "injection_failed"
+	switch {
+	case ReceiptQueued(hookDelivery):
+		// In the peer's own inbox (an ACP peer): accepted, not yet
+		// delivered. Its recall is not counted shown: a row that never
+		// runs uses nothing.
+		status, state, reason = "queued", "queued", "transport_queued"
+	case !ReceiptFailed(hookDelivery):
+		d.markPushed(ctx, msg, pull, target)
 		recall.Shown()
 		state, reason = "delivered", "transport_delivered"
 	}
 
 	return NotifyResult{
-		Status:                "sent",
+		Status:                status,
 		DeliveryState:         state,
 		Reason:                reason,
 		FromPeerID:            fromID,
@@ -519,7 +562,7 @@ func (d *PeerDelivery) queueAsk(ctx context.Context, params DeliverAskParams, de
 		attachments = []map[string]any{}
 	}
 	cid := params.CorrelationID
-	queued, err := d.store.EnqueueDelivery(ctx, state.QueuedDelivery{
+	queued, err := d.enqueue(ctx, state.QueuedDelivery{
 		DeliveryID:        deliveryID, // the live send's id, so a receiver that took it skips the replay
 		PeerID:            string(target.PeerID),
 		RepowireSessionID: d.sessionIDForPeer(ctx, &target.PeerID),
@@ -531,7 +574,11 @@ func (d *PeerDelivery) queueAsk(ctx context.Context, params DeliverAskParams, de
 		Text:              params.Text,
 		Attachments:       attachments,
 		Metadata:          messageMetadata(msg, pull),
-	}, d.queueTTLSeconds, d.queueMax, time.Time{})
+	}, target)
+	var refused *DeliveryInjectionError
+	if errors.As(err, &refused) {
+		return err // a full agent inbox, said as such
+	}
 	if err != nil {
 		return fmt.Errorf("%w: ask %s for %s: %v", ErrQueueUnavailable, cid, target.PeerID, err)
 	}
@@ -572,7 +619,7 @@ func (d *PeerDelivery) queueNotify(
 	if attachments == nil {
 		attachments = []map[string]any{}
 	}
-	queued, err := d.store.EnqueueDelivery(ctx, state.QueuedDelivery{
+	queued, err := d.enqueue(ctx, state.QueuedDelivery{
 		DeliveryID:        params.DeliveryID, // the trace's id, so the queue answers for it
 		PeerID:            string(target.PeerID),
 		RepowireSessionID: d.sessionIDForPeer(ctx, &target.PeerID),
@@ -583,7 +630,7 @@ func (d *PeerDelivery) queueNotify(
 		Text:              params.Text,
 		Attachments:       attachments,
 		Metadata:          messageMetadata(msg, pull),
-	}, d.queueTTLSeconds, d.queueMax, time.Time{})
+	}, target)
 	if err != nil {
 		return NotifyResult{}, err
 	}
@@ -640,9 +687,11 @@ func (d *PeerDelivery) sessionIDForPeer(ctx context.Context, peerID *proto.PeerI
 }
 
 // markPushed records that msg's body reached its recipient: a full push the
-// transport accepted. A nudge leaves it unread until fetched.
-func (d *PeerDelivery) markPushed(ctx context.Context, msg *state.PeerMessage, pull bool) {
-	if !pull {
+// transport accepted. A nudge leaves it unread until fetched; a push to an
+// ACP peer is only queued in its inbox, and is read when its prompt is
+// handed over (#1433).
+func (d *PeerDelivery) markPushed(ctx context.Context, msg *state.PeerMessage, pull bool, to *proto.Peer) {
+	if !pull && !IsACPPeer(to) {
 		d.messages.MarkRead(ctx, msg)
 	}
 }
@@ -747,7 +796,7 @@ func (d *PeerDelivery) DeliverAsk(ctx context.Context, params DeliverAskParams) 
 
 	hookDelivery, err := d.router.SendAsk(
 		ctx, SenderOf(from, params.FromPeer), target.PeerID, target.DisplayName, proto.DisplayName(params.ToPeer),
-		params.CorrelationID, params.Text, params.ReplyTo, params.Question, params.Attachments, deliveryID, messageID(msg), recall.Text,
+		params.CorrelationID, params.Text, params.ReplyTo, params.Question, params.Attachments, deliveryID, MessageRef{ID: messageID(msg), Nudge: pull}, recall.Text,
 	)
 	if err != nil {
 		// Injection failure at a live pane: do NOT mark unreachable (fail loud,
@@ -776,9 +825,22 @@ func (d *PeerDelivery) DeliverAsk(ctx context.Context, params DeliverAskParams) 
 		return AskResult{}, err
 	}
 
-	d.markPushed(ctx, msg, pull)
+	if ReceiptQueued(hookDelivery) {
+		// In the peer's own inbox (an ACP peer): it has not reached it yet.
+		// Its recall counts once shown, so a row that never runs uses
+		// nothing.
+		return AskResult{Transport: "deferred", HookDelivery: hookDelivery, MessageID: messageID(msg)}, nil
+	}
+	d.markPushed(ctx, msg, pull, target)
 	recall.Shown()
 	return AskResult{Transport: "ws", HookDelivery: hookDelivery, MessageID: messageID(msg)}, nil
+}
+
+// ReceiptQueued reports a receipt that says the frame waits in the peer's
+// own inbox (an ACP peer, #1433): accepted, its delivery still to come.
+func ReceiptQueued(receipt map[string]any) bool {
+	status, _ := receipt["status"].(string)
+	return status == "queued"
 }
 
 // ReceiptFailed reports a hook receipt whose status says nothing was injected.
@@ -1103,10 +1165,10 @@ func (d *PeerDelivery) Broadcast(ctx context.Context, fromPeer, text string, exc
 		recordsMu.Lock()
 		records[id], pulled[id] = msg, pull
 		recordsMu.Unlock()
-		return BroadcastBody{Text: body, MessageID: messageID(msg)}
+		return BroadcastBody{Text: body, MessageID: messageID(msg), Nudge: pull}
 	})
 	for _, id := range sentIDs {
-		d.markPushed(ctx, records[id], pulled[id])
+		d.markPushed(ctx, records[id], pulled[id], byID[id])
 		if name, ok := idToName[id]; ok {
 			sent = append(sent, name)
 		}
@@ -1204,12 +1266,12 @@ func (d *PeerDelivery) deferBroadcastUntilSeedSettled(ctx context.Context, from 
 		ctx := context.Background()
 		d.awaitSeedSettled(ctx, target.PeerID)
 		body, pull := wireText(msg, text, d.MessageMode(ctx, target) == MessageDeliveryPull)
-		if err := d.router.BroadcastToSession(ctx, from, BroadcastBody{Text: body, MessageID: messageID(msg)}, target.PeerID); err != nil {
+		if err := d.router.BroadcastToSession(ctx, from, BroadcastBody{Text: body, MessageID: messageID(msg), Nudge: pull}, target.PeerID); err != nil {
 			d.messages.Discard(ctx, msg)
 			log.Printf("delivery: deferred broadcast to %s failed after seed gate: %v", target.PeerID, err)
 			return
 		}
-		d.markPushed(ctx, msg, pull)
+		d.markPushed(ctx, msg, pull, target)
 	}()
 }
 

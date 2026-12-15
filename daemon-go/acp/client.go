@@ -158,13 +158,19 @@ func (c *Client) LoadSession(ctx context.Context, sessionID, cwd string, servers
 // Prompt sends one user turn and waits for it to end. It returns the stop
 // reason: end_turn, max_tokens, max_turn_requests, refusal or cancelled.
 func (c *Client) Prompt(ctx context.Context, sessionID, text string) (string, error) {
+	return c.PromptWritten(ctx, sessionID, text, nil)
+}
+
+// PromptWritten is Prompt that calls written once it is known whether the
+// prompt reached the agent's stdin: false means the agent never got it.
+func (c *Client) PromptWritten(ctx context.Context, sessionID, text string, written func(bool)) (string, error) {
 	var out struct {
 		StopReason string `json:"stopReason"`
 	}
-	err := c.conn.call(ctx, "session/prompt", map[string]any{
+	err := c.conn.callWritten(ctx, "session/prompt", map[string]any{
 		"sessionId": sessionID,
 		"prompt":    []map[string]any{{"type": "text", "text": text}},
-	}, &out)
+	}, &out, written)
 	return out.StopReason, err
 }
 

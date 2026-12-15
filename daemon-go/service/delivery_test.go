@@ -93,6 +93,10 @@ type fakeQueue struct {
 	enqueueErr error
 }
 
+func (q *fakeQueue) AppendDelivery(ctx context.Context, d state.QueuedDelivery, ttlSeconds float64, maxPerPeer int, now time.Time) (*state.QueuedDelivery, error) {
+	return q.EnqueueDelivery(ctx, d, ttlSeconds, maxPerPeer, now)
+}
+
 func (q *fakeQueue) EnqueueDelivery(ctx context.Context, d state.QueuedDelivery, ttlSeconds float64, maxPerPeer int, now time.Time) (*state.QueuedDelivery, error) {
 	if q.enqueueErr != nil {
 		return nil, q.enqueueErr

@@ -134,7 +134,7 @@ func (m *MessageRouter) SendNotification(
 	text string,
 	attachments []map[string]any,
 	deliveryID string,
-	messageID string,
+	msg MessageRef,
 	recall string,
 ) (hookDelivery map[string]any, err error) {
 	if deliveryID == "" {
@@ -149,9 +149,7 @@ func (m *MessageRouter) SendNotification(
 	if len(attachments) > 0 {
 		frame["attachments"] = attachments
 	}
-	if messageID != "" {
-		frame["message_id"] = messageID
-	}
+	msg.stamp(frame)
 	if recall != "" {
 		frame["recall"] = recall
 	}
@@ -179,13 +177,13 @@ func (m *MessageRouter) SendAsk(
 	question map[string]any,
 	attachments []map[string]any,
 	deliveryID string,
-	messageID string,
+	msg MessageRef,
 	recall string,
 ) (hookDelivery map[string]any, err error) {
 	if deliveryID == "" {
 		deliveryID = NewAskDeliveryID()
 	}
-	hintedText := proto.WithAskHint(text, proto.AskHint(firstNonEmpty(messageID, correlationID), question != nil))
+	hintedText := proto.WithAskHint(text, proto.AskHint(firstNonEmpty(msg.ID, correlationID), question != nil))
 
 	frame := map[string]any{
 		"type":           string(proto.FrameAsk),
@@ -203,9 +201,7 @@ func (m *MessageRouter) SendAsk(
 	if question != nil {
 		frame["question"] = question
 	}
-	if messageID != "" {
-		frame["message_id"] = messageID
-	}
+	msg.stamp(frame)
 	if recall != "" {
 		frame["recall"] = recall
 	}
@@ -236,6 +232,25 @@ func (m *MessageRouter) SendAsk(
 type BroadcastBody struct {
 	Text      string
 	MessageID string
+	Nudge     bool
+}
+
+// MessageRef is the recipient's message record a frame carries: its id
+// (frame field message_id), and whether the frame's text is only a nudge to
+// read it (pull mode, frame field nudge), so a receiver that hands the frame
+// over later reads the record only for a full body.
+type MessageRef struct {
+	ID    string
+	Nudge bool
+}
+
+func (r MessageRef) stamp(frame map[string]any) {
+	if r.ID != "" {
+		frame["message_id"] = r.ID
+		if r.Nudge {
+			frame["nudge"] = true
+		}
+	}
 }
 
 // broadcastFrame is one recipient's broadcast envelope.
@@ -244,9 +259,7 @@ func (m *MessageRouter) broadcastFrame(from Sender, body BroadcastBody) map[stri
 		"type": string(proto.FrameBroadcast),
 		"text": body.Text,
 	}
-	if body.MessageID != "" {
-		frame["message_id"] = body.MessageID
-	}
+	MessageRef{ID: body.MessageID, Nudge: body.Nudge}.stamp(frame)
 	return m.stampSender(frame, from)
 }
 
