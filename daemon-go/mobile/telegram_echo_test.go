@@ -41,6 +41,7 @@ type echoDaemon struct {
 	state    string
 	surface  string
 	rendered string
+	warning  string
 }
 
 func (d *echoDaemon) serve(t *testing.T) *httptest.Server {
@@ -50,7 +51,7 @@ func (d *echoDaemon) serve(t *testing.T) *httptest.Server {
 		switch {
 		case strings.HasPrefix(r.URL.Path, "/conversation"):
 			_ = json.NewEncoder(w).Encode(map[string]any{"items": []any{map[string]any{
-				"id": "inb-9", "text": "ship **it**", "state": d.state, "surface": d.surface,
+				"id": "inb-9", "text": "ship **it**", "state": d.state, "surface": d.surface, "delivery_warning": d.warning,
 				"to": map[string]any{"name": "orchestrator-claude-code", "label": "Orchestrator"},
 			}}})
 		case r.URL.Path == "/inbox/inb-9/rendered":
@@ -146,5 +147,29 @@ func TestEchoOfMailReadsSentThenRead(t *testing.T) {
 		if got := echoHeader(echoSend{Surface: "app", Label: "alpha", State: state}); got != want {
 			t.Fatalf("%s: header = %q, want %q", state, got, want)
 		}
+	}
+}
+
+// An uncertain delivery shows on the echo: the caveat is a change of its
+// own, so an echo posted before it was recorded is edited to say it, though
+// the send's state is still "sent" (#1435 review).
+func TestAnEchoShowsAnUncertainDelivery(t *testing.T) {
+	d := &echoDaemon{state: "sent", surface: "app"}
+	daemonSrv := d.serve(t)
+	defer daemonSrv.Close()
+	api := newFakeTelegramAPI(t, nil)
+	bot, _ := newSurfaceBot(t, api.URL, daemonSrv.URL)
+	bot.setKeyboard(false)
+	event := map[string]any{"type": "conversation_item", "item_id": "inb-9", "peer": "repow-o", "from_role": "human", "surface": "app", "op": "added"}
+	ctx := context.Background()
+	bot.echo(ctx, event)
+	d.mu.Lock()
+	d.warning = "delivery to bob is uncertain; do not resend"
+	d.mu.Unlock()
+	event["op"] = "updated"
+	bot.echo(ctx, event)
+	all := api.allCalls()
+	if len(all) != 2 || all[1].method != "editMessageText" || !strings.Contains(all[1].payload["text"].(string), "⚠️ delivery to bob is uncertain; do not resend") {
+		t.Fatalf("calls %+v, want the echo edited to show the caveat", all)
 	}
 }

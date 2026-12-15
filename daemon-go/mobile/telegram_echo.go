@@ -26,7 +26,7 @@ func (b *Telegram) echo(ctx context.Context, event map[string]any) {
 	header := echoHeader(send)
 	chunks := mdChunks(telegramStyle, htmlEscape(header), header, send.Text, telegramMessageLimit)
 	if ref := b.daemon.RenderedRef(ctx, id, "telegram"); ref != "" {
-		if b.echoShown(id) == send.State {
+		if b.echoShown(id) == send.shown() {
 			return
 		}
 		messageID, err := strconv.ParseInt(ref, 10, 64)
@@ -38,7 +38,7 @@ func (b *Telegram) echo(ctx context.Context, event map[string]any) {
 			log.Printf("telegram: echo %s: edit failed: %v", id, err)
 			return
 		}
-		b.noteEcho(id, send.State)
+		b.noteEcho(id, send.shown())
 		return
 	}
 	var first int64
@@ -60,10 +60,10 @@ func (b *Telegram) echo(ctx context.Context, event map[string]any) {
 	if err := b.daemon.RecordRendered(ctx, id, "telegram", strconv.FormatInt(first, 10)); err != nil {
 		log.Printf("telegram: echo %s: %v", id, err)
 	}
-	b.noteEcho(id, send.State)
+	b.noteEcho(id, send.shown())
 }
 
-// echoShown is the state an echo last showed, "" when unknown (a new echo,
+// echoShown is the state and caveat an echo last showed, "" when unknown (a new echo,
 // or one from before a restart, which is then edited once).
 func (b *Telegram) echoShown(id string) string {
 	b.mu.Lock()
