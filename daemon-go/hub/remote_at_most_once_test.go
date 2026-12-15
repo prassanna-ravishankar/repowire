@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -427,5 +428,69 @@ func TestAnInboxReplyAcrossMachinesWhoseReceiptWasLostKeepsItsCaveat(t *testing.
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("the reply never returned")
+	}
+}
+
+// A delegation to another machine whose outcome is uncertain records the
+// caveat under the ask's claim, so a pullback, which takes the claim, always
+// finds it to settle (#1435 review).
+func TestAnUncertainDelegationRecordsItsCaveatUnderTheClaim(t *testing.T) {
+	_, alpha, beta := humanMesh(t)
+	carol := alpha.agent(t, "carol", "proj", nil)
+	bobID, _, frames := beta.silentAgent(t, "bob", "1")
+	bob, _ := beta.h.reg.GetPeer(bobID)
+	asked := decodeBody(t, postJSON(t, alpha.srv.URL+"/ask", map[string]any{"from_peer": string(carol.id), "to_peer": "prass", "text": "which port?"}))
+	cid := asked["correlation_id"].(string)
+	human, _ := alpha.h.ask.reg.GetPeerByName("prass", nil)
+	if human == nil {
+		t.Fatal("no human peer")
+	}
+	from := string(human.PeerID)
+	var called, underClaim atomic.Bool
+	done := make(chan error, 1)
+	go func() {
+		_, err := alpha.h.delegateAsk(context.Background(), cid, DelegateRequest{ToPeer: string(bob.DisplayName) + "@beta", FromPeer: &from, asHuman: true,
+			uncertain: func(context.Context, string) {
+				called.Store(true)
+				if _, err := alpha.h.ask.asks.Claim(cid); err != nil {
+					underClaim.Store(true)
+				} else {
+					alpha.h.ask.asks.Release(cid)
+				}
+			}})
+		done <- err
+	}()
+	select {
+	case <-frames:
+	case <-time.After(3 * time.Second):
+		t.Fatal("bob never got the delegated ask")
+	}
+	beta.agent(t, "bob", "1", &bobID)
+	select {
+	case err := <-done:
+		if err != nil || !called.Load() || !underClaim.Load() {
+			t.Fatalf("delegate: %v; uncertain called %v, under the claim %v", err, called.Load(), underClaim.Load())
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the delegation never returned")
+	}
+}
+
+// A repeat create asks about its own dispatch: an inbox item's caveat on the
+// same trace (the human forwarding the ask on) is not that (#1435 review).
+func TestARepeatCreateReadsOnlyItsOwnDispatchDoubt(t *testing.T) {
+	_, alpha, _ := humanMesh(t)
+	ctx := context.Background()
+	if err := alpha.h.store.RecordTrace(ctx, "ask-x1", "ask", state.StageDeliveryUncertain, "uncertain", "ask-x1", "", "", map[string]any{"item_id": "inb-1", "warning": "w"}); err != nil {
+		t.Fatal(err)
+	}
+	if alpha.h.deliveryWasUncertain(ctx, "ask-x1") {
+		t.Fatal("an item's caveat read as the dispatch's")
+	}
+	if err := alpha.h.store.RecordTrace(ctx, "ask-x1", "ask", state.StageDeliveryUncertain, "uncertain", "ask-x1", "", "", nil); err != nil {
+		t.Fatal(err)
+	}
+	if !alpha.h.deliveryWasUncertain(ctx, "ask-x1") {
+		t.Fatal("the dispatch's own doubt went unread")
 	}
 }

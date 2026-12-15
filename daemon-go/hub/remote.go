@@ -386,7 +386,9 @@ func (h *Hub) deliveryWasUncertain(ctx context.Context, id string) bool {
 		return false
 	}
 	for _, st := range stages {
-		if st.Stage == state.StageDeliveryUncertain {
+		// Its own dispatch's stage, not an inbox item's on the same trace
+		// (the human forwarding it on, #1435 review).
+		if _, item := st.Detail["item_id"]; st.Stage == state.StageDeliveryUncertain && !item {
 			return true
 		}
 	}

@@ -423,7 +423,10 @@ func (h *Hub) conversationForward(ctx context.Context, ix convIndex, human proto
 	held := h.heldAsk(ctx, req.Forward, human)
 	if item := held; item != nil && (!remote || h.delegableAcross(item.CorrelationID)) {
 		from := string(human)
-		delegated, err := h.delegateAsk(ctx, item.CorrelationID, DelegateRequest{ToPeer: to, Note: strings.TrimSpace(req.Text), FromPeer: &from, asHuman: true})
+		delegated, err := h.delegateAsk(ctx, item.CorrelationID, DelegateRequest{ToPeer: to, Note: strings.TrimSpace(req.Text), FromPeer: &from, asHuman: true,
+			uncertain: func(ctx context.Context, warning string) {
+				h.markUncertain(ctx, ConversationPostResponse{ID: item.ID, Warning: warning})
+			}})
 		if err != nil {
 			return ConversationPostResponse{}, err
 		}
@@ -432,9 +435,8 @@ func (h *Hub) conversationForward(ctx context.Context, ix convIndex, human proto
 			peer = item.FromPeerID
 		}
 		// An uncertain delivery to another machine stays delegated, and says so.
-		resp := ConversationPostResponse{OK: true, ID: item.ID, Peer: peer, Forwarded: "delegated", CorrelationID: item.CorrelationID, Warning: delegated.Warning}
-		h.markUncertain(ctx, resp)
-		return resp, nil
+		// Its caveat was recorded under the ask's claim (uncertain).
+		return ConversationPostResponse{OK: true, ID: item.ID, Peer: peer, Forwarded: "delegated", CorrelationID: item.CorrelationID, Warning: delegated.Warning}, nil
 	}
 	from, body, err := h.forwardedBody(ctx, req.Forward)
 	if err != nil {
