@@ -40,4 +40,20 @@ final class UIWaitTests: XCTestCase {
         XCTAssertTrue(result.outcome.held)
         XCTAssertEqual(looks, 2)
     }
+
+    /// A list's rows rest when the rows stop, not when the list does: after a
+    /// hard swipe the thread coasts, and the rows at rest are not where they
+    /// were as it began. Sampling only the list's own children once held at
+    /// once, the first-look bug one level down (#1367).
+    func testRowsRestOnlyOnceTheyStopCoasting() throws {
+        let app = XCUIApplication.fixtures()
+        app.launch()
+        app.textViews["composer.text"].waitToAppear()
+        let thread = app.list("thread").waitToAppear()
+        thread.swipeDown(velocity: .fast)
+        let coasting = try thread.rowFrames()
+        thread.waitForRowsToRest()
+        let rested = try thread.rowFrames()
+        XCTAssertNotEqual(coasting, rested, "The \(rested.count) frames under the thread did not move between the swipe and rest")
+    }
 }

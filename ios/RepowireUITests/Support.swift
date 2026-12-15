@@ -336,9 +336,27 @@ extension XCUIElement {
     /// its own frame never moves while it does.
     @discardableResult
     func waitForRowsToRest(_ timeout: TimeInterval = 3, file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
-        let rest = UIWait.steady(timeout, "\(self)'s rows to come to rest") { (try? snapshot())?.children.map(\.frame) ?? [] }
+        let rest = UIWait.steady(timeout, "\(self)'s rows to come to rest") { (try? rowFrames()) ?? [] }
         if !rest.outcome.held { XCTFail("\(self)'s rows did not come to rest", file: file, line: line) }
+        logSampled()  // TEMPORARY (#1376 review): what each list samples; dropped before merge.
         return self
+    }
+
+    /// The frames waitForRowsToRest compares, from one snapshot.
+    func rowFrames() throws -> [CGRect] {
+        try rowNodes().map(\.frame)
+    }
+
+    /// What a look samples: the list snapshot's own children.
+    private func rowNodes() throws -> [XCUIElementSnapshot] {
+        try snapshot().children
+    }
+
+    /// TEMPORARY (#1376 review): the sampled element types and counts.
+    private func logSampled() {
+        guard let root = try? snapshot(), let nodes = try? rowNodes() else { return print("ROWS \(self): unreadable") }
+        let types = Dictionary(grouping: nodes, by: \.elementType.rawValue).map { "type \($0.key) x\($0.value.count)" }.sorted()
+        print("ROWS '\(root.identifier)' type \(root.elementType.rawValue): \(nodes.count) sampled: \(types.joined(separator: ", "))")
     }
 
     func waitToDisappear(_ timeout: TimeInterval = 5, file: StaticString = #filePath, line: UInt = #line) {
