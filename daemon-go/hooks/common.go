@@ -23,6 +23,7 @@ import (
 	"github.com/repowire/repowire/daemon-go/birthcert"
 	"github.com/repowire/repowire/daemon-go/config"
 	"github.com/repowire/repowire/daemon-go/proto"
+	"github.com/repowire/repowire/daemon-go/tmuxcmd"
 )
 
 const (
@@ -385,7 +386,7 @@ func tmuxCmd(socket string, args ...string) *exec.Cmd {
 	if socket != "" {
 		args = append([]string{"-S", socket}, args...)
 	}
-	return exec.Command("tmux", args...)
+	return tmuxcmd.Command(args...)
 }
 
 // ownPane is the pane this hook runs in, on its own tmux server, or the zero

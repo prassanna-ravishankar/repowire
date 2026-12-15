@@ -700,7 +700,7 @@ export const RepowirePlugin: Plugin = async ({ client, directory }) => {
   if (process.env.TMUX && tmuxPane) {
     try {
       const { execFileSync } = require("child_process")
-      const tmux = execFileSync("tmux", ["display-message", "-t", tmuxPane, "-p", "#{session_name}\t#{window_name}\t#{window_id}"], { encoding: "utf-8" }).trim()
+      const tmux = execFileSync("tmux", ["-u", "display-message", "-t", tmuxPane, "-p", "#{session_name}\t#{window_name}\t#{window_id}"], { encoding: "utf-8" }).trim()
       const [session, window, windowId] = tmux.split("\t")
       if (session) {
         const id = /^@(\d+)$/.exec(windowId || "")

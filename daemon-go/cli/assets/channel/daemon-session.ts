@@ -140,7 +140,8 @@ async function tmuxPlacement(): Promise<TmuxPlacement> {
   try {
     const output = execFileSync(
       "tmux",
-      ["display-message", "-t", pane, "-p", "#{session_name}\t#{window_name}\t#{window_id}"],
+      // -u: tabs and UTF-8 as they are under any locale (#1402).
+      ["-u", "display-message", "-t", pane, "-p", "#{session_name}\t#{window_name}\t#{window_id}"],
       { encoding: "utf8" }
     ).trim();
     const [session, window, windowId] = output.split("\t");

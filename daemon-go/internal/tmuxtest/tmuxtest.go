@@ -90,8 +90,9 @@ func New(t testing.TB, opts ...Option) *Server {
 		// The shim refuses to run once the sandbox is gone rather than let
 		// tmux create a fresh server somewhere else.
 		// It also refuses a caller's own global options: a later -S or -L
-		// would name another server.
-		shim := fmt.Sprintf("#!/bin/sh\n[ -d %s ] || { echo 'tmuxtest: sandbox %s is gone' >&2; exit 97; }\ncase \"$1\" in -*) echo \"tmuxtest: refusing global option $1\" >&2; exit 97;; esac\nexec %s -S %s -f /dev/null \"$@\"\n",
+		// would name another server. -u (tmuxcmd's UTF-8 output) names none,
+		// so it passes through.
+		shim := fmt.Sprintf("#!/bin/sh\n[ -d %s ] || { echo 'tmuxtest: sandbox %s is gone' >&2; exit 97; }\nu=\nwhile [ \"$1\" = -u ]; do u=-u; shift; done\ncase \"$1\" in -*) echo \"tmuxtest: refusing global option $1\" >&2; exit 97;; esac\nexec %s $u -S %s -f /dev/null \"$@\"\n",
 			shellQuote(dir), dir, shellQuote(bin), shellQuote(s.Socket))
 		if err := os.WriteFile(filepath.Join(shimDir, "tmux"), []byte(shim), 0o700); err != nil {
 			t.Fatal(err)

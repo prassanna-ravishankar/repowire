@@ -31,6 +31,7 @@ import (
 	"github.com/repowire/repowire/daemon-go/proto"
 	"github.com/repowire/repowire/daemon-go/relayserver"
 	"github.com/repowire/repowire/daemon-go/service"
+	"github.com/repowire/repowire/daemon-go/tmuxcmd"
 )
 
 var execLookPath = exec.LookPath
@@ -946,7 +947,7 @@ func installTmuxLifecycle() error {
 	defs := [][]string{{"pane-exited", "-gw", exe + " lifecycle pane-died '#{hook_pane}'"}, {"session-closed", "-g", exe + " lifecycle session-closed '#{session_name}'"}, {"after-rename-session", "-g", exe + " lifecycle session-renamed '#{session_name}'"}, {"after-rename-window", "-gw", exe + " lifecycle window-renamed '#{window_name}' '#{session_name}'"}, {"client-detached", "-g", exe + " lifecycle client-detached '#{session_name}'"}}
 	for _, def := range defs {
 		command := "run-shell -b -- " + strconv.Quote(def[2])
-		if out, err := exec.Command("tmux", "set-hook", def[1], def[0]+"[42]", command).CombinedOutput(); err != nil {
+		if out, err := tmuxcmd.Command("set-hook", def[1], def[0]+"[42]", command).CombinedOutput(); err != nil {
 			return fmt.Errorf("%s: %s", def[0], strings.TrimSpace(string(out)))
 		}
 	}

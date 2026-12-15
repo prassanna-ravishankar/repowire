@@ -8,13 +8,13 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/repowire/repowire/daemon-go/config"
 	"github.com/repowire/repowire/daemon-go/proto"
+	"github.com/repowire/repowire/daemon-go/tmuxcmd"
 )
 
 type args struct {
@@ -190,7 +190,7 @@ func currentTmuxCircle() string {
 	if err != nil {
 		return ""
 	}
-	out, err := exec.Command("tmux", "display-message", "-t", pane, "-p", "#{session_name}\t#{window_id}").Output()
+	out, err := tmuxcmd.Command("display-message", "-t", pane, "-p", "#{session_name}\t#{window_id}").Output()
 	if err != nil {
 		return ""
 	}
