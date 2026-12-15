@@ -14,10 +14,10 @@ import type { Env } from "./env";
 import { Tenant } from "./tenant";
 import { tunnel, tunnelRoutes } from "./tunnel/routes";
 import { RELAY, goError } from "./wire";
-// One request-log shape for both Cloudflare relays: stage 1's module, the
-// route by its template only (never a raw path or query; invocation logs are
-// off in production because those carry keys and share ids).
-import { requestLog } from "../../deploy/cloudflare/src/reqlog";
+// One request-log line per request: the route by its template only, never a
+// raw path or query (invocation logs are off in production because those
+// carry keys and share ids). Stage 1 (deploy/cloudflare) logs the same shape.
+import { requestLog } from "./reqlog";
 
 // Only handlers and Durable Object classes may be exported from here: workerd
 // takes every export as an entrypoint.

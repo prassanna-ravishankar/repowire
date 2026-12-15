@@ -1,6 +1,5 @@
-// One request-log line per request, the same shape as stage 1's
-// (deploy/cloudflare/src/reqlog.ts, imported here): the route by its
-// template only. Production has invocation logs off, because a legacy dial's
+// One request-log line per request (src/reqlog.ts, which stage 1's
+// deploy/cloudflare imports too): the route by its template only. Production has invocation logs off, because a legacy dial's
 // ?api_key= and a share link's /s/{id} are bearer material, so these lines are
 // the per-request record, and none may carry a key, an id or a tunnelled path.
 import { env } from "cloudflare:workers";

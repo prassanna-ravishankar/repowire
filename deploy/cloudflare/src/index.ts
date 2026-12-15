@@ -5,7 +5,9 @@
 // WebSocket upgrades included, to the relay with the caller's address vouched
 // for by the edge secret (REPOWIRE_RELAY_OAUTH_PROXY_MODE=cloudflare-worker).
 import { DurableObject } from "cloudflare:workers";
-import { requestLog } from "./reqlog";
+// The request-log shape both Cloudflare relays write; it lives with the
+// native relay, which outlives this one.
+import { requestLog } from "../../../relay-native/src/reqlog";
 
 interface Env {
 	RELAY: DurableObjectNamespace<Relay>;

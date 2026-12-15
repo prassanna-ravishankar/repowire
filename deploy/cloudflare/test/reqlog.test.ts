@@ -1,7 +1,7 @@
 import { inspect } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import worker from "../src/index";
-import { classify } from "../src/reqlog";
+import { classify } from "../../../relay-native/src/reqlog";
 
 const KEY = "rw_fakekey0123456789abcdefghij";
 

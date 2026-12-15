@@ -195,7 +195,7 @@ Frames to the daemon are the same bytes from either relay: keys sorted at every 
 
 **Request logs on Cloudflare.** Both Cloudflare relays, the container relay
 (`deploy/cloudflare`) and the native relay, write one JSON line per request in
-the same shape (`deploy/cloudflare/src/reqlog.ts`): `message: "request"`, the
+the same shape (`relay-native/src/reqlog.ts`): `message: "request"`, the
 route's `class` and `route` template (such as `/s/:share_id/ask`), `method`,
 `status`, `outcome` (`ok`, or `exception` for a 500 the Worker threw),
 `duration_ms`, the deploy's `version`, and a dial's `daemon_id`. A raw path or
