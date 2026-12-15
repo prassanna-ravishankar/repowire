@@ -9,7 +9,8 @@ import (
 )
 
 // The read-only pane view was removed (#665): the daemon no longer reads a
-// pane's screen, so neither route exists, even with the spawn service wired.
+// pane's screen, so neither route exists, even with the spawn service wired:
+// both fall through to the peer routes' own 404, as the HTTP docs say.
 func TestThePaneViewRoutesAreGone(t *testing.T) {
 	s := newACPStack(t)
 	mux := http.NewServeMux()
@@ -23,8 +24,8 @@ func TestThePaneViewRoutesAreGone(t *testing.T) {
 		}
 		body, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
-		if resp.StatusCode != http.StatusNotFound || strings.Contains(string(body), "peer_not_found") {
-			t.Fatalf("GET %s = %d %s, want the mux's own 404", path, resp.StatusCode, body)
+		if resp.StatusCode != http.StatusNotFound || !strings.Contains(string(body), "Peer route not found") {
+			t.Fatalf("GET %s = %d %s, want the peer routes' fallback 404", path, resp.StatusCode, body)
 		}
 	}
 }

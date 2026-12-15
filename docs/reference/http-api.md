@@ -454,9 +454,16 @@ clients use it to drop a registration before reconnecting the same session.
 
 `GET /peers/{name-or-id}/pane` (a snapshot of the peer's tmux pane) and
 `GET /peers/{name-or-id}/pane/stream` (its live stream) were removed (#665).
-A daemon from this release answers both with `404`, not a peer error. Check the status only: the body and its content type vary (a daemon serving the dashboard answers with its HTML not-found page).
-Nothing replaces screen capture: a client should stop offering a pane view for
-an upgraded daemon and show the peer's chat turns (its transcript) instead.
+A daemon from this release answers both, like any other unknown path under
+`/peers/{name-or-id}/`, with the peer routes' own fallback: `404` and
+`{"detail": "Peer route not found"}` (after authentication, so a request
+without a valid token still gets `401`).
+
+The status alone does not tell a client the feature is gone: an older daemon
+also answered `404` for an unknown peer or a peer without a pane. Decide by
+the daemon's release, not by probing the route. Nothing replaces screen
+capture: a client should stop offering a pane view for a daemon from this
+release on and show the peer's chat turns (its transcript) instead.
 
 ## Related
 
