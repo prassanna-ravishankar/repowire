@@ -10,7 +10,15 @@
 # the sync runs, and the shell exits with Litestream's own status.
 set -eu
 : "${REPLICA_URL:?REPLICA_URL is required: the relay keeps no state without it}"
-litestream restore -config /etc/litestream.yml -if-db-not-exists -if-replica-exists /data/relay.db
+# REQUIRE_REPLICA (set and not 0; production): a replica that cannot be
+# restored, missing or unreachable, stops the relay here, so it never serves
+# from empty state. Unset (the shadow) or 0 (a first boot on an empty
+# replica), a missing replica starts an empty database.
+if [ "${REQUIRE_REPLICA:-0}" != 0 ]; then
+	litestream restore -config /etc/litestream.yml -if-db-not-exists /data/relay.db
+else
+	litestream restore -config /etc/litestream.yml -if-db-not-exists -if-replica-exists /data/relay.db
+fi
 
 stopping=
 child=
