@@ -183,9 +183,10 @@ replay; one it refuses then stays unread the same way. A refused
 `expect_reply` send fails instead and opens no thread. A runtime
 that sends no confirmation (an older plugin) counts as delivered.
 
-An `expect_reply` send to another machine whose outcome is unknown (the
-relay lost the answer) reads `uncertain`. The thread is live: do not resend,
-`wait` on it.
+An `expect_reply` send to another machine whose outcome is unknown reads
+`uncertain`: the relay lost the answer, or the ask reached the other machine
+but the recipient's connection was replaced before it confirmed (it is not
+sent again there). The thread is live: do not resend, `wait` on it.
 
 ```text
 # ask-1796950150-990d... to @bob@beta uncertain: delivery to bob@beta is uncertain (relay connection lost); do not resend; wait on the thread, or the next check settles it

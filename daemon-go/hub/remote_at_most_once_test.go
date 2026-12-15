@@ -133,3 +133,40 @@ func TestAHumansCrossMachineAskThatMayHaveLandedIsNotQueued(t *testing.T) {
 	}
 	back.quiet(t, 300*time.Millisecond)
 }
+
+// The sender of a cross-machine ask whose agent's connection was replaced
+// before it confirmed is told the delivery is uncertain, not that it went
+// through: the ask is open there, and is not sent again (#1369 review).
+func TestASenderHearsACrossMachineAskWhoseReceiptWasLostIsUncertain(t *testing.T) {
+	_, alpha, beta := twoMachines(t)
+	asker := alpha.agent(t, "asker", "proj", nil)
+	bobID, _, frames := beta.silentAgent(t, "bob", "proj")
+	bob, _ := beta.h.reg.GetPeer(bobID)
+	type result struct {
+		sent SendResult
+		err  error
+	}
+	done := make(chan result, 1)
+	go func() {
+		sent, err := alpha.h.sendMail(context.Background(), alpha.h.ask.delivery, SendRequest{FromPeer: string(asker.id), To: string(bob.DisplayName) + "@beta", Message: "maybe once", ExpectReply: true})
+		done <- result{sent, err}
+	}()
+	select {
+	case <-frames:
+	case <-time.After(3 * time.Second):
+		t.Fatal("bob never got the ask")
+	}
+	back := beta.agent(t, "bob", "proj", &bobID)
+	select {
+	case r := <-done:
+		if r.err != nil || len(r.sent.Recipients) != 1 {
+			t.Fatalf("send = %+v %v", r.sent, r.err)
+		}
+		if got, text := r.sent.Recipients[0], sendToolResult(r.sent); got.State != "uncertain" || !strings.Contains(text, "do not resend") {
+			t.Fatalf("send result %+v\n%s", got, text)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the send never returned")
+	}
+	back.quiet(t, 300*time.Millisecond)
+}
