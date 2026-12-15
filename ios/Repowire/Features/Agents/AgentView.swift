@@ -14,6 +14,7 @@ nonisolated struct AgentLink: Hashable {
 /// older work paged in stays (TimelineWindow). Message opens its Chat.
 struct AgentView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.verticalSizeClass) private var verticalSize
     let peerId: String
     /// A turn to open at (`session_id:turn_id`), from Chat's turn line.
     var turn: String?
@@ -109,6 +110,7 @@ struct AgentView: View {
             .placeContent()
         }
         .contentMargins(.horizontal, Theme.Space.l, for: .scrollContent)
+        .accessibilityIdentifier("list.work")
         .environment(\.toolCallReader, reader(peer))
         .environment(\.reading, $reading)
         .environment(\.openedCall, $openedCall)
@@ -130,7 +132,9 @@ struct AgentView: View {
         }
         // Its Expanded view; Simplified opens its conversation in Chat.
         .safeAreaBar(edge: .top) {
-            ViewSwitch(current: .expanded) { _ in model.showChat(model.conversationKey(peer)) }
+            if verticalSize != .compact {
+                ViewSwitch(current: .expanded) { _ in model.showChat(model.conversationKey(peer)) }
+            }
         }
         // Chat's composer: a plain send unless a question's Reply attached
         // it. A send brings the reader to the newest work, where it lands as
@@ -175,12 +179,27 @@ struct AgentView: View {
                 }
                 .accessibilityElement(children: .combine)
             }
+            if verticalSize == .compact {
+                ToolbarItem(placement: .topBarTrailing) {
+                    ViewSwitch(current: .expanded, inBar: true) { _ in model.showChat(model.conversationKey(peer)) }
+                }
+            }
             ToolbarItem(placement: .topBarTrailing) {
-                Button("About", systemImage: "info.circle") { info = true }
-                    .accessibilityIdentifier("agent.info")
+                Button("About", systemImage: "info.circle") {
+                    #if DEBUG
+                        SpeechAudit.note("About tapped")
+                    #endif
+                    info = true
+                }
+                .accessibilityIdentifier("agent.info")
             }
         }
-        .sheet(isPresented: $info) { AgentInfo(peer: peer) }
+        .sheet(isPresented: $info) {
+            AgentInfo(peer: peer)
+                #if DEBUG
+                    .onAppear { SpeechAudit.note("About shown") }
+                #endif
+        }
         .task {
             refetch.read(at: .now)
             await reload(peer, around: turn)
@@ -773,6 +792,7 @@ private struct AgentInfo: View {
                 }
             }
             .task { grants = (try? await model.approvalGrants(of: peer)) ?? [] }
+            .accessibilityIdentifier("list.about")
             .pageBackground()
             .navigationTitle(model.name(peer))
             .navigationBarTitleDisplayMode(.inline)

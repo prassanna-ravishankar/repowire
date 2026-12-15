@@ -8,20 +8,50 @@
     /// typesetting language onto its label, so `typesettingLanguage(zxx)`, set
     /// to stop hyphens, also makes VoiceOver treat the words as no language.
     /// A test asserts the value is "zxx: 0".
+    ///
+    /// Its label carries a trace of what a tap set off, for a tap that opens
+    /// nothing (#1344): whether the app ran the action, and whether what it
+    /// presents appeared. A test prints it when a sheet doesn't come.
+    ///
+    /// It is also how a test cues the fixtures: a tap on it calls `onCue`
+    /// (#1352). XCUITest on iOS has no accessibility actions, only touches,
+    /// and a 1-point view never got the tap: it is a 44-point target at the
+    /// leading edge, mid-screen, clear of the bars and of the rows' margin.
     struct SpeechAudit: UIViewRepresentable {
-        static let enabled = ProcessInfo.processInfo.arguments.contains("-speechAudit")
+        var onCue: () -> Void = {}
 
-        func makeUIView(context: Context) -> Probe { Probe() }
-        func updateUIView(_ view: Probe, context: Context) {}
+        static let enabled = ProcessInfo.processInfo.arguments.contains("-speechAudit")
+        /// The last steps noted, each with the seconds since the first.
+        @MainActor private static var trace: [String] = []
+        @MainActor private static var first: TimeInterval?
+
+        /// Notes a step of a tap ("About tapped", "About shown").
+        @MainActor static func note(_ step: String) {
+            guard enabled else { return }
+            let now = ProcessInfo.processInfo.systemUptime
+            let seconds = now - (first ?? now)
+            if first == nil { first = now }
+            trace = Array((trace + [String(format: "%@ at %.2f s", step, seconds)]).suffix(20))
+        }
+
+        func makeUIView(context: Context) -> Probe {
+            let probe = Probe()
+            probe.onCue = onCue
+            return probe
+        }
+        func updateUIView(_ view: Probe, context: Context) { view.onCue = onCue }
 
         final class Probe: UIView {
+            var onCue: () -> Void = {}
+
             override init(frame: CGRect) {
                 super.init(frame: frame)
-                isUserInteractionEnabled = false
                 isAccessibilityElement = true
-                accessibilityLabel = "Speech audit"
                 accessibilityIdentifier = "debug.speechAudit"
+                addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(cue)))
             }
+
+            @objc private func cue() { onCue() }
 
             @available(*, unavailable)
             required init?(coder: NSCoder) { nil }
@@ -29,6 +59,12 @@
             /// Computed on every read, so a test gets the screen as it is now.
             override var accessibilityValue: String? {
                 get { SpeechAudit.run() }
+                set {}
+            }
+
+            /// The trace of taps, oldest first.
+            override var accessibilityLabel: String? {
+                get { MainActor.assumeIsolated { (["Speech audit"] + SpeechAudit.trace).joined(separator: "; ") } }
                 set {}
             }
         }

@@ -330,18 +330,29 @@ final class AppModel {
     /// `-manyAgents`: 60 more agents, for measuring the agent list.
     /// `-remoteAttachments`: machines that take files across (#1134).
     /// `-keyRejected`: a relay that refuses the key, until it is replaced.
+    /// `-rowSamples`: the same agents with long names, for text that must truncate.
     private static func fixtureMesh(keyRejected: Bool = ProcessInfo.processInfo.arguments.contains("-keyRejected")) -> FixtureMesh {
         let arguments = ProcessInfo.processInfo.arguments
         return FixtureMesh(
             keyRejected: keyRejected,
             registry: !arguments.contains("-noMachines"), nameless: arguments.contains("-namelessAgent"),
-            excerptOnly: arguments.contains("-excerptOnly"), trickle: arguments.contains("-trickle"),
+            excerptOnly: arguments.contains("-excerptOnly"), rowSamples: arguments.contains("-rowSamples"),
+            trickle: arguments.contains("-trickle"),
             oldAsk: arguments.contains("-oldAsk"), buriedAsk: arguments.contains("-buriedAsk"),
             longNewest: arguments.contains("-longNewest"), longWork: arguments.contains("-longWork"),
             seamWork: arguments.contains("-seamWork"),
             mail: !arguments.contains("-noMail"), manyAgents: arguments.contains("-manyAgents"),
             remoteAttachments: arguments.contains("-remoteAttachments"))
     }
+
+    #if DEBUG
+        /// A UI test's cue to the fixtures, through the debug probe
+        /// (`-trickle`'s notes start on it).
+        func cueFixtures() {
+            guard let fixture = service as? FixtureMesh else { return }
+            Task { await fixture.cue() }
+        }
+    #endif
 
     /// Validates credentials against the relay before keeping them. A key
     /// from pairing comes with its id, kept beside it for signing out.

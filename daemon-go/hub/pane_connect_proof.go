@@ -15,13 +15,6 @@ import (
 	"github.com/repowire/repowire/daemon-go/service"
 )
 
-// paneProofEnforced turns a would-be refusal of a pane-backed connect whose
-// agent is not running in its pane into a refusal (#1200). It ships off:
-// shadow mode logs and journals each would-be refusal, and counts them for
-// `repowire doctor`, until the live mesh has run with none for live agents.
-// A var only so tests can run the enforced path.
-var paneProofEnforced = false
-
 // Refusal codes a ws-hook stops on, leaving its peer offline with the reason.
 const (
 	codeAgentNotInPane   = "agent_not_in_pane"
@@ -29,12 +22,13 @@ const (
 	paneProofLogInterval = 10 * time.Minute
 )
 
-// paneProof is the hub's agent-in-pane check for pane-backed connects and its
-// shadow-mode tally.
+// paneProof is the hub's agent-in-pane check for pane-backed connects (#1200)
+// and its tally of refusals. It ran in shadow mode until a full day of the
+// live mesh showed no would-be refusal for a live agent.
 type paneProof struct {
-	wouldRefuse atomic.Int64
-	mu          sync.Mutex
-	logged      map[string]time.Time
+	refusals atomic.Int64
+	mu       sync.Mutex
+	logged   map[string]time.Time
 	// refused is each peer whose hook was refused and left it with no live
 	// socket: peers doctor reports it as HOOK_REFUSED.
 	refused map[proto.PeerID]paneRefusal
@@ -54,7 +48,10 @@ type paneRefusal struct {
 // process tree. A hook that reports no agent pid (hook_version below 2) can
 // prove nothing: it connects with a warning, but never takes a socket a live
 // hook holds.
-func (h *Hub) paneConnectRefusal(ctx context.Context, paneID string, agentPID *int, claim *proto.PeerID, build string) string {
+//
+// bridge marks a connect from the codex bridge, which reports no agent pid yet
+// (#1355): it is told apart only in the log, which must not advise a rehook.
+func (h *Hub) paneConnectRefusal(ctx context.Context, paneID string, agentPID *int, claim *proto.PeerID, build string, bridge bool) string {
 	if h.spawn == nil || h.spawn.svc == nil {
 		return ""
 	}
@@ -64,10 +61,14 @@ func (h *Hub) paneConnectRefusal(ctx context.Context, paneID string, agentPID *i
 	}
 	if agentPID == nil || *agentPID <= 0 {
 		if claimed != "" && h.transport.IsConnected(*claim) {
-			h.notePaneProof(ctx, paneID, 0, claimed, build, codeUnprovenTakeover, "connect_refused")
+			h.notePaneProof(ctx, paneID, 0, claimed, build, codeUnprovenTakeover)
 			return codeUnprovenTakeover
 		}
-		h.paneProofLog(paneID, 0, fmt.Sprintf("ws: hook for pane %s reports no agent pid (hook build %q): connected unproven; `repowire peers rehook --stale` replaces it", paneID, build))
+		if bridge {
+			h.paneProofLog(paneID, 0, fmt.Sprintf("ws: codex bridge connect for pane %s carries no agent pid: connected unproven (the bridge does not report one yet, #1355)", paneID))
+		} else {
+			h.paneProofLog(paneID, 0, fmt.Sprintf("ws: hook for pane %s reports no agent pid (hook build %q): connected unproven; `repowire peers rehook --stale` replaces it", paneID, build))
+		}
 		return ""
 	}
 	ev := h.spawn.svc.Container().Probe(paneID)
@@ -81,12 +82,7 @@ func (h *Hub) paneConnectRefusal(ctx context.Context, paneID string, agentPID *i
 	if service.PaneRunsPeer(h.spawn.proc, ev, p) {
 		return ""
 	}
-	if !paneProofEnforced {
-		h.paneProof.wouldRefuse.Add(1)
-		h.notePaneProof(ctx, paneID, *agentPID, claimed, build, codeAgentNotInPane, "shadow_would_refuse")
-		return ""
-	}
-	h.notePaneProof(ctx, paneID, *agentPID, claimed, build, codeAgentNotInPane, "connect_refused")
+	h.notePaneProof(ctx, paneID, *agentPID, claimed, build, codeAgentNotInPane)
 	return codeAgentNotInPane
 }
 
@@ -121,17 +117,14 @@ func (h *Hub) hookRefusal(id proto.PeerID) (paneRefusal, bool) {
 	return r, ok
 }
 
-// notePaneProof logs (rate-limited per pane and pid) and journals one
-// refusal or would-be refusal as a pane_claim_rejected event.
-func (h *Hub) notePaneProof(ctx context.Context, paneID string, agentPID int, claimed, build, reason, outcome string) {
-	verb := "refused"
-	if outcome == "shadow_would_refuse" {
-		verb = "would refuse (shadow mode)"
-	}
-	h.paneProofLog(paneID, agentPID, fmt.Sprintf("ws: %s connect for %s from pane %s agent_pid %d (hook build %q): %s; live socket kept",
-		verb, claimed, paneID, agentPID, build, reason))
+// notePaneProof counts, logs (rate-limited per pane and pid) and journals one
+// refusal as a pane_claim_rejected event.
+func (h *Hub) notePaneProof(ctx context.Context, paneID string, agentPID int, claimed, build, reason string) {
+	h.paneProof.refusals.Add(1)
+	h.paneProofLog(paneID, agentPID, fmt.Sprintf("ws: refused connect for %s from pane %s agent_pid %d (hook build %q): %s; live socket kept",
+		claimed, paneID, agentPID, build, reason))
 	h.reg.AddEvent(ctx, "pane_claim_rejected", map[string]any{"peer_id": claimed, "pane_id": paneID, "agent_pid": agentPID,
-		"hook_build": build, "reason": reason, "outcome": outcome})
+		"hook_build": build, "reason": reason, "outcome": "connect_refused"})
 }
 
 func (h *Hub) paneProofLog(paneID string, agentPID int, line string) {
@@ -149,12 +142,10 @@ func (h *Hub) paneProofLog(paneID string, agentPID int, line string) {
 	h.paneProof.mu.Unlock()
 }
 
-// paneProofHealth is /health's view of the check: its mode and the would-be
-// refusals since the daemon started.
+// paneProofHealth is /health's view of the check: its mode and the
+// pane-backed connects it refused since the daemon started. would_refuse, the
+// shadow-mode name, reads the same count for one release (documented API).
 func (h *Hub) paneProofHealth() map[string]any {
-	mode := "shadow"
-	if paneProofEnforced {
-		mode = "enforced"
-	}
-	return map[string]any{"mode": mode, "would_refuse": h.paneProof.wouldRefuse.Load()}
+	n := h.paneProof.refusals.Load()
+	return map[string]any{"mode": "enforced", "refused": n, "would_refuse": n}
 }

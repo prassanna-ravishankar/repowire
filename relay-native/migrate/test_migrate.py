@@ -119,17 +119,18 @@ class MigrateTest(unittest.TestCase):
         db.execute(share, ("s-null", "token-aa", None))  # no expiry: counted, and live
         db.executemany(share, [(f"s-big-{i}", "token-big", later) for i in range(101)])  # 101 live: over the cap
         db.execute(share, ("s-big-old", "token-big", past))  # expired: not live
-        db.executemany(share, [(f"s-at-{i}", "token-at", later) for i in range(100)])  # exactly the cap: not over
+        db.executemany(share, [(f"s-at-{i}", "token-at", later) for i in range(100)])  # exactly the cap: its next is refused
+        db.executemany(share, [(f"s-under-{i}", "token-under", later) for i in range(99)])  # one below: not counted
         db.commit()
         db.close()
         with mock.patch("builtins.print") as out:
             self.main("export", str(self.dir / "snap.db"), "--out", str(self.dir / "import.sql"))
         said = [str(c.args[0]) for c in out.call_args_list]
         self.assertIn("relay_shares with no expiry (expires_at IS NULL): 1", said)
-        self.assertIn("accounts over 100 live shares: 1", said)
+        self.assertIn("accounts at or over 100 live shares (their next share is refused): 2", said)
         manifest = json.loads((self.dir / "import.sql.manifest.json").read_text())
-        self.assertEqual(manifest["share_caps"], {"no_expiry": 1, "accounts_over_cap": 1})
-        self.assertEqual(manifest["tables"]["relay_shares"]["rows"], 203)  # reported, never refused
+        self.assertEqual(manifest["share_caps"], {"no_expiry": 1, "accounts_at_cap": 2})
+        self.assertEqual(manifest["tables"]["relay_shares"]["rows"], 302)  # reported, never refused
 
     def test_share_cap_is_natives(self):
         ts = (Path(__file__).resolve().parent.parent / "src" / "api" / "shares.ts").read_text()

@@ -15,14 +15,35 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-# The runtime CI pins (.github/workflows/ios.yml): the deployment target's
-# line, so a local run and CI see the same iOS.
-DEVICE="${IOS_SIM_DEVICE:-iPhone 17 Pro}"
-OS_SPEC=",OS=${IOS_SIM_OS:-26.5}"
+# The shipping toolchain's simulator. CI's PR and merge checks set
+# IOS_SIM_OS=26.5 IOS_SIM_DEVICE="iPhone 17 Pro" (.github/workflows/ios.yml);
+# a TestFlight build gets a --full run on both (docs/contributing/ios-app.md).
+DEVICE="${IOS_SIM_DEVICE:-iPhone 17}"
+OS_SPEC=",OS=${IOS_SIM_OS:-27.2}"
 OUT=build/design-review
 RESULT=build/TestResults.xcresult
 
 step() { printf '\n== %s\n' "$1"; }
+
+# A Mac that sleeps mid-run stalls the simulator, and every wait across the
+# sleep overruns its budget. A closed lid sleeps whatever holds it awake, so
+# rather than guard, say so: one line beside the summary, only for sleeps
+# inside this run (pmset's own stamps, compared as text). Silent elsewhere.
+slept_since() {
+  command -v pmset >/dev/null || return 0
+  pmset -g log | awk -v from="$1" -F '\t' '
+    { stamp = substr($1, 1, 25); kind = substr($1, 27); sub(/ +$/, "", kind) }
+    kind == "Sleep" && stamp >= from {
+      n++
+      reason = $2; sub(/^[^'\'']*'\''/, "", reason); sub(/'\''.*/, "", reason)
+      seen[reason]++
+    }
+    END {
+      if (!n) exit
+      for (r in seen) list = list (list ? ", " : "") r (seen[r] > 1 ? " x" seen[r] : "")
+      printf "The Mac slept %d time%s during this run (%s): the waits across them overran.\n", n, (n > 1 ? "s" : ""), list
+    }' || true
+}
 
 step "swift-format lint"
 swift format lint --strict -r Repowire RepowireKit/Sources RepowireKit/Tests RepowireUITests
@@ -58,15 +79,21 @@ case "${1:-}" in
     exit 2 ;;
 esac
 rm -rf "$RESULT" "$OUT"
+# Every UI wait's budget is scaled by this (RepowireUITests/UIWait.swift): 1
+# on a laptop, 3 on CI's slower hosted runner. xcodebuild hands TEST_RUNNER_
+# variables to the test runner without the prefix.
+export TEST_RUNNER_UITEST_TIME_SCALE="${UITEST_TIME_SCALE:-1}"
+echo "UI wait scale: $TEST_RUNNER_UITEST_TIME_SCALE"
 # A stall shows within minutes: each test is killed past its allowance (the
 # tour asks for more itself), and every start, finish and build phase prints
 # as it happens. A run once sat silent for 54 minutes until the job was killed.
+started=$(date '+%Y-%m-%d %H:%M:%S %z')
 xcodebuild test -project Repowire.xcodeproj -scheme Repowire \
   -destination "platform=iOS Simulator,name=$DEVICE$OS_SPEC" \
   -derivedDataPath build/DerivedData -resultBundlePath "$RESULT" \
   ${SELECT[@]+"${SELECT[@]}"} \
   -test-timeouts-enabled YES -default-test-execution-time-allowance 300 -maximum-test-execution-time-allowance 1200 \
-  2>&1 | grep --line-buffered -E "Test Case|Test run with|✘|Test Suite .* started|Testing started|Testing failed|error:|\*\* (TEST|BUILD)" || true
+  2>&1 | grep --line-buffered -E "UIWait|Test Case|Test run with|✘|Test Suite .* started|Testing started|Testing failed|error:|\*\* (TEST|BUILD)" || true
 xcrun xcresulttool get test-results summary --path "$RESULT" --compact > build/summary.json
 # The sheet is built even when a test fails: the screens are the evidence.
 tests_ok=0
@@ -88,6 +115,7 @@ if named != s["failedTests"] or (s["result"] != "Passed" and not named):
     sys.exit(2)
 sys.exit(1 if s["failedTests"] or s["result"] != "Passed" else 0)
 PY
+slept_since "$started"
 
 [[ "${1:-}" == "--full" ]] || exit $tests_ok
 
