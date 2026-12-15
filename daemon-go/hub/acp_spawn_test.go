@@ -732,3 +732,29 @@ func TestAMultiRecipientSendReportsAnAgyChildDeferred(t *testing.T) {
 		}
 	}
 }
+
+// A socket replay never reads an agy peer's inbox: its worker is the one
+// reader, so a row is neither diverted to a socket nor handed over twice
+// (#1433 review).
+func TestASocketReplayLeavesAnAgyInboxAlone(t *testing.T) {
+	s := newACPStack(t)
+	ctx := context.Background()
+	id := s.spawnAgy(t)
+	s.prompt(t, id, "hang")
+	eventually(t, func() bool { rows, _ := s.store.ListDeliveries(ctx, string(id), 5, time.Time{}); return len(rows) == 0 })
+	if _, err := s.h.ask.delivery.Notify(ctx, service.NotifyParams{FromPeer: "orchestrator", ToPeer: string(id), Text: "waits", BypassCircle: true}); err != nil {
+		t.Fatal(err)
+	}
+	p, _ := s.reg.GetPeer(id)
+	conn, done := dummyConn(t) // a socket attached under its peer_id
+	defer done()
+	s.h.transport.Connect(ctx, &service.ConnectionInfo{SessionID: id, WS: conn})
+	s.h.flushQueuedDeliveries(ctx, conn, id, p.DisplayName)
+	rows, _ := s.store.ListDeliveries(ctx, string(id), 5, time.Time{})
+	if len(rows) != 1 || rows[0].Text != "waits" {
+		t.Fatalf("inbox after a socket replay %+v, want its row left to the worker", rows)
+	}
+	if s.h.heldOn(id, rows[0].DeliveryID, conn) || state.ReplayAttempts(rows[0]) != 0 {
+		t.Fatalf("the socket replay took the agy row: held %v attempts %d", s.h.heldOn(id, rows[0].DeliveryID, conn), state.ReplayAttempts(rows[0]))
+	}
+}

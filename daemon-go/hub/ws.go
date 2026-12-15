@@ -551,7 +551,7 @@ func transportOwnsLifecycle(p *proto.Peer) bool {
 // leaves unsent rows for the next reconnect (no data loss). It never kills the
 // connect path.
 func (h *Hub) flushQueuedDeliveries(ctx context.Context, conn *websocket.Conn, id proto.PeerID, toName proto.DisplayName) {
-	if h.store == nil {
+	if h.store == nil || h.acpInbox(id) {
 		return
 	}
 	// A row is listed before it is deleted, so no other consumer of this
