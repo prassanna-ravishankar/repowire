@@ -143,18 +143,6 @@ extension XCUIApplication {
             file: file, line: line)
     }
 
-    /// Frames by identifier, from one snapshot of the app.
-    func frames(of identifiers: Set<String>) -> [String: [CGRect]] {
-        guard let root = try? snapshot() else { return [:] }
-        var found: [String: [CGRect]] = [:]
-        var stack = [root]
-        while let node = stack.popLast() {
-            if identifiers.contains(node.identifier) { found[node.identifier, default: []].append(node.frame) }
-            stack.append(contentsOf: node.children)
-        }
-        return found
-    }
-
     /// The top of the composer's row: its field, or a round control taller
     /// than the field (Send and Attach grow with the text, #936).
     func composerTop(_ field: XCUIElement) -> CGFloat {
@@ -276,11 +264,29 @@ extension XCUIApplication {
                 : box.midY >= band.lowerBound + 8 && box.midY <= band.upperBound - 8
         }
         // A drag that ends while the list coasts measures a frame still on
-        // the move, and the next drag overshoots back. Waiting until the row
-        // is still needs two looks, and one look can stall for tens of
-        // seconds on CI's runner: until #1380, one look, as before #1367.
+        // the move, and the next drag overshoots back: wait until the row is
+        // still. Each look is one snapshot of the list, not a fresh query of
+        // the whole app, and a look that stalls past the budget says so
+        // rather than that the row kept moving (#1380). Rows coast together,
+        // so the first row with the element's identifier stands for it.
+        var id = ""
         func settle() {
-            if element.exists { _ = element.frame }
+            guard element.exists else { return }
+            if id.isEmpty { id = element.identifier }
+            guard !id.isEmpty else {
+                element.waitToRest(file: file, line: line)
+                return
+            }
+            // Null when the snapshot misses the row: it agrees with a row
+            // that has gone, which the next drag's look then finds missing.
+            let rest = UIWait.steady(3, "\(element) to come to rest in \(list)") { list.frames(of: [id])[id]?.first ?? .null }
+            if rest.outcome.stalled {
+                XCTFail("\(element) could not be watched in \(list): \(rest.outcome)", file: file, line: line)
+            } else if !rest.outcome.held {
+                XCTFail(
+                    "\(element) did not come to rest in \(list): \(rest.previous.map { "\($0)" } ?? "none") then "
+                        + "\(rest.last.map { "\($0)" } ?? "none")", file: file, line: line)
+            }
         }
         var left = swipes
         // A drag that closes the list's sheet, or leaves its screen, says so
@@ -319,6 +325,19 @@ extension XCUIApplication {
 }
 
 extension XCUIElement {
+    /// Frames by identifier, from one snapshot of this element: the app, or
+    /// a list, whose snapshot is the smaller query.
+    func frames(of identifiers: Set<String>) -> [String: [CGRect]] {
+        guard let root = try? snapshot() else { return [:] }
+        var found: [String: [CGRect]] = [:]
+        var stack = [root]
+        while let node = stack.popLast() {
+            if identifiers.contains(node.identifier) { found[node.identifier, default: []].append(node.frame) }
+            stack.append(contentsOf: node.children)
+        }
+        return found
+    }
+
     @discardableResult
     func waitToAppear(_ timeout: TimeInterval = 5, file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
         XCTAssertTrue(appears(within: timeout), "\(self) did not appear within \(UIWait.budget(timeout)) s", file: file, line: line)
@@ -330,7 +349,9 @@ extension XCUIElement {
     @discardableResult
     func waitToRest(_ timeout: TimeInterval = 3, file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
         let rest = UIWait.steady(timeout, "\(self) to come to rest") { frame }
-        if !rest.outcome.held {
+        if rest.outcome.stalled {
+            XCTFail("\(self) could not be watched: \(rest.outcome)", file: file, line: line)
+        } else if !rest.outcome.held {
             XCTFail(
                 "\(self) did not come to rest: \(rest.previous.map { "\($0)" } ?? "none") then \(rest.last.map { "\($0)" } ?? "none")",
                 file: file, line: line)
@@ -358,6 +379,8 @@ extension XCUIElement {
         }
         if let unreadable {
             XCTFail(unreadable, file: file, line: line)
+        } else if rest.outcome.stalled {
+            XCTFail("\(self)'s rows could not be watched: \(rest.outcome)", file: file, line: line)
         } else if !rest.outcome.held {
             XCTFail("\(self)'s \(rest.last?.count ?? 0) frames did not come to rest", file: file, line: line)
         }

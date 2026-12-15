@@ -8,7 +8,10 @@ import XCTest
 ///
 /// A wait that holds after more than half its budget prints how close it
 /// came; one that runs out prints its budget and the scale, so a CI timing
-/// failure says whether it was close or hung.
+/// failure says whether it was close or hung. Each look is timed too: on
+/// the hosted runner one query sometimes blocks for tens of seconds (#1380),
+/// so a look over a second (scaled) prints what it queried and how long it
+/// took, and a rest whose look ran past the whole budget fails as a stall.
 enum UIWait {
     /// Printed once, on first use, so a log says which pace it ran at.
     static let scale: Double = {
@@ -25,43 +28,72 @@ enum UIWait {
         let held: Bool
         let elapsed: TimeInterval
         let budget: TimeInterval
+        /// The slowest single look: a query, not the condition, when it
+        /// runs past the whole budget.
+        var longestLook: TimeInterval = 0
+        var stalled: Bool { longestLook > budget }
         var description: String {
             let took = String(format: "%.1f s", elapsed)
             let of = String(format: "%.0f s, scale %.0f", budget, UIWait.scale)
-            return held ? "held after \(took) of \(of)" : "not within \(of)"
+            if held { return "held after \(took) of \(of)" }
+            guard stalled else { return "not within \(of)" }
+            return String(
+                format: "one look took %.1f s, past the whole %.1f s budget, scale %.0f: the query stalled", longestLook, budget,
+                UIWait.scale)
         }
     }
+
+    /// A look slower than this prints, whether or not its wait holds.
+    static var slowLook: TimeInterval { budget(1) }
 
     /// Polls `condition` until it holds or the scaled budget runs out.
     @discardableResult
     static func until(_ seconds: TimeInterval, _ what: @autoclosure () -> String = "", poll: TimeInterval = 0.25, _ condition: () -> Bool)
         -> Outcome
     {
+        report(looking(seconds, what(), poll: poll, condition), what())
+    }
+
+    /// `until`'s loop, unreported, timing each look.
+    private static func looking(_ seconds: TimeInterval, _ what: String, poll: TimeInterval, _ condition: () -> Bool) -> Outcome {
         let budget = budget(seconds)
         let start = Date()
-        var held = condition()
+        var longest: TimeInterval = 0
+        func look() -> Bool {
+            let began = Date()
+            let held = condition()
+            let took = Date().timeIntervalSince(began)
+            longest = max(longest, took)
+            if took > slowLook { print(String(format: "UIWait \(what.isEmpty ? "a wait" : what): one look took %.1f s", took)) }
+            return held
+        }
+        var held = look()
         while !held, Date().timeIntervalSince(start) < budget {
             Thread.sleep(forTimeInterval: poll)
-            held = condition()
+            held = look()
         }
-        return report(Outcome(held: held, elapsed: Date().timeIntervalSince(start), budget: budget), what())
+        return Outcome(held: held, elapsed: Date().timeIntervalSince(start), budget: budget, longestLook: longest)
     }
 
     /// Samples `sample` a poll apart until two looks in a row agree, or the
     /// scaled budget runs out. The first look is never compared with itself:
-    /// "steady" means unchanged across a poll (#1367). Returns the last two
-    /// samples, so a failure can say what kept changing.
+    /// "steady" means unchanged across a poll (#1367). Two looks that agree
+    /// with one past the whole budget between them are not a poll apart, so
+    /// they fail, as a stall (#1380). Returns the last two samples, so a
+    /// failure can say what kept changing.
     static func steady<Value: Equatable>(
         _ seconds: TimeInterval, _ what: @autoclosure () -> String = "", poll: TimeInterval = 0.3, _ sample: () -> Value
     ) -> (outcome: Outcome, previous: Value?, last: Value?) {
         var previous: Value?
         var last: Value?
-        let outcome = until(seconds, what(), poll: poll) {
+        let looked = looking(seconds, what(), poll: poll) {
             let now = sample()
             defer { (previous, last) = (last, now) }
             return now == last
         }
-        return (outcome, previous, last)
+        let outcome = Outcome(
+            held: looked.held && !looked.stalled, elapsed: looked.elapsed, budget: looked.budget, longestLook: looked.longestLook)
+        return (report(outcome, what()), previous, last)
     }
 
     /// `XCTWaiter.wait` under the scaled budget.

@@ -988,19 +988,22 @@ final class FlowTests: XCTestCase {
     /// and its open sheet (#1007). With -seamWork the tool-call turn is the
     /// first of the newest rows, and reading its plan call lands a turn.
     func testWhatYouOpenedInARowStaysOpenAsItLeavesTheNewestRows() {
-        let app = XCUIApplication.fixtures(extra: ["-seamWork"])
+        let app = XCUIApplication.fixtures(extra: ["-seamWork", "-speechAudit"])
         app.launch()
         app.tab("Agents")
         app.openAgent("backend")
         app.staticTexts["Later step 27"].waitToAppear(10)
+        func reads() -> Int { app.trace.components(separatedBy: "Work read").count - 1 }
         app.reveal(app.buttons["calls.earlier"].firstMatch, in: app.list("work")).tap()
         app.reveal(app.buttons["call.tc-review"], in: app.list("work")).tap()
         app.buttons["call.tc-r1"].waitToAppear()
+        let before = reads()
         app.reveal(app.buttons["call.tc-plan"], in: app.list("work")).tap()
         app.element("tool.sheet").waitToAppear()
-        // The turn it lands, out of sight under the sheet, pushes the row
-        // out of the newest rows.
-        Thread.sleep(forTimeInterval: 3)  // unscaled: as on main until #1380
+        // The turn it lands, out of sight under the sheet, pushes the row out
+        // of the newest rows once the work is read again: wait for that read.
+        let reread = UIWait.until(5, "the work read again under the sheet") { reads() > before }
+        XCTAssertTrue(reread.held, "The work was not read again after the turn landed: \(app.trace)")
         XCTAssertTrue(app.element("tool.sheet").exists, "The sheet stays open as its row leaves the newest rows")
         app.closeSheet()
         XCTAssertTrue(app.buttons["call.tc-r1"].waitToAppear().exists, "The opened subagent is still open")
@@ -1129,14 +1132,13 @@ final class FlowTests: XCTestCase {
             // while you type, at the composer (the cards step aside).
             let needs = app.element("agent.needsYou")
             func gap() -> CGFloat { (needs.exists ? needs.frame.minY : app.composerTop(field)) - newest.frame.maxY }
+            // To the half point: a gap that moves less than that has come to rest.
             func settled() -> CGFloat {
-                var last = gap()
-                for _ in 0..<10 {
-                    Thread.sleep(forTimeInterval: 0.3)  // unscaled: as on main until #1380
-                    if abs(gap() - last) < 0.5 { break }
-                    last = gap()
-                }
-                return last
+                let rest = UIWait.steady(3, "the gap at \(size) to settle") { (gap() * 2).rounded() / 2 }
+                XCTAssertTrue(
+                    rest.outcome.held,
+                    "The gap at \(size) did not settle (\(rest.outcome)): \(rest.previous ?? .nan) then \(rest.last ?? .nan)")
+                return rest.last ?? gap()
             }
             let opening = settled()
             // At its end: a flick toward newer has nowhere to go.
