@@ -159,10 +159,10 @@ jobs:
           # widgets, Siri, Health, Mail, News), about 800 MB.
           sleep 30
           ios/scripts/sim-noise.sh "$udid" untrimmed
-          ps -A -o %cpu=,comm= | sort -rn | head -8
+          ps -A -o %cpu=,comm= | sort -rn | head -8 || true
           ios/scripts/trim-simulator.sh "$udid" || true
           ios/scripts/sim-noise.sh "$udid" trimmed
-          ps -A -o %cpu=,comm= | sort -rn | head -8
+          ps -A -o %cpu=,comm= | sort -rn | head -8 || true
           echo "Diagnostic run: stopping before the tests"; exit 1
 
 
