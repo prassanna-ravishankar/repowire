@@ -91,9 +91,6 @@ func handleSession(raw map[string]any, backend string, emitContext bool) int {
 	if payload.Event != "SessionStart" {
 		return 0
 	}
-	// Files of pre-#1399 hooks that have ended go now, on a request that is
-	// here anyway (#1467).
-	PruneLegacyHookFiles()
 
 	lock, err := os.OpenFile(wsHookPath(info.Pane, ".lock"), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
