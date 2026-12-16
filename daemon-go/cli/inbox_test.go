@@ -116,6 +116,7 @@ func TestInboxLineSaysHowAnItemClosed(t *testing.T) {
 		{with(map[string]any{"resolution": "withdrawn", "resolved_by": "repow-1-orch"}), "[Withdrawn by an orchestrator]"},
 		{with(map[string]any{"resolution": "expired", "resolved_by": "daemon"}), "[Expired]"},
 		{with(map[string]any{"replied": true}), ""},
+		{with(map[string]any{"delivery": "uncertain", "delivery_warning": "delivery to bob@beta is uncertain"}), "[uncertain: do not resend]"},
 	} {
 		line := inboxLine(tc.item)
 		if tc.want == "" && strings.Contains(line, "[") || tc.want != "" && !strings.HasSuffix(line, tc.want) {
@@ -220,5 +221,30 @@ func TestReplyPrintsAnUncertainSend(t *testing.T) {
 	})
 	if !strings.Contains(out, "warning: delivery to bob@beta is uncertain; do not send it again") {
 		t.Fatalf("printed %q", out)
+	}
+}
+
+// The human's reply that may not have arrived says so, and so does the item
+// when checked before resending (#1441).
+func TestHumanInboxShowsAnUncertainDelivery(t *testing.T) {
+	const note = "delivery to bob@beta is uncertain; do not resend"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/reply") {
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "action": "replied", "correlation_id": "ask-1", "warning": note})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": "inb-5", "kind": "notify", "from": "you", "text": "ship it", "delivery": "uncertain", "delivery_warning": note})
+	}))
+	defer server.Close()
+	c := &client{base: server.URL, http: server.Client()}
+	for _, argv := range [][]string{{"reply", "inb-4", "ship", "it"}, {"show", "inb-5"}} {
+		out := captureStdout(t, func() {
+			if code := inboxCommand(c, argv); code != 0 {
+				t.Fatalf("%v exited %d", argv, code)
+			}
+		})
+		if !strings.Contains(out, "warning: "+note) {
+			t.Fatalf("%v printed %q", argv, out)
+		}
 	}
 }
