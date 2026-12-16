@@ -520,14 +520,6 @@ func (h *Hub) killPeer(ctx context.Context, req KillPeerRequest) (KillResponse, 
 	h.spawn.reg.LazyRepair(ctx)
 
 	resolved, err := h.resolveStrict(req.PeerIdentifier, req.Circle)
-	var se *service.SpawnError
-	if errors.As(err, &se) && se.Status == http.StatusNotFound {
-		if closed, failed := h.closeUnregistered(ctx, proto.PeerID(req.PeerIdentifier)); failed != nil {
-			return KillResponse{}, failed
-		} else if closed {
-			return KillResponse{OK: true, Container: "acp"}, nil
-		}
-	}
 	if err != nil {
 		return KillResponse{}, err
 	}
@@ -606,32 +598,6 @@ func (h *Hub) closeKilledPeer(ctx context.Context, p *proto.Peer) error {
 	_, _ = h.spawn.reg.ClosePeer(ctx, p.PeerID, "operator_close")
 	_, _ = h.spawn.reg.UnregisterPeer(ctx, string(p.PeerID), nil)
 	return nil
-}
-
-// closeUnregistered closes id, an exact peer_id the registry no longer
-// holds, when an agy conversation still names it: its binding is archived
-// and the id retired, so the conversation can be adopted as a new peer (a
-// lost peer reaped or forgotten across a restart is otherwise beyond kill
-// and DELETE). closed is false when no conversation names id: the close is
-// the caller's 404.
-func (h *Hub) closeUnregistered(ctx context.Context, id proto.PeerID) (closed bool, failed *service.SpawnError) {
-	if h.acp == nil {
-		return false, nil
-	}
-	found, err := h.acp.RetireUnregistered(ctx, id)
-	switch {
-	case errors.Is(err, service.ErrACPBusy):
-		return false, &service.SpawnError{Status: http.StatusConflict, Detail: map[string]any{"error": "busy", "peer_id": string(id), "hint": err.Error(), "retry_after_seconds": 2}}
-	case err != nil:
-		return false, &service.SpawnError{Status: http.StatusInternalServerError, Detail: map[string]any{
-			"error": "kill_failed", "peer_id": string(id), "detail": err.Error(),
-			"hint": "The peer's conversation could not be archived. Retry the close.",
-		}}
-	case !found:
-		return false, nil
-	}
-	_, _ = h.reg.ClosePeer(ctx, id, "operator_close")
-	return true, nil
 }
 
 // holdForClose takes id's lifecycle reservation in the ACP plug for an

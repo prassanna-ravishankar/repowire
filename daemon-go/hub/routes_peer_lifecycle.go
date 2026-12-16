@@ -435,13 +435,6 @@ func (h *Hub) unregisterPeerImpl(r *http.Request, name string, circle *string, t
 		return http.StatusConflict, err.Error()
 	}
 	if p == nil {
-		if terminal {
-			if closed, failed := h.closeUnregistered(ctx, proto.PeerID(name)); failed != nil {
-				return failed.Status, failed.Detail
-			} else if closed {
-				return http.StatusOK, ""
-			}
-		}
 		return http.StatusNotFound, "Peer not found: " + name
 	}
 	// DELETE is the operator's explicit close action. Retire the exact identity

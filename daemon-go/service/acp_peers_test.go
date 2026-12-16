@@ -1927,6 +1927,9 @@ func TestAStartTheShutdownRefusedLeavesTheBindingsAlone(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	r.reg.mu.Lock()
+	r.reg.peers[proto.PeerID(lost)] = &proto.Peer{PeerID: proto.PeerID(lost), Backend: proto.AgentAntigravity, Circle: "dev", Path: r.dir}
+	r.reg.mu.Unlock()
 	var refused []proto.PeerID
 	r.plug.whileStarting = func(_ context.Context, id proto.PeerID) {
 		refused = append(refused, id)
@@ -1966,4 +1969,66 @@ func TestAStartTheShutdownRefusedLeavesTheBindingsAlone(t *testing.T) {
 	if adoptable, err := r.plug.Adoptable(ctx, ""); err != nil || len(adoptable) != 0 {
 		t.Fatalf("adoptable after the restart = %v %v, want none", adoptable, err)
 	}
+}
+
+// A lost peer's conversation re-adopted by --session is that peer back, by
+// its id: a registry that will not give the id back (its recorded pid was
+// recycled by a live process) fails the adopt loud, with the lost binding
+// and the peer's queued mail left as they were, never a new id that would
+// strand the inbox; once the id is free the same peer resumes its inbox
+// (#1197 review).
+func TestALostPeerReAdoptIsThatPeerOrNothing(t *testing.T) {
+	r := newACPRig(t)
+	ctx := context.Background()
+	spawned, ap := r.mustSpawn(t)
+	session := ap.session
+	t.Setenv(acptest.SessionsEnv, session+"="+r.dir)
+	ap.proc.Stop(time.Second) // agy exits on its own: the peer is lost
+	acpWait(t, "the peer to be lost", func() bool {
+		b, _ := r.store.GetByRuntimeSession(ctx, session, nil, nil)
+		return b != nil && b.Status == state.BindingLost && r.plug.get(spawned.PeerID) == nil
+	})
+	acpWait(t, "the exit to settle", func() bool {
+		release, err := r.plug.Hold(spawned.PeerID)
+		if err != nil {
+			return false
+		}
+		release()
+		return true
+	})
+	row := r.queueRow(t, &acpPeer{id: spawned.PeerID}, "while you were away")
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	readopt := func() (ACPSpawned, error) {
+		return r.plug.Spawn(ctx, ACPSpawn{
+			Backend: proto.AgentAntigravity, Command: ShellQuote(exe), Path: r.dir, Circle: "dev", Role: proto.RoleAgent,
+			Env: map[string]string{acptest.Env: "plain"}, SessionID: session,
+		})
+	}
+	r.reg.mu.Lock()
+	r.reg.refuseClaims = true
+	r.reg.mu.Unlock()
+	if got, err := readopt(); err == nil || !strings.Contains(err.Error(), "not "+string(spawned.PeerID)) {
+		t.Fatalf("re-adopt the registry would not give the id back = %+v %v, want a loud failure", got, err)
+	}
+	b, _ := r.store.GetByRuntimeSession(ctx, session, nil, nil)
+	if b == nil || *b.PeerID != string(spawned.PeerID) || b.Status != state.BindingLost {
+		t.Fatalf("binding after the failed re-adopt = %+v, want %s's, lost", b, spawned.PeerID)
+	}
+	if left, _ := r.store.ListDeliveries(ctx, string(spawned.PeerID), 10, time.Time{}); len(left) != 1 || left[0].DeliveryID != row {
+		t.Fatalf("the lost peer's inbox after the failed re-adopt = %v, want its row", left)
+	}
+	r.reg.mu.Lock()
+	r.reg.refuseClaims = false
+	r.reg.mu.Unlock()
+	back, err := readopt()
+	if err != nil || back.PeerID != spawned.PeerID {
+		t.Fatalf("re-adopt = %+v %v, want %s back", back, err, spawned.PeerID)
+	}
+	acpWait(t, "the same peer to take its queued mail", func() bool {
+		left, _ := r.store.ListDeliveries(ctx, string(spawned.PeerID), 10, time.Time{})
+		return len(left) == 0
+	})
 }
