@@ -205,6 +205,48 @@ func TestARowNeverTakenIsGivenUpAsLost(t *testing.T) {
 	}
 }
 
+// An agent's ask whose queued copy is given up closes undelivered, and its
+// trace keeps how: the queue's lost stage for the holder, and the closed
+// stage with queue_outcome lost, so its history outlives the tracker
+// (#1438).
+func TestAnAskGivenUpRecordsItsClose(t *testing.T) {
+	s := newMailStack(t)
+	ctx := context.Background()
+	id, _ := receiptsAgent(t, s, "beta")
+	cid, err := s.h.ask.asks.Register(ctx, service.RegisterAskParams{FromPeerID: "repow-1-asker", FromPeerName: "asker", ToPeerID: id, ToPeerName: "beta", Text: "there?"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.store.RecordTrace(ctx, cid, "ask", "created", "", cid, string(id), "repow-1-asker", nil); err != nil {
+		t.Fatal(err)
+	}
+	row, err := s.store.EnqueueDelivery(ctx, state.QueuedDelivery{PeerID: string(id), Kind: state.DeliveryAsk, CorrelationID: &cid,
+		FromPeerName: "asker", ToPeerName: "beta", Text: "there?"}, 3600, 10, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.h.loseQueued(ctx, id, *row)
+	if ask, _ := s.h.ask.asks.Get(cid); ask == nil || ask.CloseReason != service.CloseUndelivered {
+		t.Fatalf("ask = %+v", ask)
+	}
+	rows, _ := s.store.StagesFor(ctx, cid)
+	var lost, closed *state.TraceRow
+	for i := range rows {
+		switch rows[i].Stage {
+		case state.QueueLost:
+			lost = &rows[i]
+		case "closed":
+			closed = &rows[i]
+		}
+	}
+	if lost == nil || lost.PeerID != string(id) || lost.DeliveryID != row.DeliveryID {
+		t.Fatalf("lost stage = %+v in %+v", lost, rows)
+	}
+	if closed == nil || closed.Status != "fail" || closed.Detail["close_reason"] != service.CloseUndelivered || closed.Detail["queue_outcome"] != state.QueueLost {
+		t.Fatalf("closed stage = %+v", closed)
+	}
+}
+
 // An ask given up undelivered reads lost to its sender.
 func TestAnUndeliveredAskReadsLost(t *testing.T) {
 	if outcome, _ := service.SendOutcome(&service.Ask{}, service.CloseUndelivered); outcome != service.ResolutionLost {

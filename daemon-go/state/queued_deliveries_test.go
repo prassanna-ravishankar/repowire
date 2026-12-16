@@ -628,9 +628,8 @@ func TestQueueRecordsEachTracedAskOutcomeUnderItsCorrelationID(t *testing.T) {
 	if _, err := s.DeleteDelivery(ctx, "d-taken"); err != nil {
 		t.Fatal(err)
 	}
-	// Nothing reads the queue after the TTL: the sweep a settling reader
-	// runs records the expiry itself.
-	if err := s.ExpireDeliveries(ctx, now.Add(2*time.Second)); err != nil {
+	// Any queue read after the TTL sweeps every peer's expired rows.
+	if _, err := s.DrainDeliveries(ctx, "repow-other", 10, now.Add(2*time.Second)); err != nil {
 		t.Fatal(err)
 	}
 

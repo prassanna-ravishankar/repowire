@@ -732,7 +732,13 @@ func (h *Hub) loseQueued(ctx context.Context, id proto.PeerID, d state.QueuedDel
 		"from_peer_id": d.FromPeerID, "attempts": state.ReplayAttempts(d), "message_id": queuedMessageID(d),
 	})
 	if d.Kind == state.DeliveryAsk && d.CorrelationID != nil && h.ask != nil && h.ask.asks != nil {
-		h.ask.asks.Close(ctx, *d.CorrelationID, service.CloseUndelivered)
+		// Its terminal stage, as every close records, names how the copy
+		// left the queue (#1438), so the ask's history outlives the tracker.
+		if closed, ok := h.ask.asks.Close(ctx, *d.CorrelationID, service.CloseUndelivered); ok {
+			detail := map[string]any{"close_reason": service.CloseUndelivered, "queue_outcome": state.QueueLost}
+			h.closeOutcome(ctx, closed, detail)
+			h.traceAsk(ctx, closed.CorrelationID, "closed", "fail", closed, detail)
+		}
 	}
 	if h.inbox == nil || h.messages == nil {
 		return

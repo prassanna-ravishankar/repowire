@@ -31,3 +31,11 @@ func TestAskManyParentsLiveAsLongAsTheirAsks(t *testing.T) {
 		t.Fatalf("after the next create the tracker holds %d parents (expired one held: %v)", n, held)
 	}
 }
+
+// A fan-out child that closed undelivered (its queued copy given up) never
+// reached its recipient: it counts as failed, not acked.
+func TestAnUndeliveredFanOutChildFailed(t *testing.T) {
+	if got := askManyChildStatus(&Ask{Closed: true, CloseReason: CloseUndelivered}); got != "failed" {
+		t.Fatalf("status = %q", got)
+	}
+}

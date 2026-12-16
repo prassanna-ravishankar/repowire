@@ -455,22 +455,6 @@ const validMetadata = `CASE WHEN json_valid(metadata_json) THEN
 // notParked selects rows ParkDelivery has not parked.
 const notParked = `COALESCE(json_extract(` + validMetadata + `, '$.parked'), 0) = 0`
 
-// ExpireDeliveries removes every row whose TTL has passed by now, recording
-// expired on each traced one, as any queue read does first. A reader that
-// settles from those stages runs it, so a copy past its TTL that no queue
-// read has met yet still counts.
-func (s *Store) ExpireDeliveries(ctx context.Context, now time.Time) error {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("begin expiry tx: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-	if err := deleteExpiredTx(ctx, tx, formatISO(now.UTC())); err != nil {
-		return err
-	}
-	return tx.Commit()
-}
-
 func deleteExpiredTx(ctx context.Context, tx *sql.Tx, cutoffISO string) error {
 	// A row claimed for a handoff in progress is not swept under it: it is
 	// handed over or given back within moments, and swept after. A claim
@@ -481,10 +465,9 @@ func deleteExpiredTx(ctx context.Context, tx *sql.Tx, cutoffISO string) error {
 	return nil
 }
 
-// How a queued delivery left the queue. For a traced notify or ask the queue
-// records it as a stage of its trace, so the trace says what happened (the
-// wire view reads it, and an ask whose copy never reached its holder is
-// settled from it: service.UndeliveredOutcome).
+// How a queued delivery left the queue. For a traced notify or any ask the
+// queue records it as a stage of its trace, so the trace says what happened
+// (the wire and conversation views read it).
 const (
 	QueueDequeued = "dequeued" // handed to the reconnected peer (replayed or drained); not a receipt
 	QueueExpired  = "expired"  // its TTL passed first
@@ -543,8 +526,8 @@ func (s *Store) removeQueued(ctx context.Context, outcome, reason, where string,
 // removeQueuedTx deletes the queue rows where selects and records outcome as
 // a stage of each one's trace, naming the peer the copy was for: a traced
 // notify's under its delivery id, and every ask's under its correlation id
-// (#1438), traced before or not (a scheduled ask is not), since the ask is
-// settled from it.
+// (#1438), traced before or not (a scheduled ask is not), so how its copy
+// left is always on its record.
 func removeQueuedTx(ctx context.Context, tx *sql.Tx, outcome, reason, where string, args ...any) (int, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT trace_id, kind, delivery_id, peer_id, from_peer_id FROM (
 		SELECT CASE kind WHEN 'ask' THEN correlation_id ELSE delivery_id END AS trace_id,
