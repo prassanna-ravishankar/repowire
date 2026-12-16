@@ -742,19 +742,26 @@ func (h *Hub) localAddress(to string) string {
 
 // readAddress drops what only decorates a name: leading "@"s (a message
 // header names its sender "@name" or "@name@machine", and agents copy that
-// form as the target, #1465) and one "@self" (an address a client read from
-// this machine's own rows, address or peer_id@machine, names a peer here).
-// What is not a clean name after that (nothing, "*", or another "@self")
-// is malformed and comes back whole, so it fails as an unknown peer: no
-// recipient and everyone are only ever the literal input. Every result is a
-// clean name or its unchanged input, so reading it again changes nothing,
-// and the several layers that read one address always agree.
+// form as the target, #1465) and "@self" after a name here (an address a
+// client read from this machine's own rows, address or peer_id@machine). An
+// address that is not a clean name after that is malformed and comes back
+// whole, so it fails as an unknown peer: nothing or "*" (no recipient and
+// everyone are only ever the literal input), and "@self" after a name that
+// still names a machine (bob@beta@self never becomes bob@beta, a send to
+// another machine). Every result is a clean name or its unchanged input, so
+// reading it again changes nothing, and the layers that read one address
+// always agree.
 func readAddress(to, self string) string {
 	name := strings.TrimLeft(to, "@")
 	if self != "" {
-		name = strings.TrimSuffix(name, "@"+self)
+		if here, ok := strings.CutSuffix(name, "@"+self); ok {
+			if strings.Contains(here, "@") {
+				return to
+			}
+			name = here
+		}
 	}
-	if name == "" || name == "*" || (self != "" && strings.HasSuffix(name, "@"+self)) {
+	if name == "" || name == "*" {
 		return to
 	}
 	return name

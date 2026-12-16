@@ -6,6 +6,7 @@ var readAddressSeeds = []string{
 	"", "*", "@", "@*", "*@alpha", "@*@alpha", "@alpha", "bob", "@bob", "@@bob",
 	"bob@alpha", "@bob@alpha", "bob@alpha@alpha", "@bob@alpha@alpha", "bob@beta", "@bob@beta",
 	"circle:proj", "@circle:proj", "human", "@human", "bob@", "@bob@", "alpha@alpha",
+	"bob@beta@alpha", "@bob@beta@alpha", "@alpha@alpha",
 }
 
 func TestReadAddress(t *testing.T) {
@@ -13,6 +14,7 @@ func TestReadAddress(t *testing.T) {
 		"@bob": "bob", "@@bob": "bob", "bob@alpha": "bob", "@bob@alpha": "bob", "@bob@beta": "bob@beta",
 		"@": "@", "@*": "@*", "*@alpha": "*@alpha", "@*@alpha": "@*@alpha", "bob@alpha@alpha": "bob@alpha@alpha",
 		"*": "*", "": "",
+		"bob@beta@alpha": "bob@beta@alpha", "@bob@beta@alpha": "@bob@beta@alpha",
 	} {
 		if got := readAddress(to, "alpha"); got != want {
 			t.Errorf("readAddress(%q) = %q, want %q", to, got, want)
