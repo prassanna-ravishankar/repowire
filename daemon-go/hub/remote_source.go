@@ -37,7 +37,10 @@ var errNotRemote = errors.New("not a remote address")
 
 // remoteAddress splits name@machine when machine is another online machine of
 // this owner. A local peer with the same literal name makes it ambiguous.
+// One leading "@" is dropped: a message header names its sender
+// "@name@machine", and agents copy that form as the target (#1465).
 func (h *Hub) remoteAddress(ctx context.Context, address string) (name, machine string, err error) {
+	address = strings.TrimPrefix(address, "@")
 	at := strings.LastIndex(address, "@")
 	if h.remote == nil || at <= 0 || at == len(address)-1 {
 		return "", "", errNotRemote

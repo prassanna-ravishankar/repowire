@@ -851,3 +851,31 @@ func TestSendReportsAnUncertainCrossMachineAsk(t *testing.T) {
 		t.Fatalf("send result %+v\n%s", got, text)
 	}
 }
+
+// A message header names its sender "@name@machine", and agents copy that
+// form as the target, so it reaches the same peer as name@machine (#1465).
+func TestALeadingAtNamesTheSameRemotePeer(t *testing.T) {
+	_, alpha, beta := twoMachines(t)
+	asker := alpha.agent(t, "asker", "proj", nil)
+	bob := beta.agent(t, "bob", "proj", nil)
+
+	for _, to := range []string{bob.name + "@beta", "@" + bob.name + "@beta"} {
+		result, err := alpha.h.sendMail(context.Background(), alpha.h.ask.delivery, SendRequest{FromPeer: string(asker.id), To: to, Message: "notify " + to})
+		if err != nil || !strings.Contains(sendToolResult(result), "delivered") {
+			t.Fatalf("notify to %q: %v %v", to, sendToolResult(result), err)
+		}
+		bob.next(t, "notify "+to)
+	}
+	status, sent := alpha.post(t, "/ask", map[string]any{"from_peer": string(asker.id), "to_peer": "@" + bob.name + "@beta", "text": "ask by header form"})
+	if status != 200 || sent["error"] != nil {
+		t.Fatalf("ask %d %v", status, sent)
+	}
+	if frame := bob.next(t, "ask by header form"); frame["correlation_id"] != sent["correlation_id"] {
+		t.Fatalf("bob got %v", frame)
+	}
+	result, err := beta.h.sendMail(context.Background(), beta.h.ask.delivery, SendRequest{FromPeer: string(bob.id), To: "@" + asker.name + "@alpha", Message: "back by header form"})
+	if err != nil || !strings.Contains(sendToolResult(result), "delivered") {
+		t.Fatalf("notify back: %v %v", sendToolResult(result), err)
+	}
+	asker.next(t, "back by header form")
+}
