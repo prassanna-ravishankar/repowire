@@ -236,6 +236,20 @@ func TestAnAskGivenUpRecordsItsClose(t *testing.T) {
 	if ask, _ := s.h.ask.asks.Get(cid); ask == nil || ask.Closed {
 		t.Fatalf("a former holder's lost copy closed the ask: %+v", ask)
 	}
+	// Nor while a reply holds its claim: the reply decides.
+	if _, err := s.h.ask.asks.Claim(cid); err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := s.store.EnqueueDelivery(ctx, state.QueuedDelivery{PeerID: string(id), Kind: state.DeliveryAsk, CorrelationID: &cid,
+		FromPeerName: "asker", ToPeerName: "beta", Text: "there?"}, 3600, 10, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.h.loseQueued(ctx, id, *claimed)
+	if ask, _ := s.h.ask.asks.Get(cid); ask == nil || ask.Closed {
+		t.Fatalf("a lost copy closed an ask under a reply's claim: %+v", ask)
+	}
+	s.h.ask.asks.Release(cid)
 	s.h.loseQueued(ctx, id, *row)
 	if ask, _ := s.h.ask.asks.Get(cid); ask == nil || ask.CloseReason != service.CloseUndelivered {
 		t.Fatalf("ask = %+v", ask)

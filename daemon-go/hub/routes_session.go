@@ -17,6 +17,7 @@ package hub
 
 import (
 	"context"
+	"log"
 	"net/http"
 	"strconv"
 	"time"
@@ -322,7 +323,13 @@ func (h *Hub) handleDeliveriesPending(w http.ResponseWriter, r *http.Request) {
 	// The verdict can flip between the pre-check and the drain; the rows are
 	// already gone from the store, so a late denial reports them as dropped
 	// rather than handing them to a peer that cannot take input.
+	// Their traces already say dequeued, so each is recorded dropped too.
 	if target, terr := h.session.reg.ResolvePeer(string(resolved), nil); terr == nil && target != nil && proto.RequireAddressable(nil, target) != nil {
+		if rec, ok := h.session.store.(dropRecorder); ok {
+			if err := rec.RecordDropped(r.Context(), drained, "peer_not_addressable"); err != nil {
+				log.Printf("deliveries: record late-denied drain for %s: %v", resolved, err)
+			}
+		}
 		writeJSON(w, http.StatusOK, PendingDeliveriesResponse{Deliveries: []PendingDelivery{}, DroppedNotAddressable: len(drained), Reason: "peer_not_addressable"})
 		return
 	}
@@ -373,6 +380,12 @@ func (h *Hub) queuedQuestion(d state.QueuedDelivery) bool {
 
 // readableDrainer drains only rows a reader can take, parking the rest in the
 // same transaction; *state.Store is one.
+// dropRecorder records rows a drain took as dropped after the fact: the
+// batch was withheld once the drain had committed.
+type dropRecorder interface {
+	RecordDropped(ctx context.Context, rows []state.QueuedDelivery, reason string) error
+}
+
 type readableDrainer interface {
 	DrainReadable(ctx context.Context, peerID string, maxResults int, now time.Time,
 		held func(state.QueuedDelivery) bool,

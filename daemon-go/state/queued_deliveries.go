@@ -538,9 +538,13 @@ func (s *Store) removeQueued(ctx context.Context, outcome, reason, where string,
 // a stage of each one's trace, naming the peer the copy was for: a traced
 // notify's under its delivery id, and every ask's under its correlation id
 // (#1438), traced before or not (a scheduled ask is not), so how its copy
-// left is always on its record.
+// left is always on its record. An undelivered copy of an ask whose trace
+// already records its close reads dropped (ask_settled): it was not why the
+// ask went unanswered.
 func removeQueuedTx(ctx context.Context, tx *sql.Tx, outcome, reason, where string, args ...any) (int, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT trace_id, kind, delivery_id, peer_id, from_peer_id FROM (
+	rows, err := tx.QueryContext(ctx, `SELECT trace_id, kind, delivery_id, peer_id, from_peer_id,
+			kind = 'ask' AND EXISTS (SELECT 1 FROM delivery_traces t WHERE t.trace_id = q.trace_id AND t.stage IN ('acked', 'closed'))
+		FROM (
 		SELECT CASE kind WHEN 'ask' THEN correlation_id ELSE delivery_id END AS trace_id,
 			kind, delivery_id, peer_id, COALESCE(from_peer_id, '') AS from_peer_id
 		FROM queued_deliveries
@@ -550,31 +554,20 @@ func removeQueuedTx(ctx context.Context, tx *sql.Tx, outcome, reason, where stri
 	if err != nil {
 		return 0, fmt.Errorf("select %s deliveries: %w", outcome, err)
 	}
-	type traced struct{ trace, kind, id, peer, from string }
-	var notifies []traced
+	var left []queueExit
 	for rows.Next() {
-		var t traced
-		if err := rows.Scan(&t.trace, &t.kind, &t.id, &t.peer, &t.from); err != nil {
+		var e queueExit
+		if err := rows.Scan(&e.trace, &e.kind, &e.id, &e.peer, &e.from, &e.settled); err != nil {
 			_ = rows.Close()
 			return 0, fmt.Errorf("scan %s delivery: %w", outcome, err)
 		}
-		notifies = append(notifies, t)
+		left = append(left, e)
 	}
 	if err := rows.Close(); err != nil {
 		return 0, err
 	}
-	status := "fail"
-	if outcome == QueueDequeued {
-		status = "ok"
-	}
-	var detail map[string]any
-	if reason != "" {
-		detail = map[string]any{"reason": reason}
-	}
-	for _, t := range notifies {
-		if err := recordTrace(ctx, tx, t.trace, t.kind, outcome, status, t.id, t.peer, t.from, detail); err != nil {
-			return 0, err
-		}
+	if err := recordExitsTx(ctx, tx, left, outcome, reason); err != nil {
+		return 0, err
 	}
 	res, err := tx.ExecContext(ctx, `DELETE FROM queued_deliveries WHERE `+where, args...)
 	if err != nil {
@@ -582,6 +575,73 @@ func removeQueuedTx(ctx context.Context, tx *sql.Tx, outcome, reason, where stri
 	}
 	n, _ := res.RowsAffected()
 	return int(n), nil
+}
+
+// queueExit is a traced queue row as it leaves: its trace, and whether its
+// ask's close is already recorded.
+type queueExit struct {
+	trace, kind, id, peer, from string
+	settled                     bool
+}
+
+// recordExitsTx records outcome (with reason) on each exit's trace.
+func recordExitsTx(ctx context.Context, tx *sql.Tx, exits []queueExit, outcome, reason string) error {
+	for _, e := range exits {
+		stage, why := outcome, reason
+		if e.settled && outcome != QueueDequeued {
+			stage, why = QueueDropped, "ask_settled"
+		}
+		status := "fail"
+		if stage == QueueDequeued {
+			status = "ok"
+		}
+		var detail map[string]any
+		if why != "" {
+			detail = map[string]any{"reason": why}
+		}
+		if err := recordTrace(ctx, tx, e.trace, e.kind, stage, status, e.id, e.peer, e.from, detail); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// RecordDropped records rows already taken from the queue as dropped for
+// reason, under the same traces their removal used: a drain whose batch was
+// withheld after it committed (the peer stopped taking input meanwhile).
+func (s *Store) RecordDropped(ctx context.Context, rows []QueuedDelivery, reason string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var exits []queueExit
+	for _, d := range rows {
+		e := queueExit{kind: string(d.Kind), id: d.DeliveryID, peer: d.PeerID}
+		if d.FromPeerID != nil {
+			e.from = *d.FromPeerID
+		}
+		switch {
+		case d.Kind == DeliveryAsk && d.CorrelationID != nil && *d.CorrelationID != "":
+			e.trace = *d.CorrelationID
+		case d.Kind == DeliveryNotify:
+			var traced bool
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM delivery_traces WHERE trace_id = ?)`, d.DeliveryID).Scan(&traced); err != nil {
+				return err
+			}
+			if !traced {
+				continue
+			}
+			e.trace = d.DeliveryID
+		default:
+			continue
+		}
+		exits = append(exits, e)
+	}
+	if err := recordExitsTx(ctx, tx, exits, QueueDropped, reason); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // enforceCapTx deletes the oldest rows beyond maxPerPeer for one peer. The
