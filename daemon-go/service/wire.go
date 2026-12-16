@@ -39,9 +39,6 @@ type WireLedger interface {
 	// DeliveryQueued is the delivery queue's answer for a notify traced as
 	// pending: still waiting, or gone (drained or expired).
 	DeliveryQueued(ctx context.Context, deliveryID string, now time.Time) (bool, error)
-	// DeliveryExpired is whether a queued copy is past its TTL but not yet
-	// swept: read when the Wire is read, never on a timer.
-	DeliveryExpired(ctx context.Context, deliveryID string, now time.Time) (bool, error)
 }
 
 // WirePeers resolves a party; *peer.Registry satisfies it.
@@ -346,9 +343,7 @@ func (w *Wire) reduceRows(ctx context.Context, traceID, kind string, rows []stat
 			return WireThread{}, false, err
 		}
 	} else {
-		if err := w.reduceAsk(ctx, &t, rows, ask, tracked); err != nil {
-			return WireThread{}, false, err
-		}
+		w.reduceAsk(&t, rows, ask, tracked)
 	}
 	if t.Open && kind == "ask" {
 		w.askStuck(ctx, &t, ask)
@@ -379,11 +374,10 @@ func (w *Wire) reduceRows(ctx context.Context, traceID, kind string, rows []stat
 type wireAssignment struct {
 	holder   proto.PeerID
 	at       time.Time
-	delivery string // delivered | deferred | undelivered | ""
-	inbox    string // the delivery id of its copy in an ACP holder's inbox
+	delivery string // delivered | deferred | ""
 }
 
-func (w *Wire) reduceAsk(ctx context.Context, t *WireThread, rows []state.TraceRow, ask *Ask, tracked bool) error {
+func (w *Wire) reduceAsk(t *WireThread, rows []state.TraceRow, ask *Ask, tracked bool) {
 	var asker proto.PeerID
 	var assigns []wireAssignment
 	closed, reason := false, ""
@@ -418,14 +412,7 @@ func (w *Wire) reduceAsk(ctx context.Context, t *WireThread, rows []state.TraceR
 				// prompt is written at the next turn (thread_input_accepted)
 				// (#1450). Only the holder's own copy: a former holder's
 				// stage written after a reassign says nothing of this one.
-				cur.delivery, cur.inbox = "deferred", r.DeliveryID
-			case (r.Stage == state.QueueExpired || r.Stage == state.QueueDropped || r.Stage == state.QueueLost) &&
-				cur.delivery == "deferred" && cur.inbox != "" && r.DeliveryID == cur.inbox:
-				// Its ACP inbox copy left undelivered: no turn will take it.
-				// The ask stays open, sent and stuck undelivered (#1486
-				// review). Only that copy: a WebSocket replay that expires
-				// may have landed without its receipt.
-				cur.delivery = "undelivered"
+				cur.delivery = "deferred"
 			}
 		}
 		if r.Stage == "closed" {
@@ -450,7 +437,7 @@ func (w *Wire) reduceAsk(ctx context.Context, t *WireThread, rows []state.TraceR
 			}
 		}
 		if n := len(assigns); n > 0 && assigns[n-1].holder == live[len(live)-1].holder {
-			live[len(live)-1].delivery, live[len(live)-1].inbox = assigns[n-1].delivery, assigns[n-1].inbox
+			live[len(live)-1].delivery = assigns[n-1].delivery
 		}
 		assigns = live
 		if last := assignedAt(ask); last.After(t.LastAt) {
@@ -479,27 +466,12 @@ func (w *Wire) reduceAsk(ctx context.Context, t *WireThread, rows []state.TraceR
 	default:
 		t.Open = true
 		t.State = "sent"
-		if n := len(assigns); n > 0 && assigns[n-1].delivery == "deferred" && assigns[n-1].inbox != "" {
-			// A copy past its TTL that no queue operation has swept yet
-			// can no longer be taken: read it as gone, at read time.
-			expired, err := w.ledger.DeliveryExpired(ctx, assigns[n-1].inbox, w.now())
-			if err != nil {
-				return err
-			}
-			if expired {
-				assigns[n-1].delivery = "undelivered"
-			}
-		}
-		if n := len(assigns); n > 0 && assigns[n-1].delivery == "undelivered" {
-			// Still open, but its holder's inbox copy is gone.
-			t.Stuck = append(t.Stuck, "undelivered")
-		} else if n > 0 && assigns[n-1].delivery != "" {
+		if n := len(assigns); n > 0 && assigns[n-1].delivery != "" {
 			t.State = assigns[n-1].delivery
 		} else if len(assigns) > 1 {
 			t.State = "delegated"
 		}
 	}
-	return nil
 }
 
 // reduceNotify reads a notify's stages as the messaging routes record them:

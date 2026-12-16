@@ -793,19 +793,6 @@ func (s *Store) DeliveryQueued(ctx context.Context, id string, now time.Time) (b
 	return n > 0, nil
 }
 
-// DeliveryExpired reports whether delivery id is still in the queue past
-// its TTL: no worker can claim it, and the next queue operation records it
-// expired. A row handed over (removed) or never queued is not expired.
-func (s *Store) DeliveryExpired(ctx context.Context, id string, now time.Time) (bool, error) {
-	var n int
-	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM queued_deliveries WHERE delivery_id = ? AND expires_at <= ?`,
-		id, formatISO(now.UTC())).Scan(&n)
-	if err != nil {
-		return false, fmt.Errorf("queued delivery %s: %w", id, err)
-	}
-	return n > 0, nil
-}
-
 // DropQueuedForAsk drops what the queue still holds for peerID about ask
 // correlationID, when the ask moved away from peerID or was cancelled
 // (reason), so the old holder does not receive it later. Returns the number
