@@ -75,7 +75,11 @@ func (b *Telegram) echo(ctx context.Context, event map[string]any) {
 			}
 			b.noteShown(sent.MessageID)
 		}
-		if err := b.daemon.RecordRendered(ctx, id, "telegram", strconv.FormatInt(first, 10), rest...); err != nil {
+		err := b.daemon.RecordRendered(ctx, id, "telegram", strconv.FormatInt(first, 10), rest...)
+		if err != nil { // once more now: the next event for this send may never come
+			err = b.daemon.RecordRendered(ctx, id, "telegram", strconv.FormatInt(first, 10), rest...)
+		}
+		if err != nil {
 			log.Printf("telegram: echo %s: %v", id, err)
 			b.noteEcho(id, echoState{known: true, state: send.State, warning: send.Warning, unrecorded: append([]string{strconv.FormatInt(first, 10)}, rest...)})
 			return

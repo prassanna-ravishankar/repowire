@@ -46,7 +46,7 @@ type echoDaemon struct {
 	refs     []string // secondary refs recorded: a reply to any finds the item
 	warning  string
 	text     string
-	failOne  bool // refuse the first /rendered call
+	failOne  int // refuse this many /rendered calls
 }
 
 func (d *echoDaemon) echoText() string {
@@ -66,8 +66,8 @@ func (d *echoDaemon) serve(t *testing.T) *httptest.Server {
 				"id": "inb-9", "text": d.echoText(), "state": d.state, "surface": d.surface, "delivery_warning": d.warning,
 				"to": map[string]any{"name": "orchestrator-claude-code", "label": "Orchestrator"},
 			}}})
-		case r.URL.Path == "/inbox/inb-9/rendered" && d.failOne:
-			d.failOne = false
+		case r.URL.Path == "/inbox/inb-9/rendered" && d.failOne > 0:
+			d.failOne--
 			w.WriteHeader(http.StatusServiceUnavailable)
 		case r.URL.Path == "/inbox/inb-9/rendered":
 			var body map[string]any
@@ -297,10 +297,24 @@ func TestEveryPartOfAnEchoFindsTheSend(t *testing.T) {
 	}
 }
 
-// An echo whose record failed is recorded, every message of it, on the next
-// event for the send, not posted again (#1440 review).
+// An echo whose record fails is tried once more at once, and if that fails
+// too, recorded, every message of it, on the next event for the send, not
+// posted again (#1440 review).
 func TestAnUnrecordedEchoIsRecordedNotRepeated(t *testing.T) {
-	d := &echoDaemon{state: "sent", surface: "app", text: strings.Repeat("word ", 1700), failOne: true}
+	once := &echoDaemon{state: "sent", surface: "app", text: strings.Repeat("word ", 1700), failOne: 1}
+	onceSrv := once.serve(t)
+	defer onceSrv.Close()
+	onceAPI := newFakeTelegramAPI(t, nil)
+	onceBot, _ := newSurfaceBot(t, onceAPI.URL, onceSrv.URL)
+	onceBot.setKeyboard(false)
+	onceBot.echo(context.Background(), map[string]any{"type": "conversation_item", "item_id": "inb-9", "peer": "repow-o", "from_role": "human", "surface": "app", "op": "added"})
+	once.mu.Lock()
+	if once.rendered != "301" || len(once.refs) != len(onceAPI.allCalls())-1 {
+		t.Fatalf("one failed record was not retried: rendered %q refs %d", once.rendered, len(once.refs))
+	}
+	once.mu.Unlock()
+
+	d := &echoDaemon{state: "sent", surface: "app", text: strings.Repeat("word ", 1700), failOne: 2}
 	daemonSrv := d.serve(t)
 	defer daemonSrv.Close()
 	api := newFakeTelegramAPI(t, nil)
