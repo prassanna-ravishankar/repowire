@@ -649,7 +649,7 @@ func TestQueueRecordsEachTracedAskOutcomeUnderItsCorrelationID(t *testing.T) {
 		t.Errorf("the sweep left %d rows", len(left))
 	}
 	// The conversation reads why a copy was dropped.
-	traces, err := s.TracesAbout(ctx, "repow-c", nil, 10)
+	traces, err := s.TracesAbout(ctx, "repow-c", TraceStages{}, nil, 10)
 	reason := ""
 	for _, tr := range traces {
 		if tr.Stage == QueueDropped {

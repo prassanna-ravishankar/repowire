@@ -635,3 +635,49 @@ func TestAllIsASupersetOfDirect(t *testing.T) {
 		}
 	}
 }
+
+// A filtered All page counts only the rows it shows: stages it hides (an
+// item's delivery_uncertain, a plain delivered, a drop that was a move) and
+// stages of a type it was not asked for never take a visible row's place
+// (#1443).
+func TestHiddenStagesTakeNoPlaceOnAFilteredPage(t *testing.T) {
+	s := newInboxStack(t)
+	alpha := s.connect(t, map[string]any{"display_name": "alpha", "circle": "1", "backend": "claude-code", "role": "agent", "path": "/work/alpha"}, nil)
+	ctx := context.Background()
+	record := func(trace, stage, status string) {
+		t.Helper()
+		if err := s.store.RecordTrace(ctx, trace, "notify", stage, status, "", string(alpha.id), "prass", nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	record("t-failed", "send_failed", "fail")
+	record("t-nudge", "nudged", "ok")
+	record("t-drop", "dropped", "fail")
+	for i := 0; i < 12; i++ {
+		trace := fmt.Sprintf("t-noise-%d", i)
+		record(trace, "delivery_uncertain", "ok")
+		record(trace, "delivered", "ok")
+		record(trace, "dropped", "ok")
+	}
+	for i := 0; i < 6; i++ {
+		record(fmt.Sprintf("t-later-%d", i), "nudged", "ok")
+	}
+	page := s.conversation(t, "peer=*&zoom=all&types=delivery&limit=2")
+	if got := itemIDs(page); len(got) != 2 {
+		t.Fatalf("delivery page = %v, want the failed send and the failed drop", got)
+	}
+	excerpts := ""
+	for _, raw := range anyList(page["items"]) {
+		excerpts += fmt.Sprint(raw.(map[string]any)["excerpt"]) + ";"
+	}
+	if excerpts != "not delivered;not delivered;" {
+		t.Fatalf("delivery page excerpts = %q", excerpts)
+	}
+	if page["older"] != nil {
+		t.Fatalf("delivery page has an older cursor %v with nothing older to show", page["older"])
+	}
+	asks := s.conversation(t, "peer=*&zoom=all&types=ask_flow&limit=7")
+	if got := itemIDs(asks); len(got) != 7 {
+		t.Fatalf("ask_flow page = %v, want all seven nudges", got)
+	}
+}

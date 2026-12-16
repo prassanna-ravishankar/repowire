@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"strings"
 )
 
 // inboxItemsWhere selects inbox items by a where clause (with any ORDER BY
@@ -129,12 +130,29 @@ func (s *Store) TracesOf(ctx context.Context, traceIDs []string) ([]ActivityTrac
 	return s.tracesWhere(ctx, `trace_id IN (`+placeholders(len(traceIDs))+`) ORDER BY ts, id`, anyList(traceIDs)...)
 }
 
+// TraceStages narrows TracesAbout to the stages a reader shows: Shown
+// always, OnFail only when recorded failed. The zero value is every stage.
+type TraceStages struct{ Shown, OnFail []string }
+
 // TracesAbout pages the stages naming a peer (every stage when peer is ""),
-// newest first.
-func (s *Store) TracesAbout(ctx context.Context, peer string, before *PageCursor, limit int) ([]ActivityTrace, error) {
+// of the given stages, newest first. The stages are chosen before the limit,
+// so a stage the reader hides never takes a row's place on a page (#1443).
+func (s *Store) TracesAbout(ctx context.Context, peer string, stages TraceStages, before *PageCursor, limit int) ([]ActivityTrace, error) {
 	where, args := `1 = 1`, []any{}
 	if peer != "" {
 		where, args = `(peer_id = ? OR from_peer_id = ?)`, []any{peer, peer}
+	}
+	if len(stages.Shown)+len(stages.OnFail) > 0 {
+		var or []string
+		if len(stages.Shown) > 0 {
+			or = append(or, `stage IN (`+placeholders(len(stages.Shown))+`)`)
+			args = append(args, anyList(stages.Shown)...)
+		}
+		if len(stages.OnFail) > 0 {
+			or = append(or, `(stage IN (`+placeholders(len(stages.OnFail))+`) AND status = 'fail')`)
+			args = append(args, anyList(stages.OnFail)...)
+		}
+		where += ` AND (` + strings.Join(or, ` OR `) + `)`
 	}
 	if before != nil {
 		// Compared and ordered by the item id ("tr-" + id), so a page merged

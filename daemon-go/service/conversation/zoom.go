@@ -96,6 +96,26 @@ var traceLabels = map[string]string{
 	"delegated": "handed to another agent", "reassigned": "reassigned", "nudged": "nudged", "cancelled": "withdrawn",
 }
 
+// TraceStages are the stages TraceItem shows as a type the reader wants, so
+// a page's limit counts only rows it can show (#1443).
+func TraceStages(want func(typ string) bool) state.TraceStages {
+	var out state.TraceStages
+	for stage := range traceLabels {
+		typ := "delivery"
+		if askFlow[stage] {
+			typ = "ask_flow"
+		}
+		if want(typ) {
+			out.Shown = append(out.Shown, stage)
+		}
+	}
+	sort.Strings(out.Shown)
+	if want("delivery") {
+		out.OnFail = []string{"dropped"} // a failed drop is "not delivered"
+	}
+	return out
+}
+
 // Queued reports whether a trace stage is a delivery waiting for its
 // recipient; the caller shows it only while the trace has not settled.
 func Queued(stage string) bool { return traceLabels[stage] == "queued for its next turn" }

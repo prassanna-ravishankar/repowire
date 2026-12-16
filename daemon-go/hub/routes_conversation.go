@@ -587,7 +587,7 @@ func (h *Hub) allPage(ctx context.Context, ix convIndex, peer string, cursor *st
 		}
 	}
 	if want("ask_flow") || want("delivery") {
-		traces, err := h.store.TracesAbout(ctx, filter, cursor, n)
+		traces, err := h.store.TracesAbout(ctx, filter, conversation.TraceStages(want), cursor, n)
 		if err != nil {
 			return nil, nil, err
 		}
