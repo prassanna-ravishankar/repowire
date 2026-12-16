@@ -597,6 +597,13 @@ func (a *ACPPeers) start(ctx context.Context, s ACPSpawn, from *ACPAdoption) (AC
 		_, _ = a.reg.MarkOfflineWithReason(ctx, id, true, "acp_spawn_failed")
 		return fail(fmt.Errorf("issue identity: %w", err))
 	}
+	// The active binding is what brings the peer back after a daemon
+	// restart: it is written before the peer runs, and a start that cannot
+	// write it fails rather than run a peer nothing would take back.
+	if err := a.bindActive(startCtx, id, s, p.session); err != nil {
+		_, _ = a.reg.MarkOfflineWithReason(ctx, id, true, "acp_spawn_failed")
+		return fail(fmt.Errorf("record the session binding: %w", err))
+	}
 	a.mu.Lock()
 	if a.closed {
 		a.mu.Unlock()
@@ -611,7 +618,6 @@ func (a *ACPPeers) start(ctx context.Context, s ACPSpawn, from *ACPAdoption) (AC
 	}
 	a.peers[id] = p
 	a.mu.Unlock()
-	a.bind(ctx, id, s, p.session, state.BindingActive, "")
 	go p.work()
 	go p.watch()
 	return ACPSpawned{PeerID: id, DisplayName: name, SessionID: p.session}, nil
@@ -736,26 +742,16 @@ func (a *ACPPeers) markLost(ctx context.Context, id proto.PeerID, s ACPSpawn, se
 }
 
 // endBinding writes status (lost or archived) to session's binding while it
-// is still id's: a binding a later adopt took over (another peer's) is not
-// id's to change, and an archive (an operator close) is never made lost
-// again. Its writers hold id's lifecycle reservation, which orders them
-// with a publish.
+// is still id's (state.EndBinding, one conditional write): a binding a later
+// adopt took over (another peer's) is not id's to change, and an archive (an
+// operator close) is never made lost again.
 func (a *ACPPeers) endBinding(ctx context.Context, id proto.PeerID, s ACPSpawn, session string, status state.BindingStatus, reason string) {
-	if a.store != nil {
-		bk := string(s.Backend)
-		b, err := a.store.GetByRuntimeSession(ctx, session, &bk, nil)
-		if err != nil {
-			log.Printf("acp: binding of %s: %v", id, err)
-			return
-		}
-		if b != nil && (b.PeerID == nil || proto.PeerID(*b.PeerID) != id) {
-			return
-		}
-		if b != nil && status == state.BindingLost && b.Status == state.BindingArchived {
-			return
-		}
+	if a.store == nil {
+		return
 	}
-	a.bind(ctx, id, s, session, status, reason)
+	if _, err := a.store.EndBinding(ctx, s.Backend, session, id, status, map[string]any{"ended": reason}); err != nil {
+		log.Printf("acp: binding of %s: %v", id, err)
+	}
 }
 
 // Hold takes id's lifecycle reservation for an operator close (kill,
@@ -779,40 +775,40 @@ func (a *ACPPeers) Retire(ctx context.Context, id proto.PeerID) {
 		log.Printf("acp: bindings of closed %s: %v", id, err)
 		return
 	}
+	a.archiveClosed(ctx, id, bindings)
+}
+
+// archiveClosed archives closed id's ACP bindings among bindings, each only
+// while id still owns it: bindings may be stale by the time it writes.
+func (a *ACPPeers) archiveClosed(ctx context.Context, id proto.PeerID, bindings []*state.SessionBinding) {
 	for _, b := range bindings {
 		if b.Status == state.BindingArchived || b.Metadata["container"] != ACPInProcess || b.RuntimeSessionID == nil {
 			continue
 		}
-		path := b.ProjectPath
-		if _, err := a.store.UpsertObservation(ctx, state.Observation{
-			PeerID: b.PeerID, Backend: b.Backend, ProjectPath: &path, RuntimeSessionID: b.RuntimeSessionID, RuntimeSourceURI: b.RuntimeSourceURI,
-			Status: state.BindingArchived, Metadata: map[string]any{"ended": "operator_close"},
-		}); err != nil {
+		// Conditional on id still owning it: an adopt that took the
+		// conversation over meanwhile keeps its binding.
+		if _, err := a.store.EndBinding(ctx, proto.AgentType(b.Backend), *b.RuntimeSessionID, id, state.BindingArchived, map[string]any{"ended": "operator_close"}); err != nil {
 			log.Printf("acp: archive binding of closed %s: %v", id, err)
 		}
 	}
 }
 
-// bind records the session in its binding: active while the plug runs it,
-// and still active after the daemon stops, which is what Adoptable reads;
-// archived once killed; lost when it ends on its own or cannot come back.
-// The command is kept as it was run, never filled in.
-func (a *ACPPeers) bind(ctx context.Context, id proto.PeerID, s ACPSpawn, session string, status state.BindingStatus, ended string) {
+// bindActive records the session in its binding, active: while the plug
+// runs it, and still after the daemon stops, which is what Adoptable reads.
+// It ends archived once killed, lost when agy ends on its own or cannot come
+// back (endBinding). The command is kept as it was run, never filled in.
+func (a *ACPPeers) bindActive(ctx context.Context, id proto.PeerID, s ACPSpawn, session string) error {
 	if a.store == nil {
-		return
+		return nil
 	}
 	pid, path := string(id), s.Path
 	metadata := map[string]any{"container": ACPInProcess, "command": s.Command, "profile": s.Profile, "circle": s.Circle, "role": string(s.Role), "machine": s.Machine}
-	if ended != "" {
-		metadata["ended"] = ended
-	}
 	source := ACPSourceURI(session)
-	if _, err := a.store.UpsertObservation(ctx, state.Observation{
+	_, err := a.store.UpsertObservation(ctx, state.Observation{
 		PeerID: &pid, Backend: string(s.Backend), ProjectPath: &path, RuntimeSessionID: &session, RuntimeSourceURI: &source,
-		Provenance: map[string]any{"source_kind": "acp_plug"}, Status: status, Metadata: metadata,
-	}); err != nil {
-		log.Printf("acp: binding for %s: %v", id, err)
-	}
+		Provenance: map[string]any{"source_kind": "acp_plug"}, Status: state.BindingActive, Metadata: metadata,
+	})
+	return err
 }
 
 func (a *ACPPeers) get(id proto.PeerID) *acpPeer {

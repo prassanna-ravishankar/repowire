@@ -282,6 +282,26 @@ func (s *Store) findExistingBinding(ctx context.Context, peerID *string, backend
 }
 
 // GetSessionBinding fetches a binding by its repowire_session_id, or nil if absent.
+// EndBinding sets status (lost or archived) on backend's binding of
+// runtimeSessionID while peerID still owns it, merging metadata in, and
+// reports whether it changed one. An archived binding is never made lost
+// again. It is one conditional UPDATE, so a binding another peer took over
+// in the meantime is never written back to peerID.
+func (s *Store) EndBinding(ctx context.Context, backend proto.AgentType, runtimeSessionID string, peerID proto.PeerID, status BindingStatus, metadata map[string]any) (bool, error) {
+	res, err := s.db.ExecContext(ctx, `UPDATE session_bindings
+		SET status = ?, metadata = json_patch(COALESCE(metadata, '{}'), ?), last_seen_at = ?
+		WHERE runtime_session_id = ? AND backend = ? AND peer_id = ?
+		  AND NOT (status = ? AND ? = ?)`,
+		string(status), dumpJSONObject(metadata), nowISO(),
+		runtimeSessionID, string(backend), string(peerID),
+		string(BindingArchived), string(status), string(BindingLost))
+	if err != nil {
+		return false, fmt.Errorf("end session binding of %s: %w", peerID, err)
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
 func (s *Store) GetSessionBinding(ctx context.Context, repowireSessionID string) (*SessionBinding, error) {
 	q := `SELECT ` + sessionBindingColumns + ` FROM session_bindings WHERE repowire_session_id = ?`
 	b, err := sbScan(s.db.QueryRowContext(ctx, q, repowireSessionID))

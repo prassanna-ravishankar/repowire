@@ -3,6 +3,7 @@ package hub
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"github.com/repowire/repowire/daemon-go/config"
@@ -1100,9 +1101,14 @@ func TestAnOperatorCloseOfAHeldPeerIsBusy(t *testing.T) {
 	if detail := se.Detail.(map[string]any); detail["error"] != "busy" || detail["retry_after_seconds"] == nil {
 		t.Fatalf("kill detail = %v, want busy with a retry hint", detail)
 	}
-	code, msg := s.h.unregisterPeerImpl(httptest.NewRequest(http.MethodDelete, "/peers/"+string(id), nil), string(id), nil, true)
-	if code != http.StatusConflict || !strings.HasPrefix(msg, "busy") {
-		t.Fatalf("DELETE of a held peer: %d %s, want 409 busy", code, msg)
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodDelete, "/peers/"+string(id), nil)
+	req.SetPathValue("name", string(id))
+	s.h.handleDeletePeer(rec, req)
+	var body map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &body)
+	if rec.Code != http.StatusConflict || body["error"] != "busy" || body["retry_after_seconds"] == nil || body["detail"] == "" {
+		t.Fatalf("DELETE of a held peer: %d %v, want 409 busy with a retry hint", rec.Code, body)
 	}
 	if p, ok := s.reg.GetPeer(id); !ok || p == nil {
 		t.Fatal("a refused close removed the peer")

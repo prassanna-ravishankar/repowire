@@ -1678,7 +1678,7 @@ func TestAnExitAfterACloseLeavesTheConversationArchived(t *testing.T) {
 	t.Cleanup(func() { store.Close() })
 	a := &ACPPeers{store: store}
 	p := &acpPeer{plug: a, id: "repow-dev-racer", spec: ACPSpawn{Backend: proto.AgentAntigravity, Path: "/work", Circle: "dev"}, session: "s-race"}
-	a.bind(ctx, p.id, p.spec, p.session, state.BindingActive, "")
+	_ = a.bindActive(ctx, p.id, p.spec, p.session)
 	a.Retire(ctx, p.id) // the close, before the exit is written
 	a.markLost(ctx, p.id, p.spec, p.session, "acp_exited")
 	if b, _ := store.GetByRuntimeSession(ctx, "s-race", nil, nil); b == nil || b.Status != state.BindingArchived {
@@ -1687,14 +1687,14 @@ func TestAnExitAfterACloseLeavesTheConversationArchived(t *testing.T) {
 	// A late exit of a closed peer whose conversation was adopted again (a
 	// new peer's active binding) leaves the new peer's binding alone.
 	newer := &acpPeer{plug: a, id: "repow-dev-newer", spec: p.spec, session: "s-race"}
-	a.bind(ctx, newer.id, newer.spec, newer.session, state.BindingActive, "")
+	_ = a.bindActive(ctx, newer.id, newer.spec, newer.session)
 	a.markLost(ctx, p.id, p.spec, p.session, "acp_exited")
 	if b, _ := store.GetByRuntimeSession(ctx, "s-race", nil, nil); b == nil || b.Status != state.BindingActive || *b.PeerID != string(newer.id) {
 		t.Fatalf("binding after the old peer's late exit = %+v, want the new peer's, active", b)
 	}
 	// Without a close, an exit is lost.
 	q := &acpPeer{plug: a, id: "repow-dev-exited", spec: p.spec, session: "s-exit"}
-	a.bind(ctx, q.id, q.spec, q.session, state.BindingActive, "")
+	_ = a.bindActive(ctx, q.id, q.spec, q.session)
 	a.markLost(ctx, q.id, q.spec, q.session, "acp_exited")
 	if b, _ := store.GetByRuntimeSession(ctx, "s-exit", nil, nil); b == nil || b.Status != state.BindingLost {
 		t.Fatalf("binding after a plain exit = %+v, want lost", b)
@@ -1834,11 +1834,55 @@ func TestALateStopNeverArchivesAReplacementsBinding(t *testing.T) {
 	r := newACPRig(t)
 	ctx := context.Background()
 	spawned, ap := r.mustSpawn(t)
-	r.plug.bind(ctx, "p-new", ap.spec, ap.session, state.BindingActive, "") // the re-adopt
+	_ = r.plug.bindActive(ctx, "p-new", ap.spec, ap.session) // the re-adopt
 	if err := r.plug.StopPeer(ctx, &proto.Peer{PeerID: spawned.PeerID}); err != nil {
 		t.Logf("stop: %v", err)
 	}
 	if got := r.bindingStatus(t, "p-new"); got != state.BindingActive {
 		t.Fatalf("the replacement's binding = %s, want active", got)
+	}
+}
+
+// A close that read its bindings before a re-adopt took the conversation
+// over leaves the replacement's binding active: the archive is conditional
+// on the closed peer still owning it (#1197 review).
+func TestAStaleCloseNeverArchivesAReplacementsBinding(t *testing.T) {
+	r := newACPRig(t)
+	ctx := context.Background()
+	spawned, ap := r.mustSpawn(t)
+	stale, err := r.store.ListBindingsByPeer(ctx, string(spawned.PeerID))
+	if err != nil || len(stale) == 0 {
+		t.Fatalf("bindings: %v %v", stale, err)
+	}
+	_ = r.plug.bindActive(ctx, "p-new", ap.spec, ap.session) // the re-adopt
+	r.plug.archiveClosed(ctx, spawned.PeerID, stale)
+	if got := r.bindingStatus(t, "p-new"); got != state.BindingActive {
+		t.Fatalf("the replacement's binding = %s, want active", got)
+	}
+}
+
+// A start that cannot record its active binding fails, and nothing runs: a
+// peer without one would not come back after a daemon restart (#1197 review).
+func TestAStartThatCannotBindFails(t *testing.T) {
+	r := newACPRig(t)
+	db, err := sql.Open("sqlite", "file:"+r.dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for _, trigger := range []string{"INSERT", "UPDATE"} {
+		if _, err := db.Exec(`CREATE TRIGGER no_binding_` + trigger + ` BEFORE ` + trigger + ` ON session_bindings BEGIN SELECT RAISE(ABORT, 'disk full'); END`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, err = r.spawn(t, r.dir)
+	if err == nil || !strings.Contains(err.Error(), "session binding") {
+		t.Fatalf("spawn = %v, want a binding failure", err)
+	}
+	r.plug.mu.Lock()
+	running := len(r.plug.peers)
+	r.plug.mu.Unlock()
+	if running != 0 {
+		t.Fatalf("%d peers run without a binding", running)
 	}
 }
