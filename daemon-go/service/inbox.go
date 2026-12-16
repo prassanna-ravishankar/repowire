@@ -55,6 +55,7 @@ type InboxStore interface {
 	InboxSeq(ctx context.Context) (int64, error)
 	ListInbox(ctx context.Context, filter state.InboxFilter) ([]state.InboxItem, error)
 	RecordInboxPush(ctx context.Context, itemID string, push state.InboxPush) error
+	AddInboxRefs(ctx context.Context, itemID, surface string, refs []string) error
 	InboxItemBySurfaceRef(ctx context.Context, surface, ref string) (*state.InboxItem, error)
 	AllUnrepliedInboxAsks(ctx context.Context) ([]state.InboxItem, error)
 	UnresolvedOutboundAsks(ctx context.Context, cid string) ([]state.InboxItem, error)
@@ -385,7 +386,20 @@ func (i *Inbox) recordOutboundItem(ctx context.Context, item *state.InboxItem, s
 // message id), and as each of more (its other messages: the rest of a split
 // text, a note under it), so BySurfaceRef finds the item from a reply to any
 // of them. ref stays the one later edits and thread replies anchor to.
+// Already shown there as ref, the item only gains the refs: its push's
+// status and time stay, which reconnect catch-up reads as its cutoff.
 func (i *Inbox) RecordRendered(ctx context.Context, itemID, surface, ref string, more ...string) error {
+	item, err := i.store.InboxItem(ctx, itemID)
+	if err != nil {
+		return err
+	}
+	if item != nil {
+		for _, push := range item.Pushes {
+			if push.Surface == surface && push.SurfaceRef == ref && push.Status == state.PushPushed {
+				return i.store.AddInboxRefs(ctx, itemID, surface, more)
+			}
+		}
+	}
 	return i.store.RecordInboxPush(ctx, itemID, state.InboxPush{Surface: surface, Status: state.PushPushed, SurfaceRef: ref, Refs: more})
 }
 

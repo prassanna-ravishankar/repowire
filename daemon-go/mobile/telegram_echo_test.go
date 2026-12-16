@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -44,6 +45,7 @@ type echoDaemon struct {
 	refs     []string // secondary refs recorded: a reply to any finds the item
 	warning  string
 	text     string
+	failOne  bool // refuse the first /rendered call
 }
 
 func (d *echoDaemon) echoText() string {
@@ -63,13 +65,18 @@ func (d *echoDaemon) serve(t *testing.T) *httptest.Server {
 				"id": "inb-9", "text": d.echoText(), "state": d.state, "surface": d.surface, "delivery_warning": d.warning,
 				"to": map[string]any{"name": "orchestrator-claude-code", "label": "Orchestrator"},
 			}}})
+		case r.URL.Path == "/inbox/inb-9/rendered" && d.failOne:
+			d.failOne = false
+			w.WriteHeader(http.StatusServiceUnavailable)
 		case r.URL.Path == "/inbox/inb-9/rendered":
 			var body map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&body)
 			d.rendered = textField(body, "surface_ref")
 			extra, _ := body["surface_refs"].([]any)
-			for _, ref := range extra {
-				d.refs = append(d.refs, ref.(string))
+			for _, ref := range extra { // a set, as the daemon's refs are
+				if !slices.Contains(d.refs, ref.(string)) {
+					d.refs = append(d.refs, ref.(string))
+				}
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
 		case r.URL.Path == "/inbox/inb-9":
@@ -223,5 +230,23 @@ func TestEveryPartOfAnEchoFindsTheSend(t *testing.T) {
 	defer d.mu.Unlock()
 	if d.rendered != "301" || len(d.refs) != len(sent)-1 || d.refs[0] != "302" || d.refs[len(d.refs)-1] != jsonInt(int64(300+len(sent))) {
 		t.Fatalf("rendered %q refs %v for %d messages", d.rendered, d.refs, len(sent))
+	}
+}
+
+// The note's record carries the echo's other parts too, so it recovers a
+// split echo whose own record failed (#1444).
+func TestTheNoteRecordCarriesTheEchoParts(t *testing.T) {
+	d := &echoDaemon{state: "sent", surface: "app", text: strings.Repeat("word ", 1700), warning: "delivery to bob is uncertain; do not resend", failOne: true}
+	daemonSrv := d.serve(t)
+	defer daemonSrv.Close()
+	api := newFakeTelegramAPI(t, nil)
+	bot, _ := newSurfaceBot(t, api.URL, daemonSrv.URL)
+	bot.setKeyboard(false)
+	bot.echo(context.Background(), map[string]any{"type": "conversation_item", "item_id": "inb-9", "peer": "repow-o", "from_role": "human", "surface": "app", "op": "added"})
+	sent := api.allCalls() // the parts, then the note
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.rendered != "301" || len(d.refs) != len(sent)-1 {
+		t.Fatalf("rendered %q refs %v for %d messages, want every part and the note", d.rendered, d.refs, len(sent))
 	}
 }

@@ -79,7 +79,7 @@ func (b *Telegram) echo(ctx context.Context, event map[string]any) {
 		} else if sent.MessageID != 0 {
 			// A reply to the note continues the send's thread, as one to the
 			// echo does, rather than starting a new message (#1444).
-			if err := b.daemon.RecordRendered(ctx, id, "telegram", strconv.FormatInt(first, 10), strconv.FormatInt(sent.MessageID, 10)); err != nil {
+			if err := b.daemon.RecordRendered(ctx, id, "telegram", strconv.FormatInt(first, 10), append(rest, strconv.FormatInt(sent.MessageID, 10))...); err != nil {
 				log.Printf("telegram: echo %s: record caveat note: %v", id, err)
 			}
 		}

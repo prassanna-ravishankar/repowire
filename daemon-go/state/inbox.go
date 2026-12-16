@@ -454,6 +454,30 @@ func (s *Store) ResetReleasingInboxPushes(ctx context.Context) (int64, error) {
 
 // InboxItemBySurfaceRef finds the item a surface rendered as ref (for a
 // Telegram reply-to, the message_id of any chunk). (nil, nil) when unknown.
+// AddInboxRefs makes refs more of the messages surface showed item as, so
+// InboxItemBySurfaceRef finds it from a reply to any of them. The item's
+// push on surface (its status, rendering ref and time) is left as it is.
+func (s *Store) AddInboxRefs(ctx context.Context, itemID, surface string, refs []string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin inbox refs tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	for _, ref := range refs {
+		if ref == "" {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO inbox_refs(surface, ref, item_id) VALUES (?, ?, ?)`,
+			surface, ref, itemID); err != nil {
+			return fmt.Errorf("add inbox ref: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit inbox refs: %w", err)
+	}
+	return nil
+}
+
 func (s *Store) InboxItemBySurfaceRef(ctx context.Context, surface, ref string) (*InboxItem, error) {
 	var id string
 	err := s.db.QueryRowContext(ctx, `SELECT item_id FROM inbox_refs WHERE surface = ? AND ref = ?`,

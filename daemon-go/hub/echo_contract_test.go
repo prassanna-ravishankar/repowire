@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/repowire/repowire/daemon-go/proto"
 	"github.com/repowire/repowire/daemon-go/service"
@@ -33,8 +34,9 @@ func TestHumanSendEchoContract(t *testing.T) {
 	first := carol.waitFrame(func(f map[string]any) bool { return strings.HasPrefix(fmt.Sprint(f["text"]), "ship it") })
 	postJSON(t, s.srv.URL+"/ack", map[string]any{"correlation_id": first["correlation_id"], "from_peer": string(carol.id), "message": "shipped"}).Body.Close()
 
-	// Telegram echoes it as its message 501 and records that.
-	resp := postJSON(t, s.srv.URL+"/inbox/"+id+"/rendered", map[string]any{"surface": "telegram", "surface_ref": "501"})
+	// Telegram echoes it as its messages 501 and 510 (a split) and records
+	// that.
+	resp := postJSON(t, s.srv.URL+"/inbox/"+id+"/rendered", map[string]any{"surface": "telegram", "surface_ref": "501", "surface_refs": []string{"510"}})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("rendered = %d", resp.StatusCode)
 	}
@@ -54,6 +56,24 @@ func TestHumanSendEchoContract(t *testing.T) {
 		return f["text"] != nil && f["from_role"] == "human" && strings.Contains(fmt.Sprint(f["text"]), "and the docs")
 	})
 
+	pushTime := func() string {
+		got, err := http.Get(s.srv.URL + "/inbox/" + id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range decodeBody(t, got)["pushes"].([]any) {
+			if push := p.(map[string]any); push["surface"] == "telegram" {
+				return fmt.Sprint(push["ts"])
+			}
+		}
+		return ""
+	}
+	before := pushTime()
+	time.Sleep(5 * time.Millisecond) // a rewrite would carry a later time
+	// A reply to the echo's second part continues the thread too.
+	if out := decodeBody(t, postJSON(t, s.srv.URL+"/inbox/reply", map[string]any{"surface": "telegram", "surface_ref": "510", "ref": "511", "text": "and the part two"})); out["item_id"] != id {
+		t.Fatalf("reply to the echo's second part = %v", out)
+	}
 	// The caveat note posted under the echo is recorded as the item's too,
 	// as a secondary ref: a swipe-reply to it continues the same thread, and
 	// the echo stays the ref edits anchor to (#1444).
@@ -83,6 +103,11 @@ func TestHumanSendEchoContract(t *testing.T) {
 	}
 	if telegram != "501" {
 		t.Fatalf("pushes = %v, want telegram's primary ref still the echo 501", pushes)
+	}
+	// Only a ref was added: the push keeps its time, which reconnect
+	// catch-up reads as its cutoff.
+	if after := pushTime(); before == "" || after != before {
+		t.Fatalf("telegram push time %q became %q", before, after)
 	}
 
 	if resp := postJSON(t, s.srv.URL+"/inbox/nope/rendered", map[string]any{"surface": "telegram", "surface_ref": "9"}); resp.StatusCode != http.StatusNotFound {
