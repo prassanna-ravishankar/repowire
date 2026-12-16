@@ -62,9 +62,11 @@ func (b *Telegram) echo(ctx context.Context, event map[string]any) {
 				rest = append(rest, strconv.FormatInt(sent.MessageID, 10))
 			}
 			b.noteShown(sent.MessageID)
-		}
-		if err := b.daemon.RecordRendered(ctx, id, "telegram", strconv.FormatInt(first, 10), rest...); err != nil {
-			log.Printf("telegram: echo %s: %v", id, err)
+			// Each part is recorded as it lands, so a reply to it while
+			// later parts are still being sent continues the thread.
+			if err := b.daemon.RecordRendered(ctx, id, "telegram", strconv.FormatInt(first, 10), rest...); err != nil {
+				log.Printf("telegram: echo %s: %v", id, err)
+			}
 		}
 	}
 	if send.Warning != "" && send.Warning != prev.warning {
