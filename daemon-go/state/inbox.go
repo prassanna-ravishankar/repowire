@@ -637,6 +637,15 @@ func (s *Store) MarkOutboundRead(ctx context.Context, traceID string) (id string
 	if err != nil {
 		return "", false, fmt.Errorf("mark outbound %s read: %w", traceID, err)
 	}
+	// The trace keeps the kind it began as: an ask turned into mail
+	// (OutboundAskToMail) still reads as its ask on the Wire.
+	var first sql.NullString
+	if err := tx.QueryRowContext(ctx, `SELECT kind FROM delivery_traces WHERE trace_id = ? ORDER BY seq LIMIT 1`, traceID).Scan(&first); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return "", false, fmt.Errorf("mark outbound %s read: %w", traceID, err)
+	}
+	if first.String != "" {
+		kind = first.String
+	}
 	if err := recordTrace(ctx, tx, traceID, kind, StageRecipientRead, "ok", traceID, to.String, from.String, map[string]any{"item_id": id}); err != nil {
 		return "", false, fmt.Errorf("mark outbound %s read: %w", traceID, err)
 	}

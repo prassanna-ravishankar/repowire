@@ -425,3 +425,44 @@ func TestTheSamePushAgainKeepsItsTime(t *testing.T) {
 		t.Fatalf("a new status kept time %s", moved)
 	}
 }
+
+// A read receipt is recorded on the send's trace in the same transaction,
+// from the human to the recipient, under the kind the trace began as: an
+// ask the human sent that became mail stays its ask on the Wire (#1484).
+func TestAReadReceiptIsTheSendsDelivery(t *testing.T) {
+	ctx := context.Background()
+	store := newInboxStore(t)
+	for _, c := range []struct{ trace, kind string }{{"notif-1", "notify"}, {"ask-1", "ask"}} {
+		item := &InboxItem{Direction: InboxOut, Kind: c.kind, TraceID: c.trace, TraceKind: c.kind, CorrelationID: c.trace, FromPeerID: "repow-h", FromName: "human", ToPeerID: "remote:beta:bob", ToName: "bob@beta", Text: "hi"}
+		if err := store.InsertInboxItem(ctx, item); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.RecordTrace(ctx, c.trace, c.kind, "created", "ok", c.trace, "remote:beta:bob", "repow-h", nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n, err := store.OutboundAskToMail(ctx, "ask-1"); err != nil || n != 1 {
+		t.Fatalf("to mail: %d %v", n, err)
+	}
+	for trace, kind := range map[string]string{"notif-1": "notify", "ask-1": "ask"} {
+		if _, changed, err := store.MarkOutboundRead(ctx, trace); err != nil || !changed {
+			t.Fatalf("%s: read %v %v", trace, changed, err)
+		}
+		if _, changed, _ := store.MarkOutboundRead(ctx, trace); changed {
+			t.Fatalf("%s: a repeated receipt changed it", trace)
+		}
+		rows, err := store.StagesFor(ctx, trace)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []TraceRow
+		for _, r := range rows {
+			if r.Stage == StageRecipientRead {
+				got = append(got, r)
+			}
+		}
+		if len(got) != 1 || got[0].Kind != kind || got[0].PeerID != "remote:beta:bob" || got[0].FromPeerID != "repow-h" {
+			t.Fatalf("%s receipt stages = %+v", trace, got)
+		}
+	}
+}
