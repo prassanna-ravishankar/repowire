@@ -2115,3 +2115,29 @@ func TestAStartBlockedOnADeafAgentEndsAtItsBound(t *testing.T) {
 	}
 	claim.release()
 }
+
+// The retention sweep never deletes a transcript a peer holds open, as a
+// re-adopt does before its binding is active again; once it is closed, the
+// sweep's clock applies (#1197 review).
+func TestTheSweepSparesAnOpenTranscript(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	ctx := context.Background()
+	store := statetest.NewStore(t, filepath.Join(t.TempDir(), "state.db"))
+	tr := openACPTranscript("s-reopened")
+	if tr == nil {
+		t.Fatal("no transcript")
+	}
+	file := filepath.Join(ACPTranscriptDir(), ACPTranscriptName("s-reopened"))
+	old := time.Now().Add(-30 * 24 * time.Hour)
+	if err := os.Chtimes(file, old, old); err != nil {
+		t.Fatal(err)
+	}
+	week := state.RetentionPolicy{Content: 7 * 24 * time.Hour}
+	if got := ExpireACPTranscripts(store)(ctx, week, time.Now()); got["acp_transcripts.delete"] != 0 {
+		t.Fatalf("the sweep deleted an open transcript: %v", got)
+	}
+	tr.close()
+	if got := ExpireACPTranscripts(store)(ctx, week, time.Now()); got["acp_transcripts.delete"] != 1 {
+		t.Fatalf("a closed old transcript was kept: %v", got)
+	}
+}

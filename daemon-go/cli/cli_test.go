@@ -1228,3 +1228,19 @@ func TestAnEmptySessionFlagIsRefused(t *testing.T) {
 		server.Close()
 	}
 }
+
+// A bare --include-hidden lists hidden peers too: the list asks without the
+// listed filter (#1197 review).
+func TestABareIncludeHiddenDropsTheListedFilter(t *testing.T) {
+	var query url.Values
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		query = r.URL.Query()
+		_ = json.NewEncoder(w).Encode(map[string]any{"peers": []any{}})
+	}))
+	defer server.Close()
+	c := &client{base: server.URL, http: server.Client()}
+	_ = peerCommand(c, []string{"list", "--include-hidden", "--json"})
+	if query == nil || query.Has("listed") {
+		t.Fatalf("query = %v, want no listed filter", query)
+	}
+}

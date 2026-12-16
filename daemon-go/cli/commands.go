@@ -276,7 +276,9 @@ func peerCommand(c *client, argv []string) int {
 				body[key] = value
 			}
 		}
-		if given := a.flags["session"]; len(given) > 0 && given[len(given)-1] == "" {
+		// A bare or empty flag reads as "true" (the parser's bare-flag
+		// value), which no agy conversation id is: refused, never adopted.
+		if given := a.flags["session"]; len(given) > 0 && (given[len(given)-1] == "" || given[len(given)-1] == "true") {
 			return usage("--session needs the id of the conversation to adopt")
 		}
 		if session := a.string("session", ""); session != "" {
