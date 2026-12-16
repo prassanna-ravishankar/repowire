@@ -138,6 +138,9 @@ func inboxCommand(c *client, argv []string) int {
 		}
 		fmt.Println(inboxLine(item))
 		fmt.Println(stringValue(item, "text"))
+		if w := stringValue(item, "delivery_warning"); w != "" {
+			fmt.Printf("warning: %s\n", w)
+		}
 		for _, raw := range anySlice(item["pushes"]) {
 			push, _ := raw.(map[string]any)
 			fmt.Printf("  %s: %s %s\n", stringValue(push, "surface"), stringValue(push, "status"), stringValue(push, "error_class"))
@@ -170,6 +173,14 @@ func inboxCommand(c *client, argv []string) int {
 			return 0
 		}
 		fmt.Printf("%s %s\n", replyOutcome(stringValue(result, "action")), stringValue(result, "correlation_id"))
+		if w := stringValue(result, "warning"); w != "" {
+			// Uncertain delivery: do not resend. The sent item is where
+			// to check it again (inbox read --human --peek ID) (#1441).
+			if item := stringValue(result, "sent_item"); item != "" {
+				w += " (" + item + ")"
+			}
+			fmt.Printf("warning: %s\n", w)
+		}
 		return 0
 	}
 	return usage("inbox [list|show|read|reply|send|forward]")
@@ -223,8 +234,9 @@ func printInbox(result map[string]any, title string, shown map[string]bool) int 
 }
 
 // inboxLine is one item: a mark (• unread, ↩ answered), its id, kind and
-// sender, its text, and how it closed when it closed without the human
-// ("withdrawn by @x", "expired", ...), as every surface labels it.
+// sender, its text, how it closed when it closed without the human
+// ("withdrawn by @x", "expired", ...), as every surface labels it, and an
+// uncertain delivery.
 func inboxLine(item map[string]any) string {
 	mark := "•"
 	if item["replied"] == true {
@@ -239,6 +251,11 @@ func inboxLine(item map[string]any) string {
 	line := fmt.Sprintf("%s %s  %-9s @%s  %s", mark, stringValue(item, "id"), itemKind(stringValue(item, "kind")), stringValue(item, "from"), text)
 	if closing := closingLabel(item); closing != "" {
 		line += "  [" + closing + "]"
+	}
+	if stringValue(item, "delivery") == "uncertain" {
+		// It may not have arrived: its own warning says which delivery and
+		// what not to do again (#1441).
+		line += "  [" + first(stringValue(item, "delivery_warning"), "uncertain: do not resend") + "]"
 	}
 	return line
 }
