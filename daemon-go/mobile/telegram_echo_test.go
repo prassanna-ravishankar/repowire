@@ -258,8 +258,8 @@ func TestAPartlySentEchoRecordsWhatLanded(t *testing.T) {
 // A caveat note that posted but could not be recorded is recorded on the
 // next event, and never posted again (#1444).
 func TestACaveatNoteWhoseRecordFailedIsRecordedLater(t *testing.T) {
-	// The echo's record (call 1) succeeds; the note's (call 2) is refused.
-	d := &echoDaemon{state: "sent", surface: "app", warning: "delivery to bob is uncertain; do not resend", failCall: 2}
+	// The first event's record (the echo with its note) is refused.
+	d := &echoDaemon{state: "sent", surface: "app", warning: "delivery to bob is uncertain; do not resend", failCall: 1}
 	daemonSrv := d.serve(t)
 	defer daemonSrv.Close()
 	api := newFakeTelegramAPI(t, nil)
@@ -269,17 +269,16 @@ func TestACaveatNoteWhoseRecordFailedIsRecordedLater(t *testing.T) {
 	ctx := context.Background()
 	bot.echo(ctx, event)
 	d.mu.Lock()
-	refs := len(d.refs)
+	rendered := d.rendered
 	d.mu.Unlock()
-	if n := len(api.allCalls()); n != 2 || refs != 0 {
-		t.Fatalf("first event: %d telegram calls, %d refs; want the echo and the note, the note unrecorded", n, refs)
+	if n := len(api.allCalls()); n != 2 || rendered != "" {
+		t.Fatalf("first event: %d telegram calls, rendered %q; want the echo and the note, unrecorded", n, rendered)
 	}
 	event["op"] = "updated"
 	bot.echo(ctx, event)
 	d.mu.Lock()
-	defer d.mu.Unlock()
 	if n := len(api.allCalls()); n != 2 {
-		t.Fatalf("the note was posted again (%d telegram calls)", n)
+		t.Fatalf("the echo or note was posted again (%d telegram calls)", n)
 	}
 	if d.rendered != "301" || len(d.refs) != 1 || d.refs[0] != "302" {
 		t.Fatalf("rendered %q refs %v, want the note 302 recorded under 301", d.rendered, d.refs)
@@ -289,7 +288,88 @@ func TestACaveatNoteWhoseRecordFailedIsRecordedLater(t *testing.T) {
 	d.mu.Unlock()
 	bot.echo(ctx, event)
 	d.mu.Lock()
+	defer d.mu.Unlock()
 	if d.calls != before {
-		t.Fatalf("the note was recorded again (%d more calls)", d.calls-before)
+		t.Fatalf("recorded again (%d more calls)", d.calls-before)
+	}
+}
+
+// A split echo whose later part failed is finished on the next event: only
+// the missing parts are sent, and each is recorded (#1444).
+func TestAPartlySentEchoIsFinishedLater(t *testing.T) {
+	d := &echoDaemon{state: "sent", surface: "app", text: strings.Repeat("word ", 1700)}
+	daemonSrv := d.serve(t)
+	defer daemonSrv.Close()
+	failing := true
+	var mu sync.Mutex
+	api := newFakeTelegramAPI(t, func(n int, call telegramCall) string {
+		mu.Lock()
+		defer mu.Unlock()
+		if failing && n >= 3 {
+			return `{"ok":false,"error_code":400,"description":"Bad Request: chat not found"}`
+		}
+		return ""
+	})
+	bot, _ := newSurfaceBot(t, api.URL, daemonSrv.URL)
+	bot.setKeyboard(false)
+	event := map[string]any{"type": "conversation_item", "item_id": "inb-9", "peer": "repow-o", "from_role": "human", "surface": "app", "op": "added"}
+	bot.echo(context.Background(), event)
+	parts := len(bot.echoShown("inb-9").unrecorded) // 0 once recorded
+	before := len(api.allCalls())
+	mu.Lock()
+	failing = false
+	mu.Unlock()
+	event["op"] = "updated"
+	bot.echo(context.Background(), event)
+	var sends []telegramCall
+	for _, c := range api.allCalls()[before:] {
+		if c.method == "sendMessage" {
+			sends = append(sends, c)
+		}
+	}
+	if parts != 0 || len(sends) != 1 {
+		t.Fatalf("resumed with %d sends (unrecorded %d), want only the missing third part", len(sends), parts)
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.rendered != "301" || len(d.refs) != 2 || d.refs[0] != "302" {
+		t.Fatalf("rendered %q refs %v, want 301 with 302 and the resumed part", d.rendered, d.refs)
+	}
+}
+
+// What failed is taken up on the next event: a note that failed to post is
+// posted, and a state change edits the echo even while its record is still
+// pending (#1444).
+func TestAnEchoTakesUpWhatFailed(t *testing.T) {
+	d := &echoDaemon{state: "sent", surface: "app", warning: "delivery to bob is uncertain; do not resend", failCall: 1}
+	daemonSrv := d.serve(t)
+	defer daemonSrv.Close()
+	api := newFakeTelegramAPI(t, func(n int, call telegramCall) string {
+		if n == 2 { // the first note
+			return `{"ok":false,"error_code":400,"description":"Bad Request: chat not found"}`
+		}
+		return ""
+	})
+	bot, _ := newSurfaceBot(t, api.URL, daemonSrv.URL)
+	bot.setKeyboard(false)
+	event := map[string]any{"type": "conversation_item", "item_id": "inb-9", "peer": "repow-o", "from_role": "human", "surface": "app", "op": "added"}
+	ctx := context.Background()
+	bot.echo(ctx, event)
+	d.mu.Lock()
+	d.state = "read"
+	d.mu.Unlock()
+	event["op"] = "updated"
+	bot.echo(ctx, event)
+	var methods []string
+	for _, c := range api.allCalls()[2:] {
+		methods = append(methods, c.method)
+	}
+	if strings.Join(methods, ",") != "editMessageText,sendMessage" {
+		t.Fatalf("second event called %v, want the edit to read and the note", methods)
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.rendered != "301" || len(d.refs) != 1 || d.refs[0] != "304" {
+		t.Fatalf("rendered %q refs %v, want 301 with the note 304", d.rendered, d.refs)
 	}
 }

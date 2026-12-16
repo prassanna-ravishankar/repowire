@@ -9,13 +9,14 @@ import (
 )
 
 // echo shows one of the human's sends from another surface in the chat
-// (echo.go): a new one as a muted message recorded as the item's rendering
+// (echo.go): a new one as muted messages recorded as the item's rendering
 // here, so a swipe-reply to it continues the send's thread; a known one by
-// editing that message's state line when the state changed. A delivery
+// editing its first message's state line when the state changed. A delivery
 // caveat (#1435) is a note under the echo, posted once when it appears, so
 // the echo's own text, and its split into messages, never moves. Every
 // message the echo and its note took is recorded as the item's, so a reply
-// to any of them continues the send's thread (#1444).
+// to any of them continues the send's thread (#1444). What failed is taken
+// up on the next event: the parts not yet sent, the note, and a record.
 func (b *Telegram) echo(ctx context.Context, event map[string]any) {
 	if !echoNeeded(event, "telegram") {
 		return
@@ -28,82 +29,79 @@ func (b *Telegram) echo(ctx context.Context, event map[string]any) {
 		return
 	}
 	prev := b.echoShown(id)
+	next := prev
+	next.unrecorded = append([]string(nil), prev.unrecorded...)
 	header := echoHeader(send)
 	chunks := mdChunks(telegramStyle, htmlEscape(header), header, send.Text, telegramMessageLimit)
-	var first int64
-	var rest []string // the echo's other messages, so a reply to one finds the send
+	recorded := false
 	if ref := b.daemon.RenderedRef(ctx, id, "telegram"); ref != "" {
 		messageID, err := strconv.ParseInt(ref, 10, 64)
 		if err != nil {
 			return
 		}
-		first = messageID
-		if prev.state != send.State || !prev.known {
-			payload := map[string]any{"chat_id": b.chatID, "message_id": messageID, "text": chunks[0].rich, "parse_mode": "HTML"}
-			if err := b.callFormatted(ctx, "editMessageText", payload, chunks[0], nil); err != nil && !strings.Contains(err.Error(), "message is not modified") {
-				log.Printf("telegram: echo %s: edit failed: %v", id, err)
-				return
-			}
+		recorded = true
+		next.first = messageID
+		if next.parts == 0 {
+			next.parts = len(chunks) // shown before this process: whole
 		}
-	} else {
-		for i, chunk := range chunks {
-			payload := map[string]any{"chat_id": b.chatID, "text": chunk.rich, "parse_mode": "HTML", "disable_notification": true}
-			b.owedKeyboard(payload)
-			var sent struct {
-				MessageID int64 `json:"message_id"`
-			}
-			if err := b.callFormatted(ctx, "sendMessage", payload, chunk, &sent); err != nil {
-				log.Printf("telegram: echo %s: send failed: %v", id, err)
-				// The parts already shown are the item's: a reply to one
-				// continues the thread, as for an inbox push (#1444).
-				if first != 0 {
-					if err := b.daemon.RecordRendered(ctx, id, "telegram", strconv.FormatInt(first, 10), rest...); err != nil {
-						log.Printf("telegram: echo %s: %v", id, err)
-					}
-				}
-				return
-			}
-			if i == 0 {
-				first = sent.MessageID
-			} else {
-				rest = append(rest, strconv.FormatInt(sent.MessageID, 10))
-			}
-			b.noteShown(sent.MessageID)
+	}
+	if next.first != 0 && (prev.state != send.State || !prev.known) {
+		payload := map[string]any{"chat_id": b.chatID, "message_id": next.first, "text": chunks[0].rich, "parse_mode": "HTML"}
+		if err := b.callFormatted(ctx, "editMessageText", payload, chunks[0], nil); err != nil && !strings.Contains(err.Error(), "message is not modified") {
+			log.Printf("telegram: echo %s: edit failed: %v", id, err)
+			return
 		}
-		if err := b.daemon.RecordRendered(ctx, id, "telegram", strconv.FormatInt(first, 10), rest...); err != nil {
+	}
+	// record makes every message posted so far the item's: the first as its
+	// rendering, the rest as refs a reply also finds.
+	record := func() {
+		if next.first == 0 || recorded && len(next.unrecorded) == 0 {
+			return
+		}
+		if err := b.daemon.RecordRendered(ctx, id, "telegram", strconv.FormatInt(next.first, 10), next.unrecorded...); err != nil {
 			log.Printf("telegram: echo %s: %v", id, err)
+			return
 		}
+		recorded, next.unrecorded = true, nil
 	}
-	// A note posted earlier whose record failed is recorded now, not
-	// posted again.
-	pending := prev.note
-	if pending != "" {
-		if err := b.daemon.RecordRendered(ctx, id, "telegram", strconv.FormatInt(first, 10), pending); err != nil {
-			log.Printf("telegram: echo %s: record caveat note: %v", id, err)
+	for i := next.parts; i < len(chunks); i++ {
+		payload := map[string]any{"chat_id": b.chatID, "text": chunks[i].rich, "parse_mode": "HTML", "disable_notification": true}
+		b.owedKeyboard(payload)
+		var sent struct {
+			MessageID int64 `json:"message_id"`
+		}
+		if err := b.callFormatted(ctx, "sendMessage", payload, chunks[i], &sent); err != nil {
+			log.Printf("telegram: echo %s: send failed: %v", id, err)
+			record() // the parts shown take replies; the rest follow next event
+			b.noteEcho(id, next)
+			return
+		}
+		if i == 0 {
+			next.first = sent.MessageID
 		} else {
-			pending = ""
+			next.unrecorded = append(next.unrecorded, strconv.FormatInt(sent.MessageID, 10))
 		}
+		next.parts = i + 1
+		b.noteShown(sent.MessageID)
 	}
+	next.known, next.state = true, send.State
 	if send.Warning != "" && send.Warning != prev.warning {
 		note := map[string]any{"chat_id": b.chatID, "text": "⚠️ " + send.Warning, "disable_notification": true,
-			"reply_parameters": map[string]any{"message_id": first, "allow_sending_without_reply": true}}
+			"reply_parameters": map[string]any{"message_id": next.first, "allow_sending_without_reply": true}}
 		var sent struct {
 			MessageID int64 `json:"message_id"`
 		}
 		if err := b.call(ctx, "sendMessage", note, &sent); err != nil {
 			log.Printf("telegram: echo %s: caveat note failed: %v", id, err)
-			send.Warning = prev.warning // tried again on the next event
-		} else if sent.MessageID != 0 {
-			// A reply to the note continues the send's thread, as one to the
-			// echo does, rather than starting a new message (#1444).
-			note := strconv.FormatInt(sent.MessageID, 10)
-			if err := b.daemon.RecordRendered(ctx, id, "telegram", strconv.FormatInt(first, 10), note); err != nil {
-				log.Printf("telegram: echo %s: record caveat note: %v", id, err)
-				pending = note // recorded on the next event
+		} else {
+			next.warning = send.Warning
+			if sent.MessageID != 0 {
+				next.unrecorded = append(next.unrecorded, strconv.FormatInt(sent.MessageID, 10))
 			}
 		}
 	}
-	b.noteEcho(id, echoState{known: true, state: send.State, warning: send.Warning, note: pending})
+	record()
+	b.noteEcho(id, next)
 }
 
 // echoState is what an echo last showed: its state line and the caveat
@@ -112,7 +110,9 @@ func (b *Telegram) echo(ctx context.Context, event map[string]any) {
 type echoState struct {
 	known          bool
 	state, warning string
-	note           string // a caveat note posted but not yet recorded as the item's
+	first          int64    // the echo's first message, once sent
+	parts          int      // how many of its parts were sent
+	unrecorded     []string // later parts and the note, sent but not yet recorded as the item's
 }
 
 // echoShown is what an echo last showed.
