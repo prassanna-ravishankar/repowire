@@ -156,6 +156,9 @@ jobs:
       # Kept as full.log too, for the issue a red smoke check on main opens.
       - name: Package tests, lint, build and UI smoke test
         if: env.SMOKE == 'true'
+        # Under the job's limit: a job cut off at its own limit keeps no log,
+        # a step cut off at its limit does, and the steps after it still run.
+        timeout-minutes: 15
         run: |
           set -o pipefail
           cd ios && ./scripts/check.sh --smoke 2>&1 | tee "$RUNNER_TEMP/full.log"
@@ -164,6 +167,7 @@ jobs:
       # is kept for the issue: the FAILED and UNACCOUNTED lines name the tests.
       - name: The full suite
         if: env.SMOKE != 'true'
+        timeout-minutes: 165
         # pipefail: without it the step takes tee's exit, and a red run reads green.
         run: |
           set -o pipefail
