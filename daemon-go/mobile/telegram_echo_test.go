@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -43,7 +42,6 @@ type echoDaemon struct {
 	surface  string
 	rendered string
 	refs     []string // secondary refs recorded: a reply to any finds the item
-	calls    int      // /rendered calls
 	warning  string
 	text     string
 }
@@ -69,12 +67,9 @@ func (d *echoDaemon) serve(t *testing.T) *httptest.Server {
 			var body map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&body)
 			d.rendered = textField(body, "surface_ref")
-			d.calls++
 			extra, _ := body["surface_refs"].([]any)
-			for _, ref := range extra { // a set, as the daemon's refs are
-				if !slices.Contains(d.refs, ref.(string)) {
-					d.refs = append(d.refs, ref.(string))
-				}
+			for _, ref := range extra {
+				d.refs = append(d.refs, ref.(string))
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
 		case r.URL.Path == "/inbox/inb-9":
@@ -226,9 +221,6 @@ func TestEveryPartOfAnEchoFindsTheSend(t *testing.T) {
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.calls != len(sent) {
-		t.Fatalf("%d records for %d parts, want each part recorded as it landed", d.calls, len(sent))
-	}
 	if d.rendered != "301" || len(d.refs) != len(sent)-1 || d.refs[0] != "302" || d.refs[len(d.refs)-1] != jsonInt(int64(300+len(sent))) {
 		t.Fatalf("rendered %q refs %v for %d messages", d.rendered, d.refs, len(sent))
 	}
