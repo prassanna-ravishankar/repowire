@@ -28,6 +28,7 @@ type acpRegistryFake struct {
 	peers   map[proto.PeerID]*proto.Peer
 	status  []string
 	offline []string
+	fresh   []bool // each registration's FreshPeerID
 	touches int
 	// refuseClaims mints a fresh id even for a claimed one it knows.
 	refuseClaims bool
@@ -41,6 +42,7 @@ func (r *acpRegistryFake) AllocateAndRegister(_ context.Context, p peer.Allocate
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	id := proto.PeerID(fmt.Sprintf("repow-acp-%d", len(r.peers)+1))
+	r.fresh = append(r.fresh, p.FreshPeerID)
 	if p.ClaimedPeerID != nil && r.peers[*p.ClaimedPeerID] != nil && !r.refuseClaims {
 		id = *p.ClaimedPeerID // as the real registry reclaims a durable mapping
 	}
@@ -2176,5 +2178,66 @@ func TestALostPeerComesBackInItsRole(t *testing.T) {
 	}
 	if b, _ := r.store.GetByRuntimeSession(ctx, session, nil, nil); b.Metadata["role"] != string(proto.RoleOrchestrator) {
 		t.Fatalf("binding role = %v, want orchestrator", b.Metadata["role"])
+	}
+}
+
+// reAdoptDuringRead runs a lost conversation's re-adopt and restart-stop
+// (open its transcript, bind it active, close it) while the sweep reads the
+// bindings, and answers with what the store held before that sequence.
+type reAdoptDuringRead struct {
+	store   *state.Store
+	readopt func()
+}
+
+func (r reAdoptDuringRead) ActiveBindingsOf(ctx context.Context, container string) ([]*state.SessionBinding, error) {
+	before, err := r.store.ActiveBindingsOf(ctx, container)
+	done := make(chan struct{})
+	go func() { r.readopt(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(300 * time.Millisecond): // blocked: the sweep holds the transcript lock
+	}
+	return before, err
+}
+
+// A lost conversation re-adopted and stopped for a restart between the
+// sweep's read of the bindings and its deletions keeps its transcript: the
+// read and the deletions are one step under the transcript lock (#1197
+// review).
+func TestTheSweepKeepsATranscriptReAdoptedWhileItReads(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	ctx := context.Background()
+	store := statetest.NewStore(t, filepath.Join(t.TempDir(), "state.db"))
+	session, peerID, path := "s-back", "p-back", "/w"
+	source := ACPSourceURI(session)
+	bind := func(status state.BindingStatus) {
+		if _, err := store.UpsertObservation(ctx, state.Observation{PeerID: &peerID, Backend: "antigravity", ProjectPath: &path, RuntimeSessionID: &session, RuntimeSourceURI: &source,
+			Status: status, Metadata: map[string]any{"container": ACPInProcess}}); err != nil {
+			t.Error(err)
+		}
+	}
+	bind(state.BindingLost)
+	tr := openACPTranscript(session)
+	tr.write(map[string]any{"kind": "history"})
+	tr.close()
+	file := filepath.Join(ACPTranscriptDir(), ACPTranscriptName(session))
+	old := time.Now().Add(-30 * 24 * time.Hour)
+	if err := os.Chtimes(file, old, old); err != nil {
+		t.Fatal(err)
+	}
+	readopted := make(chan struct{})
+	sweep := reAdoptDuringRead{store: store, readopt: func() {
+		defer close(readopted)
+		back := openACPTranscript(session) // re-adopt
+		bind(state.BindingActive)
+		back.close() // stopped for a restart
+	}}
+	ExpireACPTranscripts(sweep)(ctx, state.RetentionPolicy{Content: 7 * 24 * time.Hour}, time.Now())
+	<-readopted
+	if b, _ := store.GetByRuntimeSession(ctx, session, nil, nil); b == nil || b.Status != state.BindingActive {
+		t.Fatalf("binding = %+v, want active", b)
+	}
+	if _, err := os.Stat(file); err != nil {
+		t.Fatalf("an active conversation's transcript is gone: %v", err)
 	}
 }

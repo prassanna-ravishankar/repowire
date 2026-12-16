@@ -563,12 +563,15 @@ func (a *ACPPeers) start(ctx context.Context, s ACPSpawn, from *ACPAdoption) (AC
 		if err != nil {
 			return fail(fmt.Errorf("acp session/load: %w", err))
 		}
+		// The conversation's binding alone decides who the adopt is: a
+		// lost peer's conversation is that peer back, by its id (never a
+		// new id that would strand its inbox); any other is a new peer,
+		// never one the registry would guess from backend, path and circle.
 		if claim.lost != "" {
-			// A lost peer's conversation is that peer back, by its id, as
-			// the daemon takes one back at start: never a new id that would
-			// strand its inbox.
 			lost := claim.lost
 			params.ClaimedPeerID = &lost
+		} else {
+			params.FreshPeerID = true
 		}
 	case from == nil:
 		if p.session, err = proc.NewSession(startCtx, s.Path, servers); err != nil {
@@ -748,16 +751,7 @@ func (a *ACPPeers) claimSession(ctx context.Context, backend proto.AgentType, se
 		return refuse(&ACPSessionCircleError{Peer: id, Circle: was, Closed: closed})
 	}
 	if closed {
-		// A closed peer's: the adopt is a new peer. A close from before
-		// closes archived left the binding lost, which the registry would
-		// still read as the peer's: it is archived here, on the closed
-		// id's behalf only, so no registry cache can give that id back.
-		if b.Status == state.BindingLost {
-			if _, err := a.store.EndBinding(ctx, backend, session, id, state.BindingArchived, map[string]any{"ended": "operator_close"}); err != nil {
-				return refuse(fmt.Errorf("archive the closed peer's conversation: %w", err))
-			}
-		}
-		return claim, nil
+		return claim, nil // a closed peer's: the adopt is a new peer
 	}
 	if !sameDir(b.ProjectPath, path) {
 		return refuse(&ACPSessionPathError{Peer: id, Path: b.ProjectPath})

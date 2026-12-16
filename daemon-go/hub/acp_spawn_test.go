@@ -1331,3 +1331,43 @@ func TestALegacyCloseBeyondTheRegistrysWindowAdoptsAsANewPeer(t *testing.T) {
 		t.Fatalf("the closed id is registered: %+v", p)
 	}
 }
+
+// An adopt whose conversation no binding names is a new peer: an unrelated
+// offline agy peer with the same backend, path and circle keeps its id and
+// its mail (#1197 review). The conversation's binding alone decides identity,
+// never the registry's guess from the name tuple.
+func TestANoBindingAdoptNeverTakesAnOfflinePeersIdentity(t *testing.T) {
+	s := newACPStack(t)
+	ctx := context.Background()
+	backend := proto.AgentAntigravity
+	path, err := filepath.EvalSymlinks(s.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, _, err := s.reg.AllocateAndRegister(ctx, peer.AllocateParams{Backend: backend, Path: &path, Circle: "dev", Role: proto.RoleAgent})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.reg.MarkOffline(ctx, other, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.store.EnqueueDelivery(ctx, state.QueuedDelivery{PeerID: string(other), Kind: state.DeliveryNotify,
+		FromPeerName: "orchestrator", ToPeerName: "agy", Text: "for the other peer"}, 3600, 10, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	session := "s-unbound"
+	t.Setenv(acptest.SessionsEnv, session+"="+path)
+	got, err := s.h.spawnPeer(ctx, SpawnRequest{Path: path, Backend: &backend, Circle: "dev", SessionID: strPtr(session)})
+	if err != nil || got.PeerID == nil {
+		t.Fatalf("adopt = %+v %v", got, err)
+	}
+	if *got.PeerID == string(other) {
+		t.Fatalf("the adopt took %s, an unrelated offline peer's id", other)
+	}
+	if rows, _ := s.store.ListDeliveries(ctx, string(other), 5, time.Time{}); len(rows) != 1 {
+		t.Fatalf("the other peer's inbox = %+v, want its mail kept", rows)
+	}
+	if rows, _ := s.store.ListDeliveries(ctx, *got.PeerID, 5, time.Time{}); len(rows) != 0 {
+		t.Fatalf("the adopt's inbox = %+v, want none of the other peer's mail", rows)
+	}
+}

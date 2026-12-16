@@ -155,6 +155,11 @@ func expireACPTranscripts(ctx context.Context, dir string, cutoff time.Time, bin
 	if err != nil {
 		return 0, nil
 	}
+	// The bindings are read under the lock that orders opens and closes: a
+	// transcript is opened before its binding goes active and closed after
+	// it ends, so under one lock it is always covered by one or the other.
+	acpTranscriptsMu.Lock()
+	defer acpTranscriptsMu.Unlock()
 	active, err := bindings.ActiveBindingsOf(ctx, ACPInProcess)
 	if err != nil {
 		return 0, err
@@ -166,8 +171,6 @@ func expireACPTranscripts(ctx context.Context, dir string, cutoff time.Time, bin
 		}
 	}
 	n := 0
-	acpTranscriptsMu.Lock()
-	defer acpTranscriptsMu.Unlock()
 	for _, e := range entries {
 		name := e.Name()
 		if live[name] || openTranscripts[name] > 0 || filepath.Ext(name) != ".jsonl" {
