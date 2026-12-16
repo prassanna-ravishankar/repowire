@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Measurement branch only: 20 s of a simulator's log, the loudest processes,
 # and the loudest process's commonest messages.
-set -euo pipefail
+set -eu  # no pipefail: head closes the pipe early
 udid=$1; tag=$2
 log=$(mktemp)
 xcrun simctl spawn "$udid" log show --last 20s --style compact > "$log"
