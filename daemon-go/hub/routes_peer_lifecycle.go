@@ -452,7 +452,7 @@ func (h *Hub) unregisterPeerImpl(r *http.Request, name string, circle *string, t
 		if kind, err := h.stopOwnedPeer(ctx, p); err != nil {
 			return http.StatusInternalServerError, "kill_failed: the " + kind + " container could not stop the peer; it remains registered: " + err.Error()
 		}
-		if failed := h.retireClosed(ctx, p.PeerID); failed != nil {
+		if failed := h.retireClosed(ctx, p); failed != nil {
 			return failed.Status, failed.Detail
 		}
 		_, _ = h.reg.ClosePeer(ctx, p.PeerID, "operator_close")

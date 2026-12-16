@@ -58,6 +58,10 @@ type ACPPeers struct {
 	// claimed are the conversations an adopt is taking over right now, so a
 	// second adopt of one is refused until the first ends (#1197).
 	claimed map[string]bool
+	// publishing counts the starts past their shutdown check: each writes
+	// its active binding and publishes, and Close waits for them, so a
+	// binding is never written for a start the shutdown refused.
+	publishing sync.WaitGroup
 	// whileStarting, set only by tests, runs while a new peer's start holds
 	// its reservation, with the start's bounded context.
 	whileStarting func(context.Context, proto.PeerID)
@@ -597,23 +601,10 @@ func (a *ACPPeers) start(ctx context.Context, s ACPSpawn, from *ACPAdoption) (AC
 		_, _ = a.reg.MarkOfflineWithReason(ctx, id, true, "acp_spawn_failed")
 		return fail(fmt.Errorf("issue identity: %w", err))
 	}
-	// The active binding is what brings the peer back after a daemon
-	// restart: it is written before the peer runs, and a start that cannot
-	// write it fails rather than run a peer nothing would take back.
-	if err := a.bindActive(startCtx, id, s, p.session); err != nil {
-		_, _ = a.reg.MarkOfflineWithReason(ctx, id, true, "acp_spawn_failed")
-		return fail(fmt.Errorf("record the session binding: %w", err))
-	}
 	a.mu.Lock()
 	if a.closed {
 		a.mu.Unlock()
 		_, _ = a.reg.MarkOfflineWithReason(ctx, id, false, "daemon_stopped")
-		if from == nil {
-			// A new peer the shutdown refused never ran: its binding is
-			// not one to bring back. A recovered one's was active already,
-			// and stays so for the next daemon.
-			a.endBinding(ctx, id, s, p.session, state.BindingArchived, "daemon_stopped")
-		}
 		return fail(ErrACPStopping)
 	}
 	if old := a.peers[id]; old != nil && old != p && !old.exited() {
@@ -622,6 +613,19 @@ func (a *ACPPeers) start(ctx context.Context, s ACPSpawn, from *ACPAdoption) (AC
 		a.mu.Unlock()
 		return fail(fmt.Errorf("%s already runs in a live process", id))
 	}
+	// Past the shutdown check, the start finishes before Close goes on:
+	// whatever binding it writes is for a peer that ran.
+	a.publishing.Add(1)
+	a.mu.Unlock()
+	defer a.publishing.Done()
+	// The active binding is what brings the peer back after a daemon
+	// restart: it is written before the peer runs, and a start that cannot
+	// write it fails rather than run a peer nothing would take back.
+	if err := a.bindActive(startCtx, id, s, p.session); err != nil {
+		_, _ = a.reg.MarkOfflineWithReason(ctx, id, true, "acp_spawn_failed")
+		return fail(fmt.Errorf("record the session binding: %w", err))
+	}
+	a.mu.Lock()
 	a.peers[id] = p
 	a.mu.Unlock()
 	go p.work()
@@ -850,6 +854,9 @@ func (a *ACPPeers) StopPeer(ctx context.Context, p *proto.Peer) error {
 func (a *ACPPeers) Close(ctx context.Context) {
 	a.mu.Lock()
 	a.closed = true
+	a.mu.Unlock()
+	a.publishing.Wait() // a start past its shutdown check is published first
+	a.mu.Lock()
 	peers := make([]*acpPeer, 0, len(a.peers))
 	for _, p := range a.peers {
 		peers = append(peers, p)

@@ -523,7 +523,7 @@ func (h *Hub) killPeer(ctx context.Context, req KillPeerRequest) (KillResponse, 
 			"detail":    err.Error(),
 		}}
 	} else if kind != "" {
-		if err := h.closeKilledPeer(ctx, resolved.PeerID); err != nil {
+		if err := h.closeKilledPeer(ctx, resolved); err != nil {
 			return KillResponse{}, err
 		}
 		return KillResponse{OK: true, Container: kind}, nil
@@ -533,7 +533,7 @@ func (h *Hub) killPeer(ctx context.Context, req KillPeerRequest) (KillResponse, 
 	stop := h.spawn.svc.StopProven(h.spawn.proc, peerCopy, "")
 	if !stop.Proof.OK || stop.Proof.PaneID == "" {
 		// No proof: close the identity but DO NOT touch any pane. tmux_killed=null.
-		if err := h.closeKilledPeer(ctx, peerCopy.PeerID); err != nil {
+		if err := h.closeKilledPeer(ctx, peerCopy); err != nil {
 			return KillResponse{}, err
 		}
 		return KillResponse{OK: true, TmuxKilled: nil}, nil
@@ -546,7 +546,7 @@ func (h *Hub) killPeer(ctx context.Context, req KillPeerRequest) (KillResponse, 
 			"pane_id": stop.Proof.PaneID,
 		}}
 	}
-	if err := h.closeKilledPeer(ctx, peerCopy.PeerID); err != nil {
+	if err := h.closeKilledPeer(ctx, peerCopy); err != nil {
 		return KillResponse{}, err
 	}
 	t := true
@@ -573,12 +573,12 @@ func (h *Hub) stopOwnedPeer(ctx context.Context, p *proto.Peer) (string, error) 
 // that outlives its pane (a Codex App Server thread) reconnects within a second
 // and registers again under a new peer_id (#530). The id is already resolved, so
 // UnregisterPeer's ambiguity error can't fire.
-func (h *Hub) closeKilledPeer(ctx context.Context, id proto.PeerID) error {
-	if failed := h.retireClosed(ctx, id); failed != nil {
+func (h *Hub) closeKilledPeer(ctx context.Context, p *proto.Peer) error {
+	if failed := h.retireClosed(ctx, p); failed != nil {
 		return failed
 	}
-	_, _ = h.spawn.reg.ClosePeer(ctx, id, "operator_close")
-	_, _ = h.spawn.reg.UnregisterPeer(ctx, string(id), nil)
+	_, _ = h.spawn.reg.ClosePeer(ctx, p.PeerID, "operator_close")
+	_, _ = h.spawn.reg.UnregisterPeer(ctx, string(p.PeerID), nil)
 	return nil
 }
 
@@ -602,12 +602,16 @@ func (h *Hub) holdForClose(id proto.PeerID) (release func(), busy map[string]any
 // is archived, so the conversation is adopted as a new peer. Kill and
 // DELETE /peers/{name} both call it, holding id (holdForClose), before they
 // close the identity: a failed archive fails the close, which leaves the
-// peer registered for a retry.
-func (h *Hub) retireClosed(ctx context.Context, id proto.PeerID) *service.SpawnError {
-	if h.acp == nil {
+// peer registered, offline (its agy is stopped), for a retry. Only an agy
+// peer, running or not, has a conversation here: other closes never wait on
+// it.
+func (h *Hub) retireClosed(ctx context.Context, p *proto.Peer) *service.SpawnError {
+	if h.acp == nil || !acpBackend(p.Backend) {
 		return nil
 	}
+	id := p.PeerID
 	if err := h.acp.Retire(ctx, id); err != nil {
+		_, _ = h.reg.MarkOfflineWithReason(ctx, id, false, "close_failed")
 		return &service.SpawnError{Status: http.StatusInternalServerError, Detail: map[string]any{
 			"error": "kill_failed", "peer_id": string(id), "detail": err.Error(),
 			"hint": "The peer's conversation could not be archived; it remains registered. Retry the close.",

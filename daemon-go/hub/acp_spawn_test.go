@@ -1173,6 +1173,8 @@ func TestACloseThatCannotArchiveFailsAndKeepsThePeer(t *testing.T) {
 	}
 	if p, ok := s.reg.GetPeer(id); !ok || p == nil {
 		t.Fatal("a failed close removed the peer")
+	} else if p.Status != proto.StatusOffline {
+		t.Fatalf("a peer whose agy the failed close stopped is %s, want offline", p.Status)
 	}
 	if _, err := db.Exec(`DROP TRIGGER no_archive`); err != nil {
 		t.Fatal(err)
@@ -1207,4 +1209,24 @@ func (s *acpStack) exitSettled(t *testing.T, id proto.PeerID) {
 		release()
 		return true
 	})
+}
+
+// Closing a peer of another backend never touches agy conversations: with
+// the store unreadable, a claude-code kill still closes its peer (#1197
+// review).
+func TestANonAgyCloseNeverWaitsOnAgyConversations(t *testing.T) {
+	s := newACPStack(t)
+	ctx := context.Background()
+	path := s.root
+	id, _, err := s.reg.AllocateAndRegister(ctx, peer.AllocateParams{Circle: "dev", Backend: proto.AgentClaudeCode, Path: &path, Role: proto.RoleAgent})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = s.store.Close()
+	if _, err := s.h.killPeer(ctx, KillPeerRequest{PeerIdentifier: string(id)}); err != nil {
+		t.Fatalf("kill of a claude-code peer: %v", err)
+	}
+	if p, ok := s.reg.GetPeer(id); ok && p != nil {
+		t.Fatal("the closed peer is still registered")
+	}
 }

@@ -1887,22 +1887,56 @@ func TestAStartThatCannotBindFails(t *testing.T) {
 	}
 }
 
-// A new peer the shutdown refuses between its binding and its publish is
-// not brought back by the next daemon: its binding is archived (#1197
-// review).
-func TestASpawnTheShutdownRefusedIsNotRecovered(t *testing.T) {
+// A start the shutdown refuses writes no binding, so the next daemon brings
+// nothing back; and re-adopting a lost conversation as the shutdown lands
+// leaves its lost binding as it was, its peer's to come back to (#1197
+// review). A start past its shutdown check publishes first (Close waits).
+func TestAStartTheShutdownRefusedLeavesTheBindingsAlone(t *testing.T) {
 	r := newACPRig(t)
 	ctx := context.Background()
-	var refused proto.PeerID
+	session, lost := "s-lost", "p-lost"
+	t.Setenv(acptest.SessionsEnv, session+"="+r.dir)
+	path, source := r.dir, ACPSourceURI(session)
+	if _, err := r.store.UpsertObservation(ctx, state.Observation{
+		PeerID: &lost, Backend: string(proto.AgentAntigravity), ProjectPath: &path, RuntimeSessionID: &session, RuntimeSourceURI: &source,
+		Status: state.BindingLost, Metadata: map[string]any{"container": ACPInProcess, "circle": "dev", "ended": "acp_exited"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var refused []proto.PeerID
 	r.plug.whileStarting = func(_ context.Context, id proto.PeerID) {
-		refused = id
+		refused = append(refused, id)
 		r.plug.Close(ctx)
 	}
-	if _, err := r.spawn(t, r.dir); !errors.Is(err, ErrACPStopping) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.plug.Spawn(ctx, ACPSpawn{
+		Backend: proto.AgentAntigravity, Command: ShellQuote(exe), Path: r.dir, Circle: "dev", Role: proto.RoleAgent,
+		Env: map[string]string{acptest.Env: "plain"}, SessionID: session,
+	}); !errors.Is(err, ErrACPStopping) {
+		t.Fatalf("re-adopt during shutdown = %v, want stopping", err)
+	}
+	b, err := r.store.GetByRuntimeSession(ctx, session, nil, nil)
+	if err != nil || b == nil || b.Status != state.BindingLost || *b.PeerID != lost {
+		t.Fatalf("the lost binding after a refused re-adopt = %+v %v, want %s's, lost", b, err, lost)
+	}
+	r.restartDaemon(t)
+	r.plug.whileStarting = func(_ context.Context, id proto.PeerID) {
+		refused = append(refused, id)
+		r.plug.Close(ctx)
+	}
+	if _, err := r.spawn(t, t.TempDir()); !errors.Is(err, ErrACPStopping) {
 		t.Fatalf("spawn during shutdown = %v, want stopping", err)
 	}
-	if got := r.bindingStatus(t, refused); got != state.BindingArchived {
-		t.Fatalf("the refused spawn's binding = %s, want archived", got)
+	for _, id := range refused {
+		if id == proto.PeerID(lost) {
+			continue
+		}
+		if bindings, _ := r.store.ListBindingsByPeer(ctx, string(id)); len(bindings) != 0 {
+			t.Fatalf("a refused start left bindings: %+v", bindings[0])
+		}
 	}
 	r.restartDaemon(t)
 	if adoptable, err := r.plug.Adoptable(ctx, ""); err != nil || len(adoptable) != 0 {
