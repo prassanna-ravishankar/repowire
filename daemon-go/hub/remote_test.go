@@ -904,6 +904,24 @@ func TestALeadingAtNamesTheSameRemotePeer(t *testing.T) {
 	carol.next(t, "once")
 	carol.quiet(t, 200*time.Millisecond)
 
+	// A doubled machine is malformed, not a second name for carol: she gets
+	// one copy, and it fails on its own.
+	result, err = alpha.h.sendMail(context.Background(), alpha.h.ask.delivery, SendRequest{FromPeer: string(asker.id), To: []any{carol.name, carol.name + "@alpha@alpha"}, Message: "doubled"})
+	if err != nil {
+		t.Fatalf("doubled: %v", err)
+	}
+	carol.next(t, "doubled")
+	carol.quiet(t, 200*time.Millisecond)
+	failed := 0
+	for _, r := range result.Recipients {
+		if r.Error != "" {
+			failed++
+		}
+	}
+	if len(result.Recipients) != 2 || failed != 1 {
+		t.Fatalf("doubled: %+v", result)
+	}
+
 	// An "@" before what is not a name keeps it from being one: no one,
 	// everyone and a circle stay unknown peers.
 	for _, to := range []string{"@", "@*", "@*@alpha", "*@alpha", "@alpha", "@circle:proj"} {

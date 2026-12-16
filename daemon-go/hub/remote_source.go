@@ -731,19 +731,30 @@ func (h *Hub) broadcastRemote(ctx context.Context, from state.RemotePrincipal, t
 }
 
 // localAddress reads the address a send names, local or remote, before
-// anything resolves it. It drops what only decorates a name: leading "@"s (a
-// message header names its sender "@name" or "@name@machine", and agents
-// copy that form as the target, #1465) and "@<this machine>" (an address a
-// client read from this machine's own rows, address or peer_id@machine,
-// names a peer here). No recipient ("") and everyone ("*") are only ever
-// the literal input: an address that reads as one only after that is kept
-// whole, so it fails as an unknown peer.
+// anything resolves it (readAddress with this machine's id).
 func (h *Hub) localAddress(to string) string {
-	name := strings.TrimLeft(to, "@")
-	if h.remote != nil && h.remote.self != "" {
-		name = strings.TrimSuffix(name, "@"+h.remote.self)
+	self := ""
+	if h.remote != nil {
+		self = h.remote.self
 	}
-	if name == "" || name == "*" {
+	return readAddress(to, self)
+}
+
+// readAddress drops what only decorates a name: leading "@"s (a message
+// header names its sender "@name" or "@name@machine", and agents copy that
+// form as the target, #1465) and one "@self" (an address a client read from
+// this machine's own rows, address or peer_id@machine, names a peer here).
+// What is not a clean name after that (nothing, "*", or another "@self")
+// is malformed and comes back whole, so it fails as an unknown peer: no
+// recipient and everyone are only ever the literal input. Every result is a
+// clean name or its unchanged input, so reading it again changes nothing,
+// and the several layers that read one address always agree.
+func readAddress(to, self string) string {
+	name := strings.TrimLeft(to, "@")
+	if self != "" {
+		name = strings.TrimSuffix(name, "@"+self)
+	}
+	if name == "" || name == "*" || (self != "" && strings.HasSuffix(name, "@"+self)) {
 		return to
 	}
 	return name
