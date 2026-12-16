@@ -13,6 +13,12 @@
     /// nothing (#1344): whether the app ran the action, and whether what it
     /// presents appeared. A test prints it when a sheet doesn't come.
     ///
+    /// Every UI test's launch (`-traceTouches`) keeps that trace without the
+    /// probe: a receipt on the app's window notes each touch, and a read-only
+    /// element (`debug.trace`, a point that takes no touch) carries the trace,
+    /// so a tap that shows no effect in any test says whether it reached the
+    /// app (#1384). Only `-speechAudit` adds the probe, a tap target.
+    ///
     /// It is also how a test cues the fixtures: a tap on it calls `onCue`
     /// (#1352). XCUITest on iOS has no accessibility actions, only touches,
     /// and a 1-point view never got the tap: it is a 44-point target at the
@@ -24,6 +30,8 @@
         var onCue: () -> Void = {}
 
         static let enabled = ProcessInfo.processInfo.arguments.contains("-speechAudit")
+        /// The touch receipt and the trace, which only watch: every UI test.
+        static let traced = enabled || ProcessInfo.processInfo.arguments.contains("-traceTouches")
         /// The last steps noted, each with the seconds since the first: forty,
         /// as each tap notes two touches.
         @MainActor private static var trace: [String] = []
@@ -31,7 +39,7 @@
 
         /// Notes a step of a tap ("About tapped", "About shown").
         @MainActor static func note(_ step: String) {
-            guard enabled else { return }
+            guard traced else { return }
             let now = ProcessInfo.processInfo.systemUptime
             let seconds = now - (first ?? now)
             if first == nil { first = now }
@@ -50,6 +58,7 @@
         /// screen as it turns.
         final class Anchor: UIView {
             let probe = Probe()
+            private let trace = Trace()
             private(set) var overlay: Overlay?
 
             override func didMoveToWindow() {
@@ -58,7 +67,8 @@
                 window.addGestureRecognizer(TouchReceipt())
                 let overlay = Overlay(windowScene: scene)
                 overlay.windowLevel = .normal + 1
-                overlay.addSubview(probe)
+                overlay.addSubview(trace)
+                if SpeechAudit.enabled { overlay.addSubview(probe) }
                 overlay.isHidden = false
                 self.overlay = overlay
                 setNeedsLayout()
@@ -113,6 +123,26 @@
             }
         }
 
+        /// The trace, read by a test: one point in the corner that takes no
+        /// touch, so it changes no test's taps.
+        final class Trace: UIView {
+            override init(frame: CGRect) {
+                super.init(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
+                isUserInteractionEnabled = false
+                isAccessibilityElement = true
+                accessibilityIdentifier = "debug.trace"
+            }
+
+            @available(*, unavailable)
+            required init?(coder: NSCoder) { nil }
+
+            /// The steps and touches noted, oldest first.
+            override var accessibilityLabel: String? {
+                get { MainActor.assumeIsolated { (["Trace"] + SpeechAudit.trace).joined(separator: "; ") } }
+                set {}
+            }
+        }
+
         /// The probe's window: only the probe takes a touch.
         final class Overlay: UIWindow {
             override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
@@ -128,6 +158,7 @@
                 super.init(frame: frame)
                 isAccessibilityElement = true
                 accessibilityIdentifier = "debug.speechAudit"
+                accessibilityLabel = "Speech audit"
                 addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(cue)))
             }
 
@@ -142,11 +173,6 @@
                 set {}
             }
 
-            /// The trace of taps, oldest first.
-            override var accessibilityLabel: String? {
-                get { MainActor.assumeIsolated { (["Speech audit"] + SpeechAudit.trace).joined(separator: "; ") } }
-                set {}
-            }
         }
 
         /// "zxx: 0", or "zxx: N" and the labels, one per line.

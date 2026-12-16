@@ -6,7 +6,9 @@ extension XCUIApplication {
         -> XCUIApplication
     {
         let app = XCUIApplication()
-        app.launchArguments = ["-fixtures", "-appearance", appearance, "-stillMotion"] + extra
+        // Every test's app notes the touches it gets; a failure prints them (#1384).
+        app.launchArguments = ["-fixtures", "-traceTouches", "-appearance", appearance, "-stillMotion"] + extra
+        TraceOnFailure.install()
         if onboarding { app.launchArguments.append("-onboarding") }
         if let textSize { app.launchArguments += ["-UIPreferredContentSizeCategoryName", textSize] }
         return app
@@ -31,11 +33,12 @@ extension XCUIApplication {
         element("debug.speechAudit").tap()
     }
 
-    /// What the app noted of the taps it handled, each step with the seconds
-    /// since the first (launch with `-speechAudit`): a test that waits on a
-    /// tap's effect prints it when the effect does not come (#1344, #1384).
+    /// What the app noted of the taps it handled and the touches it got, each
+    /// with the seconds since the first: a test that waits on a tap's effect
+    /// prints it when the effect does not come (#1344, #1384), and any failure
+    /// prints it too (`TraceOnFailure`).
     var trace: String {
-        element("debug.speechAudit").label
+        element("debug.trace").label
     }
 
     /// Taps a tab and waits for its screen. Every tab is always there: the bar
@@ -405,5 +408,35 @@ extension XCUIElement {
         let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: self)
         let result = UIWait.wait(for: [gone], timeout, "\(self) to disappear")
         XCTAssertEqual(result, .completed, "\(self) did not disappear within \(UIWait.budget(timeout)) s", file: file, line: line)
+    }
+}
+
+/// Prints the app's trace beside every failure in a test whose app is up, so
+/// a lost tap in any test says whether its touch reached the app (#1384).
+/// Registered once, by the first `fixtures()`.
+final class TraceOnFailure: NSObject, XCTestObservation {
+    @MainActor private static var installed = false
+    /// Reading the trace can itself fail; that failure prints nothing.
+    @MainActor private static var printing = false
+
+    @MainActor static func install() {
+        guard !installed else { return }
+        installed = true
+        XCTestObservationCenter.shared.addTestObserver(TraceOnFailure())
+    }
+
+    func testCase(_ testCase: XCTestCase, didRecord issue: XCTIssue) {
+        MainActor.assumeIsolated { Self.printTrace() }
+    }
+
+    @MainActor private static func printTrace() {
+        guard !printing else { return }
+        printing = true
+        defer { printing = false }
+        let app = XCUIApplication()
+        guard app.state == .runningForeground else { return }
+        let trace = app.descendants(matching: .any)["debug.trace"]
+        guard trace.exists else { return }
+        print("Trace at the failure: \(trace.label)")
     }
 }
