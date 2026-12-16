@@ -170,6 +170,7 @@ jobs:
       # Every UI flow, the accessibility audit and the screenshot tour. Its log
       # is kept for the issue: the FAILED and UNACCOUNTED lines name the tests.
       - name: The full suite
+        timeout-minutes: 150
         if: env.SMOKE != 'true'
         # pipefail: without it the step takes tee's exit, and a red run reads green.
         run: |
