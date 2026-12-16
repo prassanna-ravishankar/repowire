@@ -108,7 +108,9 @@ func (h *Hub) traceAsk(ctx context.Context, cid, stage, status string, ask *serv
 		peerID = string(ask.ToPeerID)
 		fromPeerID = string(ask.FromPeerID)
 	}
-	_ = h.deliveryTraces.RecordTrace(ctx, cid, "ask", stage, status, cid, peerID, fromPeerID, detail)
+	if err := h.deliveryTraces.RecordTrace(ctx, cid, "ask", stage, status, cid, peerID, fromPeerID, detail); err != nil {
+		log.Printf("ask %s: trace %s: %v", cid, stage, err)
+	}
 }
 
 // traceAskClosed records the terminal stages. The closing reply text is kept

@@ -590,6 +590,11 @@ func (h *Hub) flushQueuedDeliveries(ctx context.Context, conn *websocket.Conn, i
 			if h.heldOn(id, d.DeliveryID, conn) {
 				continue // already on this connection, its receipt awaited
 			}
+			// A settled ask's copy is discarded whatever its attempts: the
+			// ask did not go unanswered for want of it.
+			if h.dropSettledAskCopy(ctx, id, d) {
+				continue
+			}
 			if state.ReplayAttempts(d) >= state.MaxReplayAttempts {
 				h.loseQueued(ctx, id, d)
 				continue
@@ -735,10 +740,14 @@ func (h *Hub) loseQueued(ctx context.Context, id proto.PeerID, d state.QueuedDel
 		// Only the holder's own copy closes it: one left for a former holder
 		// does not. Its terminal stage, as every close records, names how
 		// the copy left the queue (#1438), so its history outlives the tracker.
-		if closed, ok := h.ask.asks.CloseHeldBy(ctx, *d.CorrelationID, id, service.CloseUndelivered); ok {
+		// The row is gone already, so the close and its record finish even
+		// when the replay is cancelled (shutdown) meanwhile.
+		wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if closed, ok := h.ask.asks.CloseHeldBy(wctx, *d.CorrelationID, id, service.CloseUndelivered); ok {
 			detail := map[string]any{"close_reason": service.CloseUndelivered, "queue_outcome": state.QueueLost}
-			h.closeOutcome(ctx, closed, detail)
-			h.traceAsk(ctx, closed.CorrelationID, "closed", "fail", closed, detail)
+			h.closeOutcome(wctx, closed, detail)
+			h.traceAsk(wctx, closed.CorrelationID, "closed", "fail", closed, detail)
 		}
 	}
 	if h.inbox == nil || h.messages == nil {
@@ -983,6 +992,23 @@ func paneConfirmedClaim(paneID, socket *string, agentPID *int, claim *proto.Peer
 	return &confirmed
 }
 
+// dropSettledAskCopy discards d when it is a copy of an ask that closed or
+// moved away from id while it waited, recording it as dropped (ask_settled)
+// rather than raising it as an open ask. It reports whether d was such a copy.
+func (h *Hub) dropSettledAskCopy(ctx context.Context, id proto.PeerID, d state.QueuedDelivery) bool {
+	if d.Kind != state.DeliveryAsk || d.CorrelationID == nil || h.ask == nil || h.ask.asks == nil {
+		return false
+	}
+	ask, ok := h.ask.asks.Get(*d.CorrelationID)
+	if ok && !ask.Closed && ask.ToPeerID == id {
+		return false
+	}
+	if _, err := h.store.DropDelivery(ctx, d.DeliveryID, "ask_settled"); err != nil {
+		log.Printf("ws: drop settled ask copy %s for %s failed: %v", d.DeliveryID, id, err)
+	}
+	return true
+}
+
 // queuedFrame is the frame a queued delivery is replayed as: notify rows a
 // notify frame, ask rows an ask frame, the same wire shapes
 // router.SendNotification / router.SendAsk put on the wire. An ask that
@@ -990,17 +1016,8 @@ func paneConfirmedClaim(paneID, socket *string, agentPID *int, claim *proto.Peer
 // there is no frame. A row an ACP peer's inbox queued from a live frame is
 // sent as that frame (service.QueuedFrame).
 func (h *Hub) queuedFrame(ctx context.Context, id proto.PeerID, toName proto.DisplayName, d state.QueuedDelivery) (map[string]any, bool) {
-	// Only an ask still open with this peer goes out: one that closed or
-	// moved while the peer was away is settled, and its copy is dropped
-	// here rather than raised as an open ask.
-	if d.Kind == state.DeliveryAsk && d.CorrelationID != nil && h.ask != nil && h.ask.asks != nil {
-		ask, ok := h.ask.asks.Get(*d.CorrelationID)
-		if !ok || ask.Closed || ask.ToPeerID != id {
-			if _, err := h.store.DropDelivery(ctx, d.DeliveryID, "ask_settled"); err != nil {
-				log.Printf("ws: drop settled ask copy %s for %s failed: %v", d.DeliveryID, id, err)
-			}
-			return nil, false
-		}
+	if h.dropSettledAskCopy(ctx, id, d) {
+		return nil, false
 	}
 	if frame, ok := service.QueuedFrame(d); ok {
 		return frame, true

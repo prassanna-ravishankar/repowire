@@ -301,6 +301,50 @@ func TestASettledAsksCopyIsDroppedNotDequeued(t *testing.T) {
 	}
 }
 
+// A settled ask's copy past its replay limit is discarded as settled, not
+// given up as lost: the ask was answered, so its history never reads "not
+// delivered" for it.
+func TestASettledAsksCopyAtItsLimitIsDroppedNotLost(t *testing.T) {
+	s := newMailStack(t)
+	ctx := context.Background()
+	id, connect := receiptsAgent(t, s, "beta")
+	cid, err := s.h.ask.asks.Register(ctx, service.RegisterAskParams{FromPeerID: "repow-1-asker", FromPeerName: "asker", ToPeerID: id, ToPeerName: "beta", Text: "done?"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.store.RecordTrace(ctx, cid, "ask", "created", "", cid, string(id), "repow-1-asker", nil); err != nil {
+		t.Fatal(err)
+	}
+	row, err := s.store.EnqueueDelivery(ctx, state.QueuedDelivery{PeerID: string(id), Kind: state.DeliveryAsk, CorrelationID: &cid,
+		FromPeerName: "asker", ToPeerName: "beta", Text: "done?"}, 3600, 10, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range state.MaxReplayAttempts {
+		if err := s.store.CountReplayAttempt(ctx, row.DeliveryID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, ok := s.h.ask.asks.Close(ctx, cid, "answered"); !ok {
+		t.Fatal("close")
+	}
+	connect(func(map[string]any) string { return "accepted" })
+	until(t, "the copy leaves the queue", func() bool { return len(queuedFor(t, s, id)) == 0 })
+	rows, _ := s.store.StagesFor(ctx, cid)
+	dropped := false
+	for _, r := range rows {
+		if r.Stage == state.QueueLost || (r.Stage == "closed" && r.Detail["queue_outcome"] != nil) {
+			t.Fatalf("a settled ask's copy read lost: %+v", rows)
+		}
+		if r.Stage == state.QueueDropped && r.Detail["reason"] == "ask_settled" {
+			dropped = true
+		}
+	}
+	if !dropped {
+		t.Fatalf("no ask_settled drop in %+v", rows)
+	}
+}
+
 // An ask given up undelivered reads lost to its sender.
 func TestAnUndeliveredAskReadsLost(t *testing.T) {
 	if outcome, _ := service.SendOutcome(&service.Ask{}, service.CloseUndelivered); outcome != service.ResolutionLost {
