@@ -11,6 +11,10 @@ import (
 func TestPlacementCircleSourceIsThePlugKind(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	// Hermetic: the test's own config file, and no boundary override.
+	t.Setenv("REPOWIRE_CONFIG", filepath.Join(home, ".repowire", "config.yaml"))
+	t.Setenv("REPOWIRE_DAEMON__CIRCLE_BOUNDARY", "")
+	_ = os.Unsetenv("REPOWIRE_DAEMON__CIRCLE_BOUNDARY")
 	p := placement{Kind: "tmux", SessionName: "mesh", WindowID: "@7"}
 	if _, circle, source, err := placementCircle(p); err != nil || circle != "mesh" || source != "tmux" {
 		t.Fatalf("session boundary: circle %q source %q err %v", circle, source, err)
