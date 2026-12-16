@@ -277,6 +277,11 @@ func peerCommand(c *client, argv []string) int {
 			}
 		}
 		if session := a.string("session", ""); session != "" {
+			// A daemon without adoption would ignore session_id and start a
+			// new conversation: ask it first.
+			if err := daemonAdopts(c, body["backend"].(string)); err != nil {
+				return fatal(err)
+			}
 			body["session_id"] = session
 		}
 		if body["message"] != nil {
@@ -1342,4 +1347,24 @@ func printWhyStage(w io.Writer, stage map[string]any) {
 		fmt.Fprintf(w, "  %s  %s\n", stringValue(stage, "ts"), stringValue(detail, "close_reason"))
 		body("reply")
 	}
+}
+
+// daemonAdopts reports whether the daemon adopts an existing conversation
+// (spawn session_id) for backend, as GET /spawn/config's session_adoption
+// says. A daemon that predates adoption omits it.
+func daemonAdopts(c *client, backend string) error {
+	cfg, err := c.request(http.MethodGet, "/spawn/config", nil)
+	if err != nil {
+		return err
+	}
+	backends, _ := cfg["session_adoption"].([]any)
+	for _, b := range backends {
+		if b == backend {
+			return nil
+		}
+	}
+	if backends == nil {
+		return fmt.Errorf("this daemon cannot adopt a conversation (--session): update it (repowire daemon restart after upgrading)")
+	}
+	return fmt.Errorf("this daemon adopts a conversation (--session) only for %v, not %s", backends, backend)
 }

@@ -50,6 +50,7 @@ func (h *Hub) spawnACP(ctx context.Context, req SpawnRequest, backend proto.Agen
 	var owned *service.ACPSessionOwnedError
 	var elsewhere *service.ACPSessionCWDError
 	var otherCircle *service.ACPSessionCircleError
+	var moved *service.ACPSessionPathError
 	switch {
 	case errors.Is(err, service.ErrACPSessionNotFound):
 		return SpawnResponse{}, &service.SpawnError{Status: http.StatusNotFound, Detail: map[string]any{"error": "session_not_found", "backend": string(backend), "session_id": req.SessionID, "hint": err.Error()}}
@@ -61,6 +62,10 @@ func (h *Hub) spawnACP(ctx context.Context, req SpawnRequest, backend proto.Agen
 		return SpawnResponse{}, &service.SpawnError{Status: http.StatusConflict, Detail: detail}
 	case errors.As(err, &otherCircle):
 		return SpawnResponse{}, &service.SpawnError{Status: http.StatusConflict, Detail: map[string]any{"error": "session_circle_mismatch", "backend": string(backend), "session_id": req.SessionID, "peer_id": string(otherCircle.Peer), "circle": otherCircle.Circle, "hint": err.Error()}}
+	case errors.As(err, &moved):
+		return SpawnResponse{}, &service.SpawnError{Status: http.StatusConflict, Detail: map[string]any{"error": "session_path_changed", "backend": string(backend), "session_id": req.SessionID, "peer_id": string(moved.Peer), "path": moved.Path, "hint": err.Error()}}
+	case errors.Is(err, service.ErrACPBusy):
+		return SpawnResponse{}, &service.SpawnError{Status: http.StatusConflict, Detail: map[string]any{"error": "busy", "backend": string(backend), "session_id": req.SessionID, "hint": err.Error(), "retry_after_seconds": 2}}
 	case errors.As(err, &elsewhere):
 		return SpawnResponse{}, &service.SpawnError{Status: http.StatusUnprocessableEntity, Detail: map[string]any{"error": "session_cwd_mismatch", "backend": string(backend), "session_id": req.SessionID, "cwd": elsewhere.CWD, "hint": err.Error()}}
 	}

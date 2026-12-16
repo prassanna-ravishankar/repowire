@@ -1230,3 +1230,52 @@ func TestANonAgyCloseNeverWaitsOnAgyConversations(t *testing.T) {
 		t.Fatal("the closed peer is still registered")
 	}
 }
+
+// A lost peer's conversation that agy now lists in another directory is not
+// re-adopted under a new peer_id, which would strand the lost peer's inbox:
+// it is refused, naming the peer and its directory (#1197 review).
+func TestReAdoptingFromAMovedDirectoryIsRefused(t *testing.T) {
+	s := newACPStack(t)
+	ctx := context.Background()
+	backend := proto.AgentAntigravity
+	t.Setenv(acptest.SessionsEnv, "s-moved="+s.root)
+	first, err := s.h.spawnPeer(ctx, SpawnRequest{Path: s.root, Backend: &backend, Circle: "dev", SessionID: "s-moved"})
+	if err != nil || first.PeerID == nil {
+		t.Fatalf("adopt: %+v %v", first, err)
+	}
+	id := proto.PeerID(*first.PeerID)
+	s.prompt(t, id, "exit")
+	eventually(t, func() bool {
+		b, _ := s.store.GetByRuntimeSession(ctx, "s-moved", nil, nil)
+		return b != nil && b.Status == state.BindingLost
+	})
+	s.exitSettled(t, id)
+	moved := filepath.Join(s.root, "moved")
+	if err := os.Mkdir(moved, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(acptest.SessionsEnv, "s-moved="+moved)
+	_, err = s.h.spawnPeer(ctx, SpawnRequest{Path: moved, Backend: &backend, Circle: "dev", SessionID: "s-moved"})
+	var se *service.SpawnError
+	if !errors.As(err, &se) || se.Status != http.StatusConflict || se.Detail.(map[string]any)["error"] != "session_path_changed" || se.Detail.(map[string]any)["peer_id"] != string(id) {
+		t.Fatalf("re-adopt from a moved directory: %v, want 409 session_path_changed", err)
+	}
+	if b, _ := s.store.GetByRuntimeSession(ctx, "s-moved", nil, nil); b == nil || *b.PeerID != string(id) || b.Status != state.BindingLost {
+		t.Fatalf("binding after the refusal = %+v, want %s's, lost", b, id)
+	}
+}
+
+// A daemon with the ACP plug says it adopts agy conversations, so a client
+// can tell it from one that would ignore session_id (#1197 review).
+func TestSpawnConfigNamesTheBackendsThatAdopt(t *testing.T) {
+	s := newACPStack(t)
+	rec := httptest.NewRecorder()
+	s.h.handleSpawnConfig(rec, httptest.NewRequest(http.MethodGet, "/spawn/config", nil))
+	var cfg SpawnConfigResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.SessionAdoption) != 1 || cfg.SessionAdoption[0] != proto.AgentAntigravity {
+		t.Fatalf("session_adoption = %v, want antigravity", cfg.SessionAdoption)
+	}
+}

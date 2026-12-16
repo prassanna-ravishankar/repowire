@@ -1634,36 +1634,60 @@ func TestAnAdoptClaimsItsConversation(t *testing.T) {
 	observe("p-lost", "lost", state.BindingLost)
 	observe("p-kill", "killed", state.BindingArchived)
 	a := NewACPPeers(nil, store, nil, nil, nil, "/usr/bin/true")
-	release, err := a.claimSession(ctx, proto.AgentAntigravity, "outside", "")
+	first, err := a.claimSession(ctx, proto.AgentAntigravity, "outside", "", "/w")
 	if err != nil {
 		t.Fatalf("first claim: %v", err)
 	}
 	var owned *ACPSessionOwnedError
-	if _, err := a.claimSession(ctx, proto.AgentAntigravity, "outside", ""); !errors.As(err, &owned) || owned.Peer != "" {
+	if _, err := a.claimSession(ctx, proto.AgentAntigravity, "outside", "", "/w"); !errors.As(err, &owned) || owned.Peer != "" {
 		t.Fatalf("a second adopt while the first runs: %v", err)
 	}
-	release()
-	if again, err := a.claimSession(ctx, proto.AgentAntigravity, "outside", ""); err != nil {
+	first.release()
+	if again, err := a.claimSession(ctx, proto.AgentAntigravity, "outside", "", "/w"); err != nil {
 		t.Fatalf("after the first ended: %v", err)
 	} else {
-		again()
+		again.release()
 	}
-	if _, err := a.claimSession(ctx, proto.AgentAntigravity, "running", ""); !errors.As(err, &owned) || owned.Peer != "p-run" {
+	if _, err := a.claimSession(ctx, proto.AgentAntigravity, "running", "", "/w"); !errors.As(err, &owned) || owned.Peer != "p-run" {
 		t.Fatalf("an active binding's conversation: %v", err)
 	}
 	// A conversation a live peer of the plug runs is its own, even when its
 	// binding row was never written (the write failed or was cut short).
 	a.peers["p-live"] = &acpPeer{backend: proto.AgentAntigravity, session: "live-unbound"}
-	if _, err := a.claimSession(ctx, proto.AgentAntigravity, "live-unbound", ""); !errors.As(err, &owned) || owned.Peer != "p-live" {
+	if _, err := a.claimSession(ctx, proto.AgentAntigravity, "live-unbound", "", "/w"); !errors.As(err, &owned) || owned.Peer != "p-live" {
 		t.Fatalf("a live peer's conversation: %v", err)
 	}
 	delete(a.peers, "p-live")
-	for _, session := range []string{"lost", "killed"} {
-		if r, err := a.claimSession(ctx, proto.AgentAntigravity, session, ""); err != nil {
-			t.Fatalf("%s: %v", session, err)
-		} else {
-			r()
-		}
+	if c, err := a.claimSession(ctx, proto.AgentAntigravity, "killed", "", "/elsewhere"); err != nil || c.lost != "" {
+		t.Fatalf("a closed peer's conversation: %+v %v, want a new peer", c, err)
+	} else {
+		c.release()
+	}
+	// A lost peer's conversation takes the peer back, held from the claim
+	// on, so a close of it meanwhile is busy (#1197 review).
+	lost, err := a.claimSession(ctx, proto.AgentAntigravity, "lost", "", "/w")
+	if err != nil || lost.lost != "p-lost" || lost.path != "/w" {
+		t.Fatalf("a lost peer's conversation: %+v %v", lost, err)
+	}
+	if _, err := a.Hold("p-lost"); !errors.Is(err, ErrACPBusy) {
+		t.Fatalf("a close during the re-adopt: %v, want busy", err)
+	}
+	lost.release()
+	if hold, err := a.Hold("p-lost"); err != nil {
+		t.Fatalf("the claim kept its lost peer: %v", err)
+	} else {
+		hold()
+	}
+	// From another directory the lost peer could not come back under its
+	// id, and a new one would strand its inbox (#1197 review).
+	var moved *ACPSessionPathError
+	if _, err := a.claimSession(ctx, proto.AgentAntigravity, "lost", "", "/moved"); !errors.As(err, &moved) || moved.Peer != "p-lost" || moved.Path != "/w" {
+		t.Fatalf("a lost peer's conversation from another directory: %v", err)
+	}
+	if c, err := a.claimSession(ctx, proto.AgentAntigravity, "lost", "", "/w"); err != nil {
+		t.Fatalf("a refused claim kept the conversation: %v", err)
+	} else {
+		c.release()
 	}
 }
 

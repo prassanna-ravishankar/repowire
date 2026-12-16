@@ -1173,3 +1173,39 @@ func TestPeersWhoamiShowsTheCodexThreadsPeer(t *testing.T) {
 		t.Fatalf("whoami asked %v", asked)
 	}
 }
+
+// --session asks the daemon first: one that predates adoption (no
+// session_adoption in /spawn/config) would ignore session_id and start a new
+// conversation, so the CLI never posts the spawn to it (#1197 review).
+func TestSpawnSessionNeedsADaemonThatAdopts(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		config map[string]any
+		posted bool
+	}{
+		{"old daemon", map[string]any{"enabled": true}, false},
+		{"adopts", map[string]any{"enabled": true, "session_adoption": []string{"antigravity"}}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			posted := false
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.Method == http.MethodGet && r.URL.Path == "/spawn/config":
+					_ = json.NewEncoder(w).Encode(tc.config)
+				case r.Method == http.MethodPost && r.URL.Path == "/spawn":
+					posted = true
+					_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+				default:
+					_ = json.NewEncoder(w).Encode(map[string]any{})
+				}
+			}))
+			defer server.Close()
+			t.Setenv("TMUX_PANE", "")
+			c := &client{base: server.URL, http: server.Client()}
+			code := peerCommand(c, []string{"new", t.TempDir(), "--backend", "antigravity", "--circle", "dev", "--session", "s-1"})
+			if posted != tc.posted || (code == 0) != tc.posted {
+				t.Fatalf("posted = %v, exit = %d; want posted %v", posted, code, tc.posted)
+			}
+		})
+	}
+}

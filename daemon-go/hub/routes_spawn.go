@@ -130,6 +130,11 @@ type SpawnConfigResponse struct {
 	// here, else the circle most of this machine's live agents are in; ""
 	// when there is none, and the surface asks.
 	DefaultCircle string `json:"default_circle"`
+	// SessionAdoption are the backends whose spawn takes session_id, to
+	// adopt an existing conversation (#1197). A daemon that predates it
+	// omits the field, and would ignore session_id: a client checks here
+	// first, so its opening message never goes to a new conversation.
+	SessionAdoption []proto.AgentType `json:"session_adoption"`
 }
 
 func (h *Hub) handleSpawnConfig(w http.ResponseWriter, r *http.Request) {
@@ -155,7 +160,16 @@ func (h *Hub) handleSpawnConfig(w http.ResponseWriter, r *http.Request) {
 		AllowedCommands: allowed,
 		AllowedPaths:    svc.AllowedPaths(),
 		DefaultCircle:   h.defaultSpawnCircle(),
+		SessionAdoption: h.sessionAdoption(),
 	})
+}
+
+// sessionAdoption are the backends this daemon adopts a conversation for.
+func (h *Hub) sessionAdoption() []proto.AgentType {
+	if h.acp == nil {
+		return []proto.AgentType{}
+	}
+	return []proto.AgentType{proto.AgentAntigravity}
 }
 
 // defaultSpawnCircle is the circle a new agent here most likely belongs
