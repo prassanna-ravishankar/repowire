@@ -36,8 +36,6 @@ type Telegram struct {
 	// echoes is the state each echo of the human's sends last showed
 	// (telegram_echo.go), so an echo is edited only when its state changes.
 	echoes map[string]echoState
-	// warnings decides when a redelivered reply posts its warning (#1445).
-	warnings replyWarnings
 	// receipts pairs the human's sends here with their messages, for 👀
 	// once an agent reads them (receipts.go).
 	receipts readReceipts
@@ -133,6 +131,12 @@ func (b *Telegram) call(ctx context.Context, method string, input any, output an
 }
 
 func (b *Telegram) send(ctx context.Context, text string, markup any) error {
+	_, err := b.sendRef(ctx, text, markup)
+	return err
+}
+
+// sendRef is send, returning the message's id.
+func (b *Telegram) sendRef(ctx context.Context, text string, markup any) (int64, error) {
 	payload := map[string]any{"chat_id": b.chatID, "text": text}
 	if markup != nil {
 		payload["reply_markup"] = markup
@@ -142,7 +146,11 @@ func (b *Telegram) send(ctx context.Context, text string, markup any) error {
 	} else {
 		b.owedKeyboard(payload)
 	}
-	return b.call(ctx, "sendMessage", payload, nil)
+	var sent struct {
+		MessageID int64 `json:"message_id"`
+	}
+	err := b.call(ctx, "sendMessage", payload, &sent)
+	return sent.MessageID, err
 }
 
 // sendMarkdown sends an agent's body under a plain header, rendered for

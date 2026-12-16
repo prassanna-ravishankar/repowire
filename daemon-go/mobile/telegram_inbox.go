@@ -403,17 +403,10 @@ func (b *Telegram) replyOn(ctx context.Context, replyTo int64, text string, mess
 		payload["message_ref"] = strconv.FormatInt(messageID, 10)
 	}
 	var result map[string]any
-	// A redelivered reply posts its warning only if owed (replyWarnings).
-	ref := ""
-	if messageID != 0 {
-		ref = strconv.FormatInt(messageID, 10)
-	}
-	unseen := b.warnings.sending(ref)
 	resp, err := b.daemon.JSON(ctx, http.MethodPost, "/inbox/reply", payload, &result)
 	if err != nil {
-		return true, err // still awaited: no result seen
+		return true, err
 	}
-	defer b.warnings.seen(ref)
 	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusServiceUnavailable {
 		return false, nil
 	}
@@ -424,13 +417,13 @@ func (b *Telegram) replyOn(ctx context.Context, replyTo int64, text string, mess
 		_ = b.react(ctx, messageID, reactionSent)
 		b.noteSent(ctx, textField(result, "sent_item"), messageID)
 	}
-	if w := textField(result, "warning"); w != "" && owedWarning(result, unseen) {
-		// Sent, and not sent again: a failed post of the caveat is logged,
-		// never a failed reply (#1435).
-		if err := b.send(ctx, "⚠️ "+w, nil); err != nil {
-			log.Printf("telegram: post a reply's warning: %v", err)
+	warnOnce(ctx, b.daemon, "telegram", result, func(w string) (string, error) {
+		id, err := b.sendRef(ctx, "⚠️ "+w, nil)
+		if err != nil || id == 0 {
+			return "", err
 		}
-	}
+		return strconv.FormatInt(id, 10), nil
+	})
 	return true, nil
 }
 
