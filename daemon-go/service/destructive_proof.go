@@ -108,13 +108,14 @@ func (s *SpawnService) paneProof(proc ProcessControl, p *proto.Peer) Destructive
 	}
 
 	// A hook from before #1399 records the owner by the pane's bare number,
-	// which is not proof (any tmux server has that number). Say so, and how
-	// it heals, rather than only that metadata is missing (#1467).
+	// which is not proof (any tmux server has that number). A leftover file
+	// naming this peer is a likely cause, not a diagnosis of the running
+	// hook: say so, and how it heals (#1467).
 	if owner := hooks.LegacyPaneOwner(pane.ID); owner != "" && owner == string(p.PeerID) {
 		return DestructiveProof{PaneID: *p.PaneID, TmuxSession: ev.TmuxSession,
 			ErrCode: "hook_meta_too_old",
-			Hint: "This pane's hook predates per-server pane files (#1399) and records its owner in the old format, which is not proof. " +
-				"The current binary rewrites it at the agent's next session start (/clear, compaction or a relaunch); if `repowire setup` still records an older binary for the hooks, rerun setup first. Until then, restart the agent by hand."}
+			Hint: "This pane has no current hook metadata, only an old-format file naming this peer: its hook may predate per-server pane files (#1399), and the old file is not proof. " +
+				"Relaunch the agent on the current binary (in Claude Code, /clear also rewrites it); if `repowire setup` still records an older binary for the hooks, rerun setup first."}
 	}
 	return DestructiveProof{PaneID: *p.PaneID, TmuxSession: ev.TmuxSession,
 		ErrCode: "missing_pane_metadata",
