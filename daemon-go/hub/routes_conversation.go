@@ -559,6 +559,18 @@ func (h *Hub) allPage(ctx context.Context, ix convIndex, peer string, cursor *st
 	n := limit + 1
 	var all []conversation.Item
 	var pageMsgs []state.PeerMessage
+	// frontier is how far down every source has been read: a source that
+	// drops rows after reading a full batch (human copies, hidden events) or
+	// a trace scan cut by its budget may hold unread items just below its
+	// oldest row, some of them shown. The page ends at the newest such row,
+	// and the next page resumes there, so paging skips nothing (#1443).
+	// Direct rows are never dropped, so a full batch of them fills the page.
+	var frontier *state.PageCursor
+	readTo := func(at, id string) {
+		if c := (state.PageCursor{At: at, ID: id}); frontier == nil || c.At > frontier.At || c.At == frontier.At && c.ID > frontier.ID {
+			frontier = &c
+		}
+	}
 	if want("message") {
 		var rows []state.InboxIndexRow
 		for _, r := range ix.of(peer) {
@@ -578,6 +590,9 @@ func (h *Hub) allPage(ctx context.Context, ix convIndex, peer string, cursor *st
 		if err != nil {
 			return nil, nil, err
 		}
+		if len(msgs) == n {
+			readTo(msgs[n-1].CreatedAt, msgs[n-1].ID)
+		}
 		for i := range msgs {
 			if conversation.HumanCopy(&msgs[i], look) {
 				continue
@@ -586,14 +601,15 @@ func (h *Hub) allPage(ctx context.Context, ix convIndex, peer string, cursor *st
 			all = append(all, conversation.MessageItem(&msgs[i], look))
 		}
 	}
-	var frontier *state.PageCursor // where a trace scan cut by its budget stopped
 	if want("ask_flow") || want("delivery") {
 		items, cut, err := h.tracePage(ctx, filter, cursor, n, want, look)
 		if err != nil {
 			return nil, nil, err
 		}
 		all = append(all, items...)
-		frontier = cut
+		if cut != nil {
+			readTo(cut.At, cut.ID)
+		}
 	}
 	var eventTypes []string
 	for typ, class := range conversation.EventTypes {
@@ -606,6 +622,9 @@ func (h *Hub) allPage(ctx context.Context, ix convIndex, peer string, cursor *st
 	if err != nil {
 		return nil, nil, err
 	}
+	if len(events) == n {
+		readTo(events[n-1].At, "ev-"+events[n-1].ID)
+	}
 	for _, e := range events {
 		if it, ok := conversation.EventItem(e, look); ok {
 			all = append(all, it)
@@ -614,8 +633,7 @@ func (h *Hub) allPage(ctx context.Context, ix convIndex, peer string, cursor *st
 	all = conversation.FilterTypes(all, types)
 	var deferred []conversation.Item // older than the frontier: anchors only
 	if frontier != nil {
-		// The trace scan stopped at frontier: what is older than it is left
-		// to the next page, which resumes the scan there.
+		// What is older than the frontier is left to the next page.
 		var kept []conversation.Item
 		for _, it := range all {
 			if it.CreatedAt < frontier.At || it.CreatedAt == frontier.At && it.ID < frontier.ID {

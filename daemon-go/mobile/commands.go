@@ -178,8 +178,12 @@ func allDigest(ctx context.Context, d *DaemonPeer, arg, usage string) (lines []s
 	// An All page can end early, at the daemon's activity scan budget, with a
 	// cursor (#1443): follow it until there are n items or history ends.
 	var items []map[string]any // oldest first
-	before := ""
-	for pages := 0; len(items) < n && pages < allPages; pages++ {
+	before, more := "", false
+	for pages := 0; len(items) < n; pages++ {
+		if pages == allPages {
+			more = true // stopped by the cap, not at the end of history
+			break
+		}
 		var page struct {
 			Items []map[string]any `json:"items"`
 			Older *string          `json:"older"`
@@ -198,7 +202,12 @@ func allDigest(ctx context.Context, d *DaemonPeer, arg, usage string) (lines []s
 		}
 		before = *page.Older
 	}
+	// Never a short digest passed off as the whole history.
+	const older = "Older history goes on: open the dashboard for more."
 	if len(items) == 0 {
+		if more {
+			return []string{"Nothing recent to show. " + older}, true
+		}
 		return []string{"Nothing yet."}, true
 	}
 	lines = append(lines, fmt.Sprintf("Last %d, every agent:", len(items)))
@@ -210,6 +219,9 @@ func allDigest(ctx context.Context, d *DaemonPeer, arg, usage string) (lines []s
 			line += "\n  ⚠️ " + textField(item, "delivery_warning") // never a retry (#1435)
 		}
 		lines = append(lines, line)
+	}
+	if more {
+		lines = append(lines, older)
 	}
 	return lines, true
 }

@@ -365,3 +365,18 @@ func TestTheAllDigestFollowsACutPage(t *testing.T) {
 		t.Fatalf("requests = %q\nwant %q", paths, want)
 	}
 }
+
+// A digest that stops at its page cap with history still older says so,
+// rather than passing a short or empty digest off as everything.
+func TestTheAllDigestSaysWhenItStoppedEarly(t *testing.T) {
+	pages := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		pages++
+		_ = json.NewEncoder(w).Encode(map[string]any{"items": []any{}, "older": fmt.Sprint("c", pages)})
+	}))
+	defer srv.Close()
+	lines, ok := allDigest(context.Background(), NewDaemonPeer(srv.URL, "", "telegram", "", ""), "3", "/all")
+	if !ok || len(lines) != 1 || !strings.Contains(lines[0], "Older history goes on") || pages != allPages {
+		t.Fatalf("digest = %q after %d pages", lines, pages)
+	}
+}

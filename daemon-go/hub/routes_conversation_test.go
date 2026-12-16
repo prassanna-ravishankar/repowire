@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/repowire/repowire/daemon-go/peer"
 	"github.com/repowire/repowire/daemon-go/service"
 	"github.com/repowire/repowire/daemon-go/state"
 )
@@ -821,5 +822,38 @@ func TestACutPageKeepsItsAnchors(t *testing.T) {
 		if raw.(map[string]any)["type"] == "message" {
 			t.Fatalf("the cut page shows the Direct item older than its frontier: %v", itemIDs(cut))
 		}
+	}
+}
+
+// A page ends no lower than every source has been read (#1482 review): here
+// hidden events fill the events batch above a visible rename while the trace
+// scan is cut far below it. Ending at the trace frontier would skip the
+// rename; the walk must reach it, exactly as one large page shows it.
+func TestAPageEndsWhereEverySourceWasRead(t *testing.T) {
+	s := newInboxStack(t)
+	alpha := s.connect(t, map[string]any{"display_name": "alpha", "circle": "1", "backend": "claude-code", "role": "agent", "path": "/work/alpha"}, nil)
+	ctx := context.Background()
+	defer func(r, b int) { traceScanRows, traceScanBatches = r, b }(traceScanRows, traceScanBatches)
+	traceScanRows, traceScanBatches = 3, 2
+	for i := 0; i < 20; i++ {
+		if err := s.store.RecordTrace(ctx, fmt.Sprint("t-", i), "notify", "delivered", "ok", "", string(alpha.id), "prass", nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	later := time.Now().Add(time.Hour).UTC()
+	event := func(typ string, at time.Time) {
+		t.Helper()
+		if err := s.store.AppendEvent(ctx, peer.Event{Type: typ, Timestamp: at, PeerID: alpha.id, PeerName: "alpha", SessionID: alpha.id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	event("peer_renamed", later)
+	for i := 1; i <= 5; i++ {
+		event("peer_contradiction", later.Add(time.Duration(i)*time.Second)) // hidden
+	}
+	want := s.onePage(t, "peer=*&zoom=all&types=peer,delivery&limit=200", "")
+	got := s.pageWalk(t, "peer=*&zoom=all&types=peer,delivery&limit=2")
+	if len(want) != 1 || !strings.HasPrefix(want[0], "ev-") || fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("walk = %v, want %v (the rename)", got, want)
 	}
 }
