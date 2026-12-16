@@ -157,7 +157,13 @@ jobs:
           xcrun simctl bootstatus "$udid" -b
           # The runner has 7 GB: off with what the tests never use (wallpaper,
           # widgets, Siri, Health, Mail, News), about 800 MB.
-          ios/scripts/trim-simulator.sh "$udid"
+          sleep 30
+          ios/scripts/sim-noise.sh "$udid" untrimmed
+          ps -A -o %cpu=,comm= | sort -rn | head -8
+          ios/scripts/trim-simulator.sh "$udid" || true
+          ios/scripts/sim-noise.sh "$udid" trimmed
+          ps -A -o %cpu=,comm= | sort -rn | head -8
+          echo "Diagnostic run: stopping before the tests"; exit 1
 
 
       # Kept as full.log too, for the issue a red smoke check on main opens.
