@@ -440,6 +440,11 @@ func (h *Hub) unregisterPeerImpl(r *http.Request, name string, circle *string, t
 	// resurrect the same peer through reconnect. POST /peer/unregister remains a
 	// non-terminal transport repair primitive for service clients.
 	if terminal {
+		release, busy := h.holdForClose(p.PeerID)
+		if busy != nil {
+			return http.StatusConflict, "busy: " + busy["hint"].(string)
+		}
+		defer release()
 		// A peer a container plug owns is stopped there first, as kill_peer
 		// does: closing only the identity would leave it running.
 		if kind, err := h.stopOwnedPeer(ctx, p); err != nil {
@@ -450,6 +455,9 @@ func (h *Hub) unregisterPeerImpl(r *http.Request, name string, circle *string, t
 	// Delete by the RESOLVED peer_id, not the raw name: the id is already
 	// unambiguous here, so UnregisterPeer's own ambiguity error can't fire.
 	_, _ = h.reg.UnregisterPeer(ctx, string(p.PeerID), nil)
+	if terminal {
+		h.retireClosed(ctx, p.PeerID)
+	}
 	return http.StatusOK, ""
 }
 

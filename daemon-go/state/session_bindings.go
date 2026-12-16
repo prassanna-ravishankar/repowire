@@ -332,7 +332,9 @@ func (s *Store) GetByRuntimeSession(ctx context.Context, runtimeSessionID string
 func (s *Store) PeerForRuntimeSession(ctx context.Context, backend proto.AgentType, runtimeSessionID string) (proto.PeerID, string, error) {
 	bk := string(backend)
 	b, err := s.GetByRuntimeSession(ctx, runtimeSessionID, &bk, nil)
-	if err != nil || b == nil || b.PeerID == nil {
+	// An archived binding is history: its peer was closed by an operator,
+	// and the session it ran starts a new peer if it is taken up again.
+	if err != nil || b == nil || b.PeerID == nil || b.Status == BindingArchived {
 		return "", "", err
 	}
 	return proto.PeerID(*b.PeerID), b.ProjectPath, nil

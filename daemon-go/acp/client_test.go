@@ -14,6 +14,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/repowire/repowire/daemon-go/internal/acptest"
 )
 
 func ctxFor(t *testing.T) context.Context {
@@ -55,6 +57,31 @@ func TestLoadingASessionReplaysItsHistory(t *testing.T) {
 	}
 	if err := c.CloseSession(ctxFor(t), "s-old"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// FindSession reads every page of the agent's list: a session on a later page
+// is found with its cwd, and an id the agent does not know is not.
+func TestFindSessionReadsEveryPage(t *testing.T) {
+	t.Setenv(acptest.SessionsEnv, "s-a=/work/a;s-b=/work/b;s-c=/work/c")
+	c := pipedClient(t, Handler{})
+	info, ok, err := c.FindSession(ctxFor(t), "s-c")
+	if err != nil || !ok || info.CWD != "/work/c" || info.Title != "outside s-c" {
+		t.Fatalf("s-c on the last page: %+v %v %v", info, ok, err)
+	}
+	if _, ok, err := c.FindSession(ctxFor(t), "s-nope"); err != nil || ok {
+		t.Fatalf("an unknown id was found: %v %v", ok, err)
+	}
+}
+
+// A list FindSession cannot read to its end is not a miss: the id's
+// absence is not established, so the caller must not report it not found.
+func TestAFindSessionThatCannotFinishIsAnError(t *testing.T) {
+	t.Setenv(acptest.SessionsEnv, "s-a=/work/a;s-b=/work/b")
+	t.Setenv(acptest.ListStuckEnv, "1")
+	c := pipedClient(t, Handler{})
+	if _, ok, err := c.FindSession(ctxFor(t), "s-nope"); ok || !errors.Is(err, ErrSessionListIncomplete) {
+		t.Fatalf("a list stuck on its cursor: %v %v", ok, err)
 	}
 }
 

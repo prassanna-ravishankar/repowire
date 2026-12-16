@@ -219,6 +219,10 @@ type SpawnRequest struct {
 	// FromPeer is the spawner's identity, used as the sender of the opening
 	// message once the new peer registers. Empty → the daemon's MCP identity.
 	FromPeer string `json:"from_peer,omitempty"`
+	// SessionID adopts a conversation the runtime already has, started
+	// outside the mesh, instead of opening a new one: ACP backends only
+	// (antigravity), in the conversation's own directory (#1197).
+	SessionID string `json:"session_id,omitempty"`
 }
 
 // SpawnResponse mirrors spawn.py SpawnResponse.
@@ -231,7 +235,9 @@ type SpawnResponse struct {
 	Warnings          []string `json:"warnings"`
 	// SeedState reports what happened to the opening message: "" when none was
 	// given, "awaiting_registration" while the daemon waits for the new peer to
-	// register before notifying it, "undeliverable" when it cannot be sent.
+	// register before notifying it, "delivered", "queued" when it waits in
+	// an ACP peer's inbox (behind any older mail there), or "undeliverable"
+	// when it cannot be sent.
 	SeedState string `json:"seed_state,omitempty"`
 }
 
@@ -311,6 +317,16 @@ func (h *Hub) spawnPeer(ctx context.Context, req SpawnRequest) (SpawnResponse, e
 			"error": "unsupported_backend", "backend": string(backend),
 			"hint": "Supported runtimes are claude-code, codex, opencode, pi, and antigravity.",
 		}}
+	}
+
+	if req.SessionID != "" && !acpBackend(backend) {
+		return SpawnResponse{}, &service.SpawnError{Status: http.StatusUnprocessableEntity, Detail: map[string]any{
+			"error": "session_id_unsupported", "backend": string(backend),
+			"hint": "session_id adopts an existing conversation, which only the antigravity backend supports; for the others, resume a session with `repowire session resume`.",
+		}}
+	}
+	if len(req.SessionID) > 256 || strings.ContainsAny(req.SessionID, "\x00\n\r") {
+		return SpawnResponse{}, &service.SpawnError{Status: http.StatusUnprocessableEntity, Detail: map[string]any{"error": "invalid_session_id"}}
 	}
 
 	svc := h.spawn.svc
@@ -490,6 +506,12 @@ func (h *Hub) killPeer(ctx context.Context, req KillPeerRequest) (KillResponse, 
 		return KillResponse{}, err
 	}
 
+	release, busy := h.holdForClose(resolved.PeerID)
+	if busy != nil {
+		return KillResponse{}, &service.SpawnError{Status: http.StatusConflict, Detail: busy}
+	}
+	defer release()
+
 	// A plug that owns the peer outright stops it by peer; the operator close
 	// then applies as for every other backend.
 	if kind, err := h.stopOwnedPeer(ctx, resolved); err != nil {
@@ -548,6 +570,32 @@ func (h *Hub) stopOwnedPeer(ctx context.Context, p *proto.Peer) (string, error) 
 func (h *Hub) closeKilledPeer(ctx context.Context, id proto.PeerID) {
 	_, _ = h.spawn.reg.ClosePeer(ctx, id, "operator_close")
 	_, _ = h.spawn.reg.UnregisterPeer(ctx, string(id), nil)
+	h.retireClosed(ctx, id)
+}
+
+// holdForClose takes id's lifecycle reservation in the ACP plug for an
+// operator close (kill, DELETE), so the close never races a start, restart
+// or exit of the peer. While one of those holds it, the close is refused as
+// busy, with when to retry: a start is bounded, so busy never lasts (#1197).
+func (h *Hub) holdForClose(id proto.PeerID) (release func(), busy map[string]any) {
+	if h.acp == nil {
+		return func() {}, nil
+	}
+	release, err := h.acp.Hold(id)
+	if err != nil {
+		return nil, map[string]any{"error": "busy", "peer_id": string(id), "hint": err.Error(), "retry_after_seconds": 2}
+	}
+	return release, nil
+}
+
+// retireClosed ends what an operator-closed peer leaves behind in the ACP
+// plug, whether or not its agy was still running: its conversation's binding
+// is archived, so the conversation is adopted as a new peer. Kill and
+// DELETE /peers/{name} both call it, holding id (holdForClose).
+func (h *Hub) retireClosed(ctx context.Context, id proto.PeerID) {
+	if h.acp != nil {
+		h.acp.Retire(ctx, id)
+	}
 }
 
 // ---------------------------------------------------------------------------

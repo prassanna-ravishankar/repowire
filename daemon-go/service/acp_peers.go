@@ -8,6 +8,7 @@ import (
 	"github.com/repowire/repowire/daemon-go/hooks"
 	"log"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -54,6 +55,12 @@ type ACPPeers struct {
 	// loads a session at a time.
 	// A held reservation's channel closes on its release.
 	busy map[proto.PeerID]chan struct{}
+	// claimed are the conversations an adopt is taking over right now, so a
+	// second adopt of one is refused until the first ends (#1197).
+	claimed map[string]bool
+	// whileStarting, set only by tests, runs while a new peer's start holds
+	// its reservation, with the start's bounded context.
+	whileStarting func(context.Context, proto.PeerID)
 
 	mu     sync.Mutex
 	peers  map[proto.PeerID]*acpPeer
@@ -223,6 +230,10 @@ type ACPSpawn struct {
 	Role    proto.PeerRole
 	Machine string
 	Env     map[string]string
+	// SessionID, when set, is a conversation the agent already has, started
+	// outside the mesh (in agy's terminal or app): the peer takes it over
+	// with session/load under a new peer_id, instead of opening a new one.
+	SessionID string
 }
 
 // ACPSpawned names the started peer.
@@ -241,6 +252,47 @@ type ACPAdoption struct {
 	Spawn     ACPSpawn
 }
 
+// ErrACPSessionNotFound refuses adopting a conversation the agent's own
+// session/list does not name: nothing is loaded or registered.
+var ErrACPSessionNotFound = errors.New("the agent has no conversation with that id")
+
+// ACPSessionOwnedError refuses adopting a conversation the mesh already runs:
+// a live peer's, an active binding's (a peer the daemon takes back when it
+// starts), or one another adopt is taking over now (Peer "").
+type ACPSessionOwnedError struct{ Peer proto.PeerID }
+
+func (e *ACPSessionOwnedError) Error() string {
+	if e.Peer == "" {
+		return "another spawn is taking this conversation over"
+	}
+	return "this conversation is " + string(e.Peer) + "'s; restart or kill that peer instead"
+}
+
+// ACPSessionCircleError refuses re-adopting a conversation in another circle
+// than its peer's: a lost peer is taken back there (one conversation, one
+// identity), a closed one's history is that circle's, and an adopt never
+// moves a conversation across circles.
+type ACPSessionCircleError struct {
+	Peer   proto.PeerID
+	Circle string
+	Closed bool // the peer was killed: the adopt is a new peer, in that circle
+}
+
+func (e *ACPSessionCircleError) Error() string {
+	if e.Closed {
+		return "this conversation was closed peer " + string(e.Peer) + "'s, in circle " + e.Circle + "; adopt it in that circle"
+	}
+	return "this conversation is peer " + string(e.Peer) + "'s, in circle " + e.Circle + "; adopt it in that circle"
+}
+
+// ACPSessionCWDError refuses adopting a conversation in another directory
+// than the spawn's path: it names the conversation's, never guessing one.
+type ACPSessionCWDError struct{ CWD string }
+
+func (e *ACPSessionCWDError) Error() string {
+	return "this conversation's directory is " + e.CWD + "; spawn with that path"
+}
+
 // ErrACPStopping refuses a start while the daemon shuts down; a session it
 // was taking back stays active for the next daemon.
 var ErrACPStopping = errors.New("the daemon is stopping")
@@ -257,9 +309,13 @@ var ErrACPBusy = errors.New("the peer is being started or restarted; try again s
 
 var ErrACPSignIn = errors.New("the agent needs a sign-in: run it once in a terminal and sign in, then spawn again")
 
+// acpStartWithin bounds a start from the agent's launch to its publish, so
+// the peer's lifecycle reservation, which a kill waits on as busy, is never
+// held for good by a start that hangs (a var for tests).
+var acpStartWithin = 60 * time.Second
+
 const (
-	acpStartWithin = 60 * time.Second
-	acpStopGrace   = 5 * time.Second
+	acpStopGrace = 5 * time.Second
 	// acpTouchEvery spaces the last_seen refreshes a working turn's updates
 	// make, so stale-busy repair never ends a turn that is still going.
 	acpTouchEvery = 10 * time.Second
@@ -371,7 +427,7 @@ func (a *ACPPeers) Adopt(ctx context.Context, ad ACPAdoption) (ACPSpawned, error
 func (a *ACPPeers) adoptHeld(ctx context.Context, ad ACPAdoption) (ACPSpawned, error) {
 	spawned, err := a.start(ctx, ad.Spawn, &ad)
 	if err != nil && !errors.Is(err, ErrACPSignIn) && !errors.Is(err, ErrACPStopping) {
-		a.bind(ctx, ad.PeerID, ad.Spawn, ad.SessionID, state.BindingLost, "adopt_failed")
+		a.markLost(ctx, ad.PeerID, ad.Spawn, ad.SessionID, "adopt_failed")
 	}
 	return spawned, err
 }
@@ -379,7 +435,7 @@ func (a *ACPPeers) adoptHeld(ctx context.Context, ad ACPAdoption) (ACPSpawned, e
 // Abandon marks a session that will not be taken back lost, so it is not
 // tried again: its spawn config refused it.
 func (a *ACPPeers) Abandon(ctx context.Context, ad ACPAdoption, reason string) {
-	a.bind(ctx, ad.PeerID, ad.Spawn, ad.SessionID, state.BindingLost, reason)
+	a.markLost(ctx, ad.PeerID, ad.Spawn, ad.SessionID, reason)
 }
 
 // Spec is what the plug runs id with, and its session.
@@ -419,6 +475,19 @@ func (a *ACPPeers) start(ctx context.Context, s ACPSpawn, from *ACPAdoption) (AC
 	if closed {
 		return ACPSpawned{}, ErrACPStopping
 	}
+	if from == nil && s.SessionID != "" {
+		release, err := a.claimSession(ctx, s.Backend, s.SessionID, s.Circle)
+		if err != nil {
+			return ACPSpawned{}, err
+		}
+		defer release()
+		// A lost peer comes back under its own path: the registry matches
+		// paths as written, and another spelling of the same directory (a
+		// case difference) would make a new peer and strand its mail.
+		if was := a.lostPath(ctx, s.Backend, s.SessionID); was != "" && sameDir(was, s.Path) {
+			s.Path = was
+		}
+	}
 	argv, err := acpArgv(s.Command)
 	if err != nil {
 		return ACPSpawned{}, err
@@ -447,11 +516,32 @@ func (a *ACPPeers) start(ctx context.Context, s ACPSpawn, from *ACPAdoption) (AC
 	}
 	servers := []acp.MCPServer{{Name: "repowire", Command: a.mcp, Args: []string{"mcp"}, Env: shimEnv(s.Backend)}}
 	params := peer.AllocateParams{Circle: s.Circle, Backend: s.Backend, Path: &s.Path, Machine: s.Machine, Role: s.Role}
-	if from == nil {
+	switch {
+	case from == nil && s.SessionID != "":
+		// A conversation from outside the mesh: the agent's own list proves
+		// it exists, and where, before anything is loaded.
+		info, ok, err := proc.FindSession(startCtx, s.SessionID)
+		if err != nil {
+			return fail(fmt.Errorf("acp session/list: %w", err))
+		}
+		if !ok {
+			return fail(ErrACPSessionNotFound)
+		}
+		if !sameDir(info.CWD, s.Path) {
+			return fail(&ACPSessionCWDError{CWD: info.CWD})
+		}
+		p.session = s.SessionID
+		p.loading.Store(true)
+		err = proc.LoadSession(startCtx, s.SessionID, s.Path, servers)
+		p.loading.Store(false)
+		if err != nil {
+			return fail(fmt.Errorf("acp session/load: %w", err))
+		}
+	case from == nil:
 		if p.session, err = proc.NewSession(startCtx, s.Path, servers); err != nil {
 			return fail(fmt.Errorf("acp session/new: %w", err))
 		}
-	} else {
+	default:
 		p.session = from.SessionID
 		p.loading.Store(true)
 		err := proc.LoadSession(startCtx, from.SessionID, s.Path, servers)
@@ -473,7 +563,10 @@ func (a *ACPPeers) start(ctx context.Context, s ACPSpawn, from *ACPAdoption) (AC
 	// Its prompt queue is a runtime inbox: a delivery is accepted while a
 	// turn runs and becomes the next prompt.
 	params.Metadata = map[string]any{"in_process": ACPInProcess, "transport": "acp", "runtime_session_id": p.session, "capabilities": []string{proto.CapDeliveryReceipts, proto.CapRuntimeInbox}}
-	id, name, err := a.reg.AllocateAndRegister(ctx, params)
+	// Registration to publish runs under startCtx too, so the whole start,
+	// and the reservation it holds, is bounded: a step stuck past the bound
+	// fails the start.
+	id, name, err := a.reg.AllocateAndRegister(startCtx, params)
 	if err != nil {
 		return fail(fmt.Errorf("register: %w", err))
 	}
@@ -482,7 +575,25 @@ func (a *ACPPeers) start(ctx context.Context, s ACPSpawn, from *ACPAdoption) (AC
 		return fail(fmt.Errorf("register: the registry gave %s, not %s", id, from.PeerID))
 	}
 	p.id, p.name = id, name
-	if err := p.issueCertificate(ctx); err != nil {
+	if from == nil {
+		// A new peer's start holds its lifecycle reservation from here to
+		// publish (an adopt's caller holds it already): a kill meanwhile is
+		// told busy, never left racing the publish (#1197).
+		release, err := a.reserve(id)
+		if err != nil {
+			_, _ = a.reg.MarkOfflineWithReason(ctx, id, false, "acp_spawn_failed")
+			return fail(err)
+		}
+		defer release()
+		if a.whileStarting != nil {
+			a.whileStarting(startCtx, id)
+		}
+	}
+	if a.closedPeer(startCtx, id) {
+		// An operator closed it before this start held it: the close stands.
+		return fail(fmt.Errorf("%s was closed while it was starting", id))
+	}
+	if err := p.issueCertificate(startCtx); err != nil {
 		_, _ = a.reg.MarkOfflineWithReason(ctx, id, true, "acp_spawn_failed")
 		return fail(fmt.Errorf("issue identity: %w", err))
 	}
@@ -504,6 +615,182 @@ func (a *ACPPeers) start(ctx context.Context, s ACPSpawn, from *ACPAdoption) (AC
 	go p.work()
 	go p.watch()
 	return ACPSpawned{PeerID: id, DisplayName: name, SessionID: p.session}, nil
+}
+
+// claimSession reserves a conversation for one adopt. It is refused while a
+// live peer of this plug runs it, an active binding names it (a peer comes
+// back with it when the daemon starts) or another adopt holds it, and when a
+// lost or closed binding names a peer in another circle than circle: a
+// conversation stays in its circle. release ends the claim; by then a
+// started peer's own binding is active, which keeps refusing it.
+func (a *ACPPeers) claimSession(ctx context.Context, backend proto.AgentType, session, circle string) (release func(), err error) {
+	a.mu.Lock()
+	if a.claimed[session] {
+		a.mu.Unlock()
+		return nil, &ACPSessionOwnedError{}
+	}
+	for id, p := range a.peers { // live, whatever its binding row says
+		if p.backend == backend && p.session == session {
+			a.mu.Unlock()
+			return nil, &ACPSessionOwnedError{Peer: id}
+		}
+	}
+	if a.claimed == nil {
+		a.claimed = map[string]bool{}
+	}
+	a.claimed[session] = true
+	a.mu.Unlock()
+	release = func() {
+		a.mu.Lock()
+		delete(a.claimed, session)
+		a.mu.Unlock()
+	}
+	if a.store == nil {
+		return release, nil
+	}
+	bk := string(backend)
+	b, err := a.store.GetByRuntimeSession(ctx, session, &bk, nil)
+	if err != nil {
+		release()
+		return nil, fmt.Errorf("check the conversation's bindings: %w", err)
+	}
+	if b == nil || b.PeerID == nil {
+		return release, nil
+	}
+	id := proto.PeerID(*b.PeerID)
+	if b.Status == state.BindingActive {
+		release()
+		return nil, &ACPSessionOwnedError{Peer: id}
+	}
+	if b.Status == state.BindingLost || b.Status == state.BindingArchived {
+		was, _ := b.Metadata["circle"].(string)
+		if p, ok := a.getPeer(id); ok {
+			was = p.Circle
+		}
+		if was != "" && was != circle {
+			release()
+			return nil, &ACPSessionCircleError{Peer: id, Circle: was, Closed: b.Status == state.BindingArchived}
+		}
+	}
+	return release, nil
+}
+
+// lostPath is the directory a lost binding of session recorded, or "".
+func (a *ACPPeers) lostPath(ctx context.Context, backend proto.AgentType, session string) string {
+	if a.store == nil {
+		return ""
+	}
+	bk := string(backend)
+	b, err := a.store.GetByRuntimeSession(ctx, session, &bk, nil)
+	if err != nil || b == nil || b.Status != state.BindingLost {
+		return ""
+	}
+	return b.ProjectPath
+}
+
+// sameDir reports whether two paths name one directory: by its identity
+// when both exist (a case-insensitive volume, /tmp and /private/tmp), else
+// by their resolved spelling.
+func sameDir(x, y string) bool {
+	xi, errX := os.Stat(x)
+	yi, errY := os.Stat(y)
+	if errX == nil && errY == nil {
+		return os.SameFile(xi, yi)
+	}
+	resolve := func(path string) string {
+		if resolved, err := filepath.EvalSymlinks(path); err == nil {
+			return resolved
+		}
+		return filepath.Clean(path)
+	}
+	return resolve(x) == resolve(y)
+}
+
+// closedPeer reports whether id holds a hard retirement (an operator close).
+func (a *ACPPeers) closedPeer(ctx context.Context, id proto.PeerID) bool {
+	if a.store == nil {
+		return false
+	}
+	retired, err := a.store.LoadRetired(ctx, time.Time{})
+	if err != nil {
+		log.Printf("acp: retirements: %v", err)
+		return false
+	}
+	r, ok := retired[id]
+	return ok && r.Hard
+}
+
+// getPeer is the registry's peer id, if there is a registry.
+func (a *ACPPeers) getPeer(id proto.PeerID) (*proto.Peer, bool) {
+	if a.reg == nil {
+		return nil, false
+	}
+	p, ok := a.reg.GetPeer(id)
+	return p, ok && p != nil
+}
+
+// markLost records that id's conversation is lost (its agy exited, or it
+// could not be taken back): endBinding.
+func (a *ACPPeers) markLost(ctx context.Context, id proto.PeerID, s ACPSpawn, session, reason string) {
+	a.endBinding(ctx, id, s, session, state.BindingLost, reason)
+}
+
+// endBinding writes status (lost or archived) to session's binding while it
+// is still id's: a binding a later adopt took over (another peer's) is not
+// id's to change, and an archive (an operator close) is never made lost
+// again. Its writers hold id's lifecycle reservation, which orders them
+// with a publish.
+func (a *ACPPeers) endBinding(ctx context.Context, id proto.PeerID, s ACPSpawn, session string, status state.BindingStatus, reason string) {
+	if a.store != nil {
+		bk := string(s.Backend)
+		b, err := a.store.GetByRuntimeSession(ctx, session, &bk, nil)
+		if err != nil {
+			log.Printf("acp: binding of %s: %v", id, err)
+			return
+		}
+		if b != nil && (b.PeerID == nil || proto.PeerID(*b.PeerID) != id) {
+			return
+		}
+		if b != nil && status == state.BindingLost && b.Status == state.BindingArchived {
+			return
+		}
+	}
+	a.bind(ctx, id, s, session, status, reason)
+}
+
+// Hold takes id's lifecycle reservation for an operator close (kill,
+// DELETE), so it never races a start, restart or exit of the peer; it is
+// ErrACPBusy while one of those holds it.
+func (a *ACPPeers) Hold(id proto.PeerID) (release func(), err error) { return a.reserve(id) }
+
+// Retire archives what is left of id's conversations after an operator
+// closed it, whether or not its agy still ran: a binding lost when its agent
+// exited, or one still active. Without it the next adopt of the conversation
+// would take the closed peer's id back. The caller holds id (Hold).
+func (a *ACPPeers) Retire(ctx context.Context, id proto.PeerID) {
+	if running := a.get(id); running != nil {
+		_ = running.stop(ctx)
+	}
+	if a.store == nil {
+		return
+	}
+	bindings, err := a.store.ListBindingsByPeer(ctx, string(id))
+	if err != nil {
+		log.Printf("acp: bindings of closed %s: %v", id, err)
+		return
+	}
+	for _, b := range bindings {
+		if b.Status == state.BindingArchived || b.Metadata["container"] != ACPInProcess || b.RuntimeSessionID == nil {
+			continue
+		}
+		path := b.ProjectPath
+		if _, err := a.store.UpsertObservation(ctx, state.Observation{
+			PeerID: b.PeerID, Backend: b.Backend, ProjectPath: &path, RuntimeSessionID: b.RuntimeSessionID, RuntimeSourceURI: b.RuntimeSourceURI,
+			Status: state.BindingArchived, Metadata: map[string]any{"ended": "operator_close"},
+		}); err != nil {
+			log.Printf("acp: archive binding of closed %s: %v", id, err)
+		}
+	}
 }
 
 // bind records the session in its binding: active while the plug runs it,
@@ -548,7 +835,7 @@ func (a *ACPPeers) StopPeer(ctx context.Context, p *proto.Peer) error {
 		return fmt.Errorf("%s is not an ACP peer of this daemon", p.PeerID)
 	}
 	err := ap.stop(ctx)
-	a.bind(ctx, ap.id, ap.spec, ap.session, state.BindingArchived, "stopped")
+	a.endBinding(ctx, ap.id, ap.spec, ap.session, state.BindingArchived, "stopped")
 	return err
 }
 
@@ -654,7 +941,7 @@ func (p *acpPeer) watch() {
 	}
 	log.Printf("acp: %s ended (%s: %v)", p.id, ended, p.proc.ExitErr())
 	_, _ = p.plug.reg.MarkOfflineWithReason(ctx, p.id, false, ended)
-	p.plug.bind(ctx, p.id, p.spec, p.session, state.BindingLost, ended)
+	p.plug.markLost(ctx, p.id, p.spec, p.session, ended)
 }
 
 // --- PeerTransport ----------------------------------------------------------
