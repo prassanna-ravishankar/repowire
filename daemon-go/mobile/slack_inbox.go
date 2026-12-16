@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
 	"net/http"
 	"strings"
 	"time"
@@ -343,13 +342,7 @@ func (b *Slack) onThreadReply(ctx context.Context, threadTS, ts, text string) (h
 		return true, b.sendThread(ctx, threadTS, "✗ Reply failed: "+escapeSlack(daemonDetail(result, resp, nil)))
 	}
 	b.noteSent(ctx, textField(result, "sent_item"), ts)
-	if w := textField(result, "warning"); w != "" {
-		// Sent, and not sent again: a failed post of the caveat is logged,
-		// never a failed reply (#1435).
-		if err := b.sendThread(ctx, threadTS, "⚠️ "+escapeSlack(w)); err != nil {
-			log.Printf("slack: post a reply's warning: %v", err)
-		}
-	}
+	b.warnings.post(result, "slack", func(w string) error { return b.sendThread(ctx, threadTS, "⚠️ "+escapeSlack(w)) })
 	return true, nil
 }
 

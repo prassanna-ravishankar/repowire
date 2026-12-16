@@ -24,6 +24,8 @@ type Slack struct {
 	channel  string
 	apiBase  string
 	daemon   *DaemonPeer
+	// warnings posts a reply's warning once (#1445).
+	warnings replyWarnings
 	http     *http.Client
 
 	mu      sync.Mutex
