@@ -163,8 +163,11 @@ func inboxLine(item map[string]any) string {
 // digest, never pushed (#740 step 4). arg is n as typed ("" for the
 // default). ok is false for a bad n or an unreadable conversation; lines is
 // then the reason.
-// allPages bounds the pages one digest reads.
+// allPages and allDeadline bound the pages one digest reads and the time it
+// takes reading them.
 const allPages = 8
+
+var allDeadline = 20 * time.Second
 
 func allDigest(ctx context.Context, d *DaemonPeer, arg, usage string) (lines []string, ok bool) {
 	n := allDefault
@@ -177,11 +180,15 @@ func allDigest(ctx context.Context, d *DaemonPeer, arg, usage string) (lines []s
 	}
 	// An All page can end early, at the daemon's activity scan budget, with a
 	// cursor (#1443): follow it until there are n items or history ends.
+	// One deadline for every page, so a slow daemon holds the chat's update
+	// loop no longer than one read did.
+	ctx, cancel := context.WithTimeout(ctx, allDeadline)
+	defer cancel()
 	var items []map[string]any // oldest first
 	before, more := "", false
 	for pages := 0; len(items) < n; pages++ {
-		if pages == allPages {
-			more = true // stopped by the cap, not at the end of history
+		if pages == allPages || pages > 0 && ctx.Err() != nil {
+			more = true // stopped early, not at the end of history
 			break
 		}
 		var page struct {
@@ -193,6 +200,10 @@ func allDigest(ctx context.Context, d *DaemonPeer, arg, usage string) (lines []s
 			path += "&before=" + url.QueryEscape(before)
 		}
 		resp, err := d.JSON(ctx, http.MethodGet, path, nil, &page)
+		if err != nil && pages > 0 && ctx.Err() != nil {
+			more = true // the deadline ended a later page: show what came
+			break
+		}
 		if err != nil || resp.StatusCode >= 300 {
 			return []string{"Couldn't read the conversation: " + daemonDetail(nil, resp, err)}, false
 		}
@@ -203,7 +214,7 @@ func allDigest(ctx context.Context, d *DaemonPeer, arg, usage string) (lines []s
 		before = *page.Older
 	}
 	// Never a short digest passed off as the whole history.
-	const older = "Older history goes on: open the dashboard for more."
+	const older = "Stopped early: older history goes on."
 	if len(items) == 0 {
 		if more {
 			return []string{"Nothing recent to show. " + older}, true

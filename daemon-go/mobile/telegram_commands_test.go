@@ -376,7 +376,37 @@ func TestTheAllDigestSaysWhenItStoppedEarly(t *testing.T) {
 	}))
 	defer srv.Close()
 	lines, ok := allDigest(context.Background(), NewDaemonPeer(srv.URL, "", "telegram", "", ""), "3", "/all")
-	if !ok || len(lines) != 1 || !strings.Contains(lines[0], "Older history goes on") || pages != allPages {
+	if !ok || len(lines) != 1 || !strings.Contains(lines[0], "older history goes on") || pages != allPages {
 		t.Fatalf("digest = %q after %d pages", lines, pages)
+	}
+}
+
+// The digest's pages share one deadline: when a slow daemon runs it out
+// after the first page, the digest shows what came and says it stopped early.
+func TestTheAllDigestKeepsToOneDeadline(t *testing.T) {
+	defer func(d time.Duration) { allDeadline = d }(allDeadline)
+	allDeadline = 150 * time.Millisecond
+	release := make(chan struct{})
+	defer close(release)
+	pages := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		pages++
+		if pages > 1 {
+			select { // slower than the deadline
+			case <-release:
+			case <-r.Context().Done():
+			}
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"items": []any{map[string]any{"id": "tr-1", "excerpt": "first", "from": map[string]any{"name": "alpha"}}}, "older": "c1"})
+	}))
+	defer srv.Close()
+	start := time.Now()
+	lines, ok := allDigest(context.Background(), NewDaemonPeer(srv.URL, "", "telegram", "", ""), "3", "/all")
+	if took := time.Since(start); took > 2*time.Second {
+		t.Fatalf("the digest took %v past its deadline", took)
+	}
+	if !ok || len(lines) != 3 || !strings.Contains(lines[1], "first") || !strings.Contains(lines[2], "Stopped early") {
+		t.Fatalf("digest = %q", lines)
 	}
 }
