@@ -1309,6 +1309,30 @@ final class FlowTests: XCTestCase {
         XCTAssertFalse(app.element("conversation.retry").exists, "Sent to its address")
     }
 
+    /// A send to another machine whose delivery is uncertain is accepted
+    /// with a caveat (#1431, daemon #1415): the thread says so under the
+    /// message and offers no retry, and keeps saying so once the daemon's
+    /// record of the send replaces the outgoing row.
+    func testAnUncertainSendToAnotherMachineSaysSoAndOffersNoRetry() {
+        let app = XCUIApplication.fixtures(extra: ["-uncertainAcross"])
+        app.launch()
+        app.tab("Agents")
+        app.openAgent("gpu-runner")
+        app.viewSwitch("Simplified").waitToAppear().tap()
+        let field = app.textViews["composer.text"].waitToAppear()
+        field.tap()
+        field.typeText("How fast is the relay?")
+        app.buttons["composer.send"].tap()
+        app.bubble("How fast is the relay?").waitToAppear()
+        // The bubble reads as one element: the caveat is in its value, after the receipt.
+        let uncertain = NSPredicate(format: "value CONTAINS 'is uncertain; do not resend'")
+        let caveat = app.descendants(matching: .any).matching(uncertain).firstMatch
+        XCTAssertTrue(caveat.appears(within: 5), "The send's caveat shows")
+        app.element("outgoing").waitToDisappear(10)
+        XCTAssertTrue(caveat.exists, "The caveat stays under the message once the daemon's record shows it")
+        XCTAssertFalse(app.element("conversation.retry").exists, "Accepted: nothing to retry")
+    }
+
     /// An agent on a machine whose descriptor carries `remote_attachments`
     /// (and home's too) is offered Attach, as one at home is (#1134).
     func testAnAgentOnAMachineThatTakesFilesOffersAttach() {
