@@ -637,8 +637,7 @@ func TestAllIsASupersetOfDirect(t *testing.T) {
 }
 
 // pageWalk follows a query's older cursors to the end, returning every item
-// id in newest-first order and failing on a page that is empty without a
-// cursor before the end, or that repeats an item.
+// id in newest-first order and failing on a page that repeats an item.
 func (s *inboxStack) pageWalk(t *testing.T, query string) []string {
 	t.Helper()
 	var ids []string
@@ -669,44 +668,64 @@ func (s *inboxStack) pageWalk(t *testing.T, query string) []string {
 	return nil
 }
 
+// onePage is a query's single page's item ids, newest first, of the given
+// type ("" for every type), read with a scan budget large enough to hold the
+// whole history.
+func (s *inboxStack) onePage(t *testing.T, query, typ string) []string {
+	t.Helper()
+	defer func(r, b int) { traceScanRows, traceScanBatches = r, b }(traceScanRows, traceScanBatches)
+	traceScanRows, traceScanBatches = 1000, 8
+	var out []string
+	items := anyList(s.conversation(t, query)["items"])
+	for i := len(items) - 1; i >= 0; i-- {
+		if it := items[i].(map[string]any); typ == "" || it["type"] == typ {
+			out = append(out, it["id"].(string))
+		}
+	}
+	return out
+}
+
 // A filtered All page reads trace stages in short batches up to a budget
 // (#1443): a page whose budget runs out among hidden stages ends at the scan
 // frontier with a cursor rather than coming back empty with none, the budget
-// holds, and walking the cursors reaches exactly the rows an unfiltered walk
-// shows of that type, in order, with no gap or repeat.
+// holds, and walking the cursors reaches exactly the rows one large page
+// shows, in order, with no gap or repeat, for every peer and for one peer
+// among others' rows.
 func TestAFilteredPageScansABoundedBatchAndKeepsACursor(t *testing.T) {
 	s := newInboxStack(t)
 	alpha := s.connect(t, map[string]any{"display_name": "alpha", "circle": "1", "backend": "claude-code", "role": "agent", "path": "/work/alpha"}, nil)
+	beta := s.connect(t, map[string]any{"display_name": "beta", "circle": "1", "backend": "claude-code", "role": "agent", "path": "/work/beta"}, nil)
 	ctx := context.Background()
-	defer func(b int) { traceScanBatches = b }(traceScanBatches)
-	traceScanBatches = 2
-	record := func(trace, stage, status string) {
+	defer func(r, b int) { traceScanRows, traceScanBatches = r, b }(traceScanRows, traceScanBatches)
+	traceScanRows, traceScanBatches = 3, 2
+	record := func(peer *wsClient, trace, stage, status string) {
 		t.Helper()
-		if err := s.store.RecordTrace(ctx, trace, "notify", stage, status, "", string(alpha.id), "prass", nil); err != nil {
+		if err := s.store.RecordTrace(ctx, trace, "notify", stage, status, "", string(peer.id), "prass", nil); err != nil {
 			t.Fatal(err)
 		}
 	}
 	for round := 0; round < 3; round++ {
 		postJSON(t, s.srv.URL+"/notify", map[string]any{"from_peer": string(alpha.id), "to_peer": "prass", "text": fmt.Sprint("note ", round)}).Body.Close()
-		record(fmt.Sprint("t-failed-", round), "send_failed", "fail")
-		record(fmt.Sprint("t-drop-", round), "dropped", "fail")
-		record(fmt.Sprint("t-nudge-", round), "nudged", "ok")
+		record(alpha, fmt.Sprint("t-failed-", round), "send_failed", "fail")
+		record(alpha, fmt.Sprint("t-drop-", round), "dropped", "fail")
+		record(alpha, fmt.Sprint("t-nudge-", round), "nudged", "ok")
+		record(beta, fmt.Sprint("t-beta-", round), "send_failed", "fail")
 		for i := 0; i < 10; i++ { // hidden: an item's doubt, a plain delivery, a move
 			trace := fmt.Sprint("t-noise-", round, "-", i)
-			record(trace, "delivery_uncertain", "ok")
-			record(trace, "delivered", "ok")
-			record(trace, "dropped", "ok")
+			record(alpha, trace, "delivery_uncertain", "ok")
+			record(beta, trace, "delivered", "ok")
+			record(alpha, trace, "dropped", "ok")
 		}
 	}
 	// Newest of all, rows of the other type: an ask_flow page must not
 	// count them toward its fill.
 	for i := 0; i < 4; i++ {
-		record(fmt.Sprint("t-late-", i), "send_failed", "fail")
+		record(alpha, fmt.Sprint("t-late-", i), "send_failed", "fail")
 	}
 
 	// The ask_flow page meets only hidden stages and delivery rows within its
-	// budget (2 batches of limit+1 = 3 rows): it is empty, and its cursor is
-	// the scan frontier, the 6th newest trace row.
+	// budget (2 batches of 3 rows): it is empty, and its cursor is the scan
+	// frontier, the 6th newest trace row.
 	first := s.conversation(t, "peer=*&zoom=all&types=ask_flow&limit=2")
 	if n := len(anyList(first["items"])); n != 0 {
 		t.Fatalf("first page = %v, want it cut by the budget", itemIDs(first))
@@ -726,28 +745,77 @@ func TestAFilteredPageScansABoundedBatchAndKeepsACursor(t *testing.T) {
 	if frontier.ID != "tr-"+newest[5].ID {
 		t.Fatalf("frontier %v, want the 6th newest row %s: the budget was not held", frontier, newest[5].ID)
 	}
+	// One peer's page examines the same rows: the budget counts every row
+	// read, not only the peer's, so a sparse peer cannot run a long scan.
+	alphaFirst := s.conversation(t, "peer="+string(alpha.id)+"&zoom=all&types=ask_flow&limit=2")
+	alphaOlder, _ := alphaFirst["older"].(string)
+	if alphaFrontier, err := decodeCursor(alphaOlder); err != nil || alphaFrontier != frontier {
+		t.Fatalf("alpha's frontier %v (%v), want the 6th newest row of all %v", alphaFrontier, err, frontier)
+	}
 
-	// Walking the cursors reaches the same rows, in the same order, as one
-	// unfiltered page shows of that type.
-	whole := anyList(s.conversation(t, "peer=*&zoom=all&limit=200")["items"])
-	var every []string
-	for i := len(whole) - 1; i >= 0; i-- {
-		every = append(every, whole[i].(map[string]any)["id"].(string))
-	}
-	if got := s.pageWalk(t, "peer=*&zoom=all&limit=2"); len(every) < 12 || fmt.Sprint(got) != fmt.Sprint(every) {
-		t.Fatalf("default walk = %v\nwant %v", got, every)
-	}
-	for _, typ := range []string{"delivery", "ask_flow"} {
-		got := s.pageWalk(t, "peer=*&zoom=all&types="+typ+"&limit=2")
-		var want []string
-		items := anyList(s.conversation(t, "peer=*&zoom=all&limit=200")["items"])
-		for i := len(items) - 1; i >= 0; i-- {
-			if it := items[i].(map[string]any); it["type"] == typ {
-				want = append(want, it["id"].(string))
+	for _, peer := range []string{"*", string(alpha.id)} {
+		whole := s.onePage(t, "peer="+peer+"&zoom=all&limit=200", "")
+		if got := s.pageWalk(t, "peer="+peer+"&zoom=all&limit=2"); len(whole) < 12 || fmt.Sprint(got) != fmt.Sprint(whole) {
+			t.Fatalf("%s: default walk = %v\nwant %v", peer, got, whole)
+		}
+		for _, typ := range []string{"delivery", "ask_flow"} {
+			want := s.onePage(t, "peer="+peer+"&zoom=all&limit=200", typ)
+			got := s.pageWalk(t, "peer="+peer+"&zoom=all&types="+typ+"&limit=2")
+			count := map[string]int{"delivery": 10, "ask_flow": 3}[typ]
+			if peer == "*" && typ == "delivery" {
+				count += 3 // beta's failed sends
+			}
+			if len(want) != count || fmt.Sprint(got) != fmt.Sprint(want) {
+				t.Fatalf("%s %s walk = %v\nwant %v", peer, typ, got, want)
 			}
 		}
-		if len(want) != map[string]int{"delivery": 10, "ask_flow": 3}[typ] || fmt.Sprint(got) != fmt.Sprint(want) {
-			t.Fatalf("%s walk = %v\nwant %v", typ, got, want)
+	}
+}
+
+// A page cut at the scan frontier still anchors its activity to a Direct
+// item older than the frontier, as the same page without the cut does
+// (#1482 review).
+func TestACutPageKeepsItsAnchors(t *testing.T) {
+	s := newInboxStack(t)
+	alpha := s.connect(t, map[string]any{"display_name": "alpha", "circle": "1", "backend": "claude-code", "role": "agent", "path": "/work/alpha"}, nil)
+	ctx := context.Background()
+	defer func(r, b int) { traceScanRows, traceScanBatches = r, b }(traceScanRows, traceScanBatches)
+	record := func(trace, stage, status string) {
+		t.Helper()
+		if err := s.store.RecordTrace(ctx, trace, "notify", stage, status, "", string(alpha.id), "prass", nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	postJSON(t, s.srv.URL+"/notify", map[string]any{"from_peer": string(alpha.id), "to_peer": "prass", "text": "the anchor"}).Body.Close()
+	for i := 0; i < 6; i++ {
+		record(fmt.Sprint("t-old-", i), "delivered", "ok")
+	}
+	record("t-failed", "send_failed", "fail")
+	record("t-new-0", "delivered", "ok")
+	record("t-new-1", "delivered", "ok")
+	page := func() (map[string]any, map[string]any) {
+		got := s.conversation(t, "peer=*&zoom=all&types=message,delivery&limit=2")
+		var failed map[string]any
+		for _, raw := range anyList(got["items"]) {
+			if it := raw.(map[string]any); it["type"] == "delivery" {
+				failed = it
+			}
+		}
+		return got, failed
+	}
+	traceScanRows, traceScanBatches = 1000, 8
+	_, whole := page()
+	traceScanRows, traceScanBatches = 3, 2
+	cut, failed := page()
+	if cut["older"] == nil || whole == nil || failed == nil {
+		t.Fatalf("setup: cut page %v, uncut row %v", itemIDs(cut), whole)
+	}
+	if failed["direct_anchor"] == nil || failed["direct_anchor"] != whole["direct_anchor"] {
+		t.Fatalf("cut page anchors the failed send to %v, uncut to %v", failed["direct_anchor"], whole["direct_anchor"])
+	}
+	for _, raw := range anyList(cut["items"]) {
+		if raw.(map[string]any)["type"] == "message" {
+			t.Fatalf("the cut page shows the Direct item older than its frontier: %v", itemIDs(cut))
 		}
 	}
 }

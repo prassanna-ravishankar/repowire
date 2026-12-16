@@ -612,16 +612,20 @@ func (h *Hub) allPage(ctx context.Context, ix convIndex, peer string, cursor *st
 		}
 	}
 	all = conversation.FilterTypes(all, types)
+	var deferred []conversation.Item // older than the frontier: anchors only
 	if frontier != nil {
 		// The trace scan stopped at frontier: what is older than it is left
 		// to the next page, which resumes the scan there.
-		kept := all[:0]
+		var kept []conversation.Item
 		for _, it := range all {
-			if !(it.CreatedAt < frontier.At || it.CreatedAt == frontier.At && it.ID < frontier.ID) {
+			if it.CreatedAt < frontier.At || it.CreatedAt == frontier.At && it.ID < frontier.ID {
+				deferred = append(deferred, it)
+			} else {
 				kept = append(kept, it)
 			}
 		}
 		all = kept
+		conversation.SortOldestFirst(deferred)
 	}
 	conversation.SortOldestFirst(all)
 	var older *string
@@ -641,8 +645,11 @@ func (h *Hub) allPage(ctx context.Context, ix convIndex, peer string, cursor *st
 			}
 		}
 	}
+	// Items left to the next page still anchor this one's activity: an
+	// activity row's Direct item may be older than the frontier.
+	anchored := append(deferred, all...)
 	var direct []conversation.Item
-	for _, it := range all {
+	for _, it := range anchored {
 		if it.Source == "inbox" {
 			direct = append(direct, it)
 		}
@@ -651,29 +658,39 @@ func (h *Hub) allPage(ctx context.Context, ix convIndex, peer string, cursor *st
 	if err != nil {
 		return nil, nil, err
 	}
-	conversation.AnchorAll(all, pageMsgs, copies)
+	conversation.AnchorAll(anchored, pageMsgs, copies)
+	all = anchored[len(deferred):]
 	if around != "" && (len(all) == 0 || all[len(all)-1].ID != around) {
 		return nil, nil, routeErrCode(http.StatusNotFound, "not_in_zoom", "item "+around+" is not in this conversation at all")
 	}
 	return all, older, nil
 }
 
-// traceScanBatches bounds the trace rows one All page reads: at most this
-// many batches of n, each its own short query, so the store's one connection
-// is held a few milliseconds at a time (#1443).
-var traceScanBatches = 8
+// traceScanRows and traceScanBatches bound the trace rows one All page
+// examines: at most traceScanBatches batches of traceScanRows rows, newest
+// first, each its own short query on the time index, so the store's one
+// connection is held about a millisecond at a time (#1443).
+var traceScanRows, traceScanBatches = 256, 8
 
-// tracePage reads trace stages newest first, before cursor, in batches of n,
-// until n of them show as a type the page wants, the history ends, or the
-// scan budget is spent. Most stages are hidden, so a page that took only
-// the first n rows could come back empty with no cursor (#1443). When the
-// budget is spent, cut is where the scan stopped: the page ends there and
-// the next resumes from it.
+// tracePage reads trace stages newest first, before cursor, in batches,
+// until n of them about peer ("" for every peer) show as a type the page
+// wants, the history ends, or the scan budget is spent. Most stages are
+// hidden, so a page that took only the first n rows could come back empty
+// with no cursor (#1443). A batch reads every peer's rows and keeps peer's
+// here, so it examines exactly the rows it reads, however sparse peer is.
+// When the budget is spent, cut is where the scan stopped: the page ends
+// there and the next resumes from it.
 func (h *Hub) tracePage(ctx context.Context, peer string, cursor *state.PageCursor, n int, want func(string) bool, look conversation.Lookup) (items []conversation.Item, cut *state.PageCursor, err error) {
 	for batch := 0; ; batch++ {
-		traces, err := h.store.TracesAbout(ctx, peer, cursor, n)
+		rows, err := h.store.TracesAbout(ctx, "", cursor, traceScanRows)
 		if err != nil {
 			return nil, nil, err
+		}
+		var traces []state.ActivityTrace
+		for _, t := range rows {
+			if peer == "" || t.PeerID == peer || t.FromPeerID == peer {
+				traces = append(traces, t)
+			}
 		}
 		// A queued row shows only while the delivery still waits.
 		var queued []string
@@ -694,10 +711,10 @@ func (h *Hub) tracePage(ctx context.Context, peer string, cursor *state.PageCurs
 				items = append(items, it)
 			}
 		}
-		if len(traces) < n || len(items) >= n {
+		if len(rows) < traceScanRows || len(items) >= n {
 			return items, nil, nil
 		}
-		last := traces[len(traces)-1]
+		last := rows[len(rows)-1]
 		cursor = &state.PageCursor{At: last.TS, ID: "tr-" + last.ID}
 		if batch+1 >= traceScanBatches {
 			return items, cursor, nil
