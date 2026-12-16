@@ -37,7 +37,9 @@ func replayDaemon(t *testing.T, dropFirst bool) *httptest.Server {
 			_ = conn.Close()
 			return
 		}
-		out := `{"ok":true,"action":"replied","sent_item":"inb-5","warning":"delivery to bob@beta is uncertain; do not resend"`
+		// No sent_item, as from an older daemon: the bridge keys by the
+		// message ref (the unit tests below cover sent_item).
+		out := `{"ok":true,"action":"replied","warning":"delivery to bob@beta is uncertain; do not resend"`
 		if dup {
 			out += `,"duplicate":true`
 		}
@@ -147,12 +149,26 @@ func TestSlackPostsAReplysWarningOnce(t *testing.T) {
 // its own, and the old entry is gone.
 func TestAShownWarningIsForgottenAfterTheReplayWindow(t *testing.T) {
 	var r replyWarnings
-	r.shown = map[string]time.Time{"620": time.Now().Add(-replayWindow - time.Minute), "621": time.Now()}
+	r.shown = map[string]time.Time{"inb-1": time.Now().Add(-replayWindow - time.Minute), "inb-2": time.Now()}
 	posts := 0
-	result := map[string]any{"warning": "uncertain", "duplicate": true}
-	r.post("620", result, "telegram", func(string) error { posts++; return nil })
-	r.post("621", result, "telegram", func(string) error { posts++; return nil })
+	for _, item := range []string{"inb-1", "inb-2"} {
+		r.post("620", map[string]any{"warning": "uncertain", "sent_item": item, "duplicate": true}, "telegram", func(string) error { posts++; return nil })
+	}
 	if posts != 1 {
 		t.Fatalf("posted %d, want only the expired ref's", posts)
+	}
+}
+
+// A repeat the daemon sent anew (its replay forgotten) is a new item with
+// its own warning, shown even though the same message's was.
+func TestANewSendsWarningIsShownForTheSameMessage(t *testing.T) {
+	var r replyWarnings
+	posts := 0
+	send := func(string) error { posts++; return nil }
+	r.post("620", map[string]any{"warning": "uncertain", "sent_item": "inb-5"}, "telegram", send)
+	r.post("620", map[string]any{"warning": "uncertain", "sent_item": "inb-5", "duplicate": true}, "telegram", send)
+	r.post("620", map[string]any{"warning": "uncertain", "sent_item": "inb-6"}, "telegram", send)
+	if posts != 2 {
+		t.Fatalf("posted %d, want inb-5's once and inb-6's", posts)
 	}
 }
