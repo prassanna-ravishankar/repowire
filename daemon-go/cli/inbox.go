@@ -175,7 +175,7 @@ func inboxCommand(c *client, argv []string) int {
 		fmt.Printf("%s %s\n", replyOutcome(stringValue(result, "action")), stringValue(result, "correlation_id"))
 		if w := stringValue(result, "warning"); w != "" {
 			// Uncertain delivery: do not resend. The sent item is where
-			// to check it again (inbox read --human ID) (#1441).
+			// to check it again (inbox read --human --peek ID) (#1441).
 			if item := stringValue(result, "sent_item"); item != "" {
 				w += " (" + item + ")"
 			}
