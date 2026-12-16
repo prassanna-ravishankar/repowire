@@ -3,6 +3,7 @@ package mobile
 import (
 	"context"
 	"log"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -154,4 +155,33 @@ func (b *Telegram) owedKeyboard(payload map[string]any) {
 	} else {
 		payload["reply_markup"] = map[string]bool{"remove_keyboard": true}
 	}
+}
+
+// recordPendingEcho records the echo that owns ref, one of its messages
+// whose record is still pending, so a reply to it finds the send. linked is
+// false when no echo here holds ref pending.
+func (b *Telegram) recordPendingEcho(ctx context.Context, ref string) (linked bool, err error) {
+	b.mu.Lock()
+	var id string
+	var st echoState
+	for itemID, e := range b.echoes {
+		if e.first != 0 && (strconv.FormatInt(e.first, 10) == ref || slices.Contains(e.unrecorded, ref)) {
+			id, st = itemID, e
+			break
+		}
+	}
+	b.mu.Unlock()
+	if id == "" {
+		return false, nil
+	}
+	if err := b.daemon.RecordRendered(ctx, id, "telegram", strconv.FormatInt(st.first, 10), st.unrecorded...); err != nil {
+		return false, err
+	}
+	b.mu.Lock()
+	if e, ok := b.echoes[id]; ok && e.first == st.first {
+		e.unrecorded = slices.DeleteFunc(e.unrecorded, func(r string) bool { return slices.Contains(st.unrecorded, r) })
+		b.echoes[id] = e
+	}
+	b.mu.Unlock()
+	return true, nil
 }

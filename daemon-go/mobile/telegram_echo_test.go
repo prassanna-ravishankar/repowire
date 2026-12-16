@@ -3,8 +3,10 @@ package mobile
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -46,6 +48,7 @@ type echoDaemon struct {
 	text     string
 	fail     map[int]bool // the ordinals of /rendered calls to refuse
 	calls    int
+	replies  int // replies /inbox/reply took
 }
 
 func (d *echoDaemon) echoText() string {
@@ -79,6 +82,17 @@ func (d *echoDaemon) serve(t *testing.T) *httptest.Server {
 				d.refs = append(d.refs, ref.(string))
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+		case r.URL.Path == "/inbox/reply":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			ref := textField(body, "surface_ref")
+			if ref == "" || ref != d.rendered && !slices.Contains(d.refs, ref) {
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(`{"detail":"no item rendered as that ref"}`))
+				return
+			}
+			d.replies++
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "action": "replied", "item_id": "inb-9"})
 		case r.URL.Path == "/inbox/inb-9":
 			pushes := []any{}
 			if d.rendered != "" {
@@ -319,5 +333,53 @@ func TestAnEchoTakesUpWhatFailed(t *testing.T) {
 	defer d.mu.Unlock()
 	if d.rendered != "301" || len(d.refs) != 1 || d.refs[0] != "304" {
 		t.Fatalf("rendered %q refs %v, want 301 with the note 304", d.rendered, d.refs)
+	}
+}
+
+// A swipe-reply to a note whose record is still pending records it first
+// and goes to the send's thread; if the record still fails, the reply fails
+// loud instead of going out as a new message (#1444).
+func TestASwipeReplyRecordsAPendingNote(t *testing.T) {
+	for _, recordFails := range []bool{false, true} {
+		fail := map[int]bool{2: true} // the note's record
+		if recordFails {
+			fail[3] = true // and the reply's retry
+		}
+		d := &echoDaemon{state: "sent", surface: "app", warning: "delivery to bob is uncertain; do not resend", fail: fail}
+		daemonSrv := d.serve(t)
+		api := newFakeTelegramAPI(t, nil)
+		bot, _ := newSurfaceBot(t, api.URL, daemonSrv.URL)
+		bot.setKeyboard(false)
+		ctx := context.Background()
+		bot.echo(ctx, map[string]any{"type": "conversation_item", "item_id": "inb-9", "peer": "repow-o", "from_role": "human", "surface": "app", "op": "added"})
+		handled, err := bot.replyOn(ctx, 302, "and the docs", 900, nil)
+		if !handled || err != nil {
+			t.Fatalf("recordFails=%v: handled %v, %v; want the reply handled, never a new send", recordFails, handled, err)
+		}
+		d.mu.Lock()
+		replies, refs := d.replies, append([]string(nil), d.refs...)
+		d.mu.Unlock()
+		last := api.allCalls()[len(api.allCalls())-1]
+		if recordFails {
+			if replies != 0 || !strings.Contains(fmt.Sprint(last.payload["text"]), "Reply failed") {
+				t.Fatalf("replies %d, last said %v; want a loud failure", replies, last.payload["text"])
+			}
+		} else {
+			if replies != 1 || len(refs) != 1 || refs[0] != "302" {
+				t.Fatalf("replies %d refs %v; want the note recorded and the reply on the thread", replies, refs)
+			}
+			// Recorded: the next event has nothing pending to record.
+			d.mu.Lock()
+			before := d.calls
+			d.mu.Unlock()
+			bot.echo(ctx, map[string]any{"type": "conversation_item", "item_id": "inb-9", "peer": "repow-o", "from_role": "human", "surface": "app", "op": "updated"})
+			d.mu.Lock()
+			after := d.calls
+			d.mu.Unlock()
+			if after != before {
+				t.Fatalf("the note was recorded again (%d more calls)", after-before)
+			}
+		}
+		daemonSrv.Close()
 	}
 }
