@@ -731,22 +731,22 @@ func (h *Hub) broadcastRemote(ctx context.Context, from state.RemotePrincipal, t
 }
 
 // localAddress reads the address a send names, local or remote, before
-// anything resolves it, and reading it twice changes nothing. Leading "@"s
-// are dropped from a name: a message header names its sender "@name" or
-// "@name@machine", and agents copy that form as the target (#1465). What is
-// not a name after them (nothing, or "*") is kept whole, so it fails as an
-// unknown peer rather than reading as no recipient or everyone. Then "@<this machine>" is dropped: an address a client read from
-// this machine's own rows (address, peer_id@machine) names a peer here.
+// anything resolves it. It drops what only decorates a name: leading "@"s (a
+// message header names its sender "@name" or "@name@machine", and agents
+// copy that form as the target, #1465) and "@<this machine>" (an address a
+// client read from this machine's own rows, address or peer_id@machine,
+// names a peer here). No recipient ("") and everyone ("*") are only ever
+// the literal input: an address that reads as one only after that is kept
+// whole, so it fails as an unknown peer.
 func (h *Hub) localAddress(to string) string {
-	if name := strings.TrimLeft(to, "@"); name != to && name != "" && name != "*" {
-		to = name
-	}
+	name := strings.TrimLeft(to, "@")
 	if h.remote != nil && h.remote.self != "" {
-		if name, ok := strings.CutSuffix(to, "@"+h.remote.self); ok && name != "" {
-			return name
-		}
+		name = strings.TrimSuffix(name, "@"+h.remote.self)
 	}
-	return to
+	if name == "" || name == "*" {
+		return to
+	}
+	return name
 }
 
 // notifyAddress sends a notify addressed name@machine to another machine.

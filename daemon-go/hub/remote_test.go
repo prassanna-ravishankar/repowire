@@ -906,7 +906,7 @@ func TestALeadingAtNamesTheSameRemotePeer(t *testing.T) {
 
 	// An "@" before what is not a name keeps it from being one: no one,
 	// everyone and a circle stay unknown peers.
-	for _, to := range []string{"@", "@*", "@circle:proj"} {
+	for _, to := range []string{"@", "@*", "@*@alpha", "*@alpha", "@alpha", "@circle:proj"} {
 		if _, err := alpha.h.sendMail(context.Background(), alpha.h.ask.delivery, SendRequest{FromPeer: string(asker.id), To: to, Message: "not a name " + to}); err == nil || !strings.Contains(err.Error(), "Unknown peer") {
 			t.Fatalf("send to %q: %v", to, err)
 		}

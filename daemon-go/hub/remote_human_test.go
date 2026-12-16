@@ -591,7 +591,7 @@ func TestRemoteAddressIsAcceptedEverywhere(t *testing.T) {
 	bob.next(t, "held one")
 	// "@" before no name, or before everyone, names nobody: the reply
 	// fails, and the ask stays open (#1465).
-	for i, to := range []string{"@", "@*"} {
+	for i, to := range []string{"@", "@*", "@*@alpha", "*@alpha", "@alpha"} {
 		if code, out := alpha.post(t, "/conversation", map[string]any{"to": to, "text": "main", "in_reply_to": asked.ID, "idempotency_key": fmt.Sprint("a5-", i), "surface": "dashboard"}); code == 200 {
 			t.Fatalf("reply to %q = %d %+v", to, code, out)
 		}
