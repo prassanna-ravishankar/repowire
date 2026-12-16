@@ -59,9 +59,20 @@ type acpTranscript struct {
 	session string
 }
 
+// openTranscripts are the transcript files a peer of this daemon holds
+// open. The retention sweep never deletes one: a session whose binding is
+// not active yet (a re-adopt before its publish) may still be writing to it.
+// acpTranscriptsMu orders an open with a sweep's deletion.
+var (
+	acpTranscriptsMu sync.Mutex
+	openTranscripts  = map[string]int{}
+)
+
 // openACPTranscript opens the session's transcript to append to. A failure
 // is logged and the session runs without one: its history then says so.
 func openACPTranscript(session string) *acpTranscript {
+	acpTranscriptsMu.Lock()
+	defer acpTranscriptsMu.Unlock()
 	dir := ACPTranscriptDir()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		log.Printf("acp: transcript dir: %v", err)
@@ -72,6 +83,7 @@ func openACPTranscript(session string) *acpTranscript {
 		log.Printf("acp: transcript for %s: %v", session, err)
 		return nil
 	}
+	openTranscripts[ACPTranscriptName(session)]++
 	return &acpTranscript{f: f, session: session}
 }
 
@@ -104,6 +116,12 @@ func (t *acpTranscript) close() {
 	if t.f != nil {
 		_ = t.f.Close()
 		t.f = nil
+		acpTranscriptsMu.Lock()
+		name := ACPTranscriptName(t.session)
+		if openTranscripts[name]--; openTranscripts[name] <= 0 {
+			delete(openTranscripts, name)
+		}
+		acpTranscriptsMu.Unlock()
 	}
 }
 
@@ -137,6 +155,11 @@ func expireACPTranscripts(ctx context.Context, dir string, cutoff time.Time, bin
 	if err != nil {
 		return 0, nil
 	}
+	// The bindings are read under the lock that orders opens and closes: a
+	// transcript is opened before its binding goes active and closed after
+	// it ends, so under one lock it is always covered by one or the other.
+	acpTranscriptsMu.Lock()
+	defer acpTranscriptsMu.Unlock()
 	active, err := bindings.ActiveBindingsOf(ctx, ACPInProcess)
 	if err != nil {
 		return 0, err
@@ -150,7 +173,7 @@ func expireACPTranscripts(ctx context.Context, dir string, cutoff time.Time, bin
 	n := 0
 	for _, e := range entries {
 		name := e.Name()
-		if live[name] || filepath.Ext(name) != ".jsonl" {
+		if live[name] || openTranscripts[name] > 0 || filepath.Ext(name) != ".jsonl" {
 			continue
 		}
 		info, err := e.Info()

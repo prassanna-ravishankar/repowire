@@ -92,8 +92,14 @@ type AllocateParams struct {
 	Machine       string
 	Role          proto.PeerRole
 	ClaimedPeerID *proto.PeerID
-	Metadata      map[string]any
-	AgentPID      *int
+	// FreshPeerID mints a new id and takes nothing back: no pid holder, no
+	// session binding, no offline peer or mapping on the name tuple. For a
+	// registrant whose identity was decided before it got here (an agy
+	// adoption, always a new peer): reclaim would hand it an unrelated or
+	// former peer's id and mail. Not with ClaimedPeerID.
+	FreshPeerID bool
+	Metadata    map[string]any
+	AgentPID    *int
 	// TurnState, when supplied, is applied to the peer on both fresh registration
 	// and same-id reconnect (parity with the Python initial turn_state). nil leaves
 	// the peer's turn_state untouched on reconnect / zero on fresh.
@@ -327,7 +333,13 @@ func (r *Registry) allocateAndRegister(ctx context.Context, params AllocateParam
 		r.noteLocked(stepRetirementGuard, "refused", *params.ClaimedPeerID, "reserved_remote_peer_id")
 		return "", "", ErrReservedPeerID
 	}
-	holder := r.liveRuntimeHolderLocked(params, claimPath)
+	if params.FreshPeerID && params.ClaimedPeerID != nil {
+		return "", "", fmt.Errorf("register: a fresh peer id cannot also claim %s", *params.ClaimedPeerID)
+	}
+	var holder *peerState
+	if !params.FreshPeerID {
+		holder = r.liveRuntimeHolderLocked(params, claimPath)
+	}
 
 	// (a) Retirement guard. A claim naming a retired peer_id is an orphan ws-hook
 	// reconnect unless it proves a live agent or presents a daemon-validated
@@ -443,7 +455,9 @@ func (r *Registry) allocateAndRegister(ctx context.Context, params AllocateParam
 	// it. Checked before the name tuple, which cannot tell two sessions in one
 	// workspace apart. A soft retirement is lifted: the binding matches the
 	// same backend/session/path facts a birth certificate certifies.
-	if id == "" {
+	if id == "" && params.FreshPeerID {
+		r.noteLocked(stepSessionBinding, "skipped", "", "fresh_peer_id")
+	} else if id == "" {
 		bound, why := r.sessionBoundPeerLocked(ctx, params, claimPath)
 		switch {
 		case bound == "":
@@ -466,7 +480,7 @@ func (r *Registry) allocateAndRegister(ctx context.Context, params AllocateParam
 	// PeerRegistry._find_or_allocate_mapping, plus a uniqueness rule: several
 	// candidates are ambiguous, and the registrant gets a fresh id.
 	var ambiguous []proto.PeerID
-	if id == "" {
+	if id == "" && !params.FreshPeerID {
 		id, ambiguous = r.reclaimByTupleLocked(ctx, params, displayName, claimPath)
 	}
 

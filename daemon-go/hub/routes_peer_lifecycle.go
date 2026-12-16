@@ -426,7 +426,9 @@ func (h *Hub) persistBinding(
 // /peers/{name}: 404 if the peer is unknown (matching Python's get_peer
 // pre-check), else remove it from the registry + durable mapping. An ambiguous
 // display_name resolves to a 409 (fail-loud), never a silent guess.
-func (h *Hub) unregisterPeerImpl(r *http.Request, name string, circle *string, terminal bool) (int, string) {
+// unregisterPeerImpl answers a status and, when it is not 200, the error's
+// detail: a sentence, or a structured body (busy) for writeJSONError.
+func (h *Hub) unregisterPeerImpl(r *http.Request, name string, circle *string, terminal bool) (int, any) {
 	ctx := r.Context()
 	p, err := h.reg.ResolvePeer(name, circle)
 	if err != nil {
@@ -440,10 +442,18 @@ func (h *Hub) unregisterPeerImpl(r *http.Request, name string, circle *string, t
 	// resurrect the same peer through reconnect. POST /peer/unregister remains a
 	// non-terminal transport repair primitive for service clients.
 	if terminal {
+		release, busy := h.holdForClose(p.PeerID)
+		if busy != nil {
+			return http.StatusConflict, busy
+		}
+		defer release()
 		// A peer a container plug owns is stopped there first, as kill_peer
 		// does: closing only the identity would leave it running.
 		if kind, err := h.stopOwnedPeer(ctx, p); err != nil {
 			return http.StatusInternalServerError, "kill_failed: the " + kind + " container could not stop the peer; it remains registered: " + err.Error()
+		}
+		if failed := h.retireClosed(ctx, p); failed != nil {
+			return failed.Status, failed.Detail
 		}
 		_, _ = h.reg.ClosePeer(ctx, p.PeerID, "operator_close")
 	}
@@ -575,7 +585,7 @@ func (h *Hub) handleUnregisterPeerBody(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if code, detail := h.unregisterPeerImpl(r, req.Name, nil, false); code != http.StatusOK {
-		writeError(w, code, detail)
+		writeJSONError(w, code, detail)
 		return
 	}
 	writeJSON(w, http.StatusOK, okResponse{OK: true})
@@ -588,7 +598,7 @@ func (h *Hub) handleDeletePeer(w http.ResponseWriter, r *http.Request) {
 		circle = &c
 	}
 	if code, detail := h.unregisterPeerImpl(r, name, circle, true); code != http.StatusOK {
-		writeError(w, code, detail)
+		writeJSONError(w, code, detail)
 		return
 	}
 	writeJSON(w, http.StatusOK, okResponse{OK: true})

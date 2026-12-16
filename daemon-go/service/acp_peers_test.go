@@ -28,6 +28,7 @@ type acpRegistryFake struct {
 	peers   map[proto.PeerID]*proto.Peer
 	status  []string
 	offline []string
+	fresh   []bool // each registration's FreshPeerID
 	touches int
 	// refuseClaims mints a fresh id even for a claimed one it knows.
 	refuseClaims bool
@@ -41,6 +42,7 @@ func (r *acpRegistryFake) AllocateAndRegister(_ context.Context, p peer.Allocate
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	id := proto.PeerID(fmt.Sprintf("repow-acp-%d", len(r.peers)+1))
+	r.fresh = append(r.fresh, p.FreshPeerID)
 	if p.ClaimedPeerID != nil && r.peers[*p.ClaimedPeerID] != nil && !r.refuseClaims {
 		id = *p.ClaimedPeerID // as the real registry reclaims a durable mapping
 	}
@@ -1614,5 +1616,538 @@ func TestAnOldExitLeavesItsReplacementAlone(t *testing.T) {
 	}
 	if st := rig.bindingStatus(t, p.id); st != state.BindingActive {
 		t.Fatalf("binding %s, want the replacement's active", st)
+	}
+}
+
+// An adopt claims its conversation (#1197): a second adopt of it is refused
+// until the first ends; an active binding's conversation is its peer's (the
+// daemon takes it back at start); a lost or killed one's is free, for a new
+// peer.
+func TestAnAdoptClaimsItsConversation(t *testing.T) {
+	ctx := context.Background()
+	store := statetest.NewStore(t, filepath.Join(t.TempDir(), "state.db"))
+	observe := func(peer, session string, status state.BindingStatus) {
+		path, source := "/w", ACPSourceURI(session)
+		if _, err := store.UpsertObservation(ctx, state.Observation{PeerID: &peer, Backend: "antigravity", ProjectPath: &path, RuntimeSessionID: &session, RuntimeSourceURI: &source,
+			Status: status, Metadata: lostMeta(status)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	observe("p-run", "running", state.BindingActive)
+	observe("p-lost", "lost", state.BindingLost)
+	observe("p-kill", "killed", state.BindingArchived)
+	a := NewACPPeers(nil, store, nil, nil, nil, "/usr/bin/true")
+	first, err := a.claimSession(ctx, proto.AgentAntigravity, "outside", "")
+	if err != nil {
+		t.Fatalf("first claim: %v", err)
+	}
+	var owned *ACPSessionOwnedError
+	if _, err := a.claimSession(ctx, proto.AgentAntigravity, "outside", ""); !errors.As(err, &owned) || owned.Peer != "" {
+		t.Fatalf("a second adopt while the first runs: %v", err)
+	}
+	first.release()
+	if again, err := a.claimSession(ctx, proto.AgentAntigravity, "outside", ""); err != nil {
+		t.Fatalf("after the first ended: %v", err)
+	} else {
+		again.release()
+	}
+	if _, err := a.claimSession(ctx, proto.AgentAntigravity, "running", ""); !errors.As(err, &owned) || owned.Peer != "p-run" {
+		t.Fatalf("an active binding's conversation: %v", err)
+	}
+	// A conversation a live peer of the plug runs is its own, even when its
+	// binding row was never written (the write failed or was cut short).
+	a.peers["p-live"] = &acpPeer{backend: proto.AgentAntigravity, session: "live-unbound"}
+	if _, err := a.claimSession(ctx, proto.AgentAntigravity, "live-unbound", ""); !errors.As(err, &owned) || owned.Peer != "p-live" {
+		t.Fatalf("a live peer's conversation: %v", err)
+	}
+	delete(a.peers, "p-live")
+	// A lost or closed peer's conversation is free: the adopt is a new peer.
+	for _, session := range []string{"killed", "lost"} {
+		if c, err := a.claimSession(ctx, proto.AgentAntigravity, session, ""); err != nil {
+			t.Fatalf("a %s peer's conversation: %v, want free", session, err)
+		} else {
+			c.release()
+		}
+	}
+}
+
+// A close that lands while agy exits stays a close: the exit's lost never
+// overwrites a binding the close archived (#1298 review).
+func TestAnExitAfterACloseLeavesTheConversationArchived(t *testing.T) {
+	ctx := context.Background()
+	store, err := state.NewStore(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { store.Close() })
+	a := &ACPPeers{store: store}
+	p := &acpPeer{plug: a, id: "repow-dev-racer", spec: ACPSpawn{Backend: proto.AgentAntigravity, Path: "/work", Circle: "dev"}, session: "s-race"}
+	_ = a.bindActive(ctx, p.id, p.spec, p.session)
+	a.Retire(ctx, p.id) // the close, before the exit is written
+	a.markLost(ctx, p.id, p.spec, p.session, "acp_exited")
+	if b, _ := store.GetByRuntimeSession(ctx, "s-race", nil, nil); b == nil || b.Status != state.BindingArchived {
+		t.Fatalf("binding after the exit = %+v, want archived", b)
+	}
+	// A late exit of a closed peer whose conversation was adopted again (a
+	// new peer's active binding) leaves the new peer's binding alone.
+	newer := &acpPeer{plug: a, id: "repow-dev-newer", spec: p.spec, session: "s-race"}
+	_ = a.bindActive(ctx, newer.id, newer.spec, newer.session)
+	a.markLost(ctx, p.id, p.spec, p.session, "acp_exited")
+	if b, _ := store.GetByRuntimeSession(ctx, "s-race", nil, nil); b == nil || b.Status != state.BindingActive || *b.PeerID != string(newer.id) {
+		t.Fatalf("binding after the old peer's late exit = %+v, want the new peer's, active", b)
+	}
+	// Without a close, an exit is lost.
+	q := &acpPeer{plug: a, id: "repow-dev-exited", spec: p.spec, session: "s-exit"}
+	_ = a.bindActive(ctx, q.id, q.spec, q.session)
+	a.markLost(ctx, q.id, q.spec, q.session, "acp_exited")
+	if b, _ := store.GetByRuntimeSession(ctx, "s-exit", nil, nil); b == nil || b.Status != state.BindingLost {
+		t.Fatalf("binding after a plain exit = %+v, want lost", b)
+	}
+}
+
+// An operator close never races a starting spawn: the start holds the new
+// peer's reservation from registration to publish, so a close meanwhile is
+// busy; one that finished before the start held it stands; and a peer
+// published before the close is stopped and archived by it (#1197).
+func TestAnOperatorCloseNeverRacesAStartingSpawn(t *testing.T) {
+	r := newACPRig(t)
+	ctx := context.Background()
+	spawned, ap := r.mustSpawn(t)
+	release, err := r.plug.Hold(spawned.PeerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.plug.Retire(ctx, spawned.PeerID) // the close, after the publish
+	release()
+	if r.plug.get(spawned.PeerID) != nil {
+		t.Fatal("a peer closed after its publish is still running")
+	}
+	select {
+	case <-ap.proc.Exited():
+	case <-time.After(5 * time.Second):
+		t.Fatal("the closed peer's agent never stopped")
+	}
+	if got := r.bindingStatus(t, spawned.PeerID); got != state.BindingArchived {
+		t.Fatalf("binding = %s, want archived", got)
+	}
+
+	// A close while the next spawn starts is busy.
+	var starting proto.PeerID
+	r.plug.whileStarting = func(_ context.Context, id proto.PeerID) {
+		starting = id
+		if _, err := r.plug.Hold(id); !errors.Is(err, ErrACPBusy) {
+			t.Errorf("a close during the start: %v, want busy", err)
+		}
+	}
+	next, err := r.spawn(t, r.dir)
+	if err != nil || next.PeerID != starting {
+		t.Fatalf("spawn = %v %v, want %s published", next, err, starting)
+	}
+
+	// A close that finished before the start held the peer stands.
+	r.plug.whileStarting = func(ctx context.Context, id proto.PeerID) {
+		starting = id
+		if err := r.store.Retire(ctx, id, time.Now(), true); err != nil {
+			t.Error(err)
+		}
+	}
+	if _, err := r.spawn(t, r.dir); err == nil || !strings.Contains(err.Error(), "closed while it was starting") {
+		t.Fatalf("a spawn closed before it held its peer: %v", err)
+	}
+	r.plug.whileStarting = nil
+	if r.plug.get(starting) != nil {
+		t.Fatalf("%s was published after its close", starting)
+	}
+	if release, err := r.plug.Hold(starting); err != nil {
+		t.Fatalf("the failed start kept its reservation: %v", err)
+	} else {
+		release()
+	}
+}
+
+// A start that hangs while it holds its peer is bounded: past acpStartWithin
+// it fails and releases the reservation, so a close waiting on busy goes
+// through (#1197).
+func TestAHungStartReleasesItsPeerAtItsBound(t *testing.T) {
+	r := newACPRig(t)
+	was := acpStartWithin
+	acpStartWithin = 2 * time.Second
+	t.Cleanup(func() { acpStartWithin = was })
+	held := make(chan proto.PeerID, 1)
+	r.plug.whileStarting = func(ctx context.Context, id proto.PeerID) {
+		held <- id
+		<-ctx.Done() // a store call stuck until the start's bound
+	}
+	done := make(chan error, 1)
+	go func() { _, err := r.spawn(t, r.dir); done <- err }()
+	id := <-held
+	if _, err := r.plug.Hold(id); !errors.Is(err, ErrACPBusy) {
+		t.Fatalf("a close during the hung start: %v, want busy", err)
+	}
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("a start that hung past its bound was published")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("a hung start was never bounded")
+	}
+	release, err := r.plug.Hold(id)
+	if err != nil {
+		t.Fatalf("the close after the bound: %v", err)
+	}
+	release()
+	if r.plug.get(id) != nil {
+		t.Fatal("the hung start's peer is running")
+	}
+}
+
+// Two spellings of one directory are one directory: a symlink, or a case
+// difference on a case-insensitive volume (#1298 review).
+func TestSameDirComparesTheDirectoryNotItsSpelling(t *testing.T) {
+	dir := t.TempDir()
+	real := filepath.Join(dir, "App")
+	if err := os.Mkdir(real, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	if !sameDir(real, link) {
+		t.Fatal("a symlink to the directory is not the directory")
+	}
+	other := filepath.Join(dir, "Other")
+	if err := os.Mkdir(other, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if sameDir(real, other) {
+		t.Fatal("two directories compare as one")
+	}
+	lower := filepath.Join(dir, "app")
+	if _, err := os.Stat(lower); err == nil { // a case-insensitive volume
+		if !sameDir(real, lower) {
+			t.Fatal("on a case-insensitive volume, App and app are one directory")
+		}
+	}
+}
+
+// A stop that finishes after the conversation was taken over by another
+// peer leaves that peer's binding alone (#1298 review).
+func TestALateStopNeverArchivesAReplacementsBinding(t *testing.T) {
+	r := newACPRig(t)
+	ctx := context.Background()
+	spawned, ap := r.mustSpawn(t)
+	_ = r.plug.bindActive(ctx, "p-new", ap.spec, ap.session) // the re-adopt
+	if err := r.plug.StopPeer(ctx, &proto.Peer{PeerID: spawned.PeerID}); err != nil {
+		t.Logf("stop: %v", err)
+	}
+	if got := r.bindingStatus(t, "p-new"); got != state.BindingActive {
+		t.Fatalf("the replacement's binding = %s, want active", got)
+	}
+}
+
+// A close that read its bindings before a re-adopt took the conversation
+// over leaves the replacement's binding active: the archive is conditional
+// on the closed peer still owning it (#1197 review).
+func TestAStaleCloseNeverArchivesAReplacementsBinding(t *testing.T) {
+	r := newACPRig(t)
+	ctx := context.Background()
+	spawned, ap := r.mustSpawn(t)
+	stale, err := r.store.ListBindingsByPeer(ctx, string(spawned.PeerID))
+	if err != nil || len(stale) == 0 {
+		t.Fatalf("bindings: %v %v", stale, err)
+	}
+	_ = r.plug.bindActive(ctx, "p-new", ap.spec, ap.session) // the re-adopt
+	r.plug.archiveClosed(ctx, spawned.PeerID, stale)
+	if got := r.bindingStatus(t, "p-new"); got != state.BindingActive {
+		t.Fatalf("the replacement's binding = %s, want active", got)
+	}
+}
+
+// A start that cannot record its active binding fails, and nothing runs: a
+// peer without one would not come back after a daemon restart (#1197 review).
+func TestAStartThatCannotBindFails(t *testing.T) {
+	r := newACPRig(t)
+	db, err := sql.Open("sqlite", "file:"+r.dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for _, trigger := range []string{"INSERT", "UPDATE"} {
+		if _, err := db.Exec(`CREATE TRIGGER no_binding_` + trigger + ` BEFORE ` + trigger + ` ON session_bindings BEGIN SELECT RAISE(ABORT, 'disk full'); END`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, err = r.spawn(t, r.dir)
+	if err == nil || !strings.Contains(err.Error(), "session binding") {
+		t.Fatalf("spawn = %v, want a binding failure", err)
+	}
+	r.plug.mu.Lock()
+	running := len(r.plug.peers)
+	r.plug.mu.Unlock()
+	if running != 0 {
+		t.Fatalf("%d peers run without a binding", running)
+	}
+}
+
+// A start the shutdown refuses writes no binding, so the next daemon brings
+// nothing back; and re-adopting a lost conversation as the shutdown lands
+// leaves its lost binding as it was, its peer's to come back to (#1197
+// review). A start past its shutdown check publishes first (Close waits).
+func TestAStartTheShutdownRefusedLeavesTheBindingsAlone(t *testing.T) {
+	r := newACPRig(t)
+	ctx := context.Background()
+	session, lost := "s-lost", "p-lost"
+	t.Setenv(acptest.SessionsEnv, session+"="+r.dir)
+	path, source := r.dir, ACPSourceURI(session)
+	if _, err := r.store.UpsertObservation(ctx, state.Observation{
+		PeerID: &lost, Backend: string(proto.AgentAntigravity), ProjectPath: &path, RuntimeSessionID: &session, RuntimeSourceURI: &source,
+		Status: state.BindingLost, Metadata: map[string]any{"container": ACPInProcess, "circle": "dev", "ended": "acp_exited"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r.reg.mu.Lock()
+	r.reg.peers[proto.PeerID(lost)] = &proto.Peer{PeerID: proto.PeerID(lost), Backend: proto.AgentAntigravity, Circle: "dev", Path: r.dir}
+	r.reg.mu.Unlock()
+	var refused []proto.PeerID
+	r.plug.whileStarting = func(_ context.Context, id proto.PeerID) {
+		refused = append(refused, id)
+		r.plug.Close(ctx)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.plug.Spawn(ctx, ACPSpawn{
+		Backend: proto.AgentAntigravity, Command: ShellQuote(exe), Path: r.dir, Circle: "dev", Role: proto.RoleAgent,
+		Env: map[string]string{acptest.Env: "plain"}, SessionID: session,
+	}); !errors.Is(err, ErrACPStopping) {
+		t.Fatalf("re-adopt during shutdown = %v, want stopping", err)
+	}
+	b, err := r.store.GetByRuntimeSession(ctx, session, nil, nil)
+	if err != nil || b == nil || b.Status != state.BindingLost || *b.PeerID != lost {
+		t.Fatalf("the lost binding after a refused re-adopt = %+v %v, want %s's, lost", b, err, lost)
+	}
+	r.restartDaemon(t)
+	r.plug.whileStarting = func(_ context.Context, id proto.PeerID) {
+		refused = append(refused, id)
+		r.plug.Close(ctx)
+	}
+	if _, err := r.spawn(t, t.TempDir()); !errors.Is(err, ErrACPStopping) {
+		t.Fatalf("spawn during shutdown = %v, want stopping", err)
+	}
+	for _, id := range refused {
+		if id == proto.PeerID(lost) {
+			continue
+		}
+		if bindings, _ := r.store.ListBindingsByPeer(ctx, string(id)); len(bindings) != 0 {
+			t.Fatalf("a refused start left bindings: %+v", bindings[0])
+		}
+	}
+	r.restartDaemon(t)
+	if adoptable, err := r.plug.Adoptable(ctx, ""); err != nil || len(adoptable) != 0 {
+		t.Fatalf("adoptable after the restart = %v %v, want none", adoptable, err)
+	}
+}
+
+// A restart that cannot record its binding fails, and the peer only goes
+// offline: a terminal close would fail its jobs for good, though a retry
+// brings the same peer back. Only a new peer's failed start ends it (#1197
+// review).
+func TestAFailedRestartKeepsItsPeerRecoverable(t *testing.T) {
+	r := newACPRig(t)
+	ctx := context.Background()
+	spawned, _ := r.mustSpawn(t)
+	db, err := sql.Open("sqlite", "file:"+r.dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`CREATE TRIGGER no_active BEFORE INSERT ON session_bindings WHEN NEW.status = 'active' BEGIN SELECT RAISE(ABORT, 'disk full'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.plug.Restart(ctx, spawned.PeerID); err == nil || !strings.Contains(err.Error(), "session binding") {
+		t.Fatalf("restart with no binding = %v, want a binding failure", err)
+	}
+	_, offline := r.reg.seen()
+	if !strings.Contains(offline, string(spawned.PeerID)+":false:acp_spawn_failed") || strings.Contains(offline, string(spawned.PeerID)+":true:acp_spawn_failed") {
+		t.Fatalf("offline = %s, want %s non-terminal", offline, spawned.PeerID)
+	}
+}
+
+// A start blocked writing to an agent that stopped reading stdin still ends
+// at its bound: the process is stopped, which fails the write, and the
+// conversation's claim is released (#1197 review).
+func TestAStartBlockedOnADeafAgentEndsAtItsBound(t *testing.T) {
+	r := newACPRig(t)
+	ctx := context.Background()
+	was := acpStartWithin
+	acpStartWithin = 2 * time.Second
+	t.Cleanup(func() { acpStartWithin = was })
+	t.Setenv(acptest.SessionsEnv, "s-a="+r.dir+";s-b="+r.dir)
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := r.plug.Spawn(ctx, ACPSpawn{
+			Backend: proto.AgentAntigravity, Command: ShellQuote(exe), Path: r.dir, Circle: "dev", Role: proto.RoleAgent,
+			Env: map[string]string{acptest.Env: "plain", acptest.ListDeafEnv: "1"}, SessionID: "s-b",
+		})
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("an adopt blocked on a deaf agent succeeded")
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("an adopt blocked on a deaf agent's pipe was never bounded")
+	}
+	claim, err := r.plug.claimSession(ctx, proto.AgentAntigravity, "s-b", "dev")
+	if err != nil {
+		t.Fatalf("the bounded adopt kept its claim: %v", err)
+	}
+	claim.release()
+}
+
+// The retention sweep never deletes a transcript a peer holds open, as a
+// re-adopt does before its binding is active again; once it is closed, the
+// sweep's clock applies (#1197 review).
+func TestTheSweepSparesAnOpenTranscript(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	ctx := context.Background()
+	store := statetest.NewStore(t, filepath.Join(t.TempDir(), "state.db"))
+	tr := openACPTranscript("s-reopened")
+	if tr == nil {
+		t.Fatal("no transcript")
+	}
+	file := filepath.Join(ACPTranscriptDir(), ACPTranscriptName("s-reopened"))
+	old := time.Now().Add(-30 * 24 * time.Hour)
+	if err := os.Chtimes(file, old, old); err != nil {
+		t.Fatal(err)
+	}
+	week := state.RetentionPolicy{Content: 7 * 24 * time.Hour}
+	if got := ExpireACPTranscripts(store)(ctx, week, time.Now()); got["acp_transcripts.delete"] != 0 {
+		t.Fatalf("the sweep deleted an open transcript: %v", got)
+	}
+	tr.close()
+	if got := ExpireACPTranscripts(store)(ctx, week, time.Now()); got["acp_transcripts.delete"] != 1 {
+		t.Fatalf("a closed old transcript was kept: %v", got)
+	}
+}
+
+// reAdoptDuringRead runs a lost conversation's re-adopt and restart-stop
+// (open its transcript, bind it active, close it) while the sweep reads the
+// bindings, and answers with what the store held before that sequence.
+type reAdoptDuringRead struct {
+	store   *state.Store
+	readopt func()
+}
+
+func (r reAdoptDuringRead) ActiveBindingsOf(ctx context.Context, container string) ([]*state.SessionBinding, error) {
+	before, err := r.store.ActiveBindingsOf(ctx, container)
+	done := make(chan struct{})
+	go func() { r.readopt(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(300 * time.Millisecond): // blocked: the sweep holds the transcript lock
+	}
+	return before, err
+}
+
+// A lost conversation re-adopted and stopped for a restart between the
+// sweep's read of the bindings and its deletions keeps its transcript: the
+// read and the deletions are one step under the transcript lock (#1197
+// review).
+func TestTheSweepKeepsATranscriptReAdoptedWhileItReads(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	ctx := context.Background()
+	store := statetest.NewStore(t, filepath.Join(t.TempDir(), "state.db"))
+	session, peerID, path := "s-back", "p-back", "/w"
+	source := ACPSourceURI(session)
+	bind := func(status state.BindingStatus) {
+		if _, err := store.UpsertObservation(ctx, state.Observation{PeerID: &peerID, Backend: "antigravity", ProjectPath: &path, RuntimeSessionID: &session, RuntimeSourceURI: &source,
+			Status: status, Metadata: map[string]any{"container": ACPInProcess}}); err != nil {
+			t.Error(err)
+		}
+	}
+	bind(state.BindingLost)
+	tr := openACPTranscript(session)
+	tr.write(map[string]any{"kind": "history"})
+	tr.close()
+	file := filepath.Join(ACPTranscriptDir(), ACPTranscriptName(session))
+	old := time.Now().Add(-30 * 24 * time.Hour)
+	if err := os.Chtimes(file, old, old); err != nil {
+		t.Fatal(err)
+	}
+	readopted := make(chan struct{})
+	sweep := reAdoptDuringRead{store: store, readopt: func() {
+		defer close(readopted)
+		back := openACPTranscript(session) // re-adopt
+		bind(state.BindingActive)
+		back.close() // stopped for a restart
+	}}
+	ExpireACPTranscripts(sweep)(ctx, state.RetentionPolicy{Content: 7 * 24 * time.Hour}, time.Now())
+	<-readopted
+	if b, _ := store.GetByRuntimeSession(ctx, session, nil, nil); b == nil || b.Status != state.BindingActive {
+		t.Fatalf("binding = %+v, want active", b)
+	}
+	if _, err := os.Stat(file); err != nil {
+		t.Fatalf("an active conversation's transcript is gone: %v", err)
+	}
+}
+
+// lostMeta is a test binding's metadata; a lost one carries the plug's
+// mark, as markLost writes it.
+func lostMeta(status state.BindingStatus) map[string]any {
+	m := map[string]any{"container": ACPInProcess}
+	if status == state.BindingLost {
+		m[acpLostByKey] = acpLostByPlug
+	}
+	return m
+}
+
+// A spawn and a --session adopt racing on a conversation agy lists before
+// the spawn publishes give exactly one peer: the spawn claims the
+// conversation it created, and the adopt is refused (#1197 review).
+func TestASpawnAndAnAdoptRacingOnANewSessionGiveOnePeer(t *testing.T) {
+	r := newACPRig(t)
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var adoptErr error
+	adopted := false
+	r.plug.whileStarting = func(ctx context.Context, id proto.PeerID) {
+		r.reg.mu.Lock()
+		session, _ := r.reg.peers[id].Metadata["runtime_session_id"].(string)
+		r.reg.mu.Unlock()
+		r.plug.whileStarting = nil
+		t.Setenv(acptest.SessionsEnv, session+"="+r.dir) // agy lists it already
+		_, adoptErr = r.plug.Spawn(ctx, ACPSpawn{
+			Backend: proto.AgentAntigravity, Command: ShellQuote(exe), Path: r.dir, Circle: "dev", Role: proto.RoleAgent,
+			Env: map[string]string{acptest.Env: "plain"}, SessionID: session,
+		})
+		adopted = adoptErr == nil
+	}
+	spawned, err := r.spawn(t, r.dir)
+	if err != nil {
+		t.Fatalf("spawn: %v", err)
+	}
+	var owned *ACPSessionOwnedError
+	if adopted || !errors.As(adoptErr, &owned) {
+		t.Fatalf("the racing adopt = %v, want refused as owned", adoptErr)
+	}
+	n := 0
+	for _, p := range r.plug.peers {
+		if p.session == spawned.SessionID {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatalf("%d peers run %s, want one", n, spawned.SessionID)
 	}
 }

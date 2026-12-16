@@ -130,6 +130,11 @@ type SpawnConfigResponse struct {
 	// here, else the circle most of this machine's live agents are in; ""
 	// when there is none, and the surface asks.
 	DefaultCircle string `json:"default_circle"`
+	// SessionAdoption are the backends whose spawn takes session_id, to
+	// adopt an existing conversation (#1197). A daemon that predates it
+	// omits the field, and would ignore session_id: a client checks here
+	// first, so its opening message never goes to a new conversation.
+	SessionAdoption []proto.AgentType `json:"session_adoption"`
 }
 
 func (h *Hub) handleSpawnConfig(w http.ResponseWriter, r *http.Request) {
@@ -155,7 +160,16 @@ func (h *Hub) handleSpawnConfig(w http.ResponseWriter, r *http.Request) {
 		AllowedCommands: allowed,
 		AllowedPaths:    svc.AllowedPaths(),
 		DefaultCircle:   h.defaultSpawnCircle(),
+		SessionAdoption: h.sessionAdoption(),
 	})
+}
+
+// sessionAdoption are the backends this daemon adopts a conversation for.
+func (h *Hub) sessionAdoption() []proto.AgentType {
+	if h.acp == nil {
+		return []proto.AgentType{}
+	}
+	return []proto.AgentType{proto.AgentAntigravity}
 }
 
 // defaultSpawnCircle is the circle a new agent here most likely belongs
@@ -219,6 +233,12 @@ type SpawnRequest struct {
 	// FromPeer is the spawner's identity, used as the sender of the opening
 	// message once the new peer registers. Empty → the daemon's MCP identity.
 	FromPeer string `json:"from_peer,omitempty"`
+	// SessionID adopts a conversation the runtime already has, started
+	// outside the mesh, instead of opening a new one: ACP backends only
+	// (antigravity), in the conversation's own directory (#1197).
+	// A pointer, so a session_id given empty is told from one not given: an
+	// empty one is refused, never read as a fresh spawn.
+	SessionID *string `json:"session_id,omitempty"`
 }
 
 // SpawnResponse mirrors spawn.py SpawnResponse.
@@ -231,7 +251,9 @@ type SpawnResponse struct {
 	Warnings          []string `json:"warnings"`
 	// SeedState reports what happened to the opening message: "" when none was
 	// given, "awaiting_registration" while the daemon waits for the new peer to
-	// register before notifying it, "undeliverable" when it cannot be sent.
+	// register before notifying it, "delivered", "queued" when it waits in
+	// an ACP peer's inbox (behind any older mail there), or "undeliverable"
+	// when it cannot be sent.
 	SeedState string `json:"seed_state,omitempty"`
 }
 
@@ -310,6 +332,18 @@ func (h *Hub) spawnPeer(ctx context.Context, req SpawnRequest) (SpawnResponse, e
 		return SpawnResponse{}, &service.SpawnError{Status: http.StatusUnprocessableEntity, Detail: map[string]any{
 			"error": "unsupported_backend", "backend": string(backend),
 			"hint": "Supported runtimes are claude-code, codex, opencode, pi, and antigravity.",
+		}}
+	}
+
+	if req.SessionID != nil && (*req.SessionID == "" || len(*req.SessionID) > 256 || strings.ContainsAny(*req.SessionID, "\x00\n\r")) {
+		return SpawnResponse{}, &service.SpawnError{Status: http.StatusUnprocessableEntity, Detail: map[string]any{
+			"error": "invalid_session_id", "hint": "session_id names the conversation to adopt; leave it out to start a new one.",
+		}}
+	}
+	if req.SessionID != nil && !acpBackend(backend) {
+		return SpawnResponse{}, &service.SpawnError{Status: http.StatusUnprocessableEntity, Detail: map[string]any{
+			"error": "session_id_unsupported", "backend": string(backend),
+			"hint": "session_id adopts an existing conversation, which only the antigravity backend supports; for the others, resume a session with `repowire session resume`.",
 		}}
 	}
 
@@ -490,6 +524,12 @@ func (h *Hub) killPeer(ctx context.Context, req KillPeerRequest) (KillResponse, 
 		return KillResponse{}, err
 	}
 
+	release, busy := h.holdForClose(resolved.PeerID)
+	if busy != nil {
+		return KillResponse{}, &service.SpawnError{Status: http.StatusConflict, Detail: busy}
+	}
+	defer release()
+
 	// A plug that owns the peer outright stops it by peer; the operator close
 	// then applies as for every other backend.
 	if kind, err := h.stopOwnedPeer(ctx, resolved); err != nil {
@@ -501,7 +541,9 @@ func (h *Hub) killPeer(ctx context.Context, req KillPeerRequest) (KillResponse, 
 			"detail":    err.Error(),
 		}}
 	} else if kind != "" {
-		h.closeKilledPeer(ctx, resolved.PeerID)
+		if err := h.closeKilledPeer(ctx, resolved); err != nil {
+			return KillResponse{}, err
+		}
 		return KillResponse{OK: true, Container: kind}, nil
 	}
 
@@ -509,7 +551,9 @@ func (h *Hub) killPeer(ctx context.Context, req KillPeerRequest) (KillResponse, 
 	stop := h.spawn.svc.StopProven(h.spawn.proc, peerCopy, "")
 	if !stop.Proof.OK || stop.Proof.PaneID == "" {
 		// No proof: close the identity but DO NOT touch any pane. tmux_killed=null.
-		h.closeKilledPeer(ctx, peerCopy.PeerID)
+		if err := h.closeKilledPeer(ctx, peerCopy); err != nil {
+			return KillResponse{}, err
+		}
 		return KillResponse{OK: true, TmuxKilled: nil}, nil
 	}
 	if !stop.Stopped {
@@ -520,7 +564,9 @@ func (h *Hub) killPeer(ctx context.Context, req KillPeerRequest) (KillResponse, 
 			"pane_id": stop.Proof.PaneID,
 		}}
 	}
-	h.closeKilledPeer(ctx, peerCopy.PeerID)
+	if err := h.closeKilledPeer(ctx, peerCopy); err != nil {
+		return KillResponse{}, err
+	}
 	t := true
 	return KillResponse{OK: true, TmuxKilled: &t}, nil
 }
@@ -545,9 +591,51 @@ func (h *Hub) stopOwnedPeer(ctx context.Context, p *proto.Peer) (string, error) 
 // that outlives its pane (a Codex App Server thread) reconnects within a second
 // and registers again under a new peer_id (#530). The id is already resolved, so
 // UnregisterPeer's ambiguity error can't fire.
-func (h *Hub) closeKilledPeer(ctx context.Context, id proto.PeerID) {
-	_, _ = h.spawn.reg.ClosePeer(ctx, id, "operator_close")
-	_, _ = h.spawn.reg.UnregisterPeer(ctx, string(id), nil)
+func (h *Hub) closeKilledPeer(ctx context.Context, p *proto.Peer) error {
+	if failed := h.retireClosed(ctx, p); failed != nil {
+		return failed
+	}
+	_, _ = h.spawn.reg.ClosePeer(ctx, p.PeerID, "operator_close")
+	_, _ = h.spawn.reg.UnregisterPeer(ctx, string(p.PeerID), nil)
+	return nil
+}
+
+// holdForClose takes id's lifecycle reservation in the ACP plug for an
+// operator close (kill, DELETE), so the close never races a start, restart
+// or exit of the peer. While one of those holds it, the close is refused as
+// busy, with when to retry: a start is bounded, so busy never lasts (#1197).
+func (h *Hub) holdForClose(id proto.PeerID) (release func(), busy map[string]any) {
+	if h.acp == nil {
+		return func() {}, nil
+	}
+	release, err := h.acp.Hold(id)
+	if err != nil {
+		return nil, map[string]any{"error": "busy", "peer_id": string(id), "hint": err.Error(), "retry_after_seconds": 2}
+	}
+	return release, nil
+}
+
+// retireClosed ends what an operator-closed peer leaves behind in the ACP
+// plug, whether or not its agy was still running: its conversation's binding
+// is archived, so the conversation is adopted as a new peer. Kill and
+// DELETE /peers/{name} both call it, holding id (holdForClose), before they
+// close the identity: a failed archive fails the close, which leaves the
+// peer registered, offline (its agy is stopped), for a retry. Only an agy
+// peer, running or not, has a conversation here: other closes never wait on
+// it.
+func (h *Hub) retireClosed(ctx context.Context, p *proto.Peer) *service.SpawnError {
+	if h.acp == nil || !acpBackend(p.Backend) {
+		return nil
+	}
+	id := p.PeerID
+	if err := h.acp.Retire(ctx, id); err != nil {
+		_, _ = h.reg.MarkOfflineWithReason(ctx, id, false, "close_failed")
+		return &service.SpawnError{Status: http.StatusInternalServerError, Detail: map[string]any{
+			"error": "kill_failed", "peer_id": string(id), "detail": err.Error(),
+			"hint": "The peer's conversation could not be archived; it remains registered. Retry the close.",
+		}}
+	}
+	return nil
 }
 
 // ---------------------------------------------------------------------------

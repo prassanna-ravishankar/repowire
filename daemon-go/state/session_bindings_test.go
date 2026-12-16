@@ -278,3 +278,33 @@ func TestSessionIndexLookups(t *testing.T) {
 		t.Fatalf("RuntimeSessionOf(peer-2) = %q %v, want none", session, err)
 	}
 }
+
+// EndBinding changes a binding only while the given peer owns it, merges its
+// metadata, and never makes an archived binding lost again (#1197 review).
+func TestEndBindingOnlyWhileThePeerOwnsIt(t *testing.T) {
+	s := newBindingStore(t)
+	ctx := context.Background()
+	if _, err := s.UpsertObservation(ctx, Observation{
+		PeerID: sbPtr("p-new"), Backend: "antigravity", ProjectPath: sbPtr("/work/app"), RuntimeSessionID: sbPtr("s-1"),
+		Metadata: map[string]any{"circle": "dev"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if changed, err := s.EndBinding(ctx, "antigravity", "s-1", "p-old", BindingArchived, map[string]any{"ended": "operator_close"}); err != nil || changed {
+		t.Fatalf("another peer's end = %v %v, want unchanged", changed, err)
+	}
+	b, _ := s.GetByRuntimeSession(ctx, "s-1", nil, nil)
+	if b.Status != BindingActive || *b.PeerID != "p-new" {
+		t.Fatalf("binding = %s %s, want p-new's, active", *b.PeerID, b.Status)
+	}
+	if changed, err := s.EndBinding(ctx, "antigravity", "s-1", "p-new", BindingArchived, map[string]any{"ended": "operator_close"}); err != nil || !changed {
+		t.Fatalf("the owner's archive = %v %v", changed, err)
+	}
+	if changed, _ := s.EndBinding(ctx, "antigravity", "s-1", "p-new", BindingLost, map[string]any{"ended": "acp_exited"}); changed {
+		t.Fatal("an archived binding was made lost")
+	}
+	b, _ = s.GetByRuntimeSession(ctx, "s-1", nil, nil)
+	if b.Status != BindingArchived || b.Metadata["ended"] != "operator_close" || b.Metadata["circle"] != "dev" {
+		t.Fatalf("binding = %s %v, want archived by the close, metadata kept", b.Status, b.Metadata)
+	}
+}

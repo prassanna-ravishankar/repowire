@@ -2,6 +2,9 @@ package hub
 
 import (
 	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"github.com/repowire/repowire/daemon-go/config"
@@ -26,6 +29,7 @@ type acpStack struct {
 	h     *Hub
 	reg   *peer.Registry
 	store *state.Store
+	db    string // the store's file
 	plug  *service.ACPPeers
 	root  string
 	exe   string
@@ -43,10 +47,13 @@ func newACPStack(t *testing.T) *acpStack {
 	dir := t.TempDir()
 	store := statetest.NewStore(t, filepath.Join(dir, "state.db"))
 	transport := service.NewWebSocketTransport()
-	reg, err := peer.NewRegistry(context.Background(), memStore{}, deadLive{}, transport)
+	// As main: the registry persists to the daemon's store, which is also its
+	// runtime-session index, so a runtime session keeps its peer.
+	reg, err := peer.NewRegistry(context.Background(), store, deadLive{}, transport)
 	if err != nil {
 		t.Fatal(err)
 	}
+	reg.WithSessionIndex(store)
 	h := NewHubWithTransport(reg, transport, "")
 	h.store = store // as WithReadDeps threads it in main
 	asks := service.NewAskTracker(0)
@@ -76,7 +83,7 @@ func newACPStack(t *testing.T) *acpStack {
 		reg.Close()
 		_ = store.Close()
 	})
-	return &acpStack{h: h, reg: reg, store: store, plug: plug, root: root, exe: service.ShellQuote(exe), commands: commands}
+	return &acpStack{h: h, reg: reg, store: store, db: filepath.Join(dir, "state.db"), plug: plug, root: root, exe: service.ShellQuote(exe), commands: commands}
 }
 
 func (s *acpStack) chatTurns(t *testing.T, peerID proto.PeerID, n int) []string {
@@ -756,5 +763,470 @@ func TestASocketReplayLeavesAnAgyInboxAlone(t *testing.T) {
 	}
 	if s.h.heldOn(id, rows[0].DeliveryID, conn) || state.ReplayAttempts(rows[0]) != 0 {
 		t.Fatalf("the socket replay took the agy row: held %v attempts %d", s.h.heldOn(id, rows[0].DeliveryID, conn), state.ReplayAttempts(rows[0]))
+	}
+}
+
+// #1197: an agy conversation started outside the mesh is adopted by id under
+// a new peer_id, in its own directory; an unknown id, another directory, a
+// conversation the mesh runs and a non-ACP backend are refused, loudly.
+func TestAdoptingAnOutsideAgyConversation(t *testing.T) {
+	s := newACPStack(t)
+	ctx := context.Background()
+	backend := proto.AgentAntigravity
+	t.Setenv(acptest.SessionsEnv, "s-outside="+s.root)
+	memory := filepath.Join(s.root, acptest.MemoryFile+"-"+fmt.Sprintf("%x", sha256.Sum256([]byte("s-outside")))[:16])
+	if err := os.WriteFile(memory, []byte("told-before-the-adopt\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	resp, err := s.h.spawnPeer(ctx, SpawnRequest{Path: s.root, Backend: &backend, Circle: "dev", SessionID: strPtr("s-outside")})
+	if err != nil || resp.PeerID == nil || len(resp.Warnings) != 1 {
+		t.Fatalf("adopt: %+v %v", resp, err)
+	}
+	if _, session, ok := s.plug.Spec(proto.PeerID(*resp.PeerID)); !ok || session != "s-outside" {
+		t.Fatalf("the peer runs %q, want s-outside", session)
+	}
+	// The conversation goes on: what it was told before the adopt, outside
+	// the mesh, the adopted peer still knows.
+	s.prompt(t, proto.PeerID(*resp.PeerID), "recall")
+	if turns := s.chatTurns(t, proto.PeerID(*resp.PeerID), 2); !strings.Contains(turns[len(turns)-1], "told-before-the-adopt") {
+		t.Fatalf("recall after the adopt: %q", turns)
+	}
+	status := func(err error) int {
+		var se *service.SpawnError
+		if !errors.As(err, &se) {
+			return 0
+		}
+		return se.Status
+	}
+	code := func(err error) any {
+		var se *service.SpawnError
+		if !errors.As(err, &se) {
+			return nil
+		}
+		detail, _ := se.Detail.(map[string]any)
+		return detail["error"]
+	}
+	if _, err := s.h.spawnPeer(ctx, SpawnRequest{Path: s.root, Backend: &backend, Circle: "dev", SessionID: strPtr("s-outside")}); status(err) != 409 {
+		t.Fatalf("a second adopt of a live peer's conversation: %v", err)
+	}
+	if _, err := s.h.spawnPeer(ctx, SpawnRequest{Path: s.root, Backend: &backend, Circle: "dev", SessionID: strPtr("s-nope")}); status(err) != 404 {
+		t.Fatalf("an unknown id: %v", err)
+	}
+	other := filepath.Join(s.root, "other")
+	_ = os.MkdirAll(other, 0o755)
+	if _, err := s.h.spawnPeer(ctx, SpawnRequest{Path: other, Backend: &backend, Circle: "dev", SessionID: strPtr("s-outside-2")}); status(err) != 404 {
+		t.Fatalf("an id the agent lists nowhere: %v", err)
+	}
+	t.Setenv(acptest.SessionsEnv, "s-elsewhere="+s.root)
+	if _, err := s.h.spawnPeer(ctx, SpawnRequest{Path: other, Backend: &backend, Circle: "dev", SessionID: strPtr("s-elsewhere")}); status(err) != 422 || !strings.Contains(err.Error(), s.root) {
+		t.Fatalf("another directory: %v", err)
+	}
+	claude := proto.AgentClaudeCode
+	if _, err := s.h.spawnPeer(ctx, SpawnRequest{Path: s.root, Backend: &claude, Circle: "dev", SessionID: strPtr("x")}); status(err) != 422 || code(err) != "session_id_unsupported" {
+		t.Fatalf("a non-ACP backend: %v", err)
+	}
+}
+
+// A conversation whose peer ended on its own (its binding lost) can be
+// adopted again, as a new peer, and only in the lost peer's circle: an adopt
+// never moves a conversation across circles. The mail queued for the lost
+// peer stays its own until it expires; taking the peer back is #1461.
+func TestALostPeersConversationAdoptsAsANewPeerInItsCircle(t *testing.T) {
+	s := newACPStack(t)
+	ctx := context.Background()
+	backend := proto.AgentAntigravity
+	t.Setenv(acptest.SessionsEnv, "s-again="+s.root)
+	first, err := s.h.spawnPeer(ctx, SpawnRequest{Path: s.root, Backend: &backend, Circle: "dev", SessionID: strPtr("s-again")})
+	if err != nil || first.PeerID == nil {
+		t.Fatalf("adopt: %+v %v", first, err)
+	}
+	id := proto.PeerID(*first.PeerID)
+	s.prompt(t, id, "exit")
+	eventually(t, func() bool {
+		b, _ := s.store.GetByRuntimeSession(ctx, "s-again", nil, nil)
+		return b != nil && b.Status == state.BindingLost
+	})
+	s.exitSettled(t, id)
+	// The exit is recorded as the plug's own, so #1461 can tell it from a
+	// close.
+	if b, _ := s.store.GetByRuntimeSession(ctx, "s-again", nil, nil); b == nil || b.Metadata["lost_by"] != "acp_plug" {
+		t.Fatalf("the lost binding = %+v, want lost_by acp_plug", b)
+	}
+	away, err := s.h.ask.delivery.Notify(ctx, service.NotifyParams{FromPeer: "orchestrator", ToPeer: string(id), Text: "said-while-away", BypassCircle: true})
+	if err != nil || !away.Queued() {
+		t.Fatalf("notify while away: %+v %v", away, err)
+	}
+	_, err = s.h.spawnPeer(ctx, SpawnRequest{Path: s.root, Backend: &backend, Circle: "ops", SessionID: strPtr("s-again")})
+	var se *service.SpawnError
+	if !errors.As(err, &se) || se.Status != 409 || se.Detail.(map[string]any)["error"] != "session_circle_mismatch" {
+		t.Fatalf("re-adopt in another circle: %v", err)
+	}
+	again, err := s.h.spawnPeer(ctx, SpawnRequest{Path: s.root, Backend: &backend, Circle: "dev", SessionID: strPtr("s-again")})
+	if err != nil || again.PeerID == nil || proto.PeerID(*again.PeerID) == id {
+		t.Fatalf("re-adopt in its circle: %+v %v, want a new peer, not %s", again, err, id)
+	}
+	if p, ok := s.reg.GetPeer(proto.PeerID(*again.PeerID)); !ok || p.Circle != "dev" {
+		t.Fatalf("re-adopted peer %+v", p)
+	}
+	if queued, _ := s.store.ListDeliveries(ctx, string(id), 100, time.Time{}); len(queued) != 1 {
+		t.Fatalf("the lost peer's mail = %+v, want it kept for that peer", queued)
+	}
+	if queued, _ := s.store.ListDeliveries(ctx, *again.PeerID, 100, time.Time{}); len(queued) != 0 {
+		t.Fatalf("the new peer's inbox = %+v, want none of the lost peer's mail", queued)
+	}
+}
+
+// An operator close (kill, or DELETE /peers/{name}) of a peer whose agent
+// had already exited archives its conversation: the next adopt is a new
+// peer, still in the conversation's own circle (#1298 review).
+func TestAConversationWhoseExitedPeerWasClosedAdoptsAnew(t *testing.T) {
+	for _, how := range []string{"kill", "delete"} {
+		t.Run(how, func(t *testing.T) {
+			s := newACPStack(t)
+			ctx := context.Background()
+			backend := proto.AgentAntigravity
+			t.Setenv(acptest.SessionsEnv, "s-closed="+s.root)
+			first, err := s.h.spawnPeer(ctx, SpawnRequest{Path: s.root, Backend: &backend, Circle: "dev", SessionID: strPtr("s-closed")})
+			if err != nil || first.PeerID == nil {
+				t.Fatalf("adopt: %+v %v", first, err)
+			}
+			id := proto.PeerID(*first.PeerID)
+			s.prompt(t, id, "exit")
+			eventually(t, func() bool {
+				b, _ := s.store.GetByRuntimeSession(ctx, "s-closed", nil, nil)
+				return b != nil && b.Status == state.BindingLost
+			})
+			s.exitSettled(t, id)
+			if how == "kill" {
+				if _, err := s.h.killPeer(ctx, KillPeerRequest{PeerIdentifier: string(id)}); err != nil {
+					t.Fatalf("kill the exited peer: %v", err)
+				}
+			} else if code, msg := s.h.unregisterPeerImpl(httptest.NewRequest(http.MethodDelete, "/peers/"+string(id), nil), string(id), nil, true); code != http.StatusOK {
+				t.Fatalf("delete the exited peer: %d %s", code, msg)
+			}
+			if b, _ := s.store.GetByRuntimeSession(ctx, "s-closed", nil, nil); b == nil || b.Status != state.BindingArchived {
+				t.Fatalf("binding after the close = %+v, want archived", b)
+			}
+			_, err = s.h.spawnPeer(ctx, SpawnRequest{Path: s.root, Backend: &backend, Circle: "ops", SessionID: strPtr("s-closed")})
+			var se *service.SpawnError
+			if !errors.As(err, &se) || se.Status != 409 || se.Detail.(map[string]any)["error"] != "session_circle_mismatch" {
+				t.Fatalf("adopt in another circle after the close: %v", err)
+			}
+			again, err := s.h.spawnPeer(ctx, SpawnRequest{Path: s.root, Backend: &backend, Circle: "dev", SessionID: strPtr("s-closed")})
+			if err != nil || again.PeerID == nil || proto.PeerID(*again.PeerID) == id {
+				t.Fatalf("adopt after the close: %+v %v, want a new peer", again, err)
+			}
+		})
+	}
+}
+
+// An archived conversation (its peer closed by an operator) never gives that
+// peer's id back, even once the registry has forgotten the retirement: its
+// next adopt is a new peer, and only in its own circle (#1298 review).
+func TestAnArchivedConversationNeverRevivesItsClosedPeer(t *testing.T) {
+	s := newACPStack(t)
+	ctx := context.Background()
+	backend := proto.AgentAntigravity
+	session, old := "s-archived", "repow-dev-closedlongago"
+	path, err := filepath.EvalSymlinks(s.root) // the path an adopt records
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(acptest.SessionsEnv, session+"="+path)
+	source := service.ACPSourceURI(session)
+	if _, err := s.store.UpsertObservation(ctx, state.Observation{
+		PeerID: &old, Backend: string(backend), ProjectPath: &path, RuntimeSessionID: &session, RuntimeSourceURI: &source,
+		Status: state.BindingArchived, Metadata: map[string]any{"container": service.ACPInProcess, "circle": "dev"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.h.spawnPeer(ctx, SpawnRequest{Path: path, Backend: &backend, Circle: "ops", SessionID: strPtr(session)})
+	var se *service.SpawnError
+	if !errors.As(err, &se) || se.Status != 409 || se.Detail.(map[string]any)["error"] != "session_circle_mismatch" || se.Detail.(map[string]any)["peer_id"] != old {
+		t.Fatalf("adopt in another circle = %v, want 409 naming the closed peer", err)
+	}
+	got, err := s.h.spawnPeer(ctx, SpawnRequest{Path: path, Backend: &backend, Circle: "dev", SessionID: strPtr(session)})
+	if err != nil || got.PeerID == nil || *got.PeerID == old {
+		t.Fatalf("adopt = %+v %v, want a new peer, not %s", got, err, old)
+	}
+}
+
+// An operator close of an agy peer whose start, restart or exit holds its
+// lifecycle reservation is refused as busy, with when to retry, and leaves
+// the peer running; once the reservation is free the close goes (#1197).
+func TestAnOperatorCloseOfAHeldPeerIsBusy(t *testing.T) {
+	s := newACPStack(t)
+	ctx := context.Background()
+	id := s.spawnAgy(t)
+	release, err := s.h.acp.Hold(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.h.killPeer(ctx, KillPeerRequest{PeerIdentifier: string(id)})
+	var se *service.SpawnError
+	if !errors.As(err, &se) || se.Status != http.StatusConflict {
+		t.Fatalf("kill of a held peer: %v, want 409 busy", err)
+	}
+	if detail := se.Detail.(map[string]any); detail["error"] != "busy" || detail["retry_after_seconds"] == nil {
+		t.Fatalf("kill detail = %v, want busy with a retry hint", detail)
+	}
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodDelete, "/peers/"+string(id), nil)
+	req.SetPathValue("name", string(id))
+	s.h.handleDeletePeer(rec, req)
+	var body map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &body)
+	if rec.Code != http.StatusConflict || body["error"] != "busy" || body["retry_after_seconds"] == nil || body["detail"] == "" {
+		t.Fatalf("DELETE of a held peer: %d %v, want 409 busy with a retry hint", rec.Code, body)
+	}
+	if p, ok := s.reg.GetPeer(id); !ok || p == nil {
+		t.Fatal("a refused close removed the peer")
+	}
+	release()
+	if _, err := s.h.killPeer(ctx, KillPeerRequest{PeerIdentifier: string(id)}); err != nil {
+		t.Fatalf("kill once free: %v", err)
+	}
+}
+
+// An archived binding is history even once its peer's retirement record has
+// expired: the conversation adopts as a new peer, never the closed id
+// (#1197).
+func TestAnArchivedBindingOutlivesItsRetirement(t *testing.T) {
+	s := newACPStack(t)
+	ctx := context.Background()
+	backend := proto.AgentAntigravity
+	session, old := "s-archived", "repow-dev-closedlongago"
+	path, err := filepath.EvalSymlinks(s.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(acptest.SessionsEnv, session+"="+path)
+	source := service.ACPSourceURI(session)
+	if _, err := s.store.UpsertObservation(ctx, state.Observation{
+		PeerID: &old, Backend: string(backend), ProjectPath: &path, RuntimeSessionID: &session, RuntimeSourceURI: &source,
+		Status: state.BindingArchived, Metadata: map[string]any{"container": service.ACPInProcess, "circle": "dev", "ended": "operator_close"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.h.spawnPeer(ctx, SpawnRequest{Path: path, Backend: &backend, Circle: "dev", SessionID: strPtr(session)})
+	if err != nil || got.PeerID == nil || *got.PeerID == old {
+		t.Fatalf("adopt = %+v %v, want a new peer, not %s", got, err, old)
+	}
+}
+
+// A close whose archive cannot be written fails, and leaves the peer
+// registered for a retry: reporting success would strand an active binding
+// that refuses every adopt of the conversation (#1197 review).
+func TestACloseThatCannotArchiveFailsAndKeepsThePeer(t *testing.T) {
+	s := newACPStack(t)
+	ctx := context.Background()
+	id := s.spawnAgy(t)
+	db, err := sql.Open("sqlite", "file:"+s.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`CREATE TRIGGER no_archive BEFORE UPDATE ON session_bindings WHEN NEW.status = 'archived' BEGIN SELECT RAISE(ABORT, 'disk full'); END`); err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.h.killPeer(ctx, KillPeerRequest{PeerIdentifier: string(id)})
+	var se *service.SpawnError
+	if !errors.As(err, &se) || se.Status != http.StatusInternalServerError {
+		t.Fatalf("kill with no archive = %v, want kill_failed", err)
+	}
+	if p, ok := s.reg.GetPeer(id); !ok || p == nil {
+		t.Fatal("a failed close removed the peer")
+	} else if p.Status != proto.StatusOffline {
+		t.Fatalf("a peer whose agy the failed close stopped is %s, want offline", p.Status)
+	}
+	if _, err := db.Exec(`DROP TRIGGER no_archive`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.h.killPeer(ctx, KillPeerRequest{PeerIdentifier: string(id)}); err != nil {
+		t.Fatalf("the retried close: %v", err)
+	}
+	if b, _ := s.store.GetByRuntimeSession(ctx, mustSession(t, s, id), nil, nil); b == nil || b.Status != state.BindingArchived {
+		t.Fatalf("binding after the retry = %+v, want archived", b)
+	}
+}
+
+func mustSession(t *testing.T, s *acpStack, id proto.PeerID) string {
+	t.Helper()
+	bindings, err := s.store.ListBindingsByPeer(context.Background(), string(id))
+	if err != nil || len(bindings) == 0 || bindings[0].RuntimeSessionID == nil {
+		t.Fatalf("bindings of %s: %v %v", id, bindings, err)
+	}
+	return *bindings[0].RuntimeSessionID
+}
+
+// exitSettled waits for id's exit bookkeeping to finish: its binding turns
+// lost under the lifecycle reservation, which is released just after, and a
+// close or adopt meanwhile is (rightly) busy.
+func (s *acpStack) exitSettled(t *testing.T, id proto.PeerID) {
+	t.Helper()
+	eventually(t, func() bool {
+		release, err := s.plug.Hold(id)
+		if err != nil {
+			return false
+		}
+		release()
+		return true
+	})
+}
+
+// Closing a peer of another backend never touches agy conversations: with
+// the store unreadable, a claude-code kill still closes its peer (#1197
+// review).
+func TestANonAgyCloseNeverWaitsOnAgyConversations(t *testing.T) {
+	s := newACPStack(t)
+	ctx := context.Background()
+	path := s.root
+	id, _, err := s.reg.AllocateAndRegister(ctx, peer.AllocateParams{Circle: "dev", Backend: proto.AgentClaudeCode, Path: &path, Role: proto.RoleAgent})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = s.store.Close()
+	if _, err := s.h.killPeer(ctx, KillPeerRequest{PeerIdentifier: string(id)}); err != nil {
+		t.Fatalf("kill of a claude-code peer: %v", err)
+	}
+	if p, ok := s.reg.GetPeer(id); ok && p != nil {
+		t.Fatal("the closed peer is still registered")
+	}
+}
+
+// A daemon with the ACP plug says it adopts agy conversations, so a client
+// can tell it from one that would ignore session_id (#1197 review).
+func TestSpawnConfigNamesTheBackendsThatAdopt(t *testing.T) {
+	s := newACPStack(t)
+	rec := httptest.NewRecorder()
+	s.h.handleSpawnConfig(rec, httptest.NewRequest(http.MethodGet, "/spawn/config", nil))
+	var cfg SpawnConfigResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.SessionAdoption) != 1 || cfg.SessionAdoption[0] != proto.AgentAntigravity {
+		t.Fatalf("session_adoption = %v, want antigravity", cfg.SessionAdoption)
+	}
+}
+
+// A session_id given empty is refused, never read as a fresh spawn that
+// would take the opening message to a new conversation (#1197 review).
+func TestAnEmptySessionIDIsRefused(t *testing.T) {
+	s := newACPStack(t)
+	backend := proto.AgentAntigravity
+	empty, opening := "", "hello"
+	_, err := s.h.spawnPeer(context.Background(), SpawnRequest{Path: s.root, Backend: &backend, Circle: "dev", SessionID: &empty, Message: &opening})
+	var se *service.SpawnError
+	if !errors.As(err, &se) || se.Status != http.StatusUnprocessableEntity || se.Detail.(map[string]any)["error"] != "invalid_session_id" {
+		t.Fatalf("an empty session_id: %v, want 422 invalid_session_id", err)
+	}
+	var req SpawnRequest
+	if err := json.Unmarshal([]byte(`{"session_id": ""}`), &req); err != nil || req.SessionID == nil {
+		t.Fatalf("an empty session_id on the wire decodes as %v %v, want present", req.SessionID, err)
+	}
+}
+
+// A pre-upgrade close whose retirement the registry no longer holds in
+// memory (older than its load window) still adopts as a fresh peer: the
+// claim archives the closed peer's lost binding, so the registry cannot
+// give the closed id back, and nothing is left registered under it (#1197
+// review).
+func TestALegacyCloseBeyondTheRegistrysWindowAdoptsAsANewPeer(t *testing.T) {
+	s := newACPStack(t)
+	ctx := context.Background()
+	backend := proto.AgentAntigravity
+	session, old := "s-ancient", "repow-dev-closedlongago"
+	path, err := filepath.EvalSymlinks(s.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(acptest.SessionsEnv, session+"="+path)
+	source := service.ACPSourceURI(session)
+	if _, err := s.store.UpsertObservation(ctx, state.Observation{
+		PeerID: &old, Backend: string(backend), ProjectPath: &path, RuntimeSessionID: &session, RuntimeSourceURI: &source,
+		Status: state.BindingLost, Metadata: map[string]any{"container": service.ACPInProcess, "circle": "dev", "ended": "acp_exited"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Written to the store only, as an old close the registry did not load.
+	if err := s.store.Retire(ctx, proto.PeerID(old), time.Now().Add(-100*time.Hour), true); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.h.spawnPeer(ctx, SpawnRequest{Path: path, Backend: &backend, Circle: "dev", SessionID: strPtr(session)})
+	if err != nil || got.PeerID == nil || *got.PeerID == old {
+		t.Fatalf("adopt = %+v %v, want a new peer, not %s", got, err, old)
+	}
+	if p, ok := s.reg.GetPeer(proto.PeerID(old)); ok && p != nil {
+		t.Fatalf("the closed id is registered: %+v", p)
+	}
+}
+
+// An adopt whose conversation no binding names is a new peer: an unrelated
+// offline agy peer with the same backend, path and circle keeps its id and
+// its mail (#1197 review). The conversation's binding alone decides identity,
+// never the registry's guess from the name tuple.
+func TestANoBindingAdoptNeverTakesAnOfflinePeersIdentity(t *testing.T) {
+	s := newACPStack(t)
+	ctx := context.Background()
+	backend := proto.AgentAntigravity
+	path, err := filepath.EvalSymlinks(s.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, _, err := s.reg.AllocateAndRegister(ctx, peer.AllocateParams{Backend: backend, Path: &path, Circle: "dev", Role: proto.RoleAgent})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.reg.MarkOffline(ctx, other, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.store.EnqueueDelivery(ctx, state.QueuedDelivery{PeerID: string(other), Kind: state.DeliveryNotify,
+		FromPeerName: "orchestrator", ToPeerName: "agy", Text: "for the other peer"}, 3600, 10, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	session := "s-unbound"
+	t.Setenv(acptest.SessionsEnv, session+"="+path)
+	got, err := s.h.spawnPeer(ctx, SpawnRequest{Path: path, Backend: &backend, Circle: "dev", SessionID: strPtr(session)})
+	if err != nil || got.PeerID == nil {
+		t.Fatalf("adopt = %+v %v", got, err)
+	}
+	if *got.PeerID == string(other) {
+		t.Fatalf("the adopt took %s, an unrelated offline peer's id", other)
+	}
+	if rows, _ := s.store.ListDeliveries(ctx, string(other), 5, time.Time{}); len(rows) != 1 {
+		t.Fatalf("the other peer's inbox = %+v, want its mail kept", rows)
+	}
+	if rows, _ := s.store.ListDeliveries(ctx, *got.PeerID, 5, time.Time{}); len(rows) != 0 {
+		t.Fatalf("the adopt's inbox = %+v, want none of the other peer's mail", rows)
+	}
+}
+
+// A lost binding from before this release (no lost_by mark) whose close
+// record is gone has an unknown history: its adopt is a fresh peer and the
+// old id never comes back, though no retirement says it was closed (#1197
+// review). Stranded mail expires; misdelivered mail cannot be taken back.
+func TestAPreReleaseLostBindingAdoptsAsAFreshPeer(t *testing.T) {
+	s := newACPStack(t)
+	ctx := context.Background()
+	backend := proto.AgentAntigravity
+	session, old := "s-unknown", "repow-dev-history"
+	path, err := filepath.EvalSymlinks(s.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(acptest.SessionsEnv, session+"="+path)
+	source := service.ACPSourceURI(session)
+	if _, err := s.store.UpsertObservation(ctx, state.Observation{
+		PeerID: &old, Backend: string(backend), ProjectPath: &path, RuntimeSessionID: &session, RuntimeSourceURI: &source,
+		Status: state.BindingLost, Metadata: map[string]any{"container": service.ACPInProcess, "circle": "dev", "ended": "acp_exited"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.h.spawnPeer(ctx, SpawnRequest{Path: path, Backend: &backend, Circle: "dev", SessionID: strPtr(session)})
+	if err != nil || got.PeerID == nil || *got.PeerID == old {
+		t.Fatalf("adopt = %+v %v, want a fresh peer, not %s", got, err, old)
+	}
+	if p, ok := s.reg.GetPeer(proto.PeerID(old)); ok && p != nil {
+		t.Fatalf("the old id is registered: %+v", p)
 	}
 }

@@ -1173,3 +1173,74 @@ func TestPeersWhoamiShowsTheCodexThreadsPeer(t *testing.T) {
 		t.Fatalf("whoami asked %v", asked)
 	}
 }
+
+// --session asks the daemon first: one that predates adoption (no
+// session_adoption in /spawn/config) would ignore session_id and start a new
+// conversation, so the CLI never posts the spawn to it (#1197 review).
+func TestSpawnSessionNeedsADaemonThatAdopts(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		config map[string]any
+		posted bool
+	}{
+		{"old daemon", map[string]any{"enabled": true}, false},
+		{"adopts", map[string]any{"enabled": true, "session_adoption": []string{"antigravity"}}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			posted := false
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.Method == http.MethodGet && r.URL.Path == "/spawn/config":
+					_ = json.NewEncoder(w).Encode(tc.config)
+				case r.Method == http.MethodPost && r.URL.Path == "/spawn":
+					posted = true
+					_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+				default:
+					_ = json.NewEncoder(w).Encode(map[string]any{})
+				}
+			}))
+			defer server.Close()
+			t.Setenv("TMUX_PANE", "")
+			c := &client{base: server.URL, http: server.Client()}
+			code := peerCommand(c, []string{"new", t.TempDir(), "--backend", "antigravity", "--circle", "dev", "--session", "s-1"})
+			if posted != tc.posted || (code == 0) != tc.posted {
+				t.Fatalf("posted = %v, exit = %d; want posted %v", posted, code, tc.posted)
+			}
+		})
+	}
+}
+
+// A bare or empty --session is refused before the daemon is asked anything:
+// it never becomes the id "true" (#1197 review).
+func TestAnEmptySessionFlagIsRefused(t *testing.T) {
+	for _, argv := range [][]string{{"--session", ""}, {"--session"}, {"--session="}} {
+		asked := false
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			asked = true
+			_ = json.NewEncoder(w).Encode(map[string]any{"session_adoption": []string{"antigravity"}})
+		}))
+		t.Setenv("TMUX_PANE", "")
+		c := &client{base: server.URL, http: server.Client()}
+		full := append([]string{"new", t.TempDir(), "--backend", "antigravity", "--circle", "dev"}, argv...)
+		if code := peerCommand(c, full); code == 0 || asked {
+			t.Errorf("%v: exit %d, asked the daemon %v; want refused before asking", argv, code, asked)
+		}
+		server.Close()
+	}
+}
+
+// A bare --include-hidden lists hidden peers too: the list asks without the
+// listed filter (#1197 review).
+func TestABareIncludeHiddenDropsTheListedFilter(t *testing.T) {
+	var query url.Values
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		query = r.URL.Query()
+		_ = json.NewEncoder(w).Encode(map[string]any{"peers": []any{}})
+	}))
+	defer server.Close()
+	c := &client{base: server.URL, http: server.Client()}
+	_ = peerCommand(c, []string{"list", "--include-hidden", "--json"})
+	if query == nil || query.Has("listed") {
+		t.Fatalf("query = %v, want no listed filter", query)
+	}
+}
