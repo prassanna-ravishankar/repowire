@@ -1210,3 +1210,34 @@ func TestHumanInboxReplyRetryIsHandledOnce(t *testing.T) {
 		t.Fatalf("retry of a reply = %+v, want the first outcome marked duplicate", again)
 	}
 }
+
+// A surface may not name itself "recipient": that is the read receipt of the
+// human's own send. Reading or replying under it is refused before anything
+// is recorded or sent (#1485).
+func TestASurfaceCannotClaimTheRecipientsReceipt(t *testing.T) {
+	s := newInboxStack(t)
+	ctx := context.Background()
+	sent := &state.InboxItem{Direction: state.InboxOut, Kind: "notify", TraceID: "notif-1485", TraceKind: "notify", FromPeerID: "repow-h", FromName: "human", ToPeerID: "remote:beta:bob", ToName: "bob@beta", Text: "ship it"}
+	if err := s.store.InsertInboxItem(ctx, sent); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/inbox/" + sent.ID + "/read", "/inbox/" + sent.ID + "/reply"} {
+		resp := postJSON(t, s.srv.URL+path, map[string]any{"surface": state.ReadByRecipient, "text": "fake"})
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusUnprocessableEntity {
+			t.Fatalf("%s as the recipient = %d, want 422", path, resp.StatusCode)
+		}
+	}
+	item, err := s.store.InboxItem(ctx, sent.ID)
+	if err != nil || item == nil || item.ReadAt != "" || item.ReadSurface != "" {
+		t.Fatalf("item after the refused reads = %+v, %v", item, err)
+	}
+	// The store refuses it too, whoever calls it.
+	if _, err := s.store.MarkInboxRead(ctx, sent.ID, state.ReadByRecipient); err == nil {
+		t.Fatal("the store recorded a surface read as the receipt")
+	}
+	// The real receipt still lands.
+	if _, changed, err := s.store.MarkOutboundRead(ctx, sent.TraceID); err != nil || !changed {
+		t.Fatalf("receipt: %v %v", changed, err)
+	}
+}

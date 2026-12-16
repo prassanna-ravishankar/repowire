@@ -208,6 +208,9 @@ func (h *Hub) handleInboxRead(w http.ResponseWriter, r *http.Request) {
 	if r.ContentLength != 0 && !decodeJSON(w, r, &req) {
 		return
 	}
+	if reservedSurface(w, req.Surface) {
+		return
+	}
 	item, ok := h.inboxItem(w, r.Context(), r.PathValue("id"))
 	if !ok {
 		return
@@ -229,6 +232,9 @@ func (h *Hub) handleInboxReply(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(req.AnswerOnly) > 0 {
 		writeJSONError(w, http.StatusBadRequest, "answer_only was removed (#1124): reply on the ask's own message to answer it")
+		return
+	}
+	if reservedSurface(w, req.Surface) { // before anything is sent
 		return
 	}
 	ctx := r.Context()
@@ -401,6 +407,17 @@ func surfaceOr(surface string) string {
 		return "api"
 	}
 	return surface
+}
+
+// reservedSurface refuses a surface that names itself "recipient": that is
+// the read receipt of the human's own send, which only its recipient's read
+// records (state.ReadByRecipient), never a surface (#1485).
+func reservedSurface(w http.ResponseWriter, surface string) bool {
+	if surface != state.ReadByRecipient {
+		return false
+	}
+	writeJSONError(w, http.StatusUnprocessableEntity, "surface \""+surface+"\" is reserved for a recipient's read receipt")
+	return true
 }
 
 func inboxItemJSON(item *state.InboxItem) map[string]any {
