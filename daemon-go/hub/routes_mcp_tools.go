@@ -124,6 +124,17 @@ type mcpSpawnArgs struct {
 	SessionID *string `json:"session_id,omitempty" jsonschema:"Adopt this existing conversation by id instead of starting a new one: antigravity only, and path must be the conversation's directory"`
 }
 
+// UnmarshalJSON reads a session_id given as null as given empty, as
+// SpawnRequest does (#1460).
+func (a *mcpSpawnArgs) UnmarshalJSON(b []byte) error {
+	type plain mcpSpawnArgs
+	if err := json.Unmarshal(b, (*plain)(a)); err != nil {
+		return err
+	}
+	a.SessionID = givenSessionID(b, a.SessionID)
+	return nil
+}
+
 type mcpKillArgs struct {
 	PeerIdentifier string `json:"peer_identifier"`
 	Circle         string `json:"circle,omitempty"`

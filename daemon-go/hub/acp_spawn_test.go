@@ -1124,6 +1124,27 @@ func TestAnEmptySessionIDIsRefused(t *testing.T) {
 	if err := json.Unmarshal([]byte(`{"session_id": ""}`), &req); err != nil || req.SessionID == nil {
 		t.Fatalf("an empty session_id on the wire decodes as %v %v, want present", req.SessionID, err)
 	}
+	// A null is given too: refused as an empty one, never read as left out
+	// (#1460). A key left out stays a fresh spawn.
+	for body, given := range map[string]bool{`{"session_id": null}`: true, `{"path": "/x"}`: false, `{"session_id": "abc"}`: true} {
+		var req SpawnRequest
+		if err := json.Unmarshal([]byte(body), &req); err != nil || (req.SessionID != nil) != given {
+			t.Fatalf("%s decodes as %v %v, want given %v", body, req.SessionID, err, given)
+		}
+		var args mcpSpawnArgs
+		if err := json.Unmarshal([]byte(body), &args); err != nil || (args.SessionID != nil) != given {
+			t.Fatalf("MCP %s decodes as %v %v, want given %v", body, args.SessionID, err, given)
+		}
+	}
+	if err := json.Unmarshal([]byte(`{"path": "/x", "circle": "dev", "session_id": null}`), &req); err != nil || req.Path != "/x" || req.Circle != "dev" {
+		t.Fatalf("decoding lost another field: %+v %v", req, err)
+	}
+	rec := httptest.NewRecorder()
+	body := fmt.Sprintf(`{"path": %q, "backend": "antigravity", "circle": "dev", "session_id": null, "message": "hello"}`, s.root)
+	s.h.handleSpawn(rec, httptest.NewRequest(http.MethodPost, "/spawn", strings.NewReader(body)))
+	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "invalid_session_id") {
+		t.Fatalf("POST /spawn with a null session_id = %d %s, want 422 invalid_session_id", rec.Code, rec.Body.String())
+	}
 }
 
 // A pre-upgrade close whose retirement the registry no longer holds in

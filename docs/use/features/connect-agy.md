@@ -60,7 +60,7 @@ It is refused, and nothing is started or registered, when:
 - the conversation's directory is not PATH (compared as directories, so a symlink or a case difference on a case-insensitive volume still matches): 422 `session_cwd_mismatch`, naming the conversation's directory to spawn with;
 - a peer already runs it (whatever its binding says), or will when the daemon starts (an active binding), or another spawn is starting with it now: 409 `session_owned`, naming the peer; restart or kill that peer instead;
 - the conversation belongs to another circle (its former peer's, lost or closed): 409 `session_circle_mismatch`, naming that peer and the circle. A conversation's history is its circle's, so an adopt never moves it across circles;
-- `session_id` is given empty, or is malformed: 422 `invalid_session_id` (leave it out to start a new conversation);
+- `session_id` is given empty, as `null`, or malformed: 422 `invalid_session_id` (leave the key out to start a new conversation);
 - the backend is not antigravity: 422 `session_id_unsupported`.
 
 `GET /spawn/config` lists the backends a daemon adopts for in `session_adoption`; `repowire spawn --session` checks it first, so a daemon that predates adoption is never asked to spawn a fresh conversation in its place.
