@@ -540,17 +540,19 @@ func (s *Store) removeQueued(ctx context.Context, outcome, reason, where string,
 	return n, tx.Commit()
 }
 
-// removeQueuedTx deletes the queue rows where selects and, for each traced
-// row among them, records outcome as a stage of its trace: a notify's under
-// its delivery id, an ask's under its correlation id (#1438), naming the
-// holder the copy was for.
+// removeQueuedTx deletes the queue rows where selects and records outcome as
+// a stage of each one's trace, naming the peer the copy was for: a traced
+// notify's under its delivery id, and every ask's under its correlation id
+// (#1438), traced before or not (a scheduled ask is not), since the ask is
+// settled from it.
 func removeQueuedTx(ctx context.Context, tx *sql.Tx, outcome, reason, where string, args ...any) (int, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT trace_id, kind, delivery_id, peer_id, from_peer_id FROM (
 		SELECT CASE kind WHEN 'ask' THEN correlation_id ELSE delivery_id END AS trace_id,
 			kind, delivery_id, peer_id, COALESCE(from_peer_id, '') AS from_peer_id
 		FROM queued_deliveries
 		WHERE kind IN ('notify', 'ask') AND `+where+`) q
-		WHERE EXISTS (SELECT 1 FROM delivery_traces t WHERE t.trace_id = q.trace_id)`, args...)
+		WHERE trace_id IS NOT NULL AND trace_id <> ''
+		  AND (kind = 'ask' OR EXISTS (SELECT 1 FROM delivery_traces t WHERE t.trace_id = q.trace_id))`, args...)
 	if err != nil {
 		return 0, fmt.Errorf("select %s deliveries: %w", outcome, err)
 	}

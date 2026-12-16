@@ -89,11 +89,16 @@ var traceLabels = map[string]string{
 	"send_failed": "not delivered", "not_delivered": "not delivered", "undelivered": "not delivered", "route_failed": "not delivered",
 	"no_connection": "not delivered", "injection_failed": "not delivered", "delivery_parked": "not delivered",
 	"uncertain": "not delivered", "restore_failed": "not delivered", "pending_reply_lost": "not delivered",
-	// A queued copy that left the queue unread (#1438). A drop is not one:
-	// a move or a close drops the old holder's copy, and says so itself.
+	// A queued copy that left the queue unread (#1438). A drop is one only
+	// for a reason in failedDrop: a move or a close drops the old holder's
+	// copy, and says so itself.
 	"expired": "not delivered", "lost": "not delivered",
 	"delegated": "handed to another agent", "reassigned": "reassigned", "nudged": "nudged", "cancelled": "withdrawn",
 }
+
+// failedDrop are the reasons a dropped queued copy failed: the per-peer cap
+// made room, or its peer can no longer take input.
+var failedDrop = map[string]bool{"queue_cap": true, "peer_not_addressable": true}
 
 // Queued reports whether a trace stage is a delivery waiting for its
 // recipient; the caller shows it only while the trace has not settled.
@@ -105,6 +110,9 @@ func Queued(stage string) bool { return traceLabels[stage] == "queued for its ne
 // neither is known; the caller places it by its anchor).
 func TraceItem(t Trace, look Lookup) (Item, bool) {
 	label, shown := traceLabels[t.Stage]
+	if t.Stage == "dropped" && failedDrop[t.Reason] {
+		label, shown = "not delivered", true
+	}
 	if !shown {
 		return Item{}, false
 	}

@@ -575,10 +575,11 @@ func TestAClaimTakesTheHeadInInsertionOrder(t *testing.T) {
 	}
 }
 
-// A traced ask's queued copy records how it left the queue under the ask's
-// correlation id, naming the holder it was for, as a notify's does under its
-// delivery id; an untraced ask records nothing. A row that left the queue
-// undelivered no longer reads as waiting (#1438).
+// An ask's queued copy records how it left the queue under the ask's
+// correlation id, naming the holder it was for, whether or not the ask was
+// traced before (a scheduled ask is not), as a traced notify's does under
+// its delivery id. A row that left the queue undelivered no longer reads as
+// waiting (#1438).
 func TestQueueRecordsEachTracedAskOutcomeUnderItsCorrelationID(t *testing.T) {
 	ctx := context.Background()
 	s, err := NewStore(filepath.Join(t.TempDir(), "state.db"))
@@ -634,21 +635,23 @@ func TestQueueRecordsEachTracedAskOutcomeUnderItsCorrelationID(t *testing.T) {
 	}
 
 	for trace, want := range map[string][4]string{
-		"ask-expired": {QueueExpired, "repow-b", "d-expired", ""},
-		"n-expired":   {QueueExpired, "repow-b", "n-expired", ""},
-		"ask-moved":   {QueueDropped, "repow-c", "d-moved", "reassigned"},
-		"ask-taken":   {QueueDequeued, "repow-d", "d-taken", ""},
+		"ask-expired":  {QueueExpired, "repow-b", "d-expired", ""},
+		"ask-untraced": {QueueExpired, "repow-b", "d-untraced", ""},
+		"n-expired":    {QueueExpired, "repow-b", "n-expired", ""},
+		"ask-moved":    {QueueDropped, "repow-c", "d-moved", "reassigned"},
+		"ask-taken":    {QueueDequeued, "repow-d", "d-taken", ""},
 	} {
 		stage, peer, deliveryID, reason := last(trace)
 		if [4]string{stage, peer, deliveryID, reason} != want {
 			t.Errorf("%s last stage = %s/%s/%s/%s, want %v", trace, stage, peer, deliveryID, reason, want)
 		}
 	}
-	if stage, _, _, _ := last("ask-untraced"); stage != "" {
-		t.Errorf("an untraced ask got stage %q", stage)
-	}
 	if left, _ := s.ListDeliveries(ctx, "repow-b", 10, now); len(left) != 0 {
 		t.Errorf("the sweep left %d rows", len(left))
+	}
+	// The conversation reads why a copy was dropped.
+	if traces, err := s.TracesAbout(ctx, "repow-c", nil, 10); err != nil || len(traces) == 0 || traces[0].Stage != QueueDropped || traces[0].Reason != "reassigned" {
+		t.Errorf("activity traces = %+v %v", traces, err)
 	}
 	settled, err := s.SettledTraces(ctx, []string{"n-expired", "ask-expired", "ask-moved"})
 	if err != nil || !settled["n-expired"] || !settled["ask-expired"] || !settled["ask-moved"] {

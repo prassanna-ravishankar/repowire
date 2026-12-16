@@ -266,7 +266,12 @@ func TestAQueuedCopyThatLeftUnreadReadsAsNotDelivered(t *testing.T) {
 			t.Fatalf("%s = %+v %v", stage, it, shown)
 		}
 	}
-	if _, shown := TraceItem(Trace{ID: "t-dropped", TraceID: "ask-1", Kind: "ask", Stage: "dropped", PeerID: "a"}, look); shown {
-		t.Fatal("a dropped copy is shown")
+	if _, shown := TraceItem(Trace{ID: "t-dropped", TraceID: "ask-1", Kind: "ask", Stage: "dropped", PeerID: "a", Reason: "reassigned"}, look); shown {
+		t.Fatal("a copy dropped by a move is shown")
+	}
+	for _, reason := range []string{"queue_cap", "peer_not_addressable"} {
+		if it, shown := TraceItem(Trace{ID: "t-" + reason, TraceID: "n-1", Kind: "notify", Stage: "dropped", PeerID: "a", Reason: reason}, look); !shown || it.Excerpt != "not delivered" {
+			t.Fatalf("dropped for %s = %+v %v", reason, it, shown)
+		}
 	}
 }

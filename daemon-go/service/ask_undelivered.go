@@ -43,6 +43,21 @@ func UndeliveredOutcome(rows []state.TraceRow, holder proto.PeerID, since time.T
 	return outcome, outcome != ""
 }
 
+// CloseUndeliveredIf closes cid as undelivered only while it is still the
+// assignment the settle socket read (generation), open, and not claimed for
+// a reply or a hand-off. It reports the closed ask.
+func (t *AskTracker) CloseUndeliveredIf(ctx context.Context, cid string, generation int) (*Ask, bool) {
+	t.mu.Lock()
+	t.markChanged()
+	defer t.unlock()
+	ask, ok := t.asks[cid]
+	if !ok || ask.Closed || ask.Generation != generation || t.claimedLocked(cid) || !t.guardLocked(ask, CloseUndelivered) {
+		return nil, false
+	}
+	t.closeLocked(ask, CloseUndelivered)
+	return ask.clone(), true
+}
+
 // SetSettleUndelivered installs the socket the tracker runs before it reads
 // open asks for a caller (the Stop reminder, a wait, the TTL sweep): fn
 // closes any of them whose queued copy never reached its holder. It runs

@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/coder/websocket"
 	"github.com/repowire/repowire/daemon-go/internal/statetest"
 	"github.com/repowire/repowire/daemon-go/proto"
 	"github.com/repowire/repowire/daemon-go/service"
@@ -17,11 +18,15 @@ import (
 // newUndeliveredRig is the delegate rig with traces in the store, as the
 // daemon runs, and the tracker's read deps wired, so settlement runs.
 func newUndeliveredRig(t *testing.T, queueTTL float64, peers ...*proto.Peer) *delegateRig {
+	return newUndeliveredRigAged(t, queueTTL, time.Hour, peers...)
+}
+
+func newUndeliveredRigAged(t *testing.T, queueTTL float64, askTTL time.Duration, peers ...*proto.Peer) *delegateRig {
 	t.Helper()
 	store := statetest.NewStore(t, filepath.Join(t.TempDir(), "state.db"))
 	reg := newAskFakeRegistry(peers...)
 	wire := newRecordingTransport()
-	asks := service.NewAskTracker(time.Hour)
+	asks := service.NewAskTracker(askTTL)
 	messages := service.NewMessages(store)
 	delivery := service.NewPeerDelivery(reg, service.NewMessageRouter(wire, nil), wire, asks, store).WithMessages(messages).WithQueueConfig(queueTTL, 10)
 	h := &Hub{deliveryTraces: store}
@@ -249,4 +254,95 @@ func TestEveryReadOfAnAskSettlesIt(t *testing.T) {
 		}
 		undelivered(t, r, cid)
 	})
+}
+
+// The settle socket judges an assignment, and closes only that one: an ask
+// moved on after its old holder's copy expired stays open for the new
+// holder, however stale the snapshot the socket read.
+func TestAStaleSettleNeverClosesANewAssignment(t *testing.T) {
+	ctx := context.Background()
+	alpha, beta, gamma := alphaPeer(), busyInPane(betaPeer()), gammaPeer()
+	r := newUndeliveredRig(t, 0.2, alpha, beta, gamma)
+	cid := r.ask(t, alpha, beta, "who owns it?")
+	time.Sleep(400 * time.Millisecond)
+	if err := r.store.ExpireDeliveries(ctx, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	stale, _ := r.asks.Get(cid)
+	if _, err := r.h.reassignAsk(ctx, cid, "gamma", "owner"); err != nil {
+		t.Fatal(err)
+	}
+	r.h.settleUndelivered(ctx, []*service.Ask{stale})
+	if ask, _ := r.asks.Get(cid); ask == nil || ask.Closed || ask.ToPeerID != gamma.PeerID {
+		t.Fatalf("ask = %+v", ask)
+	}
+	// Nor while a reply or hand-off holds its claim.
+	now, _ := r.asks.Get(cid)
+	if _, err := r.asks.Claim(cid); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := r.asks.CloseUndeliveredIf(ctx, cid, now.Generation); ok {
+		t.Fatal("closed under a claim")
+	}
+	r.asks.Release(cid)
+	if _, ok := r.asks.CloseUndeliveredIf(ctx, cid, now.Generation); !ok {
+		t.Fatal("the current assignment did not close")
+	}
+}
+
+// A copy whose replay awaits its receipt is not judged until the receipt
+// resolves, and a receipt that says the holder took it, traced under the
+// copy's delivery id, counts as a hand-over: native acceptance wins over
+// the expiry that came meanwhile.
+func TestAReplayAwaitingItsReceiptWinsOverExpiry(t *testing.T) {
+	ctx := context.Background()
+	alpha, beta := alphaPeer(), busyInPane(betaPeer())
+	r := newUndeliveredRig(t, 0.2, alpha, beta)
+	cid := r.ask(t, alpha, beta, "taken?")
+	rows, _ := r.store.ListDeliveries(ctx, string(beta.PeerID), 10, time.Time{})
+	if len(rows) != 1 {
+		t.Fatalf("queued %d copies", len(rows))
+	}
+	key := heldKey{beta.PeerID, rows[0].DeliveryID}
+	r.h.holding.Store(key, (*websocket.Conn)(nil))
+	time.Sleep(400 * time.Millisecond)
+	if open, _ := r.asks.PendingForPeer(ctx, beta.PeerID, 10, "inbound"); len(open) != 1 {
+		t.Fatalf("a held copy's ask settled: %d open", len(open))
+	}
+	if lastStage(r.stagesFor(t, cid), "expired") == nil {
+		t.Fatal("the copy did not expire meanwhile")
+	}
+	recordDeliveryOutcome(ctx, r.store, rows[0].DeliveryID, "ask", string(beta.PeerID), string(alpha.PeerID), "ws_replay", map[string]any{"status": "accepted"})
+	r.h.holding.Delete(key)
+	if open, _ := r.asks.PendingForPeer(ctx, beta.PeerID, 10, "inbound"); len(open) != 1 {
+		t.Fatalf("a taken copy's ask settled: %d open", len(open))
+	}
+}
+
+// When the ask's own age and its copy's expiry both pass before the next
+// read, the ask closes undelivered before the age sweep removes it: a
+// waiter hears undelivered, and the trace keeps the queue outcome.
+func TestTheAgeSweepSettlesBeforeItEvicts(t *testing.T) {
+	ctx := context.Background()
+	alpha, beta := alphaPeer(), busyInPane(betaPeer())
+	r := newUndeliveredRigAged(t, 0.2, 300*time.Millisecond, alpha, beta)
+	cid := r.ask(t, alpha, beta, "old?")
+	heard := make(chan *service.Ask, 1)
+	go func() {
+		got, _ := r.asks.WaitForResolution(ctx, cid, time.Minute, true)
+		heard <- got
+	}()
+	time.Sleep(500 * time.Millisecond)
+	r.asks.EvictExpired(ctx)
+	select {
+	case got := <-heard:
+		if got == nil || got.CloseReason != service.CloseUndelivered {
+			t.Fatalf("waiter heard %+v", got)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("the waiter was not woken")
+	}
+	if closed := lastStage(r.stagesFor(t, cid), "closed"); closed == nil || closed.Detail["queue_outcome"] != "expired" {
+		t.Fatalf("closed stage = %+v", closed)
+	}
 }

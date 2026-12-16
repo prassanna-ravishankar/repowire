@@ -48,6 +48,7 @@ type ActivityTrace struct {
 	PeerID     string
 	FromPeerID string
 	TS         string
+	Reason     string // detail.reason: why a queued copy was dropped
 }
 
 // ActivityEvent is a journal event as the conversation projection reads it;
@@ -145,7 +146,8 @@ func (s *Store) TracesAbout(ctx context.Context, peer string, before *PageCursor
 }
 
 func (s *Store) tracesWhere(ctx context.Context, clause string, args ...any) ([]ActivityTrace, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, trace_id, kind, stage, status, COALESCE(peer_id, ''), COALESCE(from_peer_id, ''), ts
+	rows, err := s.db.QueryContext(ctx, `SELECT id, trace_id, kind, stage, status, COALESCE(peer_id, ''), COALESCE(from_peer_id, ''), ts,
+		CASE WHEN json_valid(detail_json) THEN COALESCE(json_extract(detail_json, '$.reason'), '') ELSE '' END
 		FROM delivery_traces WHERE `+clause, args...)
 	if err != nil {
 		return nil, fmt.Errorf("traces: %w", err)
@@ -154,7 +156,7 @@ func (s *Store) tracesWhere(ctx context.Context, clause string, args ...any) ([]
 	var out []ActivityTrace
 	for rows.Next() {
 		var t ActivityTrace
-		if err := rows.Scan(&t.ID, &t.TraceID, &t.Kind, &t.Stage, &t.Status, &t.PeerID, &t.FromPeerID, &t.TS); err != nil {
+		if err := rows.Scan(&t.ID, &t.TraceID, &t.Kind, &t.Stage, &t.Status, &t.PeerID, &t.FromPeerID, &t.TS, &t.Reason); err != nil {
 			return nil, err
 		}
 		out = append(out, t)

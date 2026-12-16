@@ -38,3 +38,11 @@ func TestUndeliveredOutcomeReadsOnlyTheHoldersUndeliveredCopy(t *testing.T) {
 		}
 	}
 }
+
+// A fan-out child that closed undelivered never reached its recipient: it
+// counts as failed, not acked.
+func TestAnUndeliveredFanOutChildFailed(t *testing.T) {
+	if got := askManyChildStatus(&Ask{Closed: true, CloseReason: CloseUndelivered}); got != "failed" {
+		t.Fatalf("status = %q", got)
+	}
+}

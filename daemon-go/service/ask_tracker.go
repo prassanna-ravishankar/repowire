@@ -1054,7 +1054,6 @@ func (t *AskTracker) maybeEvictExpired(ctx context.Context) {
 	t.lastEviction = now
 	t.unlock()
 	t.EvictExpired(ctx)
-	t.settleOpen(ctx, func(*Ask) bool { return true })
 }
 
 // ForgetPeer drops every ask involving id (registry prune path). Returns count.
@@ -1117,6 +1116,9 @@ func (t *AskTracker) ForgetPeer(ctx context.Context, id proto.PeerID) int {
 // EvictExpired drops asks older than ttl. Closes them as 'evicted' before
 // removal so any holder of a reference sees why they vanished. Returns count.
 func (t *AskTracker) EvictExpired(ctx context.Context) int {
+	// An ask whose copy never reached its holder closes as that first, so
+	// age never hides it (#1438).
+	t.settleOpen(ctx, func(*Ask) bool { return true })
 	cutoff := time.Now().UTC().Add(-t.ttl)
 	t.mu.Lock()
 	t.markChanged()
