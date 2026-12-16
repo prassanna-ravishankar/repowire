@@ -293,6 +293,15 @@ func TestQueueKeepsATracedDeliveryIDAndAnswersForIt(t *testing.T) {
 	if got, _ := s.DeliveryQueued(ctx, "notif-delivery-other", now); got {
 		t.Error("an unknown delivery reads queued")
 	}
+	// Expired: still in the queue past its TTL, not yet swept (#1486).
+	for at, want := range map[time.Time]bool{now: false, now.Add(2 * time.Minute): true} {
+		if got, err := s.DeliveryExpired(ctx, "notif-delivery-abc", at); err != nil || got != want {
+			t.Errorf("expired at %v = %v, %v; want %v", at.Sub(now), got, err, want)
+		}
+	}
+	if got, _ := s.DeliveryExpired(ctx, "notif-delivery-other", now.Add(time.Hour)); got {
+		t.Error("a delivery not in the queue (handed over) reads expired")
+	}
 }
 
 // The queue records how each traced notify left it, under its delivery id,

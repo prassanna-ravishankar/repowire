@@ -19,11 +19,21 @@ import (
 var wireNow = time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 
 type fakeWireLedger struct {
-	rows   map[string][]state.TraceRow
-	single int             // StagesFor calls
-	many   int             // StagesForMany calls
-	turns  map[string]int  // peer -> assistant turns in any window
-	queued map[string]bool // delivery ids still in the queue
+	rows    map[string][]state.TraceRow
+	single  int             // StagesFor calls
+	many    int             // StagesForMany calls
+	turns   map[string]int  // peer -> assistant turns in any window
+	queued  map[string]bool // delivery ids still in the queue
+	expired map[string]bool // delivery ids in the queue past their TTL
+}
+
+func (f *fakeWireLedger) DeliveryExpired(_ context.Context, id string, _ time.Time) (bool, error) {
+	return f.expired[id], nil
+}
+
+// deliveryOf sets the delivery id of trace id's last row.
+func (f *fakeWireLedger) deliveryOf(id, deliveryID string) {
+	f.rows[id][len(f.rows[id])-1].DeliveryID = deliveryID
 }
 
 func (f *fakeWireLedger) DeliveryQueued(_ context.Context, id string, _ time.Time) (bool, error) {
@@ -346,19 +356,34 @@ func TestWireReadsTheStagesTheDaemonWrites(t *testing.T) {
 		}
 		ledger.add(cid, "ask", "created", "ok", "repow-b", "repow-a", time.Now(), nil)
 		ledger.add(cid, "ask", "acp_queued", "ok", "repow-b", "repow-a", time.Now(), map[string]any{"note": "queued in the agent's inbox"})
+		ledger.deliveryOf(cid, "d-"+cid)
 		return cid
 	}
-	waiting, written, expired := acp(), acp(), acp()
+	waiting, written, expired, unswept := acp(), acp(), acp(), acp()
 	ledger.add(written, "ask", "thread_input_accepted", "ok", "repow-b", "repow-a", time.Now(), map[string]any{"transport": "acp"})
 	// Its inbox copy expired behind a long turn: open, and stuck.
 	ledger.add(expired, "ask", state.QueueExpired, "fail", "repow-b", "repow-a", time.Now(), nil)
+	ledger.deliveryOf(expired, "d-"+expired)
+	// Past its TTL, not yet swept: read as gone when the Wire is read.
+	ledger.expired = map[string]bool{"d-" + unswept: true}
+	// A WebSocket replay whose row expired may have landed unreceipted: it
+	// stays deferred.
+	ws, err := w.asks.Register(ctx, RegisterAskParams{FromPeerID: "repow-a", ToPeerID: "repow-b", SkipHistory: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ledger.add(ws, "ask", "created", "ok", "repow-b", "repow-a", time.Now(), nil)
+	ledger.add(ws, "ask", "websocket_sent", "ok", "repow-b", "repow-a", time.Now(), map[string]any{"transport": "deferred"})
+	ledger.deliveryOf(ws, "d-"+ws)
+	ledger.add(ws, "ask", state.QueueExpired, "fail", "repow-b", "repow-a", time.Now(), nil)
+	ledger.deliveryOf(ws, "d-"+ws)
 	// Reassigned to beta's peer gamma before the old holder's queue stage
 	// was written: it says nothing of gamma's delivery.
 	moved, err := w.asks.Register(ctx, RegisterAskParams{FromPeerID: "repow-a", ToPeerID: "repow-b", SkipHistory: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := w.asks.Claim(moved); err != nil {
+	if _, err = w.asks.Claim(moved); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := w.asks.Delegate(ctx, moved, DelegateParams{To: "repow-c", ToName: "gamma"}); err != nil {
@@ -367,7 +392,7 @@ func TestWireReadsTheStagesTheDaemonWrites(t *testing.T) {
 	ledger.add(moved, "ask", "created", "ok", "repow-b", "repow-a", time.Now(), nil)
 	ledger.add(moved, "ask", "delegated", "ok", "repow-c", "repow-b", time.Now(), nil)
 	ledger.add(moved, "ask", "acp_queued", "ok", "repow-b", "repow-a", time.Now(), nil)
-	for cid, want := range map[string]string{waiting: "deferred", written: "delivered", expired: "sent undelivered", moved: "delegated"} {
+	for cid, want := range map[string]string{waiting: "deferred", written: "delivered", expired: "sent undelivered", unswept: "sent undelivered", ws: "deferred", moved: "delegated"} {
 		got, _, _ := w.Thread(ctx, cid)
 		if s := strings.TrimSpace(got.State + " " + strings.Join(got.Stuck, ",")); !got.Open || !strings.HasPrefix(s, want) {
 			t.Errorf("acp ask %s: %q open %v, want %q", cid, s, got.Open, want)
