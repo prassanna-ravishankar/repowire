@@ -353,6 +353,10 @@ func TestWireReadsTheStagesTheDaemonWrites(t *testing.T) {
 	// peer: the doubt's named recipient still holds it.
 	ledger.add("notif-uncertain-surface", "notify", "inbox_read", "", "repow-h", "repow-h", at, map[string]any{"item_id": "inb-4", "surface": "dashboard"})
 	uncertain("notif-uncertain-surface", map[string]any{"item_id": "inb-4", "warning": "uncertain", "to_peer": "beta:repow-x"})
+	// Mail with no doubt that a surface read before its recipient did: the
+	// receipt names the recipient.
+	ledger.add("notif-surface-then-read", "notify", "inbox_read", "", "repow-h", "repow-h", at, map[string]any{"item_id": "inb-5", "surface": "dashboard"})
+	ledger.add("notif-surface-then-read", "notify", state.StageRecipientRead, "ok", "beta:repow-x", "repow-h", at, map[string]any{"item_id": "inb-5"})
 	for id, want := range map[string]struct {
 		state  string
 		holder proto.PeerID
@@ -361,6 +365,7 @@ func TestWireReadsTheStagesTheDaemonWrites(t *testing.T) {
 		"notif-uncertain-legacy":  {"remote_uncertain", ""},
 		"notif-uncertain-read":    {"delivered", "beta:repow-x"},
 		"notif-uncertain-surface": {"remote_uncertain", "beta:repow-x"},
+		"notif-surface-then-read": {"delivered", "beta:repow-x"},
 	} {
 		got, _, err := w.Thread(ctx, id)
 		if err != nil {
@@ -369,6 +374,25 @@ func TestWireReadsTheStagesTheDaemonWrites(t *testing.T) {
 		if got.Open || got.State != want.state || got.Holder.PeerID != want.holder {
 			t.Errorf("%s = open %v, state %q, holder %q; want closed %s held by %q", id, got.Open, got.State, got.Holder.PeerID, want.state, want.holder)
 		}
+	}
+
+	// On an ask, a read receipt names its first recipient, not the holder
+	// it was delegated to since: it is no delivery to that holder.
+	moved, err := w.asks.Register(ctx, RegisterAskParams{FromPeerID: "repow-h", ToPeerID: "repow-b", SkipHistory: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.asks.Claim(moved); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := w.asks.Delegate(ctx, moved, DelegateParams{To: "repow-a", ToName: "alpha"}); err != nil {
+		t.Fatal(err)
+	}
+	ledger.add(moved, "ask", "created", "ok", "repow-b", "repow-h", time.Now(), nil)
+	ledger.add(moved, "ask", "delegated", "ok", "repow-a", "repow-b", time.Now(), nil)
+	ledger.add(moved, "ask", state.StageRecipientRead, "ok", "repow-b", "repow-h", time.Now(), map[string]any{"item_id": "inb-6"})
+	if got, _, _ := w.Thread(ctx, moved); got.State == "delivered" {
+		t.Fatalf("an ask's receipt counted as delivery to its holder: %q", got.State)
 	}
 
 	// wire_show resolves only ask and notify threads.

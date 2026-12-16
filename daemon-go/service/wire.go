@@ -148,7 +148,7 @@ const (
 )
 
 // Delivery stages that confirm the current assignment reached its holder.
-var wireDelivered = map[string]bool{"thread_input_accepted": true, "pane_injected": true, "remote_delivered": true, "inbox_stored": true, state.StageRecipientRead: true}
+var wireDelivered = map[string]bool{"thread_input_accepted": true, "pane_injected": true, "remote_delivered": true, "inbox_stored": true}
 
 type wireCandidate struct {
 	id   string
@@ -468,16 +468,22 @@ func (w *Wire) reduceAsk(t *WireThread, rows []state.TraceRow, ask *Ask, tracked
 	}
 }
 
-// sentItemPeer is the recipient a stage names. The inbox records the doubt
-// on the human's own sent item with the human as its peer, though the human
-// sent it: the recipient is the to_peer it carries, "" on a row from before
-// it carried one (#1442).
-func sentItemPeer(r state.TraceRow) string {
-	if r.Stage == state.StageDeliveryUncertain {
+// sentItemPeer is the recipient a stage names, and whether it names it
+// outright. The inbox records the doubt on the human's own sent item with
+// the human as its peer, though the human sent it: the recipient is the
+// to_peer it carries, "" on a row from before it carried one. A read
+// receipt (recipient_read) is recorded against the recipient itself. Both
+// win over a stage the inbox wrote with the human as its peer, such as a
+// surface's inbox_read (#1442).
+func sentItemPeer(r state.TraceRow) (string, bool) {
+	switch r.Stage {
+	case state.StageDeliveryUncertain:
 		to, _ := r.Detail["to_peer"].(string)
-		return to
+		return to, true
+	case state.StageRecipientRead:
+		return r.PeerID, true
 	}
-	return r.PeerID
+	return r.PeerID, false
 }
 
 // reduceNotify reads a notify's stages as the messaging routes record them:
@@ -501,15 +507,17 @@ func (w *Wire) reduceNotify(ctx context.Context, t *WireThread, id string, rows 
 		if sender == "" && r.FromPeerID != "" {
 			sender = proto.PeerID(r.FromPeerID)
 		}
-		switch to := sentItemPeer(r); {
-		case to != "" && r.Stage == state.StageDeliveryUncertain:
-			// Named outright: it wins over a stage the inbox wrote with
-			// the human as its peer (inbox_read) before it.
+		switch to, outright := sentItemPeer(r); {
+		case to != "" && outright:
 			recipient = proto.PeerID(to)
 		case to != "" && recipient == "":
 			recipient = proto.PeerID(to)
 		}
 		switch {
+		case r.Stage == state.StageRecipientRead:
+			// A delivery for a notify only: on an ask it names the first
+			// recipient, not the ask's current holder.
+			delivered = true
 		case r.Stage == state.StageDeliveryUncertain:
 			uncertain = true // it may have landed on the other machine (#1442)
 		case wireDelivered[r.Stage]:
@@ -539,7 +547,7 @@ func (w *Wire) reduceNotify(ctx context.Context, t *WireThread, id string, rows 
 	case uncertain:
 		// Sent to another machine whose confirmation was lost: never sent
 		// again, and held by no one here. Its recipient's read receipt
-		// (recipient_read) settles it as delivered.
+		// (recipient_read, above) settles it as delivered.
 		t.State = "remote_uncertain"
 	case remote != "":
 		t.State = remote // the other machine owns the rest
