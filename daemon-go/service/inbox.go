@@ -482,8 +482,10 @@ const (
 // one-time step at upgrade): nothing was waiting on it any more.
 const CloseMail = "mail"
 
-// CloseUndelivered closes an ask whose queued copy was replayed to its holder
-// state.MaxReplayAttempts times and never taken (#1009): it reads lost.
+// CloseUndelivered closes an ask whose queued copy left the queue without
+// reaching its holder: replayed state.MaxReplayAttempts times and never
+// taken (#1009), past its TTL, or dropped by the per-peer cap (#1438,
+// UndeliveredOutcome). It reads lost.
 const CloseUndelivered = "undelivered"
 
 // SendOutcome is how the human's own send reads once its ask closed with

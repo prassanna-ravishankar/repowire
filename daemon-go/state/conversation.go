@@ -248,8 +248,9 @@ func (s *Store) InboxItemsByID(ctx context.Context, ids []string) ([]InboxItem, 
 }
 
 // traceSettledStages are the stages after which a queued delivery is no
-// longer waiting: drained from the queue, delivered, or closed.
-var traceSettledStages = []string{"dequeued", "thread_input_accepted", "websocket_sent", "hook_received", "pane_injected", "delivered", "closed", "acked", "dropped_not_addressable", "send_failed", "not_delivered"}
+// longer waiting: drained from the queue, removed from it undelivered,
+// delivered, or closed.
+var traceSettledStages = []string{"dequeued", "expired", "dropped", "lost", "thread_input_accepted", "websocket_sent", "hook_received", "pane_injected", "delivered", "closed", "acked", "dropped_not_addressable", "send_failed", "not_delivered"}
 
 // SettledTraces reports which of the trace ids have a stage after which a
 // queued delivery is no longer waiting (traceSettledStages), so a "queued"

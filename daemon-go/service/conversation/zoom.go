@@ -89,6 +89,9 @@ var traceLabels = map[string]string{
 	"send_failed": "not delivered", "not_delivered": "not delivered", "undelivered": "not delivered", "route_failed": "not delivered",
 	"no_connection": "not delivered", "injection_failed": "not delivered", "delivery_parked": "not delivered",
 	"uncertain": "not delivered", "restore_failed": "not delivered", "pending_reply_lost": "not delivered",
+	// A queued copy that left the queue unread (#1438). A drop is not one:
+	// a move or a close drops the old holder's copy, and says so itself.
+	"expired": "not delivered", "lost": "not delivered",
 	"delegated": "handed to another agent", "reassigned": "reassigned", "nudged": "nudged", "cancelled": "withdrawn",
 }
 

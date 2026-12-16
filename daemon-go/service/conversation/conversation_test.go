@@ -255,3 +255,18 @@ func TestAnUncertainSendCarriesItsCaveat(t *testing.T) {
 		t.Fatalf("plain send = %s", raw)
 	}
 }
+
+// A queued copy that expired or was lost reads as not delivered; one dropped
+// because its ask moved or closed is not shown, as the move or close is
+// (#1438).
+func TestAQueuedCopyThatLeftUnreadReadsAsNotDelivered(t *testing.T) {
+	look := fakeLook{}
+	for _, stage := range []string{"expired", "lost"} {
+		if it, shown := TraceItem(Trace{ID: "t-" + stage, TraceID: "n-1", Kind: "notify", Stage: stage, PeerID: "a"}, look); !shown || it.Excerpt != "not delivered" {
+			t.Fatalf("%s = %+v %v", stage, it, shown)
+		}
+	}
+	if _, shown := TraceItem(Trace{ID: "t-dropped", TraceID: "ask-1", Kind: "ask", Stage: "dropped", PeerID: "a"}, look); shown {
+		t.Fatal("a dropped copy is shown")
+	}
+}

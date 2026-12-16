@@ -166,6 +166,9 @@ type AskTracker struct {
 	settledQ     []AskSettled // reported by unlock, after t.mu is released
 	settleSeq    uint64
 	closeGuard   func(ask *Ask, reason string) error
+	// settleUndelivered closes open asks whose queued copy never reached
+	// their holder (ask_undelivered.go); nil settles none.
+	settleUndelivered func(ctx context.Context, open []*Ask)
 	// Durability (#718, ask_persist.go): changed marks open-ask state as
 	// changed under t.mu; unlock then hands persist a snapshot numbered
 	// persistSeq. persist is nil until Restore.
@@ -864,6 +867,7 @@ func (t *AskTracker) WaitForAnswer(ctx context.Context, cid string, timeout time
 	if defaultAnswer != nil {
 		resolvedDefault = *defaultAnswer
 	}
+	t.settleOpen(ctx, func(ask *Ask) bool { return ask.CorrelationID == cid })
 	t.mu.Lock()
 	t.markChanged()
 	ask, ok := t.asks[cid]
@@ -901,6 +905,9 @@ func (t *AskTracker) WaitForAnswer(ctx context.Context, cid string, timeout time
 	case <-ctx.Done():
 		return Answer{}, ctx.Err()
 	case <-timer:
+		// An ask that never reached its holder closes as undelivered, not
+		// with the default.
+		t.settleOpen(ctx, func(ask *Ask) bool { return ask.CorrelationID == cid })
 		// Commit the default under this ask's claim, after any reply or
 		// hand-off holding it. Whatever closes the ask first (this default,
 		// a real answer, another waiter's default, a close or an eviction)
@@ -922,6 +929,7 @@ func (t *AskTracker) WaitForAnswer(ctx context.Context, cid string, timeout time
 // ask still open, it goes back to the delivery it was opened with: nobody is
 // waiting any more, so a later reply must be pushed.
 func (t *AskTracker) WaitForResolution(ctx context.Context, cid string, timeout time.Duration, pull bool) (*Ask, error) {
+	t.settleOpen(ctx, func(ask *Ask) bool { return ask.CorrelationID == cid })
 	t.mu.Lock()
 	ask, ok := t.asks[cid]
 	if !ok {
@@ -969,6 +977,7 @@ func (t *AskTracker) WaitForResolution(ctx context.Context, cid string, timeout 
 		}
 		return nil, ctx.Err()
 	case <-timer.C:
+		t.settleOpen(ctx, func(ask *Ask) bool { return ask.CorrelationID == cid })
 		return leave(), nil
 	}
 	// Resolved: the snapshot of this instance, even if it has since been
@@ -987,8 +996,6 @@ func (t *AskTracker) PendingForPeer(ctx context.Context, id proto.PeerID, maxRes
 		return nil, fmt.Errorf("invalid direction: %q", direction)
 	}
 	t.maybeEvictExpired(ctx)
-	t.mu.Lock()
-	defer t.unlock()
 	matches := func(ask *Ask) bool {
 		switch direction {
 		case "inbound":
@@ -999,6 +1006,10 @@ func (t *AskTracker) PendingForPeer(ctx context.Context, id proto.PeerID, maxRes
 			return ask.ToPeerID == id || ask.FromPeerID == id
 		}
 	}
+	// The reminder never shows an ask its holder was never handed.
+	t.settleOpen(ctx, matches)
+	t.mu.Lock()
+	defer t.unlock()
 	var candidates []*Ask
 	for _, ask := range t.asks {
 		if matches(ask) && !ask.Closed {
@@ -1043,6 +1054,7 @@ func (t *AskTracker) maybeEvictExpired(ctx context.Context) {
 	t.lastEviction = now
 	t.unlock()
 	t.EvictExpired(ctx)
+	t.settleOpen(ctx, func(*Ask) bool { return true })
 }
 
 // ForgetPeer drops every ask involving id (registry prune path). Returns count.

@@ -455,6 +455,22 @@ const validMetadata = `CASE WHEN json_valid(metadata_json) THEN
 // notParked selects rows ParkDelivery has not parked.
 const notParked = `COALESCE(json_extract(` + validMetadata + `, '$.parked'), 0) = 0`
 
+// ExpireDeliveries removes every row whose TTL has passed by now, recording
+// expired on each traced one, as any queue read does first. A reader that
+// settles from those stages runs it, so a copy past its TTL that no queue
+// read has met yet still counts.
+func (s *Store) ExpireDeliveries(ctx context.Context, now time.Time) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin expiry tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := deleteExpiredTx(ctx, tx, formatISO(now.UTC())); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func deleteExpiredTx(ctx context.Context, tx *sql.Tx, cutoffISO string) error {
 	// A row claimed for a handoff in progress is not swept under it: it is
 	// handed over or given back within moments, and swept after. A claim
@@ -465,9 +481,10 @@ func deleteExpiredTx(ctx context.Context, tx *sql.Tx, cutoffISO string) error {
 	return nil
 }
 
-// How a queued delivery left the queue. For a traced notify the queue
-// records it as a stage under the notify's delivery id, so its trace says
-// what happened (the wire view reads it).
+// How a queued delivery left the queue. For a traced notify or ask the queue
+// records it as a stage of its trace, so the trace says what happened (the
+// wire view reads it, and an ask whose copy never reached its holder is
+// settled from it: service.UndeliveredOutcome).
 const (
 	QueueDequeued = "dequeued" // handed to the reconnected peer (replayed or drained); not a receipt
 	QueueExpired  = "expired"  // its TTL passed first
@@ -524,19 +541,24 @@ func (s *Store) removeQueued(ctx context.Context, outcome, reason, where string,
 }
 
 // removeQueuedTx deletes the queue rows where selects and, for each traced
-// notify among them, records outcome as a stage of its trace.
+// row among them, records outcome as a stage of its trace: a notify's under
+// its delivery id, an ask's under its correlation id (#1438), naming the
+// holder the copy was for.
 func removeQueuedTx(ctx context.Context, tx *sql.Tx, outcome, reason, where string, args ...any) (int, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT delivery_id, peer_id, COALESCE(from_peer_id, '') FROM queued_deliveries
-		WHERE kind = 'notify' AND `+where+`
-		  AND EXISTS (SELECT 1 FROM delivery_traces t WHERE t.trace_id = queued_deliveries.delivery_id)`, args...)
+	rows, err := tx.QueryContext(ctx, `SELECT trace_id, kind, delivery_id, peer_id, from_peer_id FROM (
+		SELECT CASE kind WHEN 'ask' THEN correlation_id ELSE delivery_id END AS trace_id,
+			kind, delivery_id, peer_id, COALESCE(from_peer_id, '') AS from_peer_id
+		FROM queued_deliveries
+		WHERE kind IN ('notify', 'ask') AND `+where+`) q
+		WHERE EXISTS (SELECT 1 FROM delivery_traces t WHERE t.trace_id = q.trace_id)`, args...)
 	if err != nil {
 		return 0, fmt.Errorf("select %s deliveries: %w", outcome, err)
 	}
-	type traced struct{ id, peer, from string }
+	type traced struct{ trace, kind, id, peer, from string }
 	var notifies []traced
 	for rows.Next() {
 		var t traced
-		if err := rows.Scan(&t.id, &t.peer, &t.from); err != nil {
+		if err := rows.Scan(&t.trace, &t.kind, &t.id, &t.peer, &t.from); err != nil {
 			_ = rows.Close()
 			return 0, fmt.Errorf("scan %s delivery: %w", outcome, err)
 		}
@@ -554,7 +576,7 @@ func removeQueuedTx(ctx context.Context, tx *sql.Tx, outcome, reason, where stri
 		detail = map[string]any{"reason": reason}
 	}
 	for _, t := range notifies {
-		if err := recordTrace(ctx, tx, t.id, "notify", outcome, status, t.id, t.peer, t.from, detail); err != nil {
+		if err := recordTrace(ctx, tx, t.trace, t.kind, outcome, status, t.id, t.peer, t.from, detail); err != nil {
 			return 0, err
 		}
 	}

@@ -199,7 +199,7 @@ admin surface.
 
 Repowire keeps a small SQLite-backed delivery queue for peers that miss a live WebSocket delivery and later poll from a Stop hook or CLI fallback. Live delivery is always attempted first. If the live transport is unavailable, notifications are queued; asks to CLI-fallback peers are queued for one-shot delivery while the open ask thread remains visible through `/asks/pending` until it is replied to.
 
-- `delivery_queue_ttl_seconds`: how long a queued delivery remains drainable. Default: `86400` (24 h). Set `0` to disable queued delivery.
+- `delivery_queue_ttl_seconds`: how long a queued delivery remains drainable. Default: `86400` (24 h). Set `0` to disable queued delivery. An ask whose queued copy outlives it closes as `undelivered` ([daemon-side closure](../concepts/message-types.md#daemon-side-closure)), even when the ask itself (`prune_max_age_hours`) lives longer.
 - `delivery_queue_max_per_peer`: maximum queued rows retained per peer. Default: `100`. Oldest rows are evicted when the cap is exceeded. Set `0` to disable queued delivery.
 - An agy (ACP) peer's inbox is this queue, and it has no other, so it always uses it: a delivery to a running agy peer is stored with this TTL and refused, never evicted, at this cap ("the agent's inbox is full"). This holds whether or not the agent is running. A `0` in either setting means the default there (`86400`, `100`) rather than no inbox. See [Connect agy](../use/features/connect-agy.md).
 

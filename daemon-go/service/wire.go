@@ -263,7 +263,7 @@ func (w *Wire) candidates(ctx context.Context, since time.Time) ([]wireCandidate
 	}
 	for _, ask := range w.asks.OpenAsks() {
 		if !seen[ask.CorrelationID] {
-			out = append(out, wireCandidate{id: ask.CorrelationID, kind: "ask", last: assignedAt(ask)})
+			out = append(out, wireCandidate{id: ask.CorrelationID, kind: "ask", last: AssignedAt(ask)})
 		}
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[j].before(out[i]) })
@@ -278,7 +278,9 @@ func (c wireCandidate) before(o wireCandidate) bool {
 	return c.id < o.id
 }
 
-func assignedAt(ask *Ask) time.Time {
+// AssignedAt is when ask reached its current holder: its last hand-off, or
+// its creation.
+func AssignedAt(ask *Ask) time.Time {
 	if n := len(ask.Delegations); n > 0 {
 		return ask.Delegations[n-1].At
 	}
@@ -434,7 +436,7 @@ func (w *Wire) reduceAsk(t *WireThread, rows []state.TraceRow, ask *Ask, tracked
 			live[len(live)-1].delivery = assigns[n-1].delivery
 		}
 		assigns = live
-		if last := assignedAt(ask); last.After(t.LastAt) {
+		if last := AssignedAt(ask); last.After(t.LastAt) {
 			t.LastAt = last
 		}
 		if ask.Closed && !closed {
