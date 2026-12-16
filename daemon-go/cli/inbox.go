@@ -174,7 +174,12 @@ func inboxCommand(c *client, argv []string) int {
 		}
 		fmt.Printf("%s %s\n", replyOutcome(stringValue(result, "action")), stringValue(result, "correlation_id"))
 		if w := stringValue(result, "warning"); w != "" {
-			fmt.Printf("warning: %s\n", w) // uncertain delivery: do not resend (#1441)
+			// Uncertain delivery: do not resend. The sent item is where
+			// to check it again (inbox read --human ID) (#1441).
+			if item := stringValue(result, "sent_item"); item != "" {
+				w += " (" + item + ")"
+			}
+			fmt.Printf("warning: %s\n", w)
 		}
 		return 0
 	}
@@ -248,8 +253,9 @@ func inboxLine(item map[string]any) string {
 		line += "  [" + closing + "]"
 	}
 	if stringValue(item, "delivery") == "uncertain" {
-		// It may not have arrived: checking before resending shows why (#1441).
-		line += "  [uncertain: do not resend]"
+		// It may not have arrived: its own warning says which delivery and
+		// what not to do again (#1441).
+		line += "  [" + first(stringValue(item, "delivery_warning"), "uncertain: do not resend") + "]"
 	}
 	return line
 }

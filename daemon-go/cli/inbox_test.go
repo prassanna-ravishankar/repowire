@@ -116,7 +116,8 @@ func TestInboxLineSaysHowAnItemClosed(t *testing.T) {
 		{with(map[string]any{"resolution": "withdrawn", "resolved_by": "repow-1-orch"}), "[Withdrawn by an orchestrator]"},
 		{with(map[string]any{"resolution": "expired", "resolved_by": "daemon"}), "[Expired]"},
 		{with(map[string]any{"replied": true}), ""},
-		{with(map[string]any{"delivery": "uncertain", "delivery_warning": "delivery to bob@beta is uncertain"}), "[uncertain: do not resend]"},
+		{with(map[string]any{"delivery": "uncertain", "delivery_warning": "delivery to bob@beta is uncertain; do not delegate again"}), "[delivery to bob@beta is uncertain; do not delegate again]"},
+		{with(map[string]any{"delivery": "uncertain"}), "[uncertain: do not resend]"},
 	} {
 		line := inboxLine(tc.item)
 		if tc.want == "" && strings.Contains(line, "[") || tc.want != "" && !strings.HasSuffix(line, tc.want) {
@@ -230,7 +231,7 @@ func TestHumanInboxShowsAnUncertainDelivery(t *testing.T) {
 	const note = "delivery to bob@beta is uncertain; do not resend"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/reply") {
-			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "action": "replied", "correlation_id": "ask-1", "warning": note})
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "action": "replied", "replied": true, "sent_item": "inb-6", "warning": note})
 			return
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"id": "inb-5", "kind": "notify", "from": "you", "text": "ship it", "delivery": "uncertain", "delivery_warning": note})
@@ -243,7 +244,7 @@ func TestHumanInboxShowsAnUncertainDelivery(t *testing.T) {
 				t.Fatalf("%v exited %d", argv, code)
 			}
 		})
-		if !strings.Contains(out, "warning: "+note) {
+		if !strings.Contains(out, "warning: "+note) || argv[0] == "reply" && !strings.Contains(out, note+" (inb-6)") {
 			t.Fatalf("%v printed %q", argv, out)
 		}
 	}
