@@ -3,6 +3,7 @@ package proto
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -122,6 +123,28 @@ func TestPaneTokenNamesTheServer(t *testing.T) {
 	for _, p := range []Pane{{"", "%0"}, {a, ""}, {a, "0"}, {a, "%"}, {a, "%0/../x"}, {a, "%a"}} {
 		if tok := PaneToken(p); tok != "" {
 			t.Errorf("PaneToken(%+v) = %q, want none", p, tok)
+		}
+	}
+}
+
+// A rex block keeps hook state by its uuid on its server's address, which is
+// a URL CanonicalSocket leaves alone; anything else after "block:" has none.
+func TestPaneTokenNamesARexBlock(t *testing.T) {
+	const server = "unix:///home/dev/rex/server.sock"
+	if got := CanonicalSocket(server); got != server {
+		t.Fatalf("CanonicalSocket(%q) = %q, want it unchanged", server, got)
+	}
+	a := Pane{server, "block:01a27fb9-8a0b-7afc-9340-08e7336abbac"}
+	b := Pane{server, "block:01a27fc0-e6e9-7e77-84f8-baf601277ecb"}
+	if !IsRexBlock(a.ID) || IsRexBlock("%3") {
+		t.Fatal("IsRexBlock misreads a place id")
+	}
+	if ta, tb := PaneToken(a), PaneToken(b); ta == "" || ta == tb || !strings.HasSuffix(ta, "-01a27fb9-8a0b-7afc-9340-08e7336abbac") {
+		t.Errorf("block tokens %q, %q", ta, tb)
+	}
+	for _, id := range []string{"block:", "block:../x", "block:a/b"} {
+		if tok := PaneToken(Pane{server, id}); tok != "" {
+			t.Errorf("PaneToken(%q) = %q, want none", id, tok)
 		}
 	}
 }

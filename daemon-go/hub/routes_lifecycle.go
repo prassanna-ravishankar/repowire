@@ -200,6 +200,9 @@ func (h *LifecycleHandler) HandlePaneDied(ctx context.Context, socket, paneID st
 func (h *LifecycleHandler) HandleSessionClosed(ctx context.Context, sessionName string) {
 	var peers []*proto.Peer
 	for _, p := range h.reg.GetAllPeers() {
+		if p.PaneID != nil && proto.IsRexBlock(*p.PaneID) {
+			continue // a tmux session's close says nothing about a rex block, even in a same-named session
+		}
 		if p.TmuxSession == nil {
 			if p.Circle == sessionName { // legacy registration without a tmux locator
 				peers = append(peers, p)

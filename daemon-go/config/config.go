@@ -101,6 +101,9 @@ type DaemonConfig struct {
 	DeliveryQueueTTLSeconds float64              `yaml:"delivery_queue_ttl_seconds"`
 	DeliveryQueueMaxPerPeer int                  `yaml:"delivery_queue_max_per_peer"`
 	CircleBoundary          proto.CircleBoundary `yaml:"circle_boundary"`
+	// Container is the plug new spawns go to: tmux (the default) or rex.
+	// Agents already running keep the plug they were placed by.
+	Container string `yaml:"container"`
 	// MessageDelivery is the delivery mode (push or pull) of every agent peer
 	// that has not chosen one with set_message_delivery.
 	MessageDelivery    string                   `yaml:"message_delivery"`
@@ -322,6 +325,11 @@ func LoadFile(path string) (Config, error) {
 	normalize(&cfg)
 	if !cfg.Daemon.CircleBoundary.Valid() {
 		return cfg, fmt.Errorf("daemon.circle_boundary must be session or window, got %q", cfg.Daemon.CircleBoundary)
+	}
+	if cfg.Daemon.Container != "tmux" && cfg.Daemon.Container != "rex" {
+		// Not a core key: an unknown plug keeps tmux and warns.
+		cfg.Warnings = append(cfg.Warnings, "config: daemon.container is ignored: it must be tmux or rex")
+		cfg.Daemon.Container = "tmux"
 	}
 	if cfg.Daemon.MessageDelivery != "push" && cfg.Daemon.MessageDelivery != "pull" {
 		// Not a core key: an unknown mode keeps push and warns.
@@ -675,6 +683,9 @@ func applyEnv(cfg *Config) {
 	if value := os.Getenv("REPOWIRE_DAEMON__CIRCLE_BOUNDARY"); value != "" {
 		cfg.Daemon.CircleBoundary = proto.CircleBoundary(value)
 	}
+	if value := os.Getenv("REPOWIRE_DAEMON__CONTAINER"); value != "" {
+		cfg.Daemon.Container = value
+	}
 	if value := os.Getenv("REPOWIRE_DAEMON__MESSAGE_DELIVERY"); value != "" {
 		cfg.Daemon.MessageDelivery = value
 	}
@@ -775,6 +786,9 @@ func normalize(cfg *Config) {
 	}
 	if cfg.Daemon.CircleBoundary == "" {
 		cfg.Daemon.CircleBoundary = proto.CircleBoundarySession
+	}
+	if cfg.Daemon.Container == "" {
+		cfg.Daemon.Container = "tmux"
 	}
 	if cfg.Daemon.MessageDelivery == "" {
 		cfg.Daemon.MessageDelivery = "push"

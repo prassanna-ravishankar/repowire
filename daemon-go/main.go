@@ -73,9 +73,9 @@ func (realPaneProbe) HasRuntimeEvidence(p *proto.Peer) bool {
 	if p.PaneID == nil || *p.PaneID == "" {
 		return false
 	}
-	// tmux answers no pane pid once the pane is gone. Best-effort: any error
-	// means "no evidence".
-	return service.TmuxPanePID(*p.PaneID) != ""
+	// The place's plug answers no root pid once it is gone. Best-effort: any
+	// error means "no evidence".
+	return service.PlacePID(*p.PaneID) > 0
 }
 
 // realProcessProbe implements peer.ProcessProbe for the destructive pane-claim
@@ -120,11 +120,8 @@ func (realProcessProbe) Ancestors(pid int) (map[int]struct{}, bool) {
 }
 
 func (realProcessProbe) PaneRootPID(paneID string) (int, bool) {
-	pid, err := strconv.Atoi(service.TmuxPanePID(paneID))
-	if err != nil {
-		return 0, false
-	}
-	return pid, true
+	pid := service.PlacePID(paneID)
+	return pid, pid > 0
 }
 
 // ----------------------------------------------------------------------------
@@ -375,7 +372,7 @@ func runDaemon() {
 	// shares the SAME *SpawnService instance with the work/jobs runner so an
 	// executor acquired for a durable job records ownership the spawn routes can
 	// later consult.
-	container := service.NewTmuxContainer()
+	container := service.NewContainer(cfg.Daemon.Container)
 	ownership := service.NewFileOwnership(selfMachine, container.Probe)
 	if store != nil && identity.Settle {
 		hostname, _ := os.Hostname()

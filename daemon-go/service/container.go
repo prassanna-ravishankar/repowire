@@ -2,9 +2,11 @@ package service
 
 import (
 	"context"
+	"strconv"
 	"strings"
 
 	"github.com/repowire/repowire/daemon-go/proto"
+	"github.com/repowire/repowire/daemon-go/rexcmd"
 )
 
 // Container is the socket that owns a spawned agent's execution: where it
@@ -31,6 +33,70 @@ type Container interface {
 	// Probe returns live evidence for a place, or nil when it is gone or the
 	// plug cannot tell.
 	Probe(placeID string) *PlaceEvidence
+}
+
+// NewContainer is the daemon's Container: new places go to the plug kind
+// names ("rex", else tmux), and an existing place goes to the plug its id
+// belongs to, so peers on both live side by side and switching kind strands
+// none of them.
+func NewContainer(kind string) Container {
+	r := routedContainer{tmux: NewTmuxContainer(), rex: NewRexContainer()}
+	r.spawn = r.tmux
+	if kind == "rex" {
+		r.spawn = r.rex
+	}
+	return r
+}
+
+type routedContainer struct{ spawn, tmux, rex Container }
+
+func (r routedContainer) plugFor(id string) Container {
+	if proto.IsRexBlock(id) {
+		return r.rex
+	}
+	return r.tmux
+}
+
+func (r routedContainer) Kind() string { return r.spawn.Kind() }
+
+// Reserve places beside TargetPane in TargetPane's own plug when SameWindow
+// asks for it (restart keeps an agent in the plug it ran in), else in the
+// configured one.
+func (r routedContainer) Reserve(cfg SpawnConfig) (PanePlacement, error) {
+	if cfg.SameWindow && cfg.TargetPane != "" {
+		return r.plugFor(cfg.TargetPane).Reserve(cfg)
+	}
+	return r.spawn.Reserve(cfg)
+}
+func (r routedContainer) Launch(cfg SpawnConfig) (SpawnResult, error) {
+	if cfg.Reserved != nil {
+		return r.plugFor(cfg.Reserved.PaneID).Launch(cfg)
+	}
+	return r.spawn.Launch(cfg)
+}
+func (r routedContainer) Stop(id string) bool            { return r.plugFor(id).Stop(id) }
+func (r routedContainer) Probe(id string) *PlaceEvidence { return r.plugFor(id).Probe(id) }
+
+// PlaceGone asks the daemon's own server, tmux or rex by the id, whether
+// place id is gone; sure only on that server's own answer.
+func PlaceGone(id string) (gone, sure bool, err error) {
+	if proto.IsRexBlock(id) {
+		return rexcmd.Gone("", id)
+	}
+	return TmuxPaneGone(id)
+}
+
+// PlacePID is the root pid of place id on the daemon's own server, tmux or
+// rex by the id, or 0 when its plug does not answer.
+func PlacePID(id string) int {
+	if proto.IsRexBlock(id) {
+		if ev := (rexContainer{}).Probe(id); ev != nil {
+			return ev.RootPID
+		}
+		return 0
+	}
+	pid, _ := strconv.Atoi(TmuxPanePID(id))
+	return pid
 }
 
 // PlaceEvidence is what a plug can prove, live, about one place. Destructive

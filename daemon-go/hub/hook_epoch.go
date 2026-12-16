@@ -244,7 +244,7 @@ func (h *Hub) paneGone(pane proto.Pane) bool {
 	if pane.ID == "" || !pane.Same(service.LocalPane(pane.ID)) {
 		return false
 	}
-	gone, sure, err := service.TmuxPaneGone(pane.ID)
+	gone, sure, err := service.PlaceGone(pane.ID)
 	if !sure {
 		log.Printf("hook epochs: could not tell whether pane %s is alive (%v); its hold stands", pane.ID, err)
 	}

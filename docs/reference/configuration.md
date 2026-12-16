@@ -10,6 +10,7 @@ daemon:
   port: 8377
   auth_token: "rw_local_..."
   circle_boundary: session
+  container: tmux       # or rex: where new spawns open
   message_delivery: push
   machine_name: desk   # optional; defaults to the hostname
   delivery_queue_ttl_seconds: 86400
@@ -153,6 +154,10 @@ Changing this setting does not rewrite durable peer identities already recorded
 in the daemon. Stop and recreate peers that should adopt the new boundary.
 Restart and backend-switch refuse to replace the last pane in a window, because
 killing it would destroy the window before tmux could place its replacement.
+
+## `daemon.container`
+
+Where `spawn` opens new agents: `tmux` (the default) or `rex`. Under `rex`, each circle is a [rex](https://www.superlogical.com/rex) session labelled with the circle's name, created on first use, and each spawned agent gets its own tab there, labelled with its display name, so you can watch and steer it from the rex app on a Mac or phone. Kill, restart and liveness go to the plug that placed an agent, read from its place id (a tmux pane `%N`, a rex block `block:<uuid>`), so agents already running keep working when you change this setting. `rex` supports `daemon.circle_boundary: session` only. Any other value keeps `tmux` and logs a startup warning. Read at startup; `REPOWIRE_DAEMON__CONTAINER` overrides it.
 
 ## `daemon.machine_name`
 

@@ -148,9 +148,9 @@ func ensureSession(session, dir, windowName string) (string, error) {
 	return paneID, nil
 }
 
-// uniqueWindowName ports _unique_window_name: append -2, -3, ... until the name
-// is free in the session. Best-effort: a listing failure returns the base name
-// (tmux will still pick a working window).
+// uniqueWindowName ports _unique_window_name: the base name, suffixed until
+// it is free in the session. Best-effort: a listing failure returns the base
+// name (tmux will still pick a working window).
 func uniqueWindowName(session, base string) string {
 	out, err := tmuxQuery("list-windows", "-t", "="+session, "-F", "#{window_name}")
 	if err != nil {
@@ -162,12 +162,17 @@ func uniqueWindowName(session, base string) string {
 			existing[name] = struct{}{}
 		}
 	}
-	if _, taken := existing[base]; !taken {
+	return uniqueLabel(base, existing)
+}
+
+// uniqueLabel appends -2, -3, ... to base until it is not in taken.
+func uniqueLabel(base string, taken map[string]struct{}) string {
+	if _, ok := taken[base]; !ok {
 		return base
 	}
 	for i := 2; ; i++ {
 		candidate := fmt.Sprintf("%s-%d", base, i)
-		if _, taken := existing[candidate]; !taken {
+		if _, ok := taken[candidate]; !ok {
 			return candidate
 		}
 	}

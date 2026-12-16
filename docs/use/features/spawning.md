@@ -75,6 +75,10 @@ repowire peers restart <peer> --status    # latest result
 
 Dashboard spawn and backend controls use the same spawn configuration as CLI and MCP surfaces.
 
+### Spawn into Rex
+
+With `daemon.container: rex` ([configuration](../../reference/configuration.md#daemoncontainer)), a spawn opens a tab in the rex session named after the circle instead of a tmux window. The agent runs in a rex block: Repowire reads its process, kills it with `block.close`, and restarts it in a new tab beside the old one, with the same ownership proof as a tmux pane. An agent you start yourself in a rex tab registers through its hooks as well, with the rex session as its circle. Agents started in tmux before the switch stay in tmux and keep working.
+
 ## Commands and API
 
 - CLI: `repowire spawn`, `repowire peers restart`.
@@ -87,7 +91,8 @@ Dashboard spawn and backend controls use the same spawn configuration as CLI and
 - Spawning is disabled until `daemon.spawn.allowed_paths` and backend commands are configured.
 - The configured command must resolve to an executable on the daemon's configured `PATH` before a pane is opened.
 - A path outside the allowed roots is rejected.
-- Killing a tmux pane is allowed only when the daemon can prove the pane belongs to the target peer: Repowire spawn ownership, or live pane hook metadata whose `peer_id` matches the target. Ownership records and pane metadata outlive the agent that earned them, so the daemon also checks that the peer's known agent process is running in the pane. A stale peer cannot take down whatever runs in its old pane now.
+- The rex container supports the session circle boundary only, and does not yet watch rex's exit events: a rex agent's exit is seen through its hook, as for a tmux pane.
+- Killing a tmux pane (or a rex block) is allowed only when the daemon can prove the pane belongs to the target peer: Repowire spawn ownership, or live pane hook metadata whose `peer_id` matches the target. Ownership records and pane metadata outlive the agent that earned them, so the daemon also checks that the peer's known agent process is running in the pane. A stale peer cannot take down whatever runs in its old pane now.
 - Externally attached peers without matching metadata cannot have their pane killed by Repowire.
 - Restart falls back to a fresh launch when the resume id is missing or its session file is absent after exit, and says so (`resume_mode=fresh`, `resume_reason`).
 - Restart sends SIGTERM and waits up to 20s; a runtime that has not exited by then is reported and nothing is relaunched. Restart does not send SIGKILL.

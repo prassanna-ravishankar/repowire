@@ -26,3 +26,69 @@ func TestPlaceEvidenceCircle(t *testing.T) {
 		t.Errorf("no evidence resolved a circle: %q", got)
 	}
 }
+
+// fakePlug records which plug a call reached.
+type fakePlug struct {
+	kind  string
+	calls *[]string
+}
+
+func (f fakePlug) Kind() string { return f.kind }
+func (f fakePlug) Reserve(SpawnConfig) (PanePlacement, error) {
+	*f.calls = append(*f.calls, f.kind+".reserve")
+	return PanePlacement{}, nil
+}
+func (f fakePlug) Launch(SpawnConfig) (SpawnResult, error) {
+	*f.calls = append(*f.calls, f.kind+".launch")
+	return SpawnResult{}, nil
+}
+func (f fakePlug) Stop(string) bool {
+	*f.calls = append(*f.calls, f.kind+".stop")
+	return true
+}
+func (f fakePlug) Probe(string) *PlaceEvidence {
+	*f.calls = append(*f.calls, f.kind+".probe")
+	return nil
+}
+
+// New places go to the configured plug; an existing place, a restart's
+// reservation beside one, and a launch into a reserved one go to the plug its
+// id belongs to, so a config flip strands no running agent (mutation: route
+// Stop to the spawn plug).
+func TestRoutedContainerSendsEachPlaceToItsPlug(t *testing.T) {
+	var calls []string
+	r := routedContainer{tmux: fakePlug{"tmux", &calls}, rex: fakePlug{"rex", &calls}}
+	r.spawn = r.rex
+	const block = "block:01a27fb9-8a0b-7afc-9340-08e7336abbac"
+	_, _ = r.Reserve(SpawnConfig{})
+	_, _ = r.Reserve(SpawnConfig{SameWindow: true, TargetPane: "%3"})
+	_, _ = r.Launch(SpawnConfig{})
+	_, _ = r.Launch(SpawnConfig{Reserved: &PanePlacement{PaneID: "%3"}})
+	r.Stop("%3")
+	r.Stop(block)
+	r.Probe("%3")
+	r.Probe(block)
+	want := []string{"rex.reserve", "tmux.reserve", "rex.launch", "tmux.launch", "tmux.stop", "rex.stop", "tmux.probe", "rex.probe"}
+	if len(calls) != len(want) {
+		t.Fatalf("calls %v, want %v", calls, want)
+	}
+	for i := range want {
+		if calls[i] != want[i] {
+			t.Fatalf("calls %v, want %v", calls, want)
+		}
+	}
+	if NewContainer("").Kind() != "tmux" || NewContainer("rex").Kind() != "rex" {
+		t.Fatal("NewContainer picked the wrong spawn plug")
+	}
+}
+
+// The rex plug refuses the window boundary (its circles name tmux windows)
+// and never touches a tmux id, so a misrouted call fails closed.
+func TestRexPlugRefusesWhatIsNotItsOwn(t *testing.T) {
+	if _, err := (rexContainer{}).Reserve(SpawnConfig{CircleBoundary: proto.CircleBoundaryWindow}); err == nil {
+		t.Fatal("rex reserved under the window boundary")
+	}
+	if (rexContainer{}).Stop("%3") || (rexContainer{}).Probe("%3") != nil {
+		t.Fatal("rex acted on a tmux pane id")
+	}
+}

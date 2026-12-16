@@ -237,7 +237,10 @@ func Isolate() func() {
 		panic(fmt.Sprintf("tmuxtest: isolate: %v", err))
 	}
 	outside = envSockets()
-	for k, v := range map[string]string{"TMUX": "", "TMUX_TMPDIR": dir, isolatedEnv: dir} {
+	// Rex too: no test reaches the live rex server. A bare rex call fails
+	// closed on a dead REX_SERVER (Repowire never starts one), and no test
+	// runs inside the caller's rex block.
+	for k, v := range map[string]string{"TMUX": "", "TMUX_TMPDIR": dir, isolatedEnv: dir, "REX_BLOCK": "", "REX_SERVER": "unix://" + filepath.Join(dir, "rex-dead.sock")} {
 		if err := os.Setenv(k, v); err != nil {
 			panic(fmt.Sprintf("tmuxtest: isolate: %v", err))
 		}

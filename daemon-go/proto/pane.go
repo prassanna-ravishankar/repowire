@@ -9,10 +9,12 @@ import (
 	"strings"
 )
 
-// Pane names a tmux pane: its id (%N) is unique only within one tmux server,
-// so the server's socket is part of the name (#1033). An empty Socket is a
-// pane whose server is not known: a peer registered by a hook from before
-// tmux_socket, or a caller with no $TMUX.
+// Pane names a place an agent runs in: a tmux pane, whose id (%N) is unique
+// only within one tmux server, so the server's socket is part of the name
+// (#1033), or a rex block ("block:<uuid>", IsRexBlock), whose Socket is its
+// rex server's address. An empty Socket is a place whose server is not known:
+// a peer registered by a hook from before tmux_socket, or a caller with no
+// $TMUX.
 type Pane struct {
 	Socket string
 	ID     string
@@ -60,18 +62,33 @@ func (a Pane) Same(b Pane) bool {
 
 // PaneToken names a pane's local hook state (lock, metadata, pid, streamer,
 // birth certificate): a hash of its server's canonical socket, then the
-// pane's number. Pane ids are unique only within one tmux server, so a bare
-// number would let two servers' same-numbered panes share state (#1399). ""
-// for a pane whose server or id is not known, or whose id is not %N: such a
-// pane has no pane-scoped state.
+// pane's number, or a rex block's uuid. Pane ids are unique only within one
+// tmux server, so a bare number would let two servers' same-numbered panes
+// share state (#1399). "" for a pane whose server or id is not known, or whose
+// id is neither %N nor block:<uuid>: such a pane has no pane-scoped state.
 func PaneToken(p Pane) string {
+	if p.Socket == "" {
+		return ""
+	}
 	n, ok := strings.CutPrefix(p.ID, "%")
-	if !ok || n == "" || strings.Trim(n, "0123456789") != "" || p.Socket == "" {
+	if !ok {
+		n, ok = strings.CutPrefix(p.ID, RexBlockPrefix)
+		if !ok || n == "" || strings.Trim(strings.ToLower(n), "0123456789abcdef-") != "" {
+			return ""
+		}
+	} else if n == "" || strings.Trim(n, "0123456789") != "" {
 		return ""
 	}
 	sum := sha256.Sum256([]byte(CanonicalSocket(p.Socket)))
 	return hex.EncodeToString(sum[:8]) + "-" + n
 }
+
+// RexBlockPrefix starts every rex block id. Pane ids from tmux start with
+// "%", so a place id alone says which Container plug owns it.
+const RexBlockPrefix = "block:"
+
+// IsRexBlock reports whether id names a rex block rather than a tmux pane.
+func IsRexBlock(id string) bool { return strings.HasPrefix(id, RexBlockPrefix) }
 
 // CanonicalSocket makes a tmux socket path comparable across the ways it is
 // spelled: symlinks resolved (on macOS /tmp is /private/tmp, and $TMUX and
@@ -80,8 +97,8 @@ func PaneToken(p Pane) string {
 // existing prefix is resolved.
 func CanonicalSocket(path string) string {
 	path = strings.TrimSpace(path)
-	if path == "" {
-		return ""
+	if path == "" || strings.Contains(path, "://") {
+		return path // a rex server address is a URL, already canonical
 	}
 	path = filepath.Clean(path)
 	rest := ""

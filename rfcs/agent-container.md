@@ -170,16 +170,16 @@ The socket is designed to fit every execution Repowire launches today or has
 planned. Each plug maps the verbs to its own mechanism, and a verb a plug
 cannot honour is declared unsupported, not faked.
 
-| Verb | tmux (default) | ACP (daemon child) | Codex thread (App Server) | Hosted (#517, Cloudflare) |
-|---|---|---|---|---|
-| Reserve | placeholder pane | none | none | none |
-| Launch | `respawn-pane -k` with the command | spawn with its own process group, lazily on first prompt (today) | `thread/start` through the bridge | `Hosted.Spawn`: allocate, then `CreateAgent` (a reclaimed peer reattaches to its agent and conversation) |
-| Bind | the hook's `agent_pid` and start time | the child pid | the thread id | the hosted agent id, which is the peer id |
-| Stop | proof, SIGTERM or `kill-pane` | signal its own group, close stdio | `thread/interrupt`, `thread/unsubscribe` | `Hosted.Retire`: `RetireAgent` (a 404 counts as done), then `MarkOffline(retire)`: a soft retirement, final for input; the transcript stays. The Worker's `/abort` (one operation or all) is the non-final control, and the daemon does not expose it |
-| Watch | pid exit (pidfd or kqueue) | child exit | the bridge's thread-closed event | none: no process. Inbound `Submit` fails loudly if the runtime refuses, reports replay from the Worker outbox, and the gateway socket gates only the agent's outbound mesh tools |
-| Sleep and wake | none | none | none | the Worker's own concern (idle, working, parked, failed and retired live in its Gateway). The daemon sees only addressable plus busy: BUSY while a submission is in flight |
-| Attach | `switch-client` or `attach`, then window and pane | none | to verify (open question) | none; the transcript is observe-only |
-| Adopt | pid and start time reconcile | none: does not survive a daemon restart | the bridge resubscribes | `Hosted.Restore`: mappings, plus unsettled operations resubmitted by id |
+| Verb | tmux (default) | Rex | ACP (daemon child) | Codex thread (App Server) | Hosted (#517, Cloudflare) |
+|---|---|---|---|---|---|
+| Reserve | placeholder pane | placeholder block (a new tab, or a split beside the old block on restart) | none | none | none |
+| Launch | `respawn-pane -k` with the command | type a launch script's path into the placeholder (`block write`) | spawn with its own process group, lazily on first prompt (today) | `thread/start` through the bridge | `Hosted.Spawn`: allocate, then `CreateAgent` (a reclaimed peer reattaches to its agent and conversation) |
+| Bind | the hook's `agent_pid` and start time | the hook's `agent_pid` and start time | the child pid | the thread id | the hosted agent id, which is the peer id |
+| Stop | proof, SIGTERM or `kill-pane` | proof, SIGTERM or `block.close` | signal its own group, close stdio | `thread/interrupt`, `thread/unsubscribe` | `Hosted.Retire`: `RetireAgent` (a 404 counts as done), then `MarkOffline(retire)`: a soft retirement, final for input; the transcript stays. The Worker's `/abort` (one operation or all) is the non-final control, and the daemon does not expose it |
+| Watch | pid exit (pidfd or kqueue) | `child_exited` / `block_closed` events (not watched yet) | child exit | the bridge's thread-closed event | none: no process. Inbound `Submit` fails loudly if the runtime refuses, reports replay from the Worker outbox, and the gateway socket gates only the agent's outbound mesh tools |
+| Sleep and wake | none | none | none | none | the Worker's own concern (idle, working, parked, failed and retired live in its Gateway). The daemon sees only addressable plus busy: BUSY while a submission is in flight |
+| Attach | `switch-client` or `attach`, then window and pane | the rex app (Mac, iOS), opening the tab | none | to verify (open question) | none; the transcript is observe-only |
+| Adopt | pid and start time reconcile | block ids are never reused, and rex restores blocks across its own restarts | none: does not survive a daemon restart | the bridge resubscribes | `Hosted.Restore`: mappings, plus unsettled operations resubmitted by id |
 
 Two consequences for the socket's shape:
 - **Watch is optional.** For a plug without a process (hosted), "ended"
@@ -283,18 +283,17 @@ Two consequences for the socket's shape:
   tmux is the only detector. `circle_source` is the plug's kind.
 - **Wire unchanged.** `pane_id`, `tmux_session`, `proto.Pane` and the
   ownership record keep their names.
-- **What a second plug needs** (rex, for example): a `container_<plug>.go`
-  that implements `Container`, plus a detector in `hooks/placement.go`.
-  Routing a peer to its plug also needs the place's kind on the wire
-  (`proto.Pane` has none today). That is the one schema addition, and it
-  is left to the PR that adds the plug.
-- **Known gap: pane runtime metadata.** `PaneRunsPeer` and the
-  destructive proof's metadata mode still read the ws-hook's metadata
-  through `LocalPane` and `hooks.ReadPaneRuntimeMetadata`. That metadata is
-  a file keyed by tmux server socket and pane id (`WSHookMetaPath`). A
-  second plug needs this read, and the hook's write, to go through the plug
-  (or be keyed by place kind as well). It belongs with the place-kind
-  addition above.
+- **The second plug (rex) as built.** `service/container_rex.go` and a
+  `detectRex` detector in `hooks/placement.go`, both reading blocks
+  through `rexcmd`. The place kind needed no wire field: a rex block id is
+  `block:<uuid>`, a tmux pane id `%N`, so `proto.IsRexBlock` routes
+  `Probe`, `Stop`, `LocalPane`, `PlaceGone` and `PlacePID` to the right
+  plug (`routedContainer`), and `daemon.container` picks only where new
+  spawns go. Pane runtime metadata needed no plug either:
+  `proto.PaneToken` keys it by a block's uuid on its rex server's address.
+  `circle_source` stays `tmux`/`tmux_window`, the wire's name for pane
+  evidence. Rex supports the session boundary only, and its exit events
+  are not watched yet (step 2).
 - **Not yet:** ownership records do not carry the bound runtime identity.
   Step 2's exit watch binds it in memory at registration and adoption.
 

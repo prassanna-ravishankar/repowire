@@ -1,0 +1,1 @@
+{"last_exit":null,"child":{"pid":44306,"user_id":0,"user":"root","name":"login","path":"/usr/bin/login"},"foreground":{"pid":24276,"user_id":502,"user":"dev","name":"claude","path":"/opt/claude","argv0":"claude","cwd":"/work/project"},"ancestors":[{"pid":44329,"name":"zsh","cwd":"/work/project"}],"home":"/home/dev"}
