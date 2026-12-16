@@ -36,6 +36,8 @@ type Telegram struct {
 	// echoes is the state each echo of the human's sends last showed
 	// (telegram_echo.go), so an echo is edited only when its state changes.
 	echoes map[string]echoState
+	// warnings decides when a redelivered reply posts its warning (#1445).
+	warnings replyWarnings
 	// receipts pairs the human's sends here with their messages, for 👀
 	// once an agent reads them (receipts.go).
 	receipts readReceipts
