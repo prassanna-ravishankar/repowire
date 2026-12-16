@@ -780,8 +780,12 @@ func TestACutPageKeepsItsAnchors(t *testing.T) {
 	alpha := s.connect(t, map[string]any{"display_name": "alpha", "circle": "1", "backend": "claude-code", "role": "agent", "path": "/work/alpha"}, nil)
 	ctx := context.Background()
 	defer func(r, b int) { traceScanRows, traceScanBatches = r, b }(traceScanRows, traceScanBatches)
+	// Each row a few milliseconds after the last: times are kept to the
+	// millisecond, and a tie would order by random id, moving the failed
+	// send across the frontier.
 	record := func(trace, stage, status string) {
 		t.Helper()
+		time.Sleep(3 * time.Millisecond)
 		if err := s.store.RecordTrace(ctx, trace, "notify", stage, status, "", string(alpha.id), "prass", nil); err != nil {
 			t.Fatal(err)
 		}

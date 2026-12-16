@@ -3,6 +3,7 @@ package mobile
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -327,5 +328,40 @@ func TestResolvedNoteForTheHumansSend(t *testing.T) {
 		if got != c.want {
 			t.Errorf("%s: %q, want %q", c.resolution, got, c.want)
 		}
+	}
+}
+
+// An All page cut short by the daemon's activity scan budget carries a
+// cursor (#1443): the digest follows it until it has the n items asked for,
+// oldest first, or history ends, so "/all 3" never stops at an empty page.
+func TestTheAllDigestFollowsACutPage(t *testing.T) {
+	var paths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.RequestURI())
+		item := func(id, text string) map[string]any {
+			return map[string]any{"id": id, "excerpt": text, "from": map[string]any{"name": "alpha"}}
+		}
+		var page map[string]any
+		switch r.URL.Query().Get("before") {
+		case "":
+			page = map[string]any{"items": []any{}, "older": "c1"}
+		case "c1":
+			page = map[string]any{"items": []any{item("tr-2", "second")}, "older": "c2"}
+		default:
+			page = map[string]any{"items": []any{item("tr-0", "zeroth"), item("tr-1", "first")}, "older": "c3"}
+		}
+		_ = json.NewEncoder(w).Encode(page)
+	}))
+	defer srv.Close()
+	lines, ok := allDigest(context.Background(), NewDaemonPeer(srv.URL, "", "telegram", "", ""), "3", "/all")
+	if !ok || len(lines) != 4 || lines[0] != "Last 3, every agent:" {
+		t.Fatalf("digest = %q", lines)
+	}
+	if !strings.Contains(lines[1], "zeroth") || !strings.Contains(lines[2], "first") || !strings.Contains(lines[3], "second") {
+		t.Fatalf("digest out of order: %q", lines)
+	}
+	want := []string{"/conversation?peer=%2A&zoom=all&limit=3", "/conversation?peer=%2A&zoom=all&limit=3&before=c1", "/conversation?peer=%2A&zoom=all&limit=2&before=c2"}
+	if fmt.Sprint(paths) != fmt.Sprint(want) {
+		t.Fatalf("requests = %q\nwant %q", paths, want)
 	}
 }

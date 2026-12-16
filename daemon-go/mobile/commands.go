@@ -163,6 +163,9 @@ func inboxLine(item map[string]any) string {
 // digest, never pushed (#740 step 4). arg is n as typed ("" for the
 // default). ok is false for a bad n or an unreadable conversation; lines is
 // then the reason.
+// allPages bounds the pages one digest reads.
+const allPages = 8
+
 func allDigest(ctx context.Context, d *DaemonPeer, arg, usage string) (lines []string, ok bool) {
 	n := allDefault
 	if arg != "" {
@@ -172,18 +175,34 @@ func allDigest(ctx context.Context, d *DaemonPeer, arg, usage string) (lines []s
 		}
 		n = min(parsed, allMax)
 	}
-	var page struct {
-		Items []map[string]any `json:"items"`
+	// An All page can end early, at the daemon's activity scan budget, with a
+	// cursor (#1443): follow it until there are n items or history ends.
+	var items []map[string]any // oldest first
+	before := ""
+	for pages := 0; len(items) < n && pages < allPages; pages++ {
+		var page struct {
+			Items []map[string]any `json:"items"`
+			Older *string          `json:"older"`
+		}
+		path := "/conversation?peer=" + url.QueryEscape("*") + "&zoom=all&limit=" + strconv.Itoa(n-len(items))
+		if before != "" {
+			path += "&before=" + url.QueryEscape(before)
+		}
+		resp, err := d.JSON(ctx, http.MethodGet, path, nil, &page)
+		if err != nil || resp.StatusCode >= 300 {
+			return []string{"Couldn't read the conversation: " + daemonDetail(nil, resp, err)}, false
+		}
+		items = append(page.Items, items...)
+		if page.Older == nil {
+			break
+		}
+		before = *page.Older
 	}
-	resp, err := d.JSON(ctx, http.MethodGet, "/conversation?peer="+url.QueryEscape("*")+"&zoom=all&limit="+strconv.Itoa(n), nil, &page)
-	if err != nil || resp.StatusCode >= 300 {
-		return []string{"Couldn't read the conversation: " + daemonDetail(nil, resp, err)}, false
-	}
-	if len(page.Items) == 0 {
+	if len(items) == 0 {
 		return []string{"Nothing yet."}, true
 	}
-	lines = append(lines, fmt.Sprintf("Last %d, every agent:", len(page.Items)))
-	for _, item := range page.Items { // oldest first
+	lines = append(lines, fmt.Sprintf("Last %d, every agent:", len(items)))
+	for _, item := range items { // oldest first
 		from, _ := item["from"].(map[string]any)
 		who := senderLabel(firstText(textField(from, "label"), textField(item, "peer_label")), firstText(textField(from, "name"), textField(item, "peer_name")), firstNonNil(from["remote"], item["remote"]))
 		line := "• " + ageOf(textField(item, "created_at")) + " " + who + ": " + excerptLine(textField(item, "excerpt"))
