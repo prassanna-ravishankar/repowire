@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"maps"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/repowire/repowire/daemon-go/peer"
@@ -322,7 +321,7 @@ func (h *Hub) verifiedPaneIdentity(pane proto.Pane, backend proto.AgentType, pat
 		}
 		return paneVerdict{status: http.StatusForbidden, detail: detail, code: proof.Error}
 	}
-	circle := tmuxEvidenceCircle(h.spawn.boundary, proof.Evidence)
+	circle := proof.Evidence.Circle(h.spawn.boundary)
 	role := proto.RoleAgent
 	if proof.Record != nil {
 		if proof.Record.Backend != string(backend) || service.NormPath(proof.Record.Path) != service.NormPath(path) {
@@ -346,20 +345,6 @@ func (h *Hub) verifiedPaneIdentity(pane proto.Pane, backend proto.AgentType, pat
 		return paneVerdict{status: http.StatusForbidden, detail: "pane-backed runtime registration role contradicts pane evidence"}
 	}
 	return paneVerdict{circle: circle, role: role, status: http.StatusOK}
-}
-
-func tmuxEvidenceCircle(boundary proto.CircleBoundary, evidence *service.TmuxPaneEvidence) string {
-	if evidence == nil {
-		return ""
-	}
-	if boundary == "" {
-		boundary = proto.CircleBoundarySession
-	}
-	session := evidence.SessionName
-	if session == "" {
-		session, _, _ = strings.Cut(evidence.TmuxSession, ":")
-	}
-	return proto.TmuxCircle(boundary, session, evidence.WindowID)
 }
 
 // persistBinding records the session-binding observation and mints a birth

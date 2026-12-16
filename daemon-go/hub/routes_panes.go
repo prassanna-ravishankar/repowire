@@ -3,11 +3,9 @@ package hub
 import (
 	"context"
 	"fmt"
-	"log"
 	"net/http"
 	"path/filepath"
 	"regexp"
-	"strconv"
 	"strings"
 	"time"
 
@@ -32,36 +30,20 @@ type localPane struct {
 }
 
 func listLocalPanes() []localPane {
-	cmd, cancel := service.TmuxCommand("list-panes", "-a", "-F", "#{pane_id}\t#{pane_pid}\t#{pane_current_command}\t#{pane_current_path}\t#{session_name}\t#{window_name}\t#{window_id}")
-	defer cancel()
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		log.Printf("tmux list-panes failed: %v: %s", err, strings.TrimSpace(string(out)))
-		return nil
-	}
 	var panes []localPane
-	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-		parts := strings.Split(line, "\t")
-		if len(parts) != 7 {
-			continue
-		}
-		pid, _ := strconv.Atoi(parts[1])
-		backend := detectPaneBackend(parts[2])
+	for _, p := range service.ListTmuxPanes() {
+		backend := detectPaneBackend(p.Command)
 		confidence := "unknown"
 		if backend != "unknown" {
 			confidence = "hint"
 		}
-		panes = append(panes, localPane{PaneID: parts[0], PID: pid, Command: parts[2], CWD: parts[3], Session: parts[4], Window: parts[5], WindowID: parts[6], DetectedBackend: backend, Confidence: confidence})
-	}
-	if len(panes) == 0 && len(out) > 0 {
-		log.Printf("tmux list-panes returned unparseable output: %q", strings.TrimSpace(string(out)))
+		panes = append(panes, localPane{PaneID: p.ID, PID: p.PID, Command: p.Command, CWD: p.CWD, Session: p.Session, Window: p.Window, WindowID: p.WindowID, DetectedBackend: backend, Confidence: confidence})
 	}
 	return panes
 }
 
-// TmuxPaneLister projects the daemon's tmux snapshot for lifecycle evidence.
-// Keeping the shell call and parser here means orphan discovery and session
-// closure cannot disagree about which panes exist.
+// TmuxPaneLister projects the daemon's tmux snapshot (service.ListTmuxPanes)
+// for lifecycle evidence.
 type TmuxPaneLister struct{}
 
 func (TmuxPaneLister) ListAllPanes() []PaneInfo {

@@ -21,8 +21,8 @@ func foreignFixture(t *testing.T, socket *string) (*SpawnService, *stopContainer
 	t.Setenv("REPOWIRE_CONFIG_DIR", t.TempDir())
 	t.Setenv("HOME", t.TempDir())
 	path, pid := t.TempDir(), os.Getpid()
-	ct := &stopContainer{evidence: map[string]*TmuxPaneEvidence{
-		"%5": {PaneID: "%5", SessionName: "1", TmuxSession: "1:work", CurrentPath: path, PanePID: "1", WindowPanes: 1},
+	ct := &stopContainer{evidence: map[string]*PlaceEvidence{
+		"%5": {PlaceID: "%5", SessionName: "1", Label: "1:work", CurrentPath: path, RootPID: 1},
 	}}
 	own := NewFileOwnership("test-host", ct.Probe)
 	own.MarkSpawned(LocalPane("%5"))
@@ -113,8 +113,8 @@ func TestALegacyHookMetaIsNamedNotTrusted(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	path, pid := t.TempDir(), os.Getpid()
-	ct := &stopContainer{evidence: map[string]*TmuxPaneEvidence{
-		"%5": {PaneID: "%5", SessionName: "1", TmuxSession: "1:work", CurrentPath: path, PanePID: "1", WindowPanes: 1},
+	ct := &stopContainer{evidence: map[string]*PlaceEvidence{
+		"%5": {PlaceID: "%5", SessionName: "1", Label: "1:work", CurrentPath: path, RootPID: 1},
 	}}
 	svc := NewSpawnService(ct, NewFileOwnership("test-host", ct.Probe), nil, nil)
 	pane := "%5"

@@ -274,7 +274,7 @@ func RunWS() int {
 		errf("ws-hook: TMUX_PANE not set")
 		return 1
 	}
-	info := getTmuxInfo()
+	info := detectPlacement()
 	pane := info.Pane
 	// The hook's epoch (#1399): presented on every connect, replaced by the
 	// one the daemon confirms. Without an inherited lock, the hook takes the
@@ -285,7 +285,7 @@ func RunWS() int {
 		errf("ws-hook: pane %s has no known tmux server; its state cannot be kept apart from other servers' panes (#1399)", paneID)
 		return 1
 	}
-	boundary, circle, source, err := tmuxPlacement(info)
+	boundary, circle, source, err := placementCircle(info)
 	if err != nil {
 		errf("ws-hook: load circle boundary: %v", err)
 		return 1
@@ -360,7 +360,7 @@ func RunWS() int {
 		conn.SetReadLimit(proto.FrameReadLimit)
 		connect := wsConnectFrame(displayName, circle, backend, cwd, paneID, source)
 		connect["hook_epoch"] = epoch
-		if target := tmuxSession(info); target != "" {
+		if target := info.Label; target != "" {
 			connect["tmux_session"] = target
 		}
 		if paneID != "" {
@@ -529,8 +529,8 @@ func handleMessage(ctx context.Context, conn *websocket.Conn, ledger *DeliveryLe
 	typ := stringValue(data, "type")
 	if typ == "ping" {
 		safe := paneSafe(pane, expectedCommand)
-		info := getTmuxInfo()
-		pong := map[string]any{"type": "pong", "circle": proto.TmuxCircle(boundary, info.SessionName, info.WindowID)}
+		info := detectPlacement()
+		pong := map[string]any{"type": "pong", "circle": info.circle(boundary)}
 		if safe != nil {
 			pong["pane_alive"] = *safe
 		}

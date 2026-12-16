@@ -73,10 +73,9 @@ func (realPaneProbe) HasRuntimeEvidence(p *proto.Peer) bool {
 	if p.PaneID == nil || *p.PaneID == "" {
 		return false
 	}
-	// tmux display-message -p -t <pane> '#{pane_pid}' exits non-zero if the pane
-	// is gone. Best-effort: any error means "no evidence".
-	out, err := tmuxOutput("display-message", "-p", "-t", *p.PaneID, "#{pane_pid}")
-	return err == nil && len(strings.TrimSpace(string(out))) > 0
+	// tmux answers no pane pid once the pane is gone. Best-effort: any error
+	// means "no evidence".
+	return service.TmuxPanePID(*p.PaneID) != ""
 }
 
 // realProcessProbe implements peer.ProcessProbe for the destructive pane-claim
@@ -121,11 +120,7 @@ func (realProcessProbe) Ancestors(pid int) (map[int]struct{}, bool) {
 }
 
 func (realProcessProbe) PaneRootPID(paneID string) (int, bool) {
-	out, err := tmuxOutput("display-message", "-t", paneID, "-p", "#{pane_pid}")
-	if err != nil {
-		return 0, false
-	}
-	pid, err := strconv.Atoi(strings.TrimSpace(string(out)))
+	pid, err := strconv.Atoi(service.TmuxPanePID(paneID))
 	if err != nil {
 		return 0, false
 	}
@@ -850,13 +845,7 @@ func parseSpawnCommands(raw string) (map[proto.AgentType]string, string) {
 	return commands, ""
 }
 
-// tmuxOutput and psRaw are the bounded forms of the tmux/ps probes above.
-func tmuxOutput(args ...string) ([]byte, error) {
-	cmd, cancel := service.TmuxCommand(args...)
-	defer cancel()
-	return cmd.Output()
-}
-
+// psRaw is the bounded form of the ps probe above.
 func psRaw(args ...string) ([]byte, error) {
 	cmd, cancel := service.BoundedCommand(2*time.Second, "ps", args...)
 	defer cancel()

@@ -6,6 +6,7 @@ package service
 import (
 	"errors"
 	"fmt"
+	"log"
 	"os/exec"
 	"path/filepath"
 	"strconv"
@@ -130,7 +131,7 @@ func (tmuxContainer) Stop(paneID string) bool {
 }
 
 // Probe wraps `tmux display-message` (delegates to realProbeTmuxPane).
-func (tmuxContainer) Probe(paneID string) *TmuxPaneEvidence {
+func (tmuxContainer) Probe(paneID string) *PlaceEvidence {
 	return realProbeTmuxPane(paneID)
 }
 
@@ -176,7 +177,7 @@ func uniqueWindowName(session, base string) string {
 // returning nil when tmux is unavailable, the pane is gone, or the fields are
 // incomplete. This is the default probe seam for NewFileOwnership and the tmux plug's
 // Probe.
-func realProbeTmuxPane(paneID string) *TmuxPaneEvidence {
+func realProbeTmuxPane(paneID string) *PlaceEvidence {
 	if paneID == "" {
 		return nil
 	}
@@ -195,19 +196,21 @@ func realProbeTmuxPane(paneID string) *TmuxPaneEvidence {
 	if len(parts) >= 7 {
 		serverStart, _ = strconv.ParseFloat(parts[6], 64) // older tmux: no start_time, stays 0
 	}
-	windowPanes, err := strconv.Atoi(parts[5])
-	if err != nil || windowPanes < 1 {
+	// window_panes is not kept, but a window that reports no panes is not
+	// evidence.
+	if windowPanes, err := strconv.Atoi(parts[5]); err != nil || windowPanes < 1 {
 		return nil
 	}
-	return &TmuxPaneEvidence{
-		PaneID:      paneID,
+	rootPID, _ := strconv.Atoi(parts[4])
+	return &PlaceEvidence{
+		Kind:        "tmux",
+		PlaceID:     paneID,
 		SessionName: parts[0],
 		WindowID:    parts[1],
-		WindowPanes: windowPanes,
-		TmuxSession: parts[0] + ":" + parts[2],
+		Label:       parts[0] + ":" + parts[2],
 		CurrentPath: parts[3],
-		PanePID:     parts[4],
-		ServerStart: serverStart,
+		RootPID:     rootPID,
+		Epoch:       serverStart,
 	}
 }
 
@@ -224,4 +227,80 @@ func tmuxQuery(args ...string) (string, error) {
 		return "", err
 	}
 	return strings.TrimSpace(string(out)), nil
+}
+
+// TmuxPaneGone asks the daemon's tmux server whether paneID is gone. Only
+// tmux's own answer counts (tmuxPaneGoneFrom); sure is false otherwise, with
+// the error that left it unsure.
+func TmuxPaneGone(paneID string) (gone, sure bool, err error) {
+	// One field, so no separator a locale could rewrite (#1402).
+	cmd, cancel := TmuxCommand("display-message", "-t", paneID, "-p", "#{pane_id}")
+	defer cancel()
+	out, err := cmd.Output()
+	gone, sure = tmuxPaneGoneFrom(paneID, out, err)
+	return gone, sure, err
+}
+
+// tmuxPaneGoneFrom reads tmux's answer for paneID. Only what tmux positively
+// reports is gone: no such pane, or no server on the socket. Any other
+// failure (a timeout, a busy server, an exec error) is not evidence, and
+// sure is false.
+func tmuxPaneGoneFrom(paneID string, out []byte, err error) (gone, sure bool) {
+	if err == nil {
+		return strings.TrimSpace(string(out)) != paneID, true
+	}
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		stderr := string(exit.Stderr)
+		for _, said := range []string{"can't find pane", "no server running", "error connecting to"} {
+			if strings.Contains(stderr, said) {
+				return true, true
+			}
+		}
+	}
+	return false, false
+}
+
+// TmuxPanePID is #{pane_pid} for paneID on the daemon's tmux server, or ""
+// when tmux does not answer (the pane is gone, or no server runs).
+func TmuxPanePID(paneID string) string {
+	cmd, cancel := TmuxCommand("display-message", "-t", paneID, "-p", "#{pane_pid}")
+	defer cancel()
+	out, err := cmd.Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// TmuxPane is one pane of the daemon's tmux server, as list-panes shows it.
+type TmuxPane struct {
+	ID, Command, CWD, Session, Window, WindowID string
+	PID                                         int
+}
+
+// ListTmuxPanes lists every pane of the daemon's tmux server; nil (logged)
+// when tmux does not answer. Orphan discovery and the session-closed gate
+// both read it, so they cannot disagree about which panes exist.
+func ListTmuxPanes() []TmuxPane {
+	cmd, cancel := TmuxCommand("list-panes", "-a", "-F", "#{pane_id}\t#{pane_pid}\t#{pane_current_command}\t#{pane_current_path}\t#{session_name}\t#{window_name}\t#{window_id}")
+	defer cancel()
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		log.Printf("tmux list-panes failed: %v: %s", err, strings.TrimSpace(string(out)))
+		return nil
+	}
+	var panes []TmuxPane
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		parts := strings.Split(line, "\t")
+		if len(parts) != 7 {
+			continue
+		}
+		pid, _ := strconv.Atoi(parts[1])
+		panes = append(panes, TmuxPane{ID: parts[0], PID: pid, Command: parts[2], CWD: parts[3], Session: parts[4], Window: parts[5], WindowID: parts[6]})
+	}
+	if len(panes) == 0 && len(out) > 0 {
+		log.Printf("tmux list-panes returned unparseable output: %q", strings.TrimSpace(string(out)))
+	}
+	return panes
 }

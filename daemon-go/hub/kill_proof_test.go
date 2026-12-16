@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net/http"
 	"os/exec"
-	"strconv"
 	"syscall"
 	"testing"
 
@@ -57,8 +56,8 @@ func newKillProofFixture(t *testing.T, agentPID *int) *killProofFixture {
 	p := &proto.Peer{PeerID: "repow-1-e9cb2c1d", DisplayName: "repowire-4-claude-code",
 		Backend: proto.AgentClaudeCode, Circle: "1", Role: proto.RoleAgent, Path: path, AgentPID: agentPID}
 	reg := &fakeSpawnRegistry{peers: []*proto.Peer{p}}
-	tmux := &fakeTmux{killOK: true, evidence: map[string]*service.TmuxPaneEvidence{
-		pane: {PaneID: pane, SessionName: "1", TmuxSession: "1:repowire", CurrentPath: path, PanePID: strconv.Itoa(occupant), WindowPanes: 1},
+	tmux := &fakeTmux{killOK: true, evidence: map[string]*service.PlaceEvidence{
+		pane: {PlaceID: pane, SessionName: "1", Label: "1:repowire", CurrentPath: path, RootPID: occupant},
 	}}
 	srv, svc := newSpawnTestHub(t, reg, tmux)
 	svc.Ownership().Record(service.OwnershipRecord{PaneID: pane, Path: path, Backend: string(proto.AgentClaudeCode),
@@ -173,7 +172,7 @@ func TestPaneRunsPeerFollowsProcessAncestry(t *testing.T) {
 	shell, child := startShellWithChild(t)
 	sibling := startOccupant(t)
 	pane := "%210"
-	ev := &service.TmuxPaneEvidence{PaneID: pane, PanePID: strconv.Itoa(shell)}
+	ev := &service.PlaceEvidence{PlaceID: pane, RootPID: shell}
 	proc := service.NewProcessControl()
 	peerWith := func(pid int) *proto.Peer { return &proto.Peer{PeerID: "repow-1-x", AgentPID: &pid} }
 
@@ -198,7 +197,7 @@ func TestPaneRunsPeerRejectsARecycledMetadataPID(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	shell, child := startShellWithChild(t)
 	pane := "%211"
-	ev := &service.TmuxPaneEvidence{PaneID: pane, PanePID: strconv.Itoa(shell)}
+	ev := &service.PlaceEvidence{PlaceID: pane, RootPID: shell}
 	proc := service.NewProcessControl()
 	p := &proto.Peer{PeerID: "repow-1-y"}
 
@@ -246,7 +245,7 @@ func TestPaneRunsPeerNeedsAReadableStartTime(t *testing.T) {
 	}
 	pane := "%212"
 	writeSpawnTestPaneMeta(t, pane, map[string]any{"peer_id": "repow-1-w", "agent_pid": occupant, "agent_started": started})
-	ev := &service.TmuxPaneEvidence{PaneID: pane, PanePID: strconv.Itoa(occupant)} // pid is the root: no ps for ancestry
+	ev := &service.PlaceEvidence{PlaceID: pane, RootPID: occupant} // pid is the root: no ps for ancestry
 	p := &proto.Peer{PeerID: "repow-1-w"}
 	if !service.PaneRunsPeer(service.NewProcessControl(), ev, p) {
 		t.Fatal("a matching start time proves the pane")

@@ -492,7 +492,7 @@ func (h *Hub) planRestart(ctx context.Context, p *proto.Peer, req RestartPeerReq
 
 	// Destructive authority is not guessed: a live runtime needs pane proof.
 	plan.proof = h.spawn.svc.DestructivePaneProof(h.spawn.proc, p)
-	var oldPane *service.TmuxPaneEvidence
+	var oldPane *service.PlaceEvidence
 	if plan.proof.PaneID != "" {
 		oldPane = svc.Container().Probe(plan.proof.PaneID)
 	}
@@ -503,14 +503,14 @@ func (h *Hub) planRestart(ctx context.Context, p *proto.Peer, req RestartPeerReq
 	if plan.pid <= 0 && plan.proof.OK && oldPane != nil {
 		// No recorded agent pid (codex app-server peers report none): the
 		// pane's root process is the runtime when its program is the backend's.
-		if root := atoiOrZero(oldPane.PanePID); root > 0 {
+		if root := oldPane.RootPID; root > 0 {
 			if argv, _ := proc.Args(root); len(argv) > 0 && detectPaneBackend(argv[0]) == string(p.Backend) {
 				plan.pid = root
 			}
 		}
 	}
 	pidVerified := plan.proof.OK && oldPane != nil && plan.pid > 0 && proc.Alive(plan.pid) &&
-		proc.InTree(plan.pid, atoiOrZero(oldPane.PanePID))
+		proc.InTree(plan.pid, oldPane.RootPID)
 	paneGone := plan.proof.ErrCode == "missing_pane" || plan.proof.ErrCode == "pane_not_live"
 	switch {
 	case pidVerified:
@@ -1196,11 +1196,6 @@ func waitReason(err error, timeout string) string {
 		return "cancelled"
 	}
 	return timeout
-}
-
-func atoiOrZero(s string) int {
-	n, _ := strconv.Atoi(s)
-	return n
 }
 
 // roleClaimer and eventRegistry are optional registry seams (*peer.Registry

@@ -1,6 +1,7 @@
 # Agent container: is tmux still required?
 
-Status: design, not built (2026-11-24). Asked by Prass: "see if tmux is
+Status: step 1 done, step 2 observing (2026-12-16; design 2026-11-24).
+Asked by Prass: "see if tmux is
 still required ... we just use it now as an agent container to handle
 spawn/kill."
 
@@ -30,12 +31,12 @@ to drive offline state.
 
 | Job | Where (daemon-go/) | Still needs tmux? |
 |---|---|---|
-| Spawn: create a pane (new session, new window or split), then `respawn-pane -k` it with the command | `service/spawn_service.go` (`realTmuxController.CreatePane`, `Spawn`, `tmuxStartCommand`, `ensureSession`, `uniqueWindowName`) | Yes for placement. The command line, env and PATH capture (`commandWithEnv`) are not tmux-specific. |
+| Spawn: create a pane (new session, new window or split), then `respawn-pane -k` it with the command | `service/container_tmux.go` (`Reserve`, `Launch`, `tmuxStartCommand`, `ensureSession`, `uniqueWindowName`) | Yes for placement. The command line, env and PATH capture (`commandWithEnv`) are not tmux-specific. |
 | Kill: `kill-pane` once destructive proof holds | `hub/routes_spawn.go` (`handleKillPeer`, `destructiveProof`), `service/pane_ownership.go`, `hooks/common.go` (`paneSafe`, `findExpectedAgentPID`) | The kill handle is a pane id. The proof is mostly process-table inference: the pane's root pid, the agent pid, its start time, and the command. |
-| Restart: reserve a placeholder pane beside the old one, SIGTERM the old runtime and wait for its pid (so it flushes its session file), then for its pane, then launch into the reserved pane; fork starts a sibling and leaves the source running | `hub/peer_restart.go` (`Reserve`, `KillPane`, `ProbePane`), `routes_spawn.go` (`handleForkBackend`) | Yes, through the same controller. The order is safety-critical and must survive any refactor. |
+| Restart: reserve a placeholder pane beside the old one, SIGTERM the old runtime and wait for its pid (so it flushes its session file), then for its pane, then launch into the reserved pane; fork starts a sibling and leaves the source running | `hub/peer_restart.go` (`Container.Reserve`, `Stop`, `Probe`), `routes_spawn.go` (`handleForkBackend`) | Yes, through the same Container. The order is safety-critical and must survive any refactor. |
 | Exit and liveness: tmux hooks `pane-exited`, `session-closed`, renames, `client-detached`; the ws-hook's `pane_alive` in pong; three strikes in reconcile | `cli/install.go` (`installTmuxLifecycle`), `hub/routes_lifecycle.go`, `hooks/ws.go` (`handleMessage` ping), `peer/reconcile.go` (`demoteUnsafeConnectedPeers`, `runtimeEvidenceIDs`) | Yes. This is where the spurious `session_closed` came from (#376 added the evidence gate). |
 | Identity binding: a pane-backed registration must match spawn ownership | `hub/routes_peer_lifecycle.go` (bootstrap), `service/pane_ownership.go`, spawn hints (`writeHint`) | A pane id is the binding key; the spawn hint carries it to late registrants (Codex). |
-| Circle binding: the tmux session name or stable window id (`daemon.circle_boundary`) is the circle, and it is enforced: a pane-backed registration whose circle contradicts live tmux evidence is refused | `proto.TmuxCircle`, `hooks/common.go` (`getTmuxInfo`, `tmuxPlacement`), `hub/ws.go`, `hub/routes_peer_lifecycle.go` (bootstrap check), `codexbridge/bridge.go` (`threadTmuxPlacement`, else a fallback or `REPOWIRE_CODEX_CIRCLE`) | For pane-backed peers, yes: tmux is evidence, not just a default. CLI spawn outside tmux needs `--circle`; the Codex bridge has its own fallback. |
+| Circle binding: the tmux session name or stable window id (`daemon.circle_boundary`) is the circle, and it is enforced: a pane-backed registration whose circle contradicts live tmux evidence is refused | `proto.TmuxCircle`, `hooks/placement.go` (`detectPlacement`, `placementCircle`), `hub/ws.go`, `hub/routes_peer_lifecycle.go` (bootstrap check), `codexbridge/bridge.go` (`threadTmuxPlacement`, else a fallback or `REPOWIRE_CODEX_CIRCLE`) | For pane-backed peers, yes: tmux is evidence, not just a default. CLI spawn outside tmux needs `--circle`; the Codex bridge has its own fallback. |
 | Human attach and observe | Not in Repowire: the human runs `tmux attach` or switches windows. `GET /panes/orphans` and `POST /panes/{id}/link` adopt unknown panes. | Yes, and it is the one job with no replacement today. |
 | Survive a daemon restart | tmux's own server; `peer_restart`/startup restore (#371) re-binds panes | Yes. ACP children die with the daemon (`service/acp.go`, `ACPManager.Close`). |
 | Message delivery and seeding | Not tmux. The ws-hook delivers to Claude's inbox socket (`hooks/ws.go`, `injectClaudeInbox`); a spawn seed goes through the ordinary ask and notify path (`routes_spawn.go`, `deliverSpawnSeed`) | No. Keystroke injection was removed; no `send-keys` call remains. |
@@ -192,7 +193,7 @@ Two consequences for the socket's shape:
 
 ### What moves
 
-- `TmuxController` becomes the tmux plug, and `PaneOwnership` becomes
+- `TmuxController` becomes the tmux plug (done in slice 1), and `PaneOwnership` becomes
   ownership records keyed by peer id that carry the placement and the bound
   runtime identity.
 - `ACPManager`'s process ownership becomes the ACP plug, and the Codex
@@ -237,7 +238,8 @@ Two consequences for the socket's shape:
 
 ## 4. Order of work
 
-1. **Extract the socket, with no behaviour change.** `TmuxController` and
+1. **Extract the socket, with no behaviour change.** Done; see "Slice 1
+   as built" below. `TmuxController` and
    ownership move behind `Container` and records gain the bound runtime
    identity. Every decision stays on today's paths. Tests prove the
    restart order, the kill proof and pane-death consequences are unchanged.
@@ -256,6 +258,45 @@ Two consequences for the socket's shape:
 4. **The ACP plug,** then the **codex-thread plug,** each with its
    restart-survival statement.
 5. **Optional:** `repowire attach <peer>` over every plug that can attach.
+
+### Slice 1 as built
+
+- **Daemon socket** (`service/container.go`): `Container` is `Kind`,
+  `Reserve`, `Launch`, `Stop` and `Probe`. `Probe` answers a plug-neutral
+  `PlaceEvidence`: kind, place id, the session and window that circles
+  are read from (`Circle(boundary)`), a label (stored as `tmux_session`),
+  the working directory, the root pid, and the epoch the plug's ids are
+  unique within (the tmux server's start). Destructive proof
+  (`PaneRunsPeer`), ownership validation, bootstrap circle checks, spawn
+  placement and restart read only that type.
+- **Optional verbs** are interfaces a plug may implement:
+  `LayoutDescriber` (tmux) and `PeerContainer` (hosted). A plug that
+  cannot do a verb does not implement it.
+- **One place per plug.** The daemon's tmux calls all live in
+  `service/container_tmux*.go`. Paths that are tmux by nature (orphan
+  panes and link, the `session-closed` gate, hook-epoch pane checks,
+  reconcile's offline evidence) call clearly named tmux-only functions
+  there (`ListTmuxPanes`, `TmuxPaneGone`, `TmuxPanePID`) rather than
+  shelling out themselves.
+- **Hook side** (`hooks/placement.go`): `detectPlacement` says where the
+  hook runs (kind, place id on its server, session, window, label), and
+  tmux is the only detector. `circle_source` is the plug's kind.
+- **Wire unchanged.** `pane_id`, `tmux_session`, `proto.Pane` and the
+  ownership record keep their names.
+- **What a second plug needs** (rex, for example): a `container_<plug>.go`
+  that implements `Container`, plus a detector in `hooks/placement.go`.
+  Routing a peer to its plug also needs the place's kind on the wire
+  (`proto.Pane` has none today). That is the one schema addition, and it
+  is left to the PR that adds the plug.
+- **Known gap: pane runtime metadata.** `PaneRunsPeer` and the
+  destructive proof's metadata mode still read the ws-hook's metadata
+  through `LocalPane` and `hooks.ReadPaneRuntimeMetadata`. That metadata is
+  a file keyed by tmux server socket and pane id (`WSHookMetaPath`). A
+  second plug needs this read, and the hook's write, to go through the plug
+  (or be keyed by place kind as well). It belongs with the place-kind
+  addition above.
+- **Not yet:** ownership records do not carry the bound runtime identity.
+  Step 2's exit watch binds it in memory at registration and adoption.
 
 The smallest first slice is step 1. It is the precondition for everything
 else and changes nothing a user sees. Step 2 is the smallest slice that

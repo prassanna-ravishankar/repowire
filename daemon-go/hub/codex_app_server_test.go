@@ -63,7 +63,7 @@ func TestSpawnRefusesEmbeddedCodexLaunch(t *testing.T) {
 func TestDoctorExplainsCodexPeerOffAppServer(t *testing.T) {
 	t.Setenv("REPOWIRE_CONFIG_DIR", t.TempDir())
 	path, pane := t.TempDir(), "%81"
-	tmux := &fakeTmux{evidence: map[string]*service.TmuxPaneEvidence{pane: {PaneID: pane, TmuxSession: "mesh:work", CurrentPath: path}}}
+	tmux := &fakeTmux{evidence: map[string]*service.PlaceEvidence{pane: {PlaceID: pane, Label: "mesh:work", CurrentPath: path}}}
 	h := newTestHub(t)
 	h.WithSpawn(service.NewSpawnService(tmux, service.NewFileOwnership("test-host", tmux.Probe), nil, nil), nil, nil, "test-host", proto.CircleBoundarySession)
 	mux := http.NewServeMux()

@@ -4,10 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"errors"
 	"log"
-	"os/exec"
-	"strings"
 	"sync"
 	"time"
 
@@ -247,35 +244,11 @@ func (h *Hub) paneGone(pane proto.Pane) bool {
 	if pane.ID == "" || !pane.Same(service.LocalPane(pane.ID)) {
 		return false
 	}
-	// One field, so no separator a locale could rewrite (#1402).
-	cmd, cancel := service.TmuxCommand("display-message", "-t", pane.ID, "-p", "#{pane_id}")
-	defer cancel()
-	out, err := cmd.Output()
-	gone, sure := paneGoneFrom(pane.ID, out, err)
+	gone, sure, err := service.TmuxPaneGone(pane.ID)
 	if !sure {
 		log.Printf("hook epochs: could not tell whether pane %s is alive (%v); its hold stands", pane.ID, err)
 	}
 	return gone
-}
-
-// paneGoneFrom reads tmux's answer for paneID. Only what tmux positively
-// reports is gone: no such pane, or no server on the socket. Any other
-// failure (a timeout, a busy server, an exec error) is not evidence, and
-// sure is false.
-func paneGoneFrom(paneID string, out []byte, err error) (gone, sure bool) {
-	if err == nil {
-		return strings.TrimSpace(string(out)) != paneID, true
-	}
-	var exit *exec.ExitError
-	if errors.As(err, &exit) {
-		stderr := string(exit.Stderr)
-		for _, said := range []string{"can't find pane", "no server running", "error connecting to"} {
-			if strings.Contains(stderr, said) {
-				return true, true
-			}
-		}
-	}
-	return false, false
 }
 
 // refuseStaleHook answers a connect the epoch rules refuse: a hook that no

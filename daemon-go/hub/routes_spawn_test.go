@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strconv"
 	"testing"
 
 	clienthooks "github.com/repowire/repowire/daemon-go/hooks"
@@ -98,7 +97,7 @@ type fakeTmux struct {
 	spawnConfig service.SpawnConfig
 	killed      []string
 	killOK      bool
-	evidence    map[string]*service.TmuxPaneEvidence
+	evidence    map[string]*service.PlaceEvidence
 }
 
 func (f *fakeTmux) Kind() string { return "tmux" }
@@ -114,7 +113,7 @@ func (f *fakeTmux) Stop(paneID string) bool {
 	f.killed = append(f.killed, paneID)
 	return f.killOK
 }
-func (f *fakeTmux) Probe(paneID string) *service.TmuxPaneEvidence { return f.evidence[paneID] }
+func (f *fakeTmux) Probe(paneID string) *service.PlaceEvidence { return f.evidence[paneID] }
 
 func newHermeticSpawnService(t *testing.T, tmux *fakeTmux, own service.PaneOwnership, commands map[proto.AgentType]string, allowedPaths []string) *service.SpawnService {
 	t.Helper()
@@ -167,9 +166,9 @@ func TestWindowBoundarySpawnUsesSourcePaneEvidence(t *testing.T) {
 	root, pane := t.TempDir(), "%12"
 	tmux := &fakeTmux{
 		spawnResult: service.SpawnResult{DisplayName: "worker", TmuxSession: "mesh:work", PaneID: "%13"},
-		evidence: map[string]*service.TmuxPaneEvidence{
-			pane: {PaneID: pane, SessionName: "mesh", WindowID: "@7", TmuxSession: "mesh:work", CurrentPath: root},
-			"@7": {PaneID: pane, SessionName: "mesh", WindowID: "@7", TmuxSession: "mesh:work", CurrentPath: root},
+		evidence: map[string]*service.PlaceEvidence{
+			pane: {PlaceID: pane, SessionName: "mesh", WindowID: "@7", Label: "mesh:work", CurrentPath: root},
+			"@7": {PlaceID: pane, SessionName: "mesh", WindowID: "@7", Label: "mesh:work", CurrentPath: root},
 		},
 	}
 	own := service.NewFileOwnership("test-host", tmux.Probe)
@@ -534,7 +533,7 @@ func TestDestructivePaneProof_VerifiedByPaneMetadata(t *testing.T) {
 	t.Setenv("REPOWIRE_CONFIG_DIR", t.TempDir())
 
 	pane, occupant := "%77", startOccupant(t)
-	tmux := &fakeTmux{killOK: true, evidence: map[string]*service.TmuxPaneEvidence{pane: {PaneID: pane, TmuxSession: "sess", PanePID: strconv.Itoa(occupant)}}}
+	tmux := &fakeTmux{killOK: true, evidence: map[string]*service.PlaceEvidence{pane: {PlaceID: pane, Label: "sess", RootPID: occupant}}}
 	own := service.NewFileOwnership("test-host", tmux.Probe)
 	svc := newHermeticSpawnService(t, tmux, own,
 		map[proto.AgentType]string{proto.AgentClaudeCode: "claude"}, []string{t.TempDir()})

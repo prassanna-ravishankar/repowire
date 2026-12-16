@@ -79,7 +79,7 @@ func hookAgentPID(pane proto.Pane) int {
 func handleSession(raw map[string]any, backend string, emitContext bool) int {
 	payload := Normalize(raw, backend)
 	cwd := firstNonempty(payload.CWD, mustGetwd())
-	info := getTmuxInfo()
+	info := detectPlacement()
 	if payload.Event == "SessionEnd" || stringValue(raw, "hook_event_name") == "SessionEnd" {
 		if stringValue(raw, "reason") != "clear" {
 			meta := ReadPaneRuntimeMetadata(info.Pane)
@@ -111,7 +111,7 @@ func handleSession(raw map[string]any, backend string, emitContext bool) int {
 	}
 
 	hint := consumeSpawnHint(cwd, backend)
-	_, circle, circleSource, boundaryErr := tmuxPlacement(info)
+	_, circle, circleSource, boundaryErr := placementCircle(info)
 	if boundaryErr != nil {
 		errf("session: load circle boundary: %v", boundaryErr)
 		lock.Close()
@@ -164,7 +164,7 @@ func handleSession(raw map[string]any, backend string, emitContext bool) int {
 		// inference for older clients.
 		"provenance": map[string]any{"source": "hook", "addressable": true},
 	}
-	if target := tmuxSession(info); target != "" {
+	if target := info.Label; target != "" {
 		request["tmux_session"] = target
 	}
 	if parent := parentPID(agentPID); parent > 0 {

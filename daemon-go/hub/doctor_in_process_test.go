@@ -21,7 +21,7 @@ func TestDoctorDoesNotHoldTheHumanToASocket(t *testing.T) {
 	path, pane := t.TempDir(), "%71"
 	// An agent whose pane is alive stays online through lazy repair with no
 	// socket: the case ONLINE_BUT_NO_WS names.
-	tmux := &fakeTmux{evidence: map[string]*service.TmuxPaneEvidence{pane: {PaneID: pane, TmuxSession: "mesh:work", CurrentPath: path}}}
+	tmux := &fakeTmux{evidence: map[string]*service.PlaceEvidence{pane: {PlaceID: pane, Label: "mesh:work", CurrentPath: path}}}
 	h := newTestHub(t)
 	h.reg.WithReconciliation(nil, nil, paneAlive{}, 0, 0)
 	h.WithSpawn(service.NewSpawnService(tmux, service.NewFileOwnership(host, tmux.Probe), nil, nil), nil, nil, host, proto.CircleBoundarySession)

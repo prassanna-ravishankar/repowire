@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"strings"
 
 	"github.com/repowire/repowire/daemon-go/proto"
 )
@@ -13,8 +14,9 @@ import (
 // agents are later plugs. A place is named by a plug-scoped id (for tmux,
 // the pane id).
 //
-// Slice 1 extracts the socket with today's semantics unchanged: Probe still
-// answers with tmux evidence, and the destructive proof stays in the routes.
+// Callers reason over PlaceEvidence, never over a plug's own vocabulary. A
+// verb a plug cannot honour is an optional interface it does not implement
+// (LayoutDescriber), not a fake.
 type Container interface {
 	// Kind names the plug ("tmux").
 	Kind() string
@@ -26,8 +28,52 @@ type Container interface {
 	// Stop removes the place and what runs in it; true on success. Callers
 	// prove ownership first.
 	Stop(placeID string) bool
-	// Probe returns live evidence for a place, or nil when it is gone.
-	Probe(placeID string) *TmuxPaneEvidence
+	// Probe returns live evidence for a place, or nil when it is gone or the
+	// plug cannot tell.
+	Probe(placeID string) *PlaceEvidence
+}
+
+// PlaceEvidence is what a plug can prove, live, about one place. Destructive
+// proof, ownership validation and restart read it and nothing plug-specific.
+type PlaceEvidence struct {
+	// Kind names the plug that answered ("tmux").
+	Kind string
+	// PlaceID is the plug-scoped id that was probed (a tmux pane id).
+	PlaceID string
+	// SessionName and WindowID place it for daemon.circle_boundary: the
+	// session is the circle under "session", the stable window id under
+	// "window". A plug without windows leaves WindowID empty, and
+	// window-boundary circles then do not resolve.
+	SessionName string
+	WindowID    string
+	// Label is the place's human name, recorded as the peer's and the
+	// ownership record's tmux_session ("session:window" for tmux).
+	Label string
+	// CurrentPath is the working directory the place reports.
+	CurrentPath string
+	// RootPID is the place's root process: a peer's agent must run in its
+	// tree for the place to be the peer's. Zero when the place has none.
+	RootPID int
+	// Epoch is when the plug's id space began (unix seconds; the tmux
+	// server's start). Place ids are unique only within one epoch, so an
+	// ownership record written before it cannot describe this place. Zero
+	// when unknown.
+	Epoch float64
+}
+
+// Circle is the circle this place is in under boundary (session when unset).
+func (e *PlaceEvidence) Circle(boundary proto.CircleBoundary) string {
+	if e == nil {
+		return ""
+	}
+	if boundary == "" {
+		boundary = proto.CircleBoundarySession
+	}
+	session := e.SessionName
+	if session == "" {
+		session, _, _ = strings.Cut(e.Label, ":")
+	}
+	return proto.TmuxCircle(boundary, session, e.WindowID)
 }
 
 // PeerContainer is a plug that owns some peers outright: their execution has

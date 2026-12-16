@@ -37,7 +37,7 @@ func TestHeldSeedArrivesOnThePeersFirstConnection(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := NewHubWithTransport(reg, transport, "")
-	tmux := &fakeTmux{evidence: map[string]*service.TmuxPaneEvidence{pane: {PaneID: pane, SessionName: "1", TmuxSession: "1:work", CurrentPath: path, PanePID: "900"}}}
+	tmux := &fakeTmux{evidence: map[string]*service.PlaceEvidence{pane: {PlaceID: pane, SessionName: "1", Label: "1:work", CurrentPath: path, RootPID: 900}}}
 	h.WithSpawn(service.NewSpawnService(tmux, service.NewFileOwnership("test-host", tmux.Probe), nil, nil), reg, nil, "test-host", proto.CircleBoundarySession)
 	h.spawn.proc = paneProcs{alive: map[int]bool{4242: true}, root: map[int]int{4242: 900}} // the agent runs in its pane (#1200)
 	asks := service.NewAskTracker(0)
@@ -92,7 +92,7 @@ func TestHeldSeedGoesBeforeTheQueuedFollowUp(t *testing.T) {
 	h := NewHubWithTransport(reg, transport, "")
 	h.store = store
 	t.Cleanup(h.CloseBackground) // runs before the store's own cleanup (#1099)
-	tmux := &fakeTmux{evidence: map[string]*service.TmuxPaneEvidence{pane: {PaneID: pane, SessionName: "1", TmuxSession: "1:work", CurrentPath: path, PanePID: "900"}}}
+	tmux := &fakeTmux{evidence: map[string]*service.PlaceEvidence{pane: {PlaceID: pane, SessionName: "1", Label: "1:work", CurrentPath: path, RootPID: 900}}}
 	h.WithSpawn(service.NewSpawnService(tmux, service.NewFileOwnership("test-host", tmux.Probe), nil, nil), reg, nil, "test-host", proto.CircleBoundarySession)
 	h.spawn.proc = paneProcs{alive: map[int]bool{pid: true}, root: map[int]int{pid: 900}} // the agent runs in its pane (#1200)
 	asks := service.NewAskTracker(0)
