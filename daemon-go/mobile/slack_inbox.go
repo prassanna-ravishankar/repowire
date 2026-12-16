@@ -342,13 +342,7 @@ func (b *Slack) onThreadReply(ctx context.Context, threadTS, ts, text string) (h
 		return true, b.sendThread(ctx, threadTS, "✗ Reply failed: "+escapeSlack(daemonDetail(result, resp, nil)))
 	}
 	b.noteSent(ctx, textField(result, "sent_item"), ts)
-	warnOnce(ctx, b.daemon, "slack", result, func(w string) (string, error) {
-		var posted struct {
-			TS string `json:"ts"`
-		}
-		err := b.botAPI(ctx, "chat.postMessage", map[string]any{"channel": b.channel, "thread_ts": threadTS, "text": "⚠️ " + escapeSlack(w)}, &posted)
-		return posted.TS, err
-	})
+	b.warnings.post(ts, result, "slack", func(w string) error { return b.sendThread(ctx, threadTS, "⚠️ "+escapeSlack(w)) })
 	return true, nil
 }
 

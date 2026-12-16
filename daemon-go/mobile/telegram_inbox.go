@@ -417,13 +417,11 @@ func (b *Telegram) replyOn(ctx context.Context, replyTo int64, text string, mess
 		_ = b.react(ctx, messageID, reactionSent)
 		b.noteSent(ctx, textField(result, "sent_item"), messageID)
 	}
-	warnOnce(ctx, b.daemon, "telegram", result, func(w string) (string, error) {
-		id, err := b.sendRef(ctx, "⚠️ "+w, nil)
-		if err != nil || id == 0 {
-			return "", err
-		}
-		return strconv.FormatInt(id, 10), nil
-	})
+	ref := ""
+	if messageID != 0 {
+		ref = strconv.FormatInt(messageID, 10)
+	}
+	b.warnings.post(ref, result, "telegram", func(w string) error { return b.send(ctx, "⚠️ "+w, nil) })
 	return true, nil
 }
 

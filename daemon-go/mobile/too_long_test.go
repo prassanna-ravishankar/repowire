@@ -29,18 +29,15 @@ func recorder(t *testing.T, field string) (*httptest.Server, func() []string) {
 	t.Helper()
 	var mu sync.Mutex
 	var texts []string
-	next := int64(700) // message ids, as Telegram gives them
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var payload map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&payload)
-		mu.Lock()
 		if text, _ := payload[field].(string); text != "" {
+			mu.Lock()
 			texts = append(texts, text)
+			mu.Unlock()
 		}
-		next++
-		id := next
-		mu.Unlock()
-		_, _ = w.Write([]byte(`{"ok":true,"result":{"message_id":` + jsonInt(id) + `}}`))
+		_, _ = w.Write([]byte(`{"ok":true,"result":{}}`))
 	}))
 	t.Cleanup(srv.Close)
 	return srv, func() []string { mu.Lock(); defer mu.Unlock(); return append([]string(nil), texts...) }

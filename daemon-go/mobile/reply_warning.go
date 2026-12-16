@@ -1,31 +1,56 @@
 package mobile
 
 import (
-	"context"
 	"log"
+	"sync"
+	"time"
 )
 
-// warnOnce posts a reply's delivery warning (#1435) under it, once. A repeat
-// of the reply (a redelivered update, a restart) gets the daemon's first
-// outcome back, warning included (#1445), so the posted warning is recorded
-// as a rendering of the reply's own item on this surface: an item already
-// rendered here has had its warning shown. That record is the daemon's, so
-// it outlives a restart, and a reply to the warning continues the thread.
-// A failed post is logged, never a failed reply. post returns the warning's
-// message ref.
-func warnOnce(ctx context.Context, d *DaemonPeer, surface string, result map[string]any, post func(string) (string, error)) {
-	warning, item := textField(result, "warning"), textField(result, "sent_item")
-	if warning == "" || item != "" && d.RenderedRef(ctx, item, surface) != "" {
+// replayWindow is how long the daemon answers a repeated reply with its
+// first outcome (hub/reply_once.go); after it, a repeat is a new reply.
+const replayWindow = 10 * time.Minute
+
+// replyWarnings posts a reply's delivery warning (#1435) once per reply. A
+// repeat of the reply (a redelivered update or envelope) gets the daemon's
+// first outcome back, warning included (#1445); it is posted again only if
+// this bridge never showed it, as when the first attempt's result was lost.
+// The memory is the bridge's: after a restart a replay may post it again,
+// never drop it. Keys are the reply's own message ref on the surface.
+type replyWarnings struct {
+	mu    sync.Mutex
+	shown map[string]time.Time
+}
+
+// post calls send with result's warning unless it was shown for ref within
+// the replay window. A failed post is logged, never a failed reply, and is
+// tried again by the next replay.
+func (r *replyWarnings) post(ref string, result map[string]any, surface string, send func(string) error) {
+	warning := textField(result, "warning")
+	if warning == "" {
 		return
 	}
-	ref, err := post(warning)
-	if err != nil {
+	now := time.Now()
+	r.mu.Lock()
+	for k, at := range r.shown {
+		if now.Sub(at) > replayWindow {
+			delete(r.shown, k)
+		}
+	}
+	_, done := r.shown[ref]
+	r.mu.Unlock()
+	if done && ref != "" {
+		return
+	}
+	if err := send(warning); err != nil {
 		log.Printf("%s: post a reply's warning: %v", surface, err)
 		return
 	}
-	if ref != "" && item != "" {
-		if err := d.RecordRendered(ctx, item, surface, ref); err != nil {
-			log.Printf("%s: record a reply's warning: %v", surface, err)
+	if ref != "" {
+		r.mu.Lock()
+		if r.shown == nil {
+			r.shown = map[string]time.Time{}
 		}
+		r.shown[ref] = now
+		r.mu.Unlock()
 	}
 }
