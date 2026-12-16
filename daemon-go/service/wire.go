@@ -407,6 +407,11 @@ func (w *Wire) reduceAsk(t *WireThread, rows []state.TraceRow, ask *Ask, tracked
 				cur.delivery = "delivered"
 			case r.Stage == "websocket_sent" && r.Detail["transport"] == "deferred" && cur.delivery == "":
 				cur.delivery = "deferred" // a busy or unreachable holder; its Stop hook (or the replay on reconnect) surfaces the ask
+			case r.Stage == "acp_queued" && cur.delivery == "":
+				// Waiting behind an ACP holder's turn, in its inbox: its
+				// prompt is written at the next turn (thread_input_accepted)
+				// (#1450).
+				cur.delivery = "deferred"
 			}
 		}
 		if r.Stage == "closed" {

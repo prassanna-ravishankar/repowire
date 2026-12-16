@@ -337,6 +337,25 @@ func TestWireReadsTheStagesTheDaemonWrites(t *testing.T) {
 		t.Fatalf("busy holder: state %q, want deferred", got.State)
 	}
 
+	// An ask queued behind an ACP holder's turn is deferred until its
+	// prompt is written, then delivered (#1450).
+	acp := func() string {
+		cid, err := w.asks.Register(ctx, RegisterAskParams{FromPeerID: "repow-a", ToPeerID: "repow-b", SkipHistory: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ledger.add(cid, "ask", "created", "ok", "repow-b", "repow-a", time.Now(), nil)
+		ledger.add(cid, "ask", "acp_queued", "ok", "repow-b", "repow-a", time.Now(), map[string]any{"note": "queued in the agent's inbox"})
+		return cid
+	}
+	waiting, written := acp(), acp()
+	ledger.add(written, "ask", "thread_input_accepted", "ok", "repow-b", "repow-a", time.Now(), map[string]any{"transport": "acp"})
+	for cid, want := range map[string]string{waiting: "deferred", written: "delivered"} {
+		if got, _, _ := w.Thread(ctx, cid); got.State != want {
+			t.Errorf("acp ask %s: state %q, want %q", cid, got.State, want)
+		}
+	}
+
 	// wire_show resolves only ask and notify threads.
 	ledger.add("route-1", "route", "route_decision", "", "", "", at, nil)
 	if _, ok, _ := w.Thread(ctx, "route-1"); ok {
