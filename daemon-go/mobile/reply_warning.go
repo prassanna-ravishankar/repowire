@@ -15,24 +15,22 @@ const replayWindow = 10 * time.Minute
 // first outcome back, warning included (#1445); it is posted again only if
 // this bridge never showed it, as when the first attempt's result was lost.
 // The memory is the bridge's: after a restart a replay may post it again,
-// never drop it. Keys are the outcome's sent_item, so a repeat the daemon
-// sent anew (past its replay window, or after its restart) shows its own
-// warning; the reply's message ref when there is none.
+// never drop it. Keys are the reply's own message ref on the surface; a
+// repeat the daemon sent anew (past its replay window, or after its restart)
+// is a fresh outcome, not a duplicate, and shows its own warning.
 type replyWarnings struct {
 	mu    sync.Mutex
 	shown map[string]time.Time
 }
 
-// post calls send with result's warning unless it was shown for ref within
-// the replay window. A failed post is logged, never a failed reply, and is
+// post calls send with result's warning unless result is a replay
+// (duplicate) whose warning was shown within the replay window: a fresh
+// outcome always shows its own. A failed post is logged, never a failed reply, and is
 // tried again by the next replay.
 func (r *replyWarnings) post(ref string, result map[string]any, surface string, send func(string) error) {
 	warning := textField(result, "warning")
 	if warning == "" {
 		return
-	}
-	if item := textField(result, "sent_item"); item != "" {
-		ref = item
 	}
 	now := time.Now()
 	r.mu.Lock()
@@ -41,10 +39,10 @@ func (r *replyWarnings) post(ref string, result map[string]any, surface string, 
 			delete(r.shown, k)
 		}
 	}
-	_, done := r.shown[ref]
+	_, shown := r.shown[ref]
 	r.mu.Unlock()
-	if done && ref != "" {
-		return
+	if shown && ref != "" && result["duplicate"] == true {
+		return // a replay of an outcome already shown
 	}
 	if err := send(warning); err != nil {
 		log.Printf("%s: post a reply's warning: %v", surface, err)
