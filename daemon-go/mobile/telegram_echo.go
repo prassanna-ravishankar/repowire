@@ -54,6 +54,13 @@ func (b *Telegram) echo(ctx context.Context, event map[string]any) {
 			}
 			if err := b.callFormatted(ctx, "sendMessage", payload, chunk, &sent); err != nil {
 				log.Printf("telegram: echo %s: send failed: %v", id, err)
+				// The parts already shown are the item's: a reply to one
+				// continues the thread, as for an inbox push (#1444).
+				if first != 0 {
+					if err := b.daemon.RecordRendered(ctx, id, "telegram", strconv.FormatInt(first, 10), rest...); err != nil {
+						log.Printf("telegram: echo %s: %v", id, err)
+					}
+				}
 				return
 			}
 			if i == 0 {
@@ -65,6 +72,16 @@ func (b *Telegram) echo(ctx context.Context, event map[string]any) {
 		}
 		if err := b.daemon.RecordRendered(ctx, id, "telegram", strconv.FormatInt(first, 10), rest...); err != nil {
 			log.Printf("telegram: echo %s: %v", id, err)
+		}
+	}
+	// A note posted earlier whose record failed is recorded now, not
+	// posted again.
+	pending := prev.note
+	if pending != "" {
+		if err := b.daemon.RecordRendered(ctx, id, "telegram", strconv.FormatInt(first, 10), pending); err != nil {
+			log.Printf("telegram: echo %s: record caveat note: %v", id, err)
+		} else {
+			pending = ""
 		}
 	}
 	if send.Warning != "" && send.Warning != prev.warning {
@@ -79,12 +96,14 @@ func (b *Telegram) echo(ctx context.Context, event map[string]any) {
 		} else if sent.MessageID != 0 {
 			// A reply to the note continues the send's thread, as one to the
 			// echo does, rather than starting a new message (#1444).
-			if err := b.daemon.RecordRendered(ctx, id, "telegram", strconv.FormatInt(first, 10), strconv.FormatInt(sent.MessageID, 10)); err != nil {
+			note := strconv.FormatInt(sent.MessageID, 10)
+			if err := b.daemon.RecordRendered(ctx, id, "telegram", strconv.FormatInt(first, 10), note); err != nil {
 				log.Printf("telegram: echo %s: record caveat note: %v", id, err)
+				pending = note // recorded on the next event
 			}
 		}
 	}
-	b.noteEcho(id, echoState{known: true, state: send.State, warning: send.Warning})
+	b.noteEcho(id, echoState{known: true, state: send.State, warning: send.Warning, note: pending})
 }
 
 // echoState is what an echo last showed: its state line and the caveat
@@ -93,6 +112,7 @@ func (b *Telegram) echo(ctx context.Context, event map[string]any) {
 type echoState struct {
 	known          bool
 	state, warning string
+	note           string // a caveat note posted but not yet recorded as the item's
 }
 
 // echoShown is what an echo last showed.

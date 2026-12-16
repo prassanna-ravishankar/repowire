@@ -44,6 +44,8 @@ type echoDaemon struct {
 	refs     []string // secondary refs recorded: a reply to any finds the item
 	warning  string
 	text     string
+	failCall int // the ordinal of a /rendered call to refuse (0: none)
+	calls    int
 }
 
 func (d *echoDaemon) echoText() string {
@@ -64,6 +66,11 @@ func (d *echoDaemon) serve(t *testing.T) *httptest.Server {
 				"to": map[string]any{"name": "orchestrator-claude-code", "label": "Orchestrator"},
 			}}})
 		case r.URL.Path == "/inbox/inb-9/rendered":
+			d.calls++
+			if d.calls == d.failCall {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
 			var body map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&body)
 			d.rendered = textField(body, "surface_ref")
@@ -223,5 +230,66 @@ func TestEveryPartOfAnEchoFindsTheSend(t *testing.T) {
 	defer d.mu.Unlock()
 	if d.rendered != "301" || len(d.refs) != len(sent)-1 || d.refs[0] != "302" || d.refs[len(d.refs)-1] != jsonInt(int64(300+len(sent))) {
 		t.Fatalf("rendered %q refs %v for %d messages", d.rendered, d.refs, len(sent))
+	}
+}
+
+// A split echo whose later part fails to send still records the parts that
+// landed, so a reply to one continues the thread (#1444).
+func TestAPartlySentEchoRecordsWhatLanded(t *testing.T) {
+	d := &echoDaemon{state: "sent", surface: "app", text: strings.Repeat("word ", 1700)}
+	daemonSrv := d.serve(t)
+	defer daemonSrv.Close()
+	api := newFakeTelegramAPI(t, func(n int, call telegramCall) string {
+		if n >= 3 { // the third part never lands, retried or not
+			return `{"ok":false,"error_code":400,"description":"Bad Request: chat not found"}`
+		}
+		return ""
+	})
+	bot, _ := newSurfaceBot(t, api.URL, daemonSrv.URL)
+	bot.setKeyboard(false)
+	bot.echo(context.Background(), map[string]any{"type": "conversation_item", "item_id": "inb-9", "peer": "repow-o", "from_role": "human", "surface": "app", "op": "added"})
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.rendered != "301" || len(d.refs) != 1 || d.refs[0] != "302" {
+		t.Fatalf("rendered %q refs %v, want 301 and 302 (the parts that landed)", d.rendered, d.refs)
+	}
+}
+
+// A caveat note that posted but could not be recorded is recorded on the
+// next event, and never posted again (#1444).
+func TestACaveatNoteWhoseRecordFailedIsRecordedLater(t *testing.T) {
+	// The echo's record (call 1) succeeds; the note's (call 2) is refused.
+	d := &echoDaemon{state: "sent", surface: "app", warning: "delivery to bob is uncertain; do not resend", failCall: 2}
+	daemonSrv := d.serve(t)
+	defer daemonSrv.Close()
+	api := newFakeTelegramAPI(t, nil)
+	bot, _ := newSurfaceBot(t, api.URL, daemonSrv.URL)
+	bot.setKeyboard(false)
+	event := map[string]any{"type": "conversation_item", "item_id": "inb-9", "peer": "repow-o", "from_role": "human", "surface": "app", "op": "added"}
+	ctx := context.Background()
+	bot.echo(ctx, event)
+	d.mu.Lock()
+	refs := len(d.refs)
+	d.mu.Unlock()
+	if n := len(api.allCalls()); n != 2 || refs != 0 {
+		t.Fatalf("first event: %d telegram calls, %d refs; want the echo and the note, the note unrecorded", n, refs)
+	}
+	event["op"] = "updated"
+	bot.echo(ctx, event)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if n := len(api.allCalls()); n != 2 {
+		t.Fatalf("the note was posted again (%d telegram calls)", n)
+	}
+	if d.rendered != "301" || len(d.refs) != 1 || d.refs[0] != "302" {
+		t.Fatalf("rendered %q refs %v, want the note 302 recorded under 301", d.rendered, d.refs)
+	}
+	// Recorded once: a later event records nothing more.
+	before := d.calls
+	d.mu.Unlock()
+	bot.echo(ctx, event)
+	d.mu.Lock()
+	if d.calls != before {
+		t.Fatalf("the note was recorded again (%d more calls)", d.calls-before)
 	}
 }
