@@ -610,6 +610,19 @@ func (s *Store) MarkInboxRead(ctx context.Context, id, surface string) (changed 
 // agent read it: the read receipt of mail.
 const ReadByRecipient = "recipient"
 
+// SentReadByRecipient reports whether the human's own send traced as
+// traceID carries its recipient's read receipt: proof it was delivered,
+// kept on the item itself (#1442).
+func (s *Store) SentReadByRecipient(ctx context.Context, traceID string) (bool, error) {
+	var read bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM inbox_items
+		WHERE trace_id = ? AND direction = ? AND read_surface = ?)`, traceID, InboxOut, ReadByRecipient).Scan(&read)
+	if err != nil {
+		return false, fmt.Errorf("sent %s read by recipient: %w", traceID, err)
+	}
+	return read, nil
+}
+
 // MarkOutboundRead records that the agent read the human's own message sent
 // as delivery traceID: its read receipt. It returns the item's id; changed is
 // false when it was already read by its agent or there is no such item. A

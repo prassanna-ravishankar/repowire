@@ -39,6 +39,9 @@ type WireLedger interface {
 	// DeliveryQueued is the delivery queue's answer for a notify traced as
 	// pending: still waiting, or gone (drained or expired).
 	DeliveryQueued(ctx context.Context, deliveryID string, now time.Time) (bool, error)
+	// SentReadByRecipient is the inbox's answer for the human's send whose
+	// delivery is doubted: its recipient's read receipt settles it.
+	SentReadByRecipient(ctx context.Context, traceID string) (bool, error)
 }
 
 // WirePeers resolves a party; *peer.Registry satisfies it.
@@ -148,7 +151,7 @@ const (
 )
 
 // Delivery stages that confirm the current assignment reached its holder.
-var wireDelivered = map[string]bool{"thread_input_accepted": true, "pane_injected": true, "remote_delivered": true, "inbox_stored": true, StageRecipientRead: true}
+var wireDelivered = map[string]bool{"thread_input_accepted": true, "pane_injected": true, "remote_delivered": true, "inbox_stored": true}
 
 type wireCandidate struct {
 	id   string
@@ -533,8 +536,16 @@ func (w *Wire) reduceNotify(ctx context.Context, t *WireThread, id string, rows 
 		t.State = "failed"
 	case uncertain:
 		// Sent to another machine whose confirmation was lost: never sent
-		// again, and held by no one here.
+		// again, and held by no one here. Its recipient's read receipt,
+		// kept on the human's item, settles it as delivered.
+		read, err := w.ledger.SentReadByRecipient(ctx, id)
+		if err != nil {
+			return err
+		}
 		t.State = "remote_uncertain"
+		if read {
+			t.State = "delivered"
+		}
 	case remote != "":
 		t.State = remote // the other machine owns the rest
 	case dequeued:

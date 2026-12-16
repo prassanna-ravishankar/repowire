@@ -891,19 +891,9 @@ func (i *Inbox) MarkSentRead(ctx context.Context, traceID string) {
 		return
 	}
 	if changed {
-		// The receipt is proof of delivery on the send's own trace too, so
-		// a doubt about it (delivery_uncertain) reads as settled there as
-		// it does on the item (#1442).
-		if item, err := i.store.InboxItem(ctx, id); err == nil && item != nil {
-			i.trace(ctx, item, StageRecipientRead, "ok", map[string]any{"item_id": item.ID})
-		}
 		i.reg.AddEvent(ctx, "inbox_updated", map[string]any{"item_id": id, "read_by_recipient": true})
 	}
 }
-
-// StageRecipientRead records on the human's send that its recipient read
-// it: a delivery the Wire counts.
-const StageRecipientRead = "recipient_read"
 
 // MarkSentUncertain records on the human's sent item itemID that its
 // delivery may have landed unconfirmed and is not sent again (#1435): a

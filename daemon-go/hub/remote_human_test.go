@@ -996,8 +996,8 @@ func (l lostNoteReply) MachineRequest(ctx context.Context, machine, method, path
 }
 
 // A doubted send its recipient later reads is delivered on the Wire, as the
-// receipt settles it in the conversation; the doubt stays in its history
-// (#1442 review).
+// receipt settles it in the conversation, held by its recipient; the doubt
+// stays in its history (#1442 review).
 func TestARecipientsReadSettlesTheWiresDoubt(t *testing.T) {
 	_, alpha, beta := humanMesh(t)
 	alpha.h.remote.link = lostNoteReply{alpha.h.remote.link}
@@ -1028,8 +1028,8 @@ func TestARecipientsReadSettlesTheWiresDoubt(t *testing.T) {
 	}
 	sentRead(t, alpha, id, true)
 	got, found, err := wire.Thread(ctx, item.TraceID)
-	if err != nil || !found || got.State != "delivered" || got.Open {
-		t.Fatalf("after the read: %q open %v found %v err %v; want delivered", got.State, got.Open, found, err)
+	if err != nil || !found || got.State != "delivered" || got.Open || got.Holder.PeerID != proto.RemotePeerID("beta", string(bob.id)) {
+		t.Fatalf("after the read: %q open %v holder %q found %v err %v; want delivered to bob", got.State, got.Open, got.Holder.PeerID, found, err)
 	}
 	doubted := false
 	for _, st := range got.Stages {

@@ -24,6 +24,7 @@ type fakeWireLedger struct {
 	many   int             // StagesForMany calls
 	turns  map[string]int  // peer -> assistant turns in any window
 	queued map[string]bool // delivery ids still in the queue
+	read   map[string]bool // human's sends read by their recipient
 }
 
 func (f *fakeWireLedger) DeliveryQueued(_ context.Context, id string, _ time.Time) (bool, error) {
@@ -69,6 +70,10 @@ func (f *fakeWireLedger) StagesForMany(_ context.Context, ids []string) (map[str
 		}
 	}
 	return out, nil
+}
+
+func (f *fakeWireLedger) SentReadByRecipient(_ context.Context, traceID string) (bool, error) {
+	return f.read[traceID], nil
 }
 
 func (f *fakeWireLedger) AssistantTurnsBetween(_ context.Context, peer string, _, _ time.Time) (int, error) {
@@ -346,13 +351,23 @@ func TestWireReadsTheStagesTheDaemonWrites(t *testing.T) {
 	}
 	uncertain("notif-uncertain", map[string]any{"item_id": "inb-1", "warning": "uncertain", "to_peer": "beta:repow-x"})
 	uncertain("notif-uncertain-legacy", map[string]any{"item_id": "inb-2", "warning": "uncertain"})
-	for id, holder := range map[string]proto.PeerID{"notif-uncertain": "beta:repow-x", "notif-uncertain-legacy": ""} {
+	// Its recipient's read receipt, kept on the human's item, settles it.
+	uncertain("notif-uncertain-read", map[string]any{"item_id": "inb-3", "warning": "uncertain", "to_peer": "beta:repow-x"})
+	ledger.read = map[string]bool{"notif-uncertain-read": true}
+	for id, want := range map[string]struct {
+		state  string
+		holder proto.PeerID
+	}{
+		"notif-uncertain":        {"remote_uncertain", "beta:repow-x"},
+		"notif-uncertain-legacy": {"remote_uncertain", ""},
+		"notif-uncertain-read":   {"delivered", "beta:repow-x"},
+	} {
 		got, _, err := w.Thread(ctx, id)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got.Open || got.State != "remote_uncertain" || got.Holder.PeerID != holder {
-			t.Errorf("%s = open %v, state %q, holder %q; want closed remote_uncertain held by %q", id, got.Open, got.State, got.Holder.PeerID, holder)
+		if got.Open || got.State != want.state || got.Holder.PeerID != want.holder {
+			t.Errorf("%s = open %v, state %q, holder %q; want closed %s held by %q", id, got.Open, got.State, got.Holder.PeerID, want.state, want.holder)
 		}
 	}
 
