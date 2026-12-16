@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"unicode/utf8"
 )
 
 // The first message after a start sets the chat's reply keyboard (the current
@@ -45,7 +46,7 @@ type echoDaemon struct {
 	refs     []string // secondary refs recorded: a reply to any finds the item
 	warning  string
 	text     string
-	failOne  bool // refuse the first /rendered call
+	failOne  int // refuse this many /rendered calls
 }
 
 func (d *echoDaemon) echoText() string {
@@ -65,8 +66,8 @@ func (d *echoDaemon) serve(t *testing.T) *httptest.Server {
 				"id": "inb-9", "text": d.echoText(), "state": d.state, "surface": d.surface, "delivery_warning": d.warning,
 				"to": map[string]any{"name": "orchestrator-claude-code", "label": "Orchestrator"},
 			}}})
-		case r.URL.Path == "/inbox/inb-9/rendered" && d.failOne:
-			d.failOne = false
+		case r.URL.Path == "/inbox/inb-9/rendered" && d.failOne > 0:
+			d.failOne--
 			w.WriteHeader(http.StatusServiceUnavailable)
 		case r.URL.Path == "/inbox/inb-9/rendered":
 			var body map[string]any
@@ -170,11 +171,10 @@ func TestEchoOfMailReadsSentThenRead(t *testing.T) {
 	}
 }
 
-// An uncertain delivery shows on the echo as a note under it, posted once
-// when the caveat appears, though the send's state is still "sent"; the
-// echo itself is not edited, so its split into messages never moves (#1435
-// review).
-func TestAnEchoShowsAnUncertainDelivery(t *testing.T) {
+// An uncertain delivery shows in the echo's state line, though the send's
+// state is still "sent": the first message is edited, nothing is posted under
+// it, and clearing the caveat removes only the marker (#1440).
+func TestAnEchoShowsAnUncertainDeliveryInItsStateLine(t *testing.T) {
 	d := &echoDaemon{state: "sent", surface: "app"}
 	daemonSrv := d.serve(t)
 	defer daemonSrv.Close()
@@ -184,31 +184,95 @@ func TestAnEchoShowsAnUncertainDelivery(t *testing.T) {
 	event := map[string]any{"type": "conversation_item", "item_id": "inb-9", "peer": "repow-o", "from_role": "human", "surface": "app", "op": "added"}
 	ctx := context.Background()
 	bot.echo(ctx, event)
+	plain := "You (from the app) → Orchestrator · sent\nship <b>it</b>"
+	if all := api.allCalls(); len(all) != 1 || all[0].payload["text"] != plain {
+		t.Fatalf("echo = %+v", all)
+	}
 	d.mu.Lock()
 	d.warning = "delivery to bob is uncertain; do not resend"
 	d.mu.Unlock()
 	event["op"] = "updated"
 	bot.echo(ctx, event)
 	all := api.allCalls()
-	if len(all) != 2 || all[1].method != "sendMessage" || all[1].payload["text"] != "⚠️ delivery to bob is uncertain; do not resend" {
-		t.Fatalf("calls %+v, want a note under the echo", all)
+	want := "You (from the app) → Orchestrator · sent · ⚠️ may not have arrived, don't resend\nship <b>it</b>"
+	if len(all) != 2 || all[1].method != "editMessageText" || all[1].payload["message_id"] != float64(301) || all[1].payload["text"] != want {
+		t.Fatalf("caveat = %+v, want the echo edited to %q", all[len(all)-1], want)
 	}
-	reply, _ := all[1].payload["reply_parameters"].(map[string]any)
-	if reply["message_id"] != float64(301) {
-		t.Fatalf("note replies to %v, want the echo (301)", reply["message_id"])
-	}
-	// The note is the item's too, so a swipe-reply to it continues the
-	// send's thread (#1444); the echo stays the ref edits anchor to.
-	d.mu.Lock()
-	rendered, refs := d.rendered, d.refs
-	d.mu.Unlock()
-	if rendered != "301" || len(refs) != 1 || refs[0] != "302" {
-		t.Fatalf("rendered %q refs %v, want 301 with the note 302", rendered, refs)
-	}
-	// The echo's own text never moved: it was not edited.
-	bot.echo(ctx, event)
+	bot.echo(ctx, event) // the same caveat again: nothing
 	if n := len(api.allCalls()); n != 2 {
-		t.Fatalf("an unchanged caveat posted again (%d calls)", n)
+		t.Fatalf("an unchanged caveat touched the echo (%d calls)", n)
+	}
+	d.mu.Lock()
+	d.warning = ""
+	d.mu.Unlock()
+	bot.echo(ctx, event)
+	all = api.allCalls()
+	if len(all) != 3 || all[2].method != "editMessageText" || all[2].payload["text"] != plain {
+		t.Fatalf("cleared caveat = %+v, want the echo back to %q", all[len(all)-1], plain)
+	}
+}
+
+// A long echo splits the same whatever its state line says, so editing the
+// first message as the send goes sent, then uncertain, then read never moves
+// a boundary (#1440). Bodies of short paragraphs, offset a little each, are
+// the ones a moving header would repack.
+func TestAnEchoKeepsItsSplitAsItsStateChanges(t *testing.T) {
+	para := "a paragraph of some thirty-odd runes"
+	for pad := 0; pad < 48; pad += 4 {
+		body := strings.Repeat("x", pad+1) + strings.Repeat("\n\n"+para, 220)
+		var want []mdChunk
+		for _, send := range []echoSend{
+			{Surface: "app", Label: "alpha", State: "sent", Text: body},
+			{Surface: "app", Label: "alpha", State: "sent", Warning: "uncertain", Text: body},
+			{Surface: "app", Label: "alpha", State: "read", Text: body},
+			{Surface: "app", Label: "alpha", State: "open", Warning: "uncertain", Text: body},
+		} {
+			chunks := echoChunks(send)
+			if len(chunks) < 3 {
+				t.Fatalf("pad %d: not split: %d messages", pad, len(chunks))
+			}
+			header := echoHeader(send)
+			if !strings.HasPrefix(chunks[0].rich, htmlEscape(header)+"\n") || !strings.HasPrefix(chunks[0].plain, header+"\n") {
+				t.Fatalf("pad %d: first message does not start with %q", pad, header)
+			}
+			for _, c := range chunks {
+				if n := utf8.RuneCountInString(c.rich); n > telegramMessageLimit {
+					t.Fatalf("pad %d: a message of %d runes", pad, n)
+				}
+			}
+			chunks[0].rich = strings.TrimPrefix(chunks[0].rich, htmlEscape(header))
+			chunks[0].plain = strings.TrimPrefix(chunks[0].plain, header)
+			if want == nil {
+				want = chunks
+			} else if !slices.Equal(chunks, want) {
+				t.Fatalf("pad %d: %q split differently from the first state", pad, header)
+			}
+		}
+	}
+}
+
+// After a restart the bridge has forgotten what it showed, so it edits a
+// known echo once; replaying the state it already shows changes nothing:
+// the edit is the first message exactly as sent (#1440).
+func TestARestartReplaysAnEchoUnchanged(t *testing.T) {
+	d := &echoDaemon{state: "sent", surface: "app", warning: "uncertain", text: strings.Repeat("a paragraph of some thirty-odd runes\n\n", 220)}
+	daemonSrv := d.serve(t)
+	defer daemonSrv.Close()
+	api := newFakeTelegramAPI(t, nil)
+	event := map[string]any{"type": "conversation_item", "item_id": "inb-9", "peer": "repow-o", "from_role": "human", "surface": "app", "op": "added"}
+	before, _ := newSurfaceBot(t, api.URL, daemonSrv.URL)
+	before.setKeyboard(false)
+	before.echo(context.Background(), event)
+	first := api.allCalls()
+	if len(first) < 2 {
+		t.Fatalf("the echo was not split: %d messages", len(first))
+	}
+	after, _ := newSurfaceBot(t, api.URL, daemonSrv.URL)
+	after.setKeyboard(false)
+	after.echo(context.Background(), event)
+	all := api.allCalls()
+	if len(all) != len(first)+1 || all[len(first)].method != "editMessageText" || all[len(first)].payload["text"] != first[0].payload["text"] {
+		t.Fatalf("replay = %+v, want the first message as sent", all[len(first):])
 	}
 }
 
@@ -233,20 +297,67 @@ func TestEveryPartOfAnEchoFindsTheSend(t *testing.T) {
 	}
 }
 
-// The note's record carries the echo's other parts too, so it recovers a
-// split echo whose own record failed (#1444).
-func TestTheNoteRecordCarriesTheEchoParts(t *testing.T) {
-	d := &echoDaemon{state: "sent", surface: "app", text: strings.Repeat("word ", 1700), warning: "delivery to bob is uncertain; do not resend", failOne: true}
+// An echo whose record fails is tried once more at once, and if that fails
+// too, recorded, every message of it, on the next event for the send, not
+// posted again (#1440 review).
+func TestAnUnrecordedEchoIsRecordedNotRepeated(t *testing.T) {
+	once := &echoDaemon{state: "sent", surface: "app", text: strings.Repeat("word ", 1700), failOne: 1}
+	onceSrv := once.serve(t)
+	defer onceSrv.Close()
+	onceAPI := newFakeTelegramAPI(t, nil)
+	onceBot, _ := newSurfaceBot(t, onceAPI.URL, onceSrv.URL)
+	onceBot.setKeyboard(false)
+	onceBot.echo(context.Background(), map[string]any{"type": "conversation_item", "item_id": "inb-9", "peer": "repow-o", "from_role": "human", "surface": "app", "op": "added"})
+	once.mu.Lock()
+	if once.rendered != "301" || len(once.refs) != len(onceAPI.allCalls())-1 {
+		t.Fatalf("one failed record was not retried: rendered %q refs %d", once.rendered, len(once.refs))
+	}
+	once.mu.Unlock()
+
+	d := &echoDaemon{state: "sent", surface: "app", text: strings.Repeat("word ", 1700), failOne: 2}
 	daemonSrv := d.serve(t)
 	defer daemonSrv.Close()
 	api := newFakeTelegramAPI(t, nil)
 	bot, _ := newSurfaceBot(t, api.URL, daemonSrv.URL)
 	bot.setKeyboard(false)
-	bot.echo(context.Background(), map[string]any{"type": "conversation_item", "item_id": "inb-9", "peer": "repow-o", "from_role": "human", "surface": "app", "op": "added"})
-	sent := api.allCalls() // the parts, then the note
+	event := map[string]any{"type": "conversation_item", "item_id": "inb-9", "peer": "repow-o", "from_role": "human", "surface": "app", "op": "added"}
+	bot.echo(context.Background(), event)
+	sent := len(api.allCalls())
+	if d.rendered != "" || sent < 3 {
+		t.Fatalf("setup: rendered %q after %d messages", d.rendered, sent)
+	}
+	event["op"] = "updated"
+	bot.echo(context.Background(), event)
+	if n := len(api.allCalls()); n != sent {
+		t.Fatalf("the echo was posted again (%d calls, was %d)", n, sent)
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.rendered != "301" || len(d.refs) != len(sent)-1 {
-		t.Fatalf("rendered %q refs %v for %d messages, want every part and the note", d.rendered, d.refs, len(sent))
+	if d.rendered != "301" || len(d.refs) != sent-1 {
+		t.Fatalf("rendered %q refs %v for %d messages", d.rendered, d.refs, sent)
+	}
+}
+
+// The reply keyboard owed after a start never goes on an echo's first
+// message, whose state line is edited (Telegram refuses to edit a message
+// sent with a reply keyboard); the next message carries it (#1440 review).
+func TestAnEchoLeavesTheOwedKeyboardToTheNextMessage(t *testing.T) {
+	d := &echoDaemon{state: "sent", surface: "app"}
+	daemonSrv := d.serve(t)
+	defer daemonSrv.Close()
+	api := newFakeTelegramAPI(t, nil)
+	bot, _ := newSurfaceBot(t, api.URL, daemonSrv.URL)
+	bot.setKeyboard(true)
+	bot.echo(context.Background(), map[string]any{"type": "conversation_item", "item_id": "inb-9", "peer": "repow-o", "from_role": "human", "surface": "app", "op": "added"})
+	bot.handleInboxItem(context.Background(), inboxFrame("inb-1", "notify", "one", "", nil))
+	sent := api.sent()
+	if len(sent) != 2 {
+		t.Fatalf("sent = %d", len(sent))
+	}
+	if _, has := sent[0].payload["reply_markup"]; has {
+		t.Fatalf("the echo carried the keyboard: %v", sent[0].payload["reply_markup"])
+	}
+	if markup, _ := sent[1].payload["reply_markup"].(map[string]any); markup["keyboard"] == nil {
+		t.Fatalf("the next message's markup = %v", sent[1].payload["reply_markup"])
 	}
 }

@@ -71,9 +71,17 @@ func surfaceWords(surface string) string {
 	return surface
 }
 
+// echoCaveat marks an echo whose delivery to another machine is uncertain
+// (#1435): short, in the state line, with the full warning in the dashboard.
+const echoCaveat = "⚠️ may not have arrived, don't resend"
+
 // echoHeader is an echo's first line: who wrote it, from where, to whom, and
 // how the send stands.
-func echoHeader(s echoSend) string {
+func echoHeader(s echoSend) string { return echoAddress(s) + echoStateLine(s) }
+
+// echoAddress is the part of an echo's header that never changes: who wrote
+// it, from where, to whom.
+func echoAddress(s echoSend) string {
 	head := "You"
 	if where := surfaceWords(s.Surface); where != "" {
 		head += " (from " + where + ")"
@@ -81,10 +89,20 @@ func echoHeader(s echoSend) string {
 	if s.Label != "" {
 		head += " → " + s.Label
 	}
-	if words := sendStateWords(s.State); words != "" {
-		head += " · " + words
-	}
 	return head
+}
+
+// echoStateLine is the part of an echo's header that follows the send: its
+// state words, then the caveat while its delivery is uncertain.
+func echoStateLine(s echoSend) string {
+	line := ""
+	if words := sendStateWords(s.State); words != "" {
+		line += " · " + words
+	}
+	if s.Warning != "" {
+		line += " · " + echoCaveat
+	}
+	return line
 }
 
 // EchoSend reads one of the human's sends as GET /conversation shows it: the
