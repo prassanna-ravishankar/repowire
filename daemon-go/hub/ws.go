@@ -995,7 +995,7 @@ func (h *Hub) queuedFrame(ctx context.Context, id proto.PeerID, toName proto.Dis
 	if d.Kind == state.DeliveryAsk && d.CorrelationID != nil && h.ask != nil && h.ask.asks != nil {
 		ask, ok := h.ask.asks.Get(*d.CorrelationID)
 		if !ok || ask.Closed || ask.ToPeerID != id {
-			if _, err := h.store.DeleteDelivery(ctx, d.DeliveryID); err != nil {
+			if _, err := h.store.DropDelivery(ctx, d.DeliveryID, "ask_settled"); err != nil {
 				log.Printf("ws: drop settled ask copy %s for %s failed: %v", d.DeliveryID, id, err)
 			}
 			return nil, false

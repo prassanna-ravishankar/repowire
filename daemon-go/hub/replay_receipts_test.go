@@ -247,6 +247,49 @@ func TestAnAskGivenUpRecordsItsClose(t *testing.T) {
 	}
 }
 
+// A queued copy of an ask that closed while it waited is discarded, not
+// handed over: its trace says dropped (ask_settled) for the holder, never
+// dequeued (#1438).
+func TestASettledAsksCopyIsDroppedNotDequeued(t *testing.T) {
+	s := newMailStack(t)
+	ctx := context.Background()
+	id, _ := receiptsAgent(t, s, "beta")
+	cid, err := s.h.ask.asks.Register(ctx, service.RegisterAskParams{FromPeerID: "repow-1-asker", FromPeerName: "asker", ToPeerID: id, ToPeerName: "beta", Text: "still?"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.store.RecordTrace(ctx, cid, "ask", "created", "", cid, string(id), "repow-1-asker", nil); err != nil {
+		t.Fatal(err)
+	}
+	row, err := s.store.EnqueueDelivery(ctx, state.QueuedDelivery{PeerID: string(id), Kind: state.DeliveryAsk, CorrelationID: &cid,
+		FromPeerName: "asker", ToPeerName: "beta", Text: "still?"}, 3600, 10, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := s.h.ask.asks.Close(ctx, cid, "cancelled"); !ok {
+		t.Fatal("close")
+	}
+	if _, sent := s.h.queuedFrame(ctx, id, "beta", *row); sent {
+		t.Fatal("a settled ask's copy went out")
+	}
+	if len(queuedFor(t, s, id)) != 0 {
+		t.Fatal("the settled copy is still queued")
+	}
+	rows, _ := s.store.StagesFor(ctx, cid)
+	var dropped bool
+	for _, r := range rows {
+		if r.Stage == state.QueueDequeued {
+			t.Fatalf("a discarded copy reads dequeued: %+v", r)
+		}
+		if r.Stage == state.QueueDropped && r.PeerID == string(id) && r.Detail["reason"] == "ask_settled" {
+			dropped = true
+		}
+	}
+	if !dropped {
+		t.Fatalf("no dropped stage for the holder in %+v", rows)
+	}
+}
+
 // An ask given up undelivered reads lost to its sender.
 func TestAnUndeliveredAskReadsLost(t *testing.T) {
 	if outcome, _ := service.SendOutcome(&service.Ask{}, service.CloseUndelivered); outcome != service.ResolutionLost {

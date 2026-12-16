@@ -421,6 +421,17 @@ func (s *Store) DeleteDelivery(ctx context.Context, deliveryID string) (bool, er
 	return n > 0, nil
 }
 
+// DropDelivery removes one queued delivery by id without handing it over,
+// recording it as dropped for reason: an ask copy whose ask closed or moved
+// while it waited. It returns whether a row was removed.
+func (s *Store) DropDelivery(ctx context.Context, deliveryID, reason string) (bool, error) {
+	n, err := s.removeQueued(ctx, QueueDropped, reason, "delivery_id = ?", deliveryID)
+	if err != nil {
+		return false, fmt.Errorf("drop delivery %s: %w", deliveryID, err)
+	}
+	return n > 0, nil
+}
+
 // ParkDelivery marks a queued delivery that no peer could read (its frame is
 // over the read limit) as parked, with its encoded size, so replays skip it
 // and it is journaled once (rfcs/text-limits.md rule 3). The row is kept
@@ -471,7 +482,7 @@ func deleteExpiredTx(ctx context.Context, tx *sql.Tx, cutoffISO string) error {
 const (
 	QueueDequeued = "dequeued" // handed to the reconnected peer (replayed or drained); not a receipt
 	QueueExpired  = "expired"  // its TTL passed first
-	QueueDropped  = "dropped"  // removed undelivered: the per-peer cap, or a peer that cannot take input
+	QueueDropped  = "dropped"  // removed undelivered: the per-peer cap, a peer that cannot take input, or an ask that closed or moved
 	QueueLost     = "lost"     // replayed MaxReplayAttempts times and never taken
 )
 
