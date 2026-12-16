@@ -326,7 +326,11 @@ func (h *Hub) handleDeliveriesPending(w http.ResponseWriter, r *http.Request) {
 	// Their traces already say dequeued, so each is recorded dropped too.
 	if target, terr := h.session.reg.ResolvePeer(string(resolved), nil); terr == nil && target != nil && proto.RequireAddressable(nil, target) != nil {
 		if rec, ok := h.session.store.(dropRecorder); ok {
-			if err := rec.RecordDropped(r.Context(), drained, "peer_not_addressable"); err != nil {
+			// The rows are gone already: the record outlives the request.
+			wctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
+			err := rec.RecordDropped(wctx, drained, "peer_not_addressable")
+			cancel()
+			if err != nil {
 				log.Printf("deliveries: record late-denied drain for %s: %v", resolved, err)
 			}
 		}

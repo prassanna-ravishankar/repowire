@@ -577,6 +577,12 @@ func removeQueuedTx(ctx context.Context, tx *sql.Tx, outcome, reason, where stri
 	return int(n), nil
 }
 
+// FailedDrop are the reasons a dropped copy failed to reach its peer: the
+// per-peer cap made room, or the peer can no longer take input. Any other
+// drop is intended (the ask moved, closed or was already settled) and is
+// recorded ok, so a trace reads it as no failure.
+var FailedDrop = map[string]bool{"queue_cap": true, "peer_not_addressable": true}
+
 // queueExit is a traced queue row as it leaves: its trace, and whether its
 // ask's close is already recorded.
 type queueExit struct {
@@ -592,7 +598,7 @@ func recordExitsTx(ctx context.Context, tx *sql.Tx, exits []queueExit, outcome, 
 			stage, why = QueueDropped, "ask_settled"
 		}
 		status := "fail"
-		if stage == QueueDequeued {
+		if stage == QueueDequeued || (stage == QueueDropped && !FailedDrop[why]) {
 			status = "ok"
 		}
 		var detail map[string]any

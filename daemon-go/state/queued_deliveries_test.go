@@ -701,7 +701,7 @@ func TestASettledAsksCopyNeverReadsUndelivered(t *testing.T) {
 		rows, _ := s.StagesFor(ctx, cid)
 		r := rows[len(rows)-1]
 		reason, _ := r.Detail["reason"].(string)
-		if want := map[bool]string{true: "ok", false: "fail"}[r.Stage == QueueDequeued]; r.Status != want {
+		if want := map[bool]string{true: "ok", false: "fail"}[r.Stage == QueueDequeued || (r.Stage == QueueDropped && !FailedDrop[reason])]; r.Status != want {
 			t.Errorf("%s %s status = %q, want %q", cid, r.Stage, r.Status, want)
 		}
 		return r.Stage, reason
