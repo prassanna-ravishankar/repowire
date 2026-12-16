@@ -649,7 +649,14 @@ func TestQueueRecordsEachTracedAskOutcomeUnderItsCorrelationID(t *testing.T) {
 		t.Errorf("the sweep left %d rows", len(left))
 	}
 	// The conversation reads why a copy was dropped.
-	if traces, err := s.TracesAbout(ctx, "repow-c", nil, 10); err != nil || len(traces) == 0 || traces[0].Stage != QueueDropped || traces[0].Reason != "reassigned" {
+	traces, err := s.TracesAbout(ctx, "repow-c", nil, 10)
+	reason := ""
+	for _, tr := range traces {
+		if tr.Stage == QueueDropped {
+			reason = tr.Reason
+		}
+	}
+	if err != nil || reason != "reassigned" {
 		t.Errorf("activity traces = %+v %v", traces, err)
 	}
 	settled, err := s.SettledTraces(ctx, []string{"n-expired", "ask-expired", "ask-moved"})

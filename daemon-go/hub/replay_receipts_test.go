@@ -205,7 +205,8 @@ func TestARowNeverTakenIsGivenUpAsLost(t *testing.T) {
 	}
 }
 
-// An agent's ask whose queued copy is given up closes undelivered, and its
+// An agent's ask whose queued copy is given up closes undelivered (only its
+// holder's copy closes it), and its
 // trace keeps how: the queue's lost stage for the holder, and the closed
 // stage with queue_outcome lost, so its history outlives the tracker
 // (#1438).
@@ -224,6 +225,16 @@ func TestAnAskGivenUpRecordsItsClose(t *testing.T) {
 		FromPeerName: "asker", ToPeerName: "beta", Text: "there?"}, 3600, 10, time.Time{})
 	if err != nil {
 		t.Fatal(err)
+	}
+	// A copy left for a former holder never closes the ask.
+	former, err := s.store.EnqueueDelivery(ctx, state.QueuedDelivery{PeerID: "repow-1-former", Kind: state.DeliveryAsk, CorrelationID: &cid,
+		FromPeerName: "asker", ToPeerName: "former", Text: "there?"}, 3600, 10, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.h.loseQueued(ctx, "repow-1-former", *former)
+	if ask, _ := s.h.ask.asks.Get(cid); ask == nil || ask.Closed {
+		t.Fatalf("a former holder's lost copy closed the ask: %+v", ask)
 	}
 	s.h.loseQueued(ctx, id, *row)
 	if ask, _ := s.h.ask.asks.Get(cid); ask == nil || ask.CloseReason != service.CloseUndelivered {
