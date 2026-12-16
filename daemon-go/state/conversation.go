@@ -145,13 +145,16 @@ func (s *Store) TracesAbout(ctx context.Context, peer string, stages TraceStages
 	if len(stages.Shown)+len(stages.OnFail) > 0 {
 		var or []string
 		if len(stages.Shown) > 0 {
-			or = append(or, `stage IN (`+placeholders(len(stages.Shown))+`)`)
+			or = append(or, `+stage IN (`+placeholders(len(stages.Shown))+`)`)
 			args = append(args, anyList(stages.Shown)...)
 		}
 		if len(stages.OnFail) > 0 {
-			or = append(or, `(stage IN (`+placeholders(len(stages.OnFail))+`) AND status = 'fail')`)
+			or = append(or, `(+stage IN (`+placeholders(len(stages.OnFail))+`) AND status = 'fail')`)
 			args = append(args, anyList(stages.OnFail)...)
 		}
+		// Unary + keeps the stage index out of the plan: a page walks the
+		// time index newest first and stops at its limit, rather than sorting
+		// every row of the shown stages.
 		where += ` AND (` + strings.Join(or, ` OR `) + `)`
 	}
 	if before != nil {
