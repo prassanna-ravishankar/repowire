@@ -37,7 +37,7 @@ func replayDaemon(t *testing.T, dropFirst bool) *httptest.Server {
 			_ = conn.Close()
 			return
 		}
-		out := `{"ok":true,"action":"replied","warning":"delivery to bob@beta is uncertain; do not resend"`
+		out := `{"ok":true,"action":"replied","sent_item":"inb-5","warning":"delivery to bob@beta is uncertain; do not resend"`
 		if dup {
 			out += `,"duplicate":true`
 		}
@@ -143,30 +143,37 @@ func TestSlackPostsAReplysWarningOnce(t *testing.T) {
 	}
 }
 
-// Past the daemon's replay window a repeat is a new reply: its warning is
-// its own, and the old entry is gone.
+// Past the daemon's replay window a shown outcome is forgotten, one entry
+// at a time.
 func TestAShownWarningIsForgottenAfterTheReplayWindow(t *testing.T) {
 	var r replyWarnings
-	r.shown = map[string]time.Time{"620": time.Now().Add(-replayWindow - time.Minute), "621": time.Now()}
+	r.shown = map[string]time.Time{"inb-1": time.Now().Add(-replayWindow - time.Minute), "inb-2": time.Now()}
 	posts := 0
-	for _, ref := range []string{"620", "621"} {
-		r.post(ref, map[string]any{"warning": "uncertain", "duplicate": true}, "telegram", func(string) error { posts++; return nil })
+	for _, item := range []string{"inb-1", "inb-2"} {
+		r.post(map[string]any{"warning": "uncertain", "sent_item": item, "duplicate": true}, "telegram", func(string) error { posts++; return nil })
 	}
 	if posts != 1 {
-		t.Fatalf("posted %d, want only the expired ref's", posts)
+		t.Fatalf("posted %d, want only the expired outcome's", posts)
 	}
 }
 
-// A fresh outcome for the same message (the daemon sent it anew) shows its
-// warning; only a replay of a shown one is skipped.
-func TestAFreshOutcomeAlwaysShowsItsWarning(t *testing.T) {
+// Only a replay of a shown outcome is skipped: a fresh outcome, a replay of
+// another outcome (the daemon sent the reply anew, then replayed that), and
+// an outcome with no sent_item are shown.
+func TestOnlyAShownOutcomesReplayIsSkipped(t *testing.T) {
 	var r replyWarnings
 	posts := 0
 	send := func(string) error { posts++; return nil }
-	r.post("620", map[string]any{"warning": "uncertain"}, "telegram", send)
-	r.post("620", map[string]any{"warning": "uncertain", "duplicate": true}, "telegram", send)
-	r.post("620", map[string]any{"warning": "uncertain"}, "telegram", send)
-	if posts != 2 {
-		t.Fatalf("posted %d, want both fresh outcomes' and not the replay's", posts)
+	for _, result := range []map[string]any{
+		{"warning": "uncertain", "sent_item": "inb-5"},                    // shown
+		{"warning": "uncertain", "sent_item": "inb-5", "duplicate": true}, // skipped
+		{"warning": "uncertain", "sent_item": "inb-6", "duplicate": true}, // shown: never seen
+		{"warning": "uncertain", "sent_item": "inb-5"},                    // shown: fresh
+		{"warning": "uncertain", "duplicate": true},                       // shown: unknown outcome
+	} {
+		r.post(result, "telegram", send)
+	}
+	if posts != 4 {
+		t.Fatalf("posted %d, want 4", posts)
 	}
 }
