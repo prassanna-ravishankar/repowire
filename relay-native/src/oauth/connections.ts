@@ -14,6 +14,15 @@ interface Row {
 	expires: string;
 }
 
+// appName is a grant's label. A grant can outlive its client's registration (one
+// that expired, or was removed from OAUTH_KV), which Go's page would show with
+// a blank name; this names it, with enough of the client id to tell two apart.
+// A registration without a name reads as the consent page shows it.
+export function appName(client: { clientName?: string } | null, clientId: string): string {
+	if (!client) return `Unknown app (client ${clientId.slice(0, 8)})`;
+	return client.clientName || "MCP client";
+}
+
 // connectionsPage is Go's connectionsTemplate.
 export function connectionsPage(loggedIn: boolean, rows: Row[], csrf: string): string {
 	let body: string;
@@ -38,7 +47,7 @@ export async function connectionsGet(request: Request, env: Env, _url: URL, keys
 			const oauth = authorizationServer(issuer).getOAuthApi(env);
 			const { grants } = await liveGrants(env, issuer, key.tenant);
 			rows = await Promise.all(
-				grants.map(async (g) => ({ id: g.id, name: (await oauth.lookupClient(g.clientId))?.clientName ?? "", scope: g.scope.join(" "), expires: g.expiresAt ? rfc3339(g.expiresAt * 1000) : "" })),
+				grants.map(async (g) => ({ id: g.id, name: appName(await oauth.lookupClient(g.clientId), g.clientId), scope: g.scope.join(" "), expires: g.expiresAt ? rfc3339(g.expiresAt * 1000) : "" })),
 			);
 		} catch (err) {
 			return storeFailure(err);

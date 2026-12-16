@@ -7,7 +7,7 @@ import type { Env } from "../src/env";
 import worker from "../src/index";
 import { validate } from "../src/keys";
 import { mcpServerModule } from "../src/mcp-server";
-import { connectionsPage } from "../src/oauth/connections";
+import { appName, connectionsPage } from "../src/oauth/connections";
 import { revokeTenantGrants } from "../src/oauth/revoke";
 import { authorizationServer, bearerAuth, grantUser, liveGrants } from "../src/oauth/server";
 
@@ -26,11 +26,13 @@ function call(method: string, path: string, init: { body?: string; cookie?: stri
 	return worker.fetch(new Request(ISSUER + path, { method, headers, body: init.body }), init.env ?? vars());
 }
 
-let client: string | undefined;
+let shared: string | undefined;
+const register = async (name: string) =>
+	((await (await call("POST", "/oauth/register", { body: JSON.stringify({ redirect_uris: [REDIRECT], client_name: name }), type: "application/json" })).json()) as { client_id: string }).client_id;
 // grant approves a grant for key's account as the consent POST does, and
 // exchanges it, so it is live; it returns the access token.
-async function grant(key: string): Promise<{ access: string; grantId: string }> {
-	client ??= ((await (await call("POST", "/oauth/register", { body: JSON.stringify({ redirect_uris: [REDIRECT], client_name: "App <one>" }), type: "application/json" })).json()) as { client_id: string }).client_id;
+async function grant(key: string, own?: string): Promise<{ access: string; grantId: string }> {
+	const client = own ?? (shared ??= await register("App <one>"));
 	const tenant = (await validate(env as Env, key))!.tenant;
 	const verifier = "v".repeat(43) + crypto.randomUUID();
 	const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier)));
@@ -70,6 +72,26 @@ describe("the page", () => {
 		const nonce = /rw_oauth_csrf=([^;]+)/.exec(r.headers.get("Set-Cookie") ?? "")![1];
 		expect(html).toContain(`name="csrf" value="${nonce}"`);
 		expect(await (await call("GET", "/oauth/connections")).text()).toContain("Sign in to the relay");
+	});
+
+	it("names a grant whose client registration is gone, and it still disconnects", async () => {
+		const key = newKey();
+		const gone = await register("Gone app");
+		const g = await grant(key, gone);
+		await (env as Env).OAUTH_KV.delete(`client:${gone}`); // expired, or removed after an import
+		const r = await call("GET", "/oauth/connections", { cookie: `rw_token=${key}` });
+		const html = await r.text();
+		expect(html).toContain(`<p>Unknown app (client ${gone.slice(0, 8)}) — agents:read — expires 20`);
+		const nonce = /rw_oauth_csrf=([^;]+)/.exec(r.headers.get("Set-Cookie") ?? "")![1];
+		const out = await call("POST", "/oauth/connections", { cookie: `rw_token=${key}; rw_oauth_csrf=${nonce}`, type: "application/x-www-form-urlencoded", body: new URLSearchParams({ grant: g.grantId, csrf: nonce }).toString() });
+		expect(out.status).toBe(303);
+		expect(await authorized(g.access)).toBe(false);
+	});
+
+	it("labels a registration without a name as the consent page does", () => {
+		expect(appName({ clientName: "" }, "abcdefghijkl")).toBe("MCP client");
+		expect(appName({ clientName: "Claude Code (x)" }, "abcdefghijkl")).toBe("Claude Code (x)");
+		expect(appName(null, "abcdefghijkl")).toBe("Unknown app (client abcdefgh)");
 	});
 });
 
