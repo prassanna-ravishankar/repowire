@@ -148,7 +148,7 @@ const (
 )
 
 // Delivery stages that confirm the current assignment reached its holder.
-var wireDelivered = map[string]bool{"thread_input_accepted": true, "pane_injected": true, "remote_delivered": true, "inbox_stored": true}
+var wireDelivered = map[string]bool{"thread_input_accepted": true, "pane_injected": true, "remote_delivered": true, "inbox_stored": true, StageRecipientRead: true}
 
 type wireCandidate struct {
 	id   string

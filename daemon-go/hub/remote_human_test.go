@@ -983,3 +983,59 @@ func TestRefusedDelegationAcrossMachinesStaysWithTheHolder(t *testing.T) {
 	carol.next(t, "8377")
 	bob.quiet(t, 100*time.Millisecond)
 }
+
+// lostNoteReply loses the create reply of a cross-machine note that landed.
+type lostNoteReply struct{ machineLink }
+
+func (l lostNoteReply) MachineRequest(ctx context.Context, machine, method, path string, body []byte) (int, []byte, error) {
+	status, b, err := l.machineLink.MachineRequest(ctx, machine, method, path, body)
+	if path == "/remote/notify" && err == nil && status == 200 {
+		return 0, nil, errors.New("lost create reply")
+	}
+	return status, b, err
+}
+
+// A doubted send its recipient later reads is delivered on the Wire, as the
+// receipt settles it in the conversation; the doubt stays in its history
+// (#1442 review).
+func TestARecipientsReadSettlesTheWiresDoubt(t *testing.T) {
+	_, alpha, beta := humanMesh(t)
+	alpha.h.remote.link = lostNoteReply{alpha.h.remote.link}
+	bob := beta.agent(t, "bob", "team", nil)
+	ctx := context.Background()
+	if err := beta.h.messages.SetMode(ctx, bob.id, service.MessageDeliveryPull); err != nil {
+		t.Fatal(err)
+	}
+	code, sent := alpha.post(t, "/conversation", map[string]any{"to": bob.name + "@beta", "text": "read later", "idempotency_key": "k", "surface": "dashboard"})
+	if code != 200 || sent["warning"] == nil {
+		t.Fatalf("sent: %d %+v", code, sent)
+	}
+	id := sent["id"].(string)
+	item, err := alpha.store.InboxItem(ctx, id)
+	if err != nil || item == nil {
+		t.Fatalf("item: %v", err)
+	}
+	wire := service.NewWire(alpha.asks, alpha.store, alpha.h.reg, alpha.store, config.Defaults().Wire.Stuck)
+	if got, _, _ := wire.Thread(ctx, item.TraceID); got.State != "remote_uncertain" {
+		t.Fatalf("before the read: %q", got.State)
+	}
+	msgs, err := beta.store.ListPeerMessages(ctx, state.PeerMessageFilter{PeerID: string(bob.id)})
+	if err != nil || len(msgs) != 1 {
+		t.Fatalf("messages: %+v %v", msgs, err)
+	}
+	if code, out := beta.post(t, "/messages/"+msgs[0].ID+"/read", map[string]any{}); code != 200 {
+		t.Fatalf("read: %d %+v", code, out)
+	}
+	sentRead(t, alpha, id, true)
+	got, found, err := wire.Thread(ctx, item.TraceID)
+	if err != nil || !found || got.State != "delivered" || got.Open {
+		t.Fatalf("after the read: %q open %v found %v err %v; want delivered", got.State, got.Open, found, err)
+	}
+	doubted := false
+	for _, st := range got.Stages {
+		doubted = doubted || st.Stage == state.StageDeliveryUncertain
+	}
+	if !doubted {
+		t.Fatal("the doubt left the thread's history")
+	}
+}
