@@ -1628,7 +1628,7 @@ func TestAnAdoptClaimsItsConversation(t *testing.T) {
 	observe := func(peer, session string, status state.BindingStatus) {
 		path, source := "/w", ACPSourceURI(session)
 		if _, err := store.UpsertObservation(ctx, state.Observation{PeerID: &peer, Backend: "antigravity", ProjectPath: &path, RuntimeSessionID: &session, RuntimeSourceURI: &source,
-			Status: status, Metadata: map[string]any{"container": ACPInProcess}}); err != nil {
+			Status: status, Metadata: lostMeta(status)}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -2155,7 +2155,7 @@ func TestALostPeerComesBackInItsRole(t *testing.T) {
 	path, source := r.dir, ACPSourceURI(session)
 	if _, err := r.store.UpsertObservation(ctx, state.Observation{
 		PeerID: &lost, Backend: string(proto.AgentAntigravity), ProjectPath: &path, RuntimeSessionID: &session, RuntimeSourceURI: &source,
-		Status: state.BindingLost, Metadata: map[string]any{"container": ACPInProcess, "circle": "dev", "role": string(proto.RoleOrchestrator), "ended": "acp_exited"},
+		Status: state.BindingLost, Metadata: map[string]any{"container": ACPInProcess, "circle": "dev", "role": string(proto.RoleOrchestrator), "ended": "acp_exited", acpLostByKey: acpLostByPlug},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -2239,5 +2239,57 @@ func TestTheSweepKeepsATranscriptReAdoptedWhileItReads(t *testing.T) {
 	}
 	if _, err := os.Stat(file); err != nil {
 		t.Fatalf("an active conversation's transcript is gone: %v", err)
+	}
+}
+
+// lostMeta is a test binding's metadata; a lost one carries the plug's
+// mark, as markLost writes it.
+func lostMeta(status state.BindingStatus) map[string]any {
+	m := map[string]any{"container": ACPInProcess}
+	if status == state.BindingLost {
+		m[acpLostByKey] = acpLostByPlug
+	}
+	return m
+}
+
+// A spawn and a --session adopt racing on a conversation agy lists before
+// the spawn publishes give exactly one peer: the spawn claims the
+// conversation it created, and the adopt is refused (#1197 review).
+func TestASpawnAndAnAdoptRacingOnANewSessionGiveOnePeer(t *testing.T) {
+	r := newACPRig(t)
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var adoptErr error
+	adopted := false
+	r.plug.whileStarting = func(ctx context.Context, id proto.PeerID) {
+		r.reg.mu.Lock()
+		session, _ := r.reg.peers[id].Metadata["runtime_session_id"].(string)
+		r.reg.mu.Unlock()
+		r.plug.whileStarting = nil
+		t.Setenv(acptest.SessionsEnv, session+"="+r.dir) // agy lists it already
+		_, adoptErr = r.plug.Spawn(ctx, ACPSpawn{
+			Backend: proto.AgentAntigravity, Command: ShellQuote(exe), Path: r.dir, Circle: "dev", Role: proto.RoleAgent,
+			Env: map[string]string{acptest.Env: "plain"}, SessionID: session,
+		})
+		adopted = adoptErr == nil
+	}
+	spawned, err := r.spawn(t, r.dir)
+	if err != nil {
+		t.Fatalf("spawn: %v", err)
+	}
+	var owned *ACPSessionOwnedError
+	if adopted || !errors.As(adoptErr, &owned) {
+		t.Fatalf("the racing adopt = %v, want refused as owned", adoptErr)
+	}
+	n := 0
+	for _, p := range r.plug.peers {
+		if p.session == spawned.SessionID {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatalf("%d peers run %s, want one", n, spawned.SessionID)
 	}
 }

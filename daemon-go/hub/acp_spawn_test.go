@@ -1371,3 +1371,33 @@ func TestANoBindingAdoptNeverTakesAnOfflinePeersIdentity(t *testing.T) {
 		t.Fatalf("the adopt's inbox = %+v, want none of the other peer's mail", rows)
 	}
 }
+
+// A lost binding from before this release (no lost_by mark) whose close
+// record is gone has an unknown history: its adopt is a fresh peer and the
+// old id never comes back, though no retirement says it was closed (#1197
+// review). Stranded mail expires; misdelivered mail cannot be taken back.
+func TestAPreReleaseLostBindingAdoptsAsAFreshPeer(t *testing.T) {
+	s := newACPStack(t)
+	ctx := context.Background()
+	backend := proto.AgentAntigravity
+	session, old := "s-unknown", "repow-dev-history"
+	path, err := filepath.EvalSymlinks(s.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(acptest.SessionsEnv, session+"="+path)
+	source := service.ACPSourceURI(session)
+	if _, err := s.store.UpsertObservation(ctx, state.Observation{
+		PeerID: &old, Backend: string(backend), ProjectPath: &path, RuntimeSessionID: &session, RuntimeSourceURI: &source,
+		Status: state.BindingLost, Metadata: map[string]any{"container": service.ACPInProcess, "circle": "dev", "ended": "acp_exited"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.h.spawnPeer(ctx, SpawnRequest{Path: path, Backend: &backend, Circle: "dev", SessionID: strPtr(session)})
+	if err != nil || got.PeerID == nil || *got.PeerID == old {
+		t.Fatalf("adopt = %+v %v, want a fresh peer, not %s", got, err, old)
+	}
+	if p, ok := s.reg.GetPeer(proto.PeerID(old)); ok && p != nil {
+		t.Fatalf("the old id is registered: %+v", p)
+	}
+}

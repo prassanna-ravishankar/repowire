@@ -577,6 +577,14 @@ func (a *ACPPeers) start(ctx context.Context, s ACPSpawn, from *ACPAdoption) (AC
 		if p.session, err = proc.NewSession(startCtx, s.Path, servers); err != nil {
 			return fail(fmt.Errorf("acp session/new: %w", err))
 		}
+		// Its creator claims a new conversation as an adopt claims one: agy
+		// may list it before this start publishes, and one conversation is
+		// one peer, whichever claimed it first.
+		created, err := a.claimSession(ctx, s.Backend, p.session, s.Circle, s.Path)
+		if err != nil {
+			return fail(fmt.Errorf("claim the new conversation: %w", err))
+		}
+		defer created.release()
 	default:
 		p.session = from.SessionID
 		p.loading.Store(true)
@@ -739,10 +747,12 @@ func (a *ACPPeers) claimSession(ctx context.Context, backend proto.AgentType, se
 	if b.Status != state.BindingLost && b.Status != state.BindingArchived {
 		return claim, nil
 	}
-	// A lost binding whose peer an operator closed (a close before closes
-	// archived, known by its retirement record) is a closed peer's: the
-	// adopt is a new peer, never that id.
-	closed := b.Status == state.BindingArchived || a.closedPeer(ctx, id)
+	// A re-adopt takes a lost peer's id back only on proof it was not
+	// closed: this plug marked it lost, and no close is on record. Anything
+	// else (archived, closed, or a lost binding of unknown history) is a
+	// new peer, never that id: its mail may be stranded, never misdelivered.
+	lostHere, _ := b.Metadata[acpLostByKey].(string)
+	closed := b.Status != state.BindingLost || lostHere != acpLostByPlug || a.closedPeer(ctx, id)
 	was, _ := b.Metadata["circle"].(string)
 	if p, ok := a.getPeer(id); ok {
 		was = p.Circle
@@ -812,6 +822,15 @@ func (a *ACPPeers) getPeer(id proto.PeerID) (*proto.Peer, bool) {
 
 // markLost records that id's conversation is lost (its agy exited, or it
 // could not be taken back): endBinding.
+// acpLostByKey marks a binding this plug made lost: an agy exit it saw, so
+// no operator close. Before closes archived (#1197) a close also left a
+// binding lost, and once its retirement record is pruned the two cannot be
+// told apart; a lost binding without the mark adopts as a new peer.
+const (
+	acpLostByKey  = "lost_by"
+	acpLostByPlug = "acp_plug"
+)
+
 func (a *ACPPeers) markLost(ctx context.Context, id proto.PeerID, s ACPSpawn, session, reason string) {
 	a.endBinding(ctx, id, s, session, state.BindingLost, reason)
 }
@@ -824,7 +843,11 @@ func (a *ACPPeers) endBinding(ctx context.Context, id proto.PeerID, s ACPSpawn, 
 	if a.store == nil {
 		return
 	}
-	if _, err := a.store.EndBinding(ctx, s.Backend, session, id, status, map[string]any{"ended": reason}); err != nil {
+	meta := map[string]any{"ended": reason}
+	if status == state.BindingLost {
+		meta[acpLostByKey] = acpLostByPlug
+	}
+	if _, err := a.store.EndBinding(ctx, s.Backend, session, id, status, meta); err != nil {
 		log.Printf("acp: binding of %s: %v", id, err)
 	}
 }
