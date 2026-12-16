@@ -337,6 +337,25 @@ func TestWireReadsTheStagesTheDaemonWrites(t *testing.T) {
 		t.Fatalf("busy holder: state %q, want deferred", got.State)
 	}
 
+	// The human's mail to another machine whose confirmation was lost: the
+	// inbox writes its doubt with the human as the stage's peer. The thread
+	// is closed, uncertain, and held by its recipient, or by no one on a row
+	// from before the stage named one (#1442).
+	uncertain := func(id string, detail map[string]any) {
+		ledger.add(id, "notify", state.StageDeliveryUncertain, "uncertain", "repow-h", "", at, detail)
+	}
+	uncertain("notif-uncertain", map[string]any{"item_id": "inb-1", "warning": "uncertain", "to_peer": "beta:repow-x"})
+	uncertain("notif-uncertain-legacy", map[string]any{"item_id": "inb-2", "warning": "uncertain"})
+	for id, holder := range map[string]proto.PeerID{"notif-uncertain": "beta:repow-x", "notif-uncertain-legacy": ""} {
+		got, _, err := w.Thread(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Open || got.State != "remote_uncertain" || got.Holder.PeerID != holder {
+			t.Errorf("%s = open %v, state %q, holder %q; want closed remote_uncertain held by %q", id, got.Open, got.State, got.Holder.PeerID, holder)
+		}
+	}
+
 	// wire_show resolves only ask and notify threads.
 	ledger.add("route-1", "route", "route_decision", "", "", "", at, nil)
 	if _, ok, _ := w.Thread(ctx, "route-1"); ok {

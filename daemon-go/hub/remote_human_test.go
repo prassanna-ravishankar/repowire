@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/repowire/repowire/daemon-go/config"
 	"github.com/repowire/repowire/daemon-go/proto"
 	"github.com/repowire/repowire/daemon-go/service"
 	"github.com/repowire/repowire/daemon-go/state"
@@ -183,6 +184,20 @@ func TestUncertainHumanSendIsAcceptedOnce(t *testing.T) {
 	code, again := alpha.post(t, "/conversation", body)
 	if code != 200 || again["id"] != first["id"] || again["duplicate"] != true {
 		t.Fatalf("retry = %d %+v, want the first send back", code, again)
+	}
+	// The Wire reads it as closed and uncertain, sent to bob on beta: never
+	// an open thread the human holds (#1442).
+	item, err := alpha.store.InboxItem(context.Background(), first["id"].(string))
+	if err != nil || item == nil {
+		t.Fatalf("sent item: %v", err)
+	}
+	wire := service.NewWire(alpha.asks, alpha.store, alpha.h.reg, alpha.store, config.Defaults().Wire.Stuck)
+	thread, ok, err := wire.Thread(context.Background(), item.TraceID)
+	if err != nil || !ok {
+		t.Fatalf("thread %s: %v %v", item.TraceID, ok, err)
+	}
+	if thread.Open || thread.State != "remote_uncertain" || thread.Holder.PeerID != proto.RemotePeerID("beta", string(bob.id)) {
+		t.Fatalf("thread = open %v, state %q, holder %q", thread.Open, thread.State, thread.Holder.PeerID)
 	}
 }
 

@@ -909,7 +909,8 @@ func (i *Inbox) MarkSentUncertain(ctx context.Context, itemID, warning string) {
 		log.Printf("inbox: mark %s uncertain: %v", itemID, err)
 		return
 	}
-	i.trace(ctx, item, state.StageDeliveryUncertain, "uncertain", map[string]any{"item_id": item.ID, "warning": warning})
+	// to_peer names the recipient: the stage's own peer is the human (#1442).
+	i.trace(ctx, item, state.StageDeliveryUncertain, "uncertain", map[string]any{"item_id": item.ID, "warning": warning, "to_peer": item.ToPeerID})
 	i.reg.AddEvent(ctx, "inbox_updated", map[string]any{"item_id": item.ID, "delivery": state.DeliveryUncertain})
 }
 
