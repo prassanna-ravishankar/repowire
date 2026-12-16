@@ -11,6 +11,13 @@
 # A label a runtime lacks is harmless: disable records it all the same. After
 # the reboot the wallpaper host must be gone, or the trim did nothing (a new
 # runtime that moved the jobs to another domain): that fails here, loudly.
+#
+# A service another one still calls must stay on: with sleepd off,
+# mobiletimerd and SpringBoard retried its lookup in a tight loop, about
+# 700,000 log lines in 20 s and 3.5 cores at idle, which starved CI's tests.
+# So the simulator must also be quiet after the reboot: past the bound below,
+# it fails naming the loudest processes. Trimmed and at rest, a simulator
+# logged about 9,000 lines in 20 s; with the sleepd loop, about 350,000.
 set -euo pipefail
 
 udid=${1:?usage: trim-simulator.sh <udid>}
@@ -18,8 +25,8 @@ labels=(
   # Wallpaper (poster) and widget hosts, and the extensions they launch.
   com.apple.PosterBoard
   com.apple.chronod
-  # Health, Fitness, Sleep.
-  com.apple.healthd com.apple.healthappd com.apple.fitnesscoachingd com.apple.fitnessintelligenced com.apple.sleepd
+  # Health and Fitness (not sleepd: see above).
+  com.apple.healthd com.apple.healthappd com.apple.fitnesscoachingd com.apple.fitnessintelligenced
   # Siri.
   com.apple.assistantd com.apple.assistant_service com.apple.assistant_cdmd com.apple.siri.context.service
   com.apple.siriactionsd com.apple.siriknowledged com.apple.siriinferenced com.apple.sirittsd
@@ -34,8 +41,22 @@ done
 xcrun simctl shutdown "$udid"
 xcrun simctl boot "$udid"
 xcrun simctl bootstatus "$udid" -b > /dev/null
-if xcrun simctl spawn "$udid" launchctl print "user/$uid/com.apple.PosterBoard" 2> /dev/null | grep -q "state = running"; then
+# Not loaded at all prints an error: that is off too.
+poster=$(xcrun simctl spawn "$udid" launchctl print "user/$uid/com.apple.PosterBoard" 2> /dev/null || true)
+if grep -q "state = running" <<< "$poster"; then
   echo "trim-simulator: PosterBoard still runs after the reboot; the trim did not take" >&2
   exit 1
 fi
-echo "Simulator trimmed: ${#labels[@]} services off"
+# Settled first: the boot itself logs a burst.
+sleep 30
+log=$(mktemp)
+xcrun simctl spawn "$udid" log show --last 20s --style compact > "$log"
+lines=$(wc -l < "$log" | tr -d ' ')
+if [ "$lines" -gt 50000 ]; then
+  echo "trim-simulator: the simulator logged $lines lines in 20 s at rest, past 50000; a service it needs may be off. Loudest:" >&2
+  awk '{ sub(/\[.*/, "", $4); print $4 }' "$log" | sort | uniq -c | sort -rn | head -3 >&2
+  rm -f "$log"
+  exit 1
+fi
+rm -f "$log"
+echo "Simulator trimmed: ${#labels[@]} services off, $lines log lines in 20 s at rest"
