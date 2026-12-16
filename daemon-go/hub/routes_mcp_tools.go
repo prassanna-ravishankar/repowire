@@ -121,7 +121,7 @@ type mcpSpawnArgs struct {
 	Circle  string `json:"circle,omitempty"`
 	Message string `json:"message,omitempty"`
 	// SessionID adopts an existing conversation (antigravity only, #1197).
-	SessionID string `json:"session_id,omitempty" jsonschema:"Adopt this existing conversation by id instead of starting a new one: antigravity only, and path must be the conversation's directory"`
+	SessionID *string `json:"session_id,omitempty" jsonschema:"Adopt this existing conversation by id instead of starting a new one: antigravity only, and path must be the conversation's directory"`
 }
 
 type mcpKillArgs struct {

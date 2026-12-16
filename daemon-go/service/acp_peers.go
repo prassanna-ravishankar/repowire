@@ -817,23 +817,50 @@ func (a *ACPPeers) Retire(ctx context.Context, id proto.PeerID) error {
 	if err != nil {
 		return fmt.Errorf("bindings of %s: %w", id, err)
 	}
-	return a.archiveClosed(ctx, id, bindings)
+	_, err = a.archiveClosed(ctx, id, bindings)
+	return err
+}
+
+// RetireUnregistered closes the conversations of id, a peer the registry no
+// longer holds (reaped, or not reloaded after a restart), so an operator can
+// still close it by its exact peer_id: its open ACP bindings are archived,
+// under its lifecycle reservation. found reports whether it had any.
+func (a *ACPPeers) RetireUnregistered(ctx context.Context, id proto.PeerID) (found bool, err error) {
+	release, err := a.reserve(id)
+	if err != nil {
+		return false, err
+	}
+	defer release()
+	if a.store == nil {
+		return false, nil
+	}
+	bindings, err := a.store.ListBindingsByPeer(ctx, string(id))
+	if err != nil {
+		return false, fmt.Errorf("bindings of %s: %w", id, err)
+	}
+	n, err := a.archiveClosed(ctx, id, bindings)
+	return n > 0, err
 }
 
 // archiveClosed archives closed id's ACP bindings among bindings, each only
 // while id still owns it: bindings may be stale by the time it writes.
-func (a *ACPPeers) archiveClosed(ctx context.Context, id proto.PeerID, bindings []*state.SessionBinding) error {
+func (a *ACPPeers) archiveClosed(ctx context.Context, id proto.PeerID, bindings []*state.SessionBinding) (int, error) {
+	n := 0
 	for _, b := range bindings {
 		if b.Status == state.BindingArchived || b.Metadata["container"] != ACPInProcess || b.RuntimeSessionID == nil {
 			continue
 		}
 		// Conditional on id still owning it: an adopt that took the
 		// conversation over meanwhile keeps its binding.
-		if _, err := a.store.EndBinding(ctx, proto.AgentType(b.Backend), *b.RuntimeSessionID, id, state.BindingArchived, map[string]any{"ended": "operator_close"}); err != nil {
-			return fmt.Errorf("archive the conversation of %s: %w", id, err)
+		changed, err := a.store.EndBinding(ctx, proto.AgentType(b.Backend), *b.RuntimeSessionID, id, state.BindingArchived, map[string]any{"ended": "operator_close"})
+		if err != nil {
+			return n, fmt.Errorf("archive the conversation of %s: %w", id, err)
+		}
+		if changed {
+			n++
 		}
 	}
-	return nil
+	return n, nil
 }
 
 // bindActive records the session in its binding, active: while the plug

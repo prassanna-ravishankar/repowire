@@ -778,7 +778,7 @@ func TestAdoptingAnOutsideAgyConversation(t *testing.T) {
 	if err := os.WriteFile(memory, []byte("told-before-the-adopt\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	resp, err := s.h.spawnPeer(ctx, SpawnRequest{Path: s.root, Backend: &backend, Circle: "dev", SessionID: "s-outside"})
+	resp, err := s.h.spawnPeer(ctx, SpawnRequest{Path: s.root, Backend: &backend, Circle: "dev", SessionID: strPtr("s-outside")})
 	if err != nil || resp.PeerID == nil || len(resp.Warnings) != 1 {
 		t.Fatalf("adopt: %+v %v", resp, err)
 	}
@@ -806,23 +806,23 @@ func TestAdoptingAnOutsideAgyConversation(t *testing.T) {
 		detail, _ := se.Detail.(map[string]any)
 		return detail["error"]
 	}
-	if _, err := s.h.spawnPeer(ctx, SpawnRequest{Path: s.root, Backend: &backend, Circle: "dev", SessionID: "s-outside"}); status(err) != 409 {
+	if _, err := s.h.spawnPeer(ctx, SpawnRequest{Path: s.root, Backend: &backend, Circle: "dev", SessionID: strPtr("s-outside")}); status(err) != 409 {
 		t.Fatalf("a second adopt of a live peer's conversation: %v", err)
 	}
-	if _, err := s.h.spawnPeer(ctx, SpawnRequest{Path: s.root, Backend: &backend, Circle: "dev", SessionID: "s-nope"}); status(err) != 404 {
+	if _, err := s.h.spawnPeer(ctx, SpawnRequest{Path: s.root, Backend: &backend, Circle: "dev", SessionID: strPtr("s-nope")}); status(err) != 404 {
 		t.Fatalf("an unknown id: %v", err)
 	}
 	other := filepath.Join(s.root, "other")
 	_ = os.MkdirAll(other, 0o755)
-	if _, err := s.h.spawnPeer(ctx, SpawnRequest{Path: other, Backend: &backend, Circle: "dev", SessionID: "s-outside-2"}); status(err) != 404 {
+	if _, err := s.h.spawnPeer(ctx, SpawnRequest{Path: other, Backend: &backend, Circle: "dev", SessionID: strPtr("s-outside-2")}); status(err) != 404 {
 		t.Fatalf("an id the agent lists nowhere: %v", err)
 	}
 	t.Setenv(acptest.SessionsEnv, "s-elsewhere="+s.root)
-	if _, err := s.h.spawnPeer(ctx, SpawnRequest{Path: other, Backend: &backend, Circle: "dev", SessionID: "s-elsewhere"}); status(err) != 422 || !strings.Contains(err.Error(), s.root) {
+	if _, err := s.h.spawnPeer(ctx, SpawnRequest{Path: other, Backend: &backend, Circle: "dev", SessionID: strPtr("s-elsewhere")}); status(err) != 422 || !strings.Contains(err.Error(), s.root) {
 		t.Fatalf("another directory: %v", err)
 	}
 	claude := proto.AgentClaudeCode
-	if _, err := s.h.spawnPeer(ctx, SpawnRequest{Path: s.root, Backend: &claude, Circle: "dev", SessionID: "x"}); status(err) != 422 || code(err) != "session_id_unsupported" {
+	if _, err := s.h.spawnPeer(ctx, SpawnRequest{Path: s.root, Backend: &claude, Circle: "dev", SessionID: strPtr("x")}); status(err) != 422 || code(err) != "session_id_unsupported" {
 		t.Fatalf("a non-ACP backend: %v", err)
 	}
 }
@@ -836,7 +836,7 @@ func TestReAdoptingAConversationTakesItsPeerBackInItsCircle(t *testing.T) {
 	ctx := context.Background()
 	backend := proto.AgentAntigravity
 	t.Setenv(acptest.SessionsEnv, "s-again="+s.root)
-	first, err := s.h.spawnPeer(ctx, SpawnRequest{Path: s.root, Backend: &backend, Circle: "dev", SessionID: "s-again"})
+	first, err := s.h.spawnPeer(ctx, SpawnRequest{Path: s.root, Backend: &backend, Circle: "dev", SessionID: strPtr("s-again")})
 	if err != nil || first.PeerID == nil {
 		t.Fatalf("adopt: %+v %v", first, err)
 	}
@@ -851,12 +851,12 @@ func TestReAdoptingAConversationTakesItsPeerBackInItsCircle(t *testing.T) {
 	if err != nil || !away.Queued() {
 		t.Fatalf("notify while away: %+v %v", away, err)
 	}
-	_, err = s.h.spawnPeer(ctx, SpawnRequest{Path: s.root, Backend: &backend, Circle: "ops", SessionID: "s-again"})
+	_, err = s.h.spawnPeer(ctx, SpawnRequest{Path: s.root, Backend: &backend, Circle: "ops", SessionID: strPtr("s-again")})
 	var se *service.SpawnError
 	if !errors.As(err, &se) || se.Status != 409 || se.Detail.(map[string]any)["error"] != "session_circle_mismatch" {
 		t.Fatalf("re-adopt in another circle: %v", err)
 	}
-	again, err := s.h.spawnPeer(ctx, SpawnRequest{Path: s.root, Backend: &backend, Circle: "dev", SessionID: "s-again"})
+	again, err := s.h.spawnPeer(ctx, SpawnRequest{Path: s.root, Backend: &backend, Circle: "dev", SessionID: strPtr("s-again")})
 	if err != nil || again.PeerID == nil || proto.PeerID(*again.PeerID) != id {
 		t.Fatalf("re-adopt in its circle: %+v %v, want %s back", again, err, id)
 	}
@@ -879,7 +879,7 @@ func TestAConversationWhoseExitedPeerWasClosedAdoptsAnew(t *testing.T) {
 			ctx := context.Background()
 			backend := proto.AgentAntigravity
 			t.Setenv(acptest.SessionsEnv, "s-closed="+s.root)
-			first, err := s.h.spawnPeer(ctx, SpawnRequest{Path: s.root, Backend: &backend, Circle: "dev", SessionID: "s-closed"})
+			first, err := s.h.spawnPeer(ctx, SpawnRequest{Path: s.root, Backend: &backend, Circle: "dev", SessionID: strPtr("s-closed")})
 			if err != nil || first.PeerID == nil {
 				t.Fatalf("adopt: %+v %v", first, err)
 			}
@@ -900,12 +900,12 @@ func TestAConversationWhoseExitedPeerWasClosedAdoptsAnew(t *testing.T) {
 			if b, _ := s.store.GetByRuntimeSession(ctx, "s-closed", nil, nil); b == nil || b.Status != state.BindingArchived {
 				t.Fatalf("binding after the close = %+v, want archived", b)
 			}
-			_, err = s.h.spawnPeer(ctx, SpawnRequest{Path: s.root, Backend: &backend, Circle: "ops", SessionID: "s-closed"})
+			_, err = s.h.spawnPeer(ctx, SpawnRequest{Path: s.root, Backend: &backend, Circle: "ops", SessionID: strPtr("s-closed")})
 			var se *service.SpawnError
 			if !errors.As(err, &se) || se.Status != 409 || se.Detail.(map[string]any)["error"] != "session_circle_mismatch" {
 				t.Fatalf("adopt in another circle after the close: %v", err)
 			}
-			again, err := s.h.spawnPeer(ctx, SpawnRequest{Path: s.root, Backend: &backend, Circle: "dev", SessionID: "s-closed"})
+			again, err := s.h.spawnPeer(ctx, SpawnRequest{Path: s.root, Backend: &backend, Circle: "dev", SessionID: strPtr("s-closed")})
 			if err != nil || again.PeerID == nil || proto.PeerID(*again.PeerID) == id {
 				t.Fatalf("adopt after the close: %+v %v, want a new peer", again, err)
 			}
@@ -933,12 +933,12 @@ func TestAnArchivedConversationNeverRevivesItsClosedPeer(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	_, err = s.h.spawnPeer(ctx, SpawnRequest{Path: path, Backend: &backend, Circle: "ops", SessionID: session})
+	_, err = s.h.spawnPeer(ctx, SpawnRequest{Path: path, Backend: &backend, Circle: "ops", SessionID: strPtr(session)})
 	var se *service.SpawnError
 	if !errors.As(err, &se) || se.Status != 409 || !strings.Contains(fmt.Sprint(se.Detail), "closed peer") {
 		t.Fatalf("adopt in another circle = %v, want 409 naming the closed peer", err)
 	}
-	got, err := s.h.spawnPeer(ctx, SpawnRequest{Path: path, Backend: &backend, Circle: "dev", SessionID: session})
+	got, err := s.h.spawnPeer(ctx, SpawnRequest{Path: path, Backend: &backend, Circle: "dev", SessionID: strPtr(session)})
 	if err != nil || got.PeerID == nil || *got.PeerID == old {
 		t.Fatalf("adopt = %+v %v, want a new peer, not %s", got, err, old)
 	}
@@ -967,7 +967,7 @@ func TestAConversationClosedBeforeTheUpgradeAdoptsAsANewPeer(t *testing.T) {
 	if _, err := s.reg.ClosePeer(ctx, proto.PeerID(old), "operator_close"); err != nil {
 		t.Fatal(err)
 	}
-	got, err := s.h.spawnPeer(ctx, SpawnRequest{Path: path, Backend: &backend, Circle: "dev", SessionID: session})
+	got, err := s.h.spawnPeer(ctx, SpawnRequest{Path: path, Backend: &backend, Circle: "dev", SessionID: strPtr(session)})
 	if err != nil || got.PeerID == nil || *got.PeerID == old {
 		t.Fatalf("adopt = %+v %v, want a new peer, not %s", got, err, old)
 	}
@@ -984,7 +984,7 @@ func TestAReAdoptedPeerTakesAllItsQueuedMail(t *testing.T) {
 	s.h.ask.delivery.WithQueueConfig(86400, 100)
 	backend := proto.AgentAntigravity
 	t.Setenv(acptest.SessionsEnv, "s-backlog="+s.root)
-	first, err := s.h.spawnPeer(ctx, SpawnRequest{Path: s.root, Backend: &backend, Circle: "dev", SessionID: "s-backlog"})
+	first, err := s.h.spawnPeer(ctx, SpawnRequest{Path: s.root, Backend: &backend, Circle: "dev", SessionID: strPtr("s-backlog")})
 	if err != nil || first.PeerID == nil {
 		t.Fatalf("adopt: %+v %v", first, err)
 	}
@@ -1003,7 +1003,7 @@ func TestAReAdoptedPeerTakesAllItsQueuedMail(t *testing.T) {
 		}
 	}
 	opening := "OPENING-4471"
-	again, err := s.h.spawnPeer(ctx, SpawnRequest{Path: s.root, Backend: &backend, Circle: "dev", SessionID: "s-backlog", Message: &opening})
+	again, err := s.h.spawnPeer(ctx, SpawnRequest{Path: s.root, Backend: &backend, Circle: "dev", SessionID: strPtr("s-backlog"), Message: &opening})
 	if err != nil || again.PeerID == nil || proto.PeerID(*again.PeerID) != id {
 		t.Fatalf("re-adopt: %+v %v", again, err)
 	}
@@ -1068,7 +1068,7 @@ func TestReAdoptingWithAnotherSpellingOfTheDirectoryKeepsThePeer(t *testing.T) {
 	}
 	backend := proto.AgentAntigravity
 	t.Setenv(acptest.SessionsEnv, "s-case="+dir)
-	first, err := s.h.spawnPeer(ctx, SpawnRequest{Path: dir, Backend: &backend, Circle: "dev", SessionID: "s-case"})
+	first, err := s.h.spawnPeer(ctx, SpawnRequest{Path: dir, Backend: &backend, Circle: "dev", SessionID: strPtr("s-case")})
 	if err != nil || first.PeerID == nil {
 		t.Fatalf("adopt: %+v %v", first, err)
 	}
@@ -1079,7 +1079,7 @@ func TestReAdoptingWithAnotherSpellingOfTheDirectoryKeepsThePeer(t *testing.T) {
 		return b != nil && b.Status == state.BindingLost
 	})
 	s.exitSettled(t, id)
-	again, err := s.h.spawnPeer(ctx, SpawnRequest{Path: other, Backend: &backend, Circle: "dev", SessionID: "s-case"})
+	again, err := s.h.spawnPeer(ctx, SpawnRequest{Path: other, Backend: &backend, Circle: "dev", SessionID: strPtr("s-case")})
 	if err != nil || again.PeerID == nil {
 		t.Fatalf("re-adopt as %s: %+v %v", other, again, err)
 	}
@@ -1145,7 +1145,7 @@ func TestAnArchivedBindingOutlivesItsRetirement(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	got, err := s.h.spawnPeer(ctx, SpawnRequest{Path: path, Backend: &backend, Circle: "dev", SessionID: session})
+	got, err := s.h.spawnPeer(ctx, SpawnRequest{Path: path, Backend: &backend, Circle: "dev", SessionID: strPtr(session)})
 	if err != nil || got.PeerID == nil || *got.PeerID == old {
 		t.Fatalf("adopt = %+v %v, want a new peer, not %s", got, err, old)
 	}
@@ -1239,7 +1239,7 @@ func TestReAdoptingFromAMovedDirectoryIsRefused(t *testing.T) {
 	ctx := context.Background()
 	backend := proto.AgentAntigravity
 	t.Setenv(acptest.SessionsEnv, "s-moved="+s.root)
-	first, err := s.h.spawnPeer(ctx, SpawnRequest{Path: s.root, Backend: &backend, Circle: "dev", SessionID: "s-moved"})
+	first, err := s.h.spawnPeer(ctx, SpawnRequest{Path: s.root, Backend: &backend, Circle: "dev", SessionID: strPtr("s-moved")})
 	if err != nil || first.PeerID == nil {
 		t.Fatalf("adopt: %+v %v", first, err)
 	}
@@ -1255,7 +1255,7 @@ func TestReAdoptingFromAMovedDirectoryIsRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv(acptest.SessionsEnv, "s-moved="+moved)
-	_, err = s.h.spawnPeer(ctx, SpawnRequest{Path: moved, Backend: &backend, Circle: "dev", SessionID: "s-moved"})
+	_, err = s.h.spawnPeer(ctx, SpawnRequest{Path: moved, Backend: &backend, Circle: "dev", SessionID: strPtr("s-moved")})
 	var se *service.SpawnError
 	if !errors.As(err, &se) || se.Status != http.StatusConflict || se.Detail.(map[string]any)["error"] != "session_path_changed" || se.Detail.(map[string]any)["peer_id"] != string(id) {
 		t.Fatalf("re-adopt from a moved directory: %v, want 409 session_path_changed", err)
@@ -1277,5 +1277,75 @@ func TestSpawnConfigNamesTheBackendsThatAdopt(t *testing.T) {
 	}
 	if len(cfg.SessionAdoption) != 1 || cfg.SessionAdoption[0] != proto.AgentAntigravity {
 		t.Fatalf("session_adoption = %v, want antigravity", cfg.SessionAdoption)
+	}
+}
+
+// A session_id given empty is refused, never read as a fresh spawn that
+// would take the opening message to a new conversation (#1197 review).
+func TestAnEmptySessionIDIsRefused(t *testing.T) {
+	s := newACPStack(t)
+	backend := proto.AgentAntigravity
+	empty, opening := "", "hello"
+	_, err := s.h.spawnPeer(context.Background(), SpawnRequest{Path: s.root, Backend: &backend, Circle: "dev", SessionID: &empty, Message: &opening})
+	var se *service.SpawnError
+	if !errors.As(err, &se) || se.Status != http.StatusUnprocessableEntity || se.Detail.(map[string]any)["error"] != "invalid_session_id" {
+		t.Fatalf("an empty session_id: %v, want 422 invalid_session_id", err)
+	}
+	var req SpawnRequest
+	if err := json.Unmarshal([]byte(`{"session_id": ""}`), &req); err != nil || req.SessionID == nil {
+		t.Fatalf("an empty session_id on the wire decodes as %v %v, want present", req.SessionID, err)
+	}
+}
+
+// A lost peer the registry no longer holds (reaped, or not reloaded) can
+// still be closed by its exact peer_id, so a conversation that moved can be
+// adopted as a new peer, as session_path_changed says; an id nothing names
+// is still 404 (#1197 review).
+func TestALostPeerBeyondTheRegistryCanStillBeClosed(t *testing.T) {
+	for _, how := range []string{"kill", "delete"} {
+		t.Run(how, func(t *testing.T) {
+			s := newACPStack(t)
+			ctx := context.Background()
+			backend := proto.AgentAntigravity
+			t.Setenv(acptest.SessionsEnv, "s-gone="+s.root)
+			first, err := s.h.spawnPeer(ctx, SpawnRequest{Path: s.root, Backend: &backend, Circle: "dev", SessionID: strPtr("s-gone")})
+			if err != nil || first.PeerID == nil {
+				t.Fatalf("adopt: %+v %v", first, err)
+			}
+			id := proto.PeerID(*first.PeerID)
+			s.prompt(t, id, "exit")
+			eventually(t, func() bool {
+				b, _ := s.store.GetByRuntimeSession(ctx, "s-gone", nil, nil)
+				return b != nil && b.Status == state.BindingLost
+			})
+			s.exitSettled(t, id)
+			if _, err := s.reg.UnregisterPeer(ctx, string(id), nil); err != nil { // reaped
+				t.Fatal(err)
+			}
+			moved := filepath.Join(s.root, "moved")
+			if err := os.Mkdir(moved, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv(acptest.SessionsEnv, "s-gone="+moved)
+			if _, err := s.h.spawnPeer(ctx, SpawnRequest{Path: moved, Backend: &backend, Circle: "dev", SessionID: strPtr("s-gone")}); err == nil {
+				t.Fatal("a moved conversation was adopted past its lost peer")
+			}
+			if how == "kill" {
+				if _, err := s.h.killPeer(ctx, KillPeerRequest{PeerIdentifier: string(id)}); err != nil {
+					t.Fatalf("kill the reaped lost peer: %v", err)
+				}
+			} else if code, msg := s.h.unregisterPeerImpl(httptest.NewRequest(http.MethodDelete, "/peers/"+string(id), nil), string(id), nil, true); code != http.StatusOK {
+				t.Fatalf("delete the reaped lost peer: %d %v", code, msg)
+			}
+			again, err := s.h.spawnPeer(ctx, SpawnRequest{Path: moved, Backend: &backend, Circle: "dev", SessionID: strPtr("s-gone")})
+			if err != nil || again.PeerID == nil || proto.PeerID(*again.PeerID) == id {
+				t.Fatalf("adopt after the close: %+v %v, want a new peer", again, err)
+			}
+			_, err = s.h.killPeer(ctx, KillPeerRequest{PeerIdentifier: "repow-dev-nothing"})
+			var se *service.SpawnError
+			if !errors.As(err, &se) || se.Status != http.StatusNotFound {
+				t.Fatalf("kill of an id nothing names: %v, want 404", err)
+			}
+		})
 	}
 }
