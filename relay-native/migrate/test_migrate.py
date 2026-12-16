@@ -51,10 +51,13 @@ class FakeD1:
 
     executed: ClassVar[list[str]] = []
 
-    def __init__(self, persist_to, remote, config=None):
+    def __init__(self, persist_to, remote, config=None, env=None):
         if remote != bool(config):
             migrate.fail("--remote and --config go together")
-        self.name = migrate.remote_target(config)[0] if remote else "local"
+        if env and not remote:
+            migrate.fail("--env goes with --remote and --config")
+        self.name = migrate.remote_target(config, env)[0] if remote else "local"
+        self.env = ["-e", env] if env else []
 
     def count(self, table):
         return len(FakeD1.rows_by_table.get(table, []))
@@ -216,6 +219,42 @@ class MigrateTest(unittest.TestCase):
     def test_remote_target_is_the_configs_relay_db(self):
         cfg = self.config("6d78135c-f806-4ac6-b80d-dcaf6eb2c12b")
         self.assertEqual(migrate.remote_target(str(cfg)), ("repowire-relay-native-shadow", "6d78135c-f806-4ac6-b80d-dcaf6eb2c12b"))
+
+    def test_remote_target_reads_the_repos_config_by_env(self):
+        # The T0 target is the repo's own wrangler.jsonc: env.production names
+        # production's D1, and its top level is the placeholder, refused.
+        repo = str(Path(__file__).resolve().parent.parent / "wrangler.jsonc")
+        name, ident = migrate.remote_target(repo, "production")
+        self.assertEqual(name, "repowire-relay-native")
+        self.assertNotEqual(ident, migrate.PLACEHOLDER_ID)
+        for env, why in ((None, "placeholder"), ("staging", "no env 'staging'")):
+            with self.assertRaises(SystemExit) as e:
+                migrate.remote_target(repo, env)
+            self.assertIn(why, str(e.exception.code))
+
+    def test_env_goes_to_wrangler_and_only_with_remote(self):
+        repo = str(Path(__file__).resolve().parent.parent / "wrangler.jsonc")
+        with mock.patch("builtins.print"):
+            d1 = migrate.D1(None, True, repo, "production")
+        self.assertEqual(d1.name, "repowire-relay-native")
+        self.assertEqual(d1.where[-2:], ["-e", "production"])
+        with mock.patch.object(migrate.subprocess, "run", return_value=mock.Mock(returncode=0, stdout='{"bookmark": "00000085-0000024c-00004c6d-8e61117bf38d7adb"}', stderr="")) as run:
+            d1.bookmark()
+        self.assertEqual(run.call_args.args[0][-2:], ["-e", "production"])
+        self.assertIn("--env", self.refuses("verify", "m.json", "--env", "production"))
+
+    def test_remote_target_ignores_comments_and_strings_that_look_like_them(self):
+        path = self.dir / "w.jsonc"
+        path.write_text('''{
+  /* "d1_databases": [{ "binding": "RELAY_DB", "database_id": "nope" }] */
+  "name": "x", // https://example.invalid, "binding": "RELAY_DB"
+  "url": "https://a//b /* not a comment */",
+  "d1_databases": [
+    { "binding": "OTHER", "database_name": "other", "database_id": "11111111-1111-1111-1111-111111111111" },
+    { "binding": "RELAY_DB", "database_name": "relay", "database_id": "6d78135c-f806-4ac6-b80d-dcaf6eb2c12b", },
+  ],
+}''')
+        self.assertEqual(migrate.remote_target(str(path)), ("relay", "6d78135c-f806-4ac6-b80d-dcaf6eb2c12b"))
 
     def test_remote_refuses_the_placeholder_and_a_missing_config(self):
         with self.assertRaises(SystemExit) as e:

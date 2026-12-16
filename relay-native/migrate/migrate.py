@@ -8,8 +8,10 @@
     uv run python relay-native/migrate/migrate.py clear --confirm DATABASE_NAME [--persist-to DIR | --remote]
 
 --remote takes --config, the wrangler config whose RELAY_DB names the deployed
-D1 by id (relay-native/wrangler.jsonc holds only a placeholder): the target
-is printed before anything is read or written, and the placeholder refused.
+D1 by id, and --env for one of its environments (production: `--config
+wrangler.jsonc --env production`). The repo's top-level RELAY_DB is a
+placeholder: the target is printed before anything is read or written, and
+the placeholder refused.
 clear empties every migrated table (and nothing else) in one file, for an
 import that failed partway or a rehearsal on a used D1; remote, it first
 records a Time Travel bookmark, the undo, and refuses without one.
@@ -217,33 +219,51 @@ def redacted(output: str, limit: int = 1500) -> str:
 PLACEHOLDER_ID = "00000000-0000-0000-0000-000000000000"
 
 
-def remote_target(config: str) -> tuple[str, str]:
-    """The RELAY_DB database a wrangler config names: (database_name, database_id)."""
-    text = Path(config).read_text()
-    block = re.search(r'\{[^{}]*"binding"\s*:\s*"RELAY_DB"[^{}]*\}', text)
+def jsonc(text: str):
+    """A wrangler.jsonc as data: comments and trailing commas dropped, strings kept."""
+    keep = lambda m: m.group(0) if m.group(0).startswith('"') else ""
+    text = re.sub(r'"(?:\\.|[^"\\])*"|//[^\n]*|/\*.*?\*/', keep, text, flags=re.DOTALL)
+    return json.loads(re.sub(r'"(?:\\.|[^"\\])*"|,(?=\s*[}\]])', keep, text))
+
+
+def remote_target(config: str, env: str | None = None) -> tuple[str, str]:
+    """The RELAY_DB database a wrangler config names, at its top level or in
+    env.<env> as wrangler reads it (d1_databases is not inherited): (database_name, database_id)."""
+    try:
+        section = jsonc(Path(config).read_text())
+    except (OSError, ValueError) as e:
+        fail(f"{config}: not a readable wrangler config: {e}")
+    where = f"{config} env {env!r}" if env else config
+    if env:
+        section = (section.get("env") or {}).get(env)
+        if not isinstance(section, dict):
+            fail(f"{config} has no env {env!r}")
+    block = next((d for d in section.get("d1_databases") or [] if d.get("binding") == "RELAY_DB"), None)
     if not block:
-        fail(f"{config} names no RELAY_DB D1 database")
-    pick = lambda k: (m.group(1) if (m := re.search(rf'"{k}"\s*:\s*"([^"]*)"', block.group(0))) else "")
-    name, ident = pick("database_name"), pick("database_id")
+        fail(f"{where} names no RELAY_DB D1 database")
+    name, ident = str(block.get("database_name") or ""), str(block.get("database_id") or "")
     if not name or not re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", ident) or ident == PLACEHOLDER_ID:
-        fail(f"{config}: RELAY_DB needs a database_name and a real database_id (got {name!r}, {ident!r}); the repo's wrangler.jsonc holds only a placeholder")
+        fail(f"{where}: RELAY_DB needs a database_name and a real database_id (got {name!r}, {ident!r}); the repo's top-level RELAY_DB is only a placeholder")
     return name, ident
 
 
 class D1:
-    def __init__(self, persist_to: str | None, remote: bool, config: str | None = None):
+    def __init__(self, persist_to: str | None, remote: bool, config: str | None = None, env: str | None = None):
         if remote != bool(config):
             fail("--remote and --config go together: --config names the deployed D1 that --remote writes")
+        if env and not remote:
+            fail("--env goes with --remote and --config: it picks the config's environment")
         if remote and persist_to:
             fail("--persist-to is local only")
         # wrangler runs from relay-native/, so a relative path is resolved here, where the operator gave it.
         if remote:
-            self.name, ident = remote_target(config)
+            self.name, ident = remote_target(config, env)
             self.config = str(Path(config).resolve())
-            self.where = ["--remote", "-c", self.config]
-            print(f"D1: remote {self.name} ({ident}) from {config}", flush=True)
+            self.env = ["-e", env] if env else []
+            self.where = ["--remote", "-c", self.config, *self.env]
+            print(f"D1: remote {self.name} ({ident}) from {config}{f' env {env}' if env else ''}", flush=True)
         else:
-            self.name, self.config = "local", None
+            self.name, self.config, self.env = "local", None, []
             self.where = ["--local"] + (["--persist-to", str(Path(persist_to).resolve())] if persist_to else [])
 
     def _run(self, *args: str) -> str:
@@ -277,7 +297,7 @@ class D1:
 
     def bookmark(self) -> str:
         """The remote database's current Time Travel bookmark: a restore point."""
-        cmd = ["npx", "wrangler", "d1", "time-travel", "info", self.name, "--json", "-c", self.config]
+        cmd = ["npx", "wrangler", "d1", "time-travel", "info", self.name, "--json", "-c", self.config, *self.env]
         done = subprocess.run(cmd, check=False, cwd=RELAY_NATIVE, capture_output=True, text=True)
         try:
             mark = json.loads(done.stdout[done.stdout.index("{") :])["bookmark"]
@@ -326,7 +346,7 @@ def export(a) -> None:
 
 
 def import_(a) -> None:
-    d1 = D1(a.persist_to, a.remote, a.config)
+    d1 = D1(a.persist_to, a.remote, a.config, a.env)
     full = {t.target: n for t in TABLES if (n := d1.count(t.target))}
     if full:
         fail(f"D1 targets are not empty, refusing to import over them: {full}")
@@ -335,7 +355,7 @@ def import_(a) -> None:
 
 
 def verify(a) -> None:
-    d1 = D1(a.persist_to, a.remote, a.config)
+    d1 = D1(a.persist_to, a.remote, a.config, a.env)
     want = json.loads(Path(a.manifest).read_text())["tables"]
     bad = 0
     for t in TABLES:
@@ -366,7 +386,7 @@ def reverse(a) -> None:
     out = Path(a.out)
     bindings_out = Path(a.bindings_out) if a.bindings_out else None
     fresh(out, *([bindings_out] if bindings_out else []))
-    d1 = D1(a.persist_to, a.remote, a.config)
+    d1 = D1(a.persist_to, a.remote, a.config, a.env)
     known = {t.target for t in TABLES} | set(NATIVE_ONLY)
     unknown = sorted(set(d1.tables()) - known)
     if unknown:
@@ -461,14 +481,14 @@ def clear(a) -> None:
     """Empty every migrated table, in one file (atomic remotely), and nothing
     else: the D1 import can then run again. --confirm must name the database
     (\"local\" for a local one)."""
-    d1 = D1(a.persist_to, a.remote, a.config)
+    d1 = D1(a.persist_to, a.remote, a.config, a.env)
     if a.confirm != d1.name:
         fail(f"--confirm must name the database being cleared ({d1.name!r}), not {a.confirm!r}")
     before = {t.target: d1.count(t.target) for t in TABLES}
     for name, n in before.items():
         print(f"{name:22} {n:>7} rows before")
     if a.remote:
-        print(f"bookmark before clear: {d1.bookmark()} (restore: wrangler d1 time-travel restore {d1.name} --bookmark=<it> -c <config>)", flush=True)
+        print(f"bookmark before clear: {d1.bookmark()} (restore: wrangler d1 time-travel restore {d1.name} --bookmark=<it> -c <config>{" -e <env>" if d1.env else ""})", flush=True)
     if any(before.values()):
         sql = Path(tempfile.mkdtemp()) / "clear.sql"
         sql.write_text("".join(f"DELETE FROM {t.target};\n" for t in TABLES))
@@ -490,6 +510,7 @@ def main() -> None:
         s.add_argument("--persist-to", help="local D1 state directory (wrangler's --persist-to)")
         s.add_argument("--remote", action="store_true", help="the deployed D1: the cutover runbook only")
         s.add_argument("--config", help="with --remote: the wrangler config whose RELAY_DB has the deployed database's id")
+        s.add_argument("--env", help="with --config: the config's environment whose RELAY_DB is the target (production)")
 
     s = sub.add_parser("export")
     s.add_argument("snapshot")
