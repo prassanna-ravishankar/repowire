@@ -29,7 +29,16 @@ func (b *Telegram) echo(ctx context.Context, event map[string]any) {
 	}
 	prev := b.echoShown(id)
 	chunks := echoChunks(send)
-	if ref := b.daemon.RenderedRef(ctx, id, "telegram"); ref != "" {
+	ref := b.daemon.RenderedRef(ctx, id, "telegram")
+	if ref == "" && len(prev.unrecorded) > 0 {
+		// Shown here but not recorded: record it now rather than post it again.
+		if err := b.daemon.RecordRendered(ctx, id, "telegram", prev.unrecorded[0], prev.unrecorded[1:]...); err != nil {
+			log.Printf("telegram: echo %s: %v", id, err)
+			return
+		}
+		ref = prev.unrecorded[0]
+	}
+	if ref != "" {
 		messageID, err := strconv.ParseInt(ref, 10, 64)
 		if err != nil {
 			return
@@ -46,7 +55,12 @@ func (b *Telegram) echo(ctx context.Context, event map[string]any) {
 		var rest []string // the echo's other messages, so a reply to one finds the send
 		for i, chunk := range chunks {
 			payload := map[string]any{"chat_id": b.chatID, "text": chunk.rich, "parse_mode": "HTML", "disable_notification": true}
-			b.owedKeyboard(payload)
+			if i > 0 {
+				// Never the first message: Telegram will not let a bot edit a
+				// message sent with a reply keyboard, and its state line is
+				// edited.
+				b.owedKeyboard(payload)
+			}
 			var sent struct {
 				MessageID int64 `json:"message_id"`
 			}
@@ -63,6 +77,8 @@ func (b *Telegram) echo(ctx context.Context, event map[string]any) {
 		}
 		if err := b.daemon.RecordRendered(ctx, id, "telegram", strconv.FormatInt(first, 10), rest...); err != nil {
 			log.Printf("telegram: echo %s: %v", id, err)
+			b.noteEcho(id, echoState{known: true, state: send.State, warning: send.Warning, unrecorded: append([]string{strconv.FormatInt(first, 10)}, rest...)})
+			return
 		}
 	}
 	b.noteEcho(id, echoState{known: true, state: send.State, warning: send.Warning})
@@ -70,10 +86,13 @@ func (b *Telegram) echo(ctx context.Context, event map[string]any) {
 
 // echoState is what an echo last showed in its state line: the state and
 // the caveat. known is false for a new echo, or one from before a
-// restart, which is then edited once.
+// restart, which is then edited once. unrecorded holds the messages of an
+// echo whose record failed, first message first, so the next event records
+// them instead of posting the echo again.
 type echoState struct {
 	known          bool
 	state, warning string
+	unrecorded     []string
 }
 
 // echoShown is what an echo last showed.

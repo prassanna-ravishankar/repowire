@@ -46,6 +46,7 @@ type echoDaemon struct {
 	refs     []string // secondary refs recorded: a reply to any finds the item
 	warning  string
 	text     string
+	failOne  bool // refuse the first /rendered call
 }
 
 func (d *echoDaemon) echoText() string {
@@ -65,6 +66,9 @@ func (d *echoDaemon) serve(t *testing.T) *httptest.Server {
 				"id": "inb-9", "text": d.echoText(), "state": d.state, "surface": d.surface, "delivery_warning": d.warning,
 				"to": map[string]any{"name": "orchestrator-claude-code", "label": "Orchestrator"},
 			}}})
+		case r.URL.Path == "/inbox/inb-9/rendered" && d.failOne:
+			d.failOne = false
+			w.WriteHeader(http.StatusServiceUnavailable)
 		case r.URL.Path == "/inbox/inb-9/rendered":
 			var body map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&body)
@@ -290,5 +294,56 @@ func TestEveryPartOfAnEchoFindsTheSend(t *testing.T) {
 	defer d.mu.Unlock()
 	if d.rendered != "301" || len(d.refs) != len(sent)-1 || d.refs[0] != "302" || d.refs[len(d.refs)-1] != jsonInt(int64(300+len(sent))) {
 		t.Fatalf("rendered %q refs %v for %d messages", d.rendered, d.refs, len(sent))
+	}
+}
+
+// An echo whose record failed is recorded, every message of it, on the next
+// event for the send, not posted again (#1440 review).
+func TestAnUnrecordedEchoIsRecordedNotRepeated(t *testing.T) {
+	d := &echoDaemon{state: "sent", surface: "app", text: strings.Repeat("word ", 1700), failOne: true}
+	daemonSrv := d.serve(t)
+	defer daemonSrv.Close()
+	api := newFakeTelegramAPI(t, nil)
+	bot, _ := newSurfaceBot(t, api.URL, daemonSrv.URL)
+	bot.setKeyboard(false)
+	event := map[string]any{"type": "conversation_item", "item_id": "inb-9", "peer": "repow-o", "from_role": "human", "surface": "app", "op": "added"}
+	bot.echo(context.Background(), event)
+	sent := len(api.allCalls())
+	if d.rendered != "" || sent < 3 {
+		t.Fatalf("setup: rendered %q after %d messages", d.rendered, sent)
+	}
+	event["op"] = "updated"
+	bot.echo(context.Background(), event)
+	if n := len(api.allCalls()); n != sent {
+		t.Fatalf("the echo was posted again (%d calls, was %d)", n, sent)
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.rendered != "301" || len(d.refs) != sent-1 {
+		t.Fatalf("rendered %q refs %v for %d messages", d.rendered, d.refs, sent)
+	}
+}
+
+// The reply keyboard owed after a start never goes on an echo's first
+// message, whose state line is edited (Telegram refuses to edit a message
+// sent with a reply keyboard); the next message carries it (#1440 review).
+func TestAnEchoLeavesTheOwedKeyboardToTheNextMessage(t *testing.T) {
+	d := &echoDaemon{state: "sent", surface: "app"}
+	daemonSrv := d.serve(t)
+	defer daemonSrv.Close()
+	api := newFakeTelegramAPI(t, nil)
+	bot, _ := newSurfaceBot(t, api.URL, daemonSrv.URL)
+	bot.setKeyboard(true)
+	bot.echo(context.Background(), map[string]any{"type": "conversation_item", "item_id": "inb-9", "peer": "repow-o", "from_role": "human", "surface": "app", "op": "added"})
+	bot.handleInboxItem(context.Background(), inboxFrame("inb-1", "notify", "one", "", nil))
+	sent := api.sent()
+	if len(sent) != 2 {
+		t.Fatalf("sent = %d", len(sent))
+	}
+	if _, has := sent[0].payload["reply_markup"]; has {
+		t.Fatalf("the echo carried the keyboard: %v", sent[0].payload["reply_markup"])
+	}
+	if markup, _ := sent[1].payload["reply_markup"].(map[string]any); markup["keyboard"] == nil {
+		t.Fatalf("the next message's markup = %v", sent[1].payload["reply_markup"])
 	}
 }
