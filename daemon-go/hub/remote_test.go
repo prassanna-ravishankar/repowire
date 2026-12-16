@@ -896,11 +896,20 @@ func TestALeadingAtNamesTheSameRemotePeer(t *testing.T) {
 			t.Fatalf("carol got %v", frame)
 		}
 	}
-	// Both forms in one send name one recipient: one copy.
-	result, err = alpha.h.sendMail(context.Background(), alpha.h.ask.delivery, SendRequest{FromPeer: string(asker.id), To: []any{carol.name, "@" + carol.name}, Cc: []string{"@" + carol.name}, Message: "once"})
+	// Every form in one send names one recipient: one copy.
+	result, err = alpha.h.sendMail(context.Background(), alpha.h.ask.delivery, SendRequest{FromPeer: string(asker.id), To: []any{carol.name, "@" + carol.name, "@@" + carol.name}, Cc: []string{"@" + carol.name, "@@" + carol.name}, Message: "once"})
 	if err != nil || len(result.Recipients) != 1 {
-		t.Fatalf("both forms: %+v %v", result, err)
+		t.Fatalf("every form: %+v %v", result, err)
 	}
 	carol.next(t, "once")
+	carol.quiet(t, 200*time.Millisecond)
+
+	// An "@" before what is not a name keeps it from being one: no one,
+	// everyone and a circle stay unknown peers.
+	for _, to := range []string{"@", "@*", "@circle:proj"} {
+		if _, err := alpha.h.sendMail(context.Background(), alpha.h.ask.delivery, SendRequest{FromPeer: string(asker.id), To: to, Message: "not a name " + to}); err == nil || !strings.Contains(err.Error(), "Unknown peer") {
+			t.Fatalf("send to %q: %v", to, err)
+		}
+	}
 	carol.quiet(t, 200*time.Millisecond)
 }

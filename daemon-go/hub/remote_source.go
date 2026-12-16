@@ -731,14 +731,14 @@ func (h *Hub) broadcastRemote(ctx context.Context, from state.RemotePrincipal, t
 }
 
 // localAddress reads the address a send names, local or remote, before
-// anything resolves it. One leading "@" is dropped: a message header names
-// its sender "@name" or "@name@machine", and agents copy that form as the
-// target (#1465). A bare "@" names nobody and is kept, so it fails as an
-// unknown peer rather than reading as no recipient. Then "@<this machine>"
-// is dropped: an address a client read from this machine's own rows
-// (address, peer_id@machine) names a peer here.
+// anything resolves it, and reading it twice changes nothing. Leading "@"s
+// are dropped from a name: a message header names its sender "@name" or
+// "@name@machine", and agents copy that form as the target (#1465). What is
+// not a name after them (nothing, or "*") is kept whole, so it fails as an
+// unknown peer rather than reading as no recipient or everyone. Then "@<this machine>" is dropped: an address a client read from
+// this machine's own rows (address, peer_id@machine) names a peer here.
 func (h *Hub) localAddress(to string) string {
-	if name, ok := strings.CutPrefix(to, "@"); ok && name != "" {
+	if name := strings.TrimLeft(to, "@"); name != to && name != "" && name != "*" {
 		to = name
 	}
 	if h.remote != nil && h.remote.self != "" {
