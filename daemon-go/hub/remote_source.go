@@ -37,10 +37,8 @@ var errNotRemote = errors.New("not a remote address")
 
 // remoteAddress splits name@machine when machine is another online machine of
 // this owner. A local peer with the same literal name makes it ambiguous.
-// One leading "@" is dropped: a message header names its sender
-// "@name@machine", and agents copy that form as the target (#1465).
+// Callers pass an address localAddress has read.
 func (h *Hub) remoteAddress(ctx context.Context, address string) (name, machine string, err error) {
-	address = strings.TrimPrefix(address, "@")
 	at := strings.LastIndex(address, "@")
 	if h.remote == nil || at <= 0 || at == len(address)-1 {
 		return "", "", errNotRemote
@@ -732,9 +730,17 @@ func (h *Hub) broadcastRemote(ctx context.Context, from state.RemotePrincipal, t
 	return out
 }
 
-// localAddress is to without "@<this machine>": an address a client read
-// from this machine's own rows (address, peer_id@machine) names a peer here.
+// localAddress reads the address a send names, local or remote, before
+// anything resolves it. One leading "@" is dropped: a message header names
+// its sender "@name" or "@name@machine", and agents copy that form as the
+// target (#1465). A bare "@" names nobody and is kept, so it fails as an
+// unknown peer rather than reading as no recipient. Then "@<this machine>"
+// is dropped: an address a client read from this machine's own rows
+// (address, peer_id@machine) names a peer here.
 func (h *Hub) localAddress(to string) string {
+	if name, ok := strings.CutPrefix(to, "@"); ok && name != "" {
+		to = name
+	}
 	if h.remote != nil && h.remote.self != "" {
 		if name, ok := strings.CutSuffix(to, "@"+h.remote.self); ok && name != "" {
 			return name

@@ -283,6 +283,7 @@ func (h *Hub) sendMail(ctx context.Context, delivery *service.PeerDelivery, req 
 	var names []string
 	circles := map[string]*string{}
 	add := func(name string, in *string) error {
+		name = h.localAddress(name)
 		key, err := h.mailKey(name, in)
 		if err != nil || seen[key] {
 			return err
@@ -312,6 +313,7 @@ func (h *Hub) sendMail(ctx context.Context, delivery *service.PeerDelivery, req 
 	}
 	var cc []string
 	for _, name := range req.Cc {
+		name = h.localAddress(name)
 		key, err := h.mailKey(name, circle)
 		if err != nil {
 			return SendResult{}, err

@@ -878,4 +878,29 @@ func TestALeadingAtNamesTheSameRemotePeer(t *testing.T) {
 		t.Fatalf("notify back: %v %v", sendToolResult(result), err)
 	}
 	asker.next(t, "back by header form")
+
+	// The same form names a peer on this machine, bare or with its own
+	// machine.
+	carol := alpha.agent(t, "carol", "proj", nil)
+	for _, to := range []string{"@" + carol.name, "@" + carol.name + "@alpha"} {
+		result, err := alpha.h.sendMail(context.Background(), alpha.h.ask.delivery, SendRequest{FromPeer: string(asker.id), To: to, Message: "local notify " + to})
+		if err != nil || !strings.Contains(sendToolResult(result), "delivered") {
+			t.Fatalf("local notify to %q: %v %v", to, sendToolResult(result), err)
+		}
+		carol.next(t, "local notify "+to)
+		status, sent := alpha.post(t, "/ask", map[string]any{"from_peer": string(asker.id), "to_peer": to, "text": "local ask " + to})
+		if status != 200 || sent["error"] != nil {
+			t.Fatalf("local ask to %q: %d %v", to, status, sent)
+		}
+		if frame := carol.next(t, "local ask "+to); frame["correlation_id"] != sent["correlation_id"] {
+			t.Fatalf("carol got %v", frame)
+		}
+	}
+	// Both forms in one send name one recipient: one copy.
+	result, err = alpha.h.sendMail(context.Background(), alpha.h.ask.delivery, SendRequest{FromPeer: string(asker.id), To: []any{carol.name, "@" + carol.name}, Cc: []string{"@" + carol.name}, Message: "once"})
+	if err != nil || len(result.Recipients) != 1 {
+		t.Fatalf("both forms: %+v %v", result, err)
+	}
+	carol.next(t, "once")
+	carol.quiet(t, 200*time.Millisecond)
 }
