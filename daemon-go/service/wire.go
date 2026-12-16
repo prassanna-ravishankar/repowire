@@ -39,9 +39,6 @@ type WireLedger interface {
 	// DeliveryQueued is the delivery queue's answer for a notify traced as
 	// pending: still waiting, or gone (drained or expired).
 	DeliveryQueued(ctx context.Context, deliveryID string, now time.Time) (bool, error)
-	// SentReadByRecipient is the inbox's answer for the human's send whose
-	// delivery is doubted: its recipient's read receipt settles it.
-	SentReadByRecipient(ctx context.Context, traceID string) (bool, error)
 }
 
 // WirePeers resolves a party; *peer.Registry satisfies it.
@@ -151,7 +148,7 @@ const (
 )
 
 // Delivery stages that confirm the current assignment reached its holder.
-var wireDelivered = map[string]bool{"thread_input_accepted": true, "pane_injected": true, "remote_delivered": true, "inbox_stored": true}
+var wireDelivered = map[string]bool{"thread_input_accepted": true, "pane_injected": true, "remote_delivered": true, "inbox_stored": true, state.StageRecipientRead: true}
 
 type wireCandidate struct {
 	id   string
@@ -504,7 +501,12 @@ func (w *Wire) reduceNotify(ctx context.Context, t *WireThread, id string, rows 
 		if sender == "" && r.FromPeerID != "" {
 			sender = proto.PeerID(r.FromPeerID)
 		}
-		if to := sentItemPeer(r); recipient == "" && to != "" {
+		switch to := sentItemPeer(r); {
+		case to != "" && r.Stage == state.StageDeliveryUncertain:
+			// Named outright: it wins over a stage the inbox wrote with
+			// the human as its peer (inbox_read) before it.
+			recipient = proto.PeerID(to)
+		case to != "" && recipient == "":
 			recipient = proto.PeerID(to)
 		}
 		switch {
@@ -536,16 +538,9 @@ func (w *Wire) reduceNotify(ctx context.Context, t *WireThread, id string, rows 
 		t.State = "failed"
 	case uncertain:
 		// Sent to another machine whose confirmation was lost: never sent
-		// again, and held by no one here. Its recipient's read receipt,
-		// kept on the human's item, settles it as delivered.
-		read, err := w.ledger.SentReadByRecipient(ctx, id)
-		if err != nil {
-			return err
-		}
+		// again, and held by no one here. Its recipient's read receipt
+		// (recipient_read) settles it as delivered.
 		t.State = "remote_uncertain"
-		if read {
-			t.State = "delivered"
-		}
 	case remote != "":
 		t.State = remote // the other machine owns the rest
 	case dequeued:

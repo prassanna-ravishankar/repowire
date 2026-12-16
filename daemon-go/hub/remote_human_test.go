@@ -1038,4 +1038,14 @@ func TestARecipientsReadSettlesTheWiresDoubt(t *testing.T) {
 	if !doubted {
 		t.Fatal("the doubt left the thread's history")
 	}
+	// The receipt is the thread's latest activity, recorded against bob, so
+	// a list by recent activity finds it (#1484 review).
+	last := got.Stages[len(got.Stages)-1]
+	if last.Stage != state.StageRecipientRead || last.Peer.PeerID != proto.RemotePeerID("beta", string(bob.id)) || got.LastAt.Format("2006-01-02T15:04:05.000Z") != last.At {
+		t.Fatalf("last stage %+v, thread last at %v", last, got.LastAt)
+	}
+	page, err := wire.Threads(ctx, service.WireFilter{Since: time.Minute})
+	if err != nil || len(page.Threads) != 1 || page.Threads[0].State != "delivered" {
+		t.Fatalf("recent threads: %+v %v", page.Threads, err)
+	}
 }

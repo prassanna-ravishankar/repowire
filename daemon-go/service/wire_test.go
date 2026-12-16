@@ -24,7 +24,6 @@ type fakeWireLedger struct {
 	many   int             // StagesForMany calls
 	turns  map[string]int  // peer -> assistant turns in any window
 	queued map[string]bool // delivery ids still in the queue
-	read   map[string]bool // human's sends read by their recipient
 }
 
 func (f *fakeWireLedger) DeliveryQueued(_ context.Context, id string, _ time.Time) (bool, error) {
@@ -70,10 +69,6 @@ func (f *fakeWireLedger) StagesForMany(_ context.Context, ids []string) (map[str
 		}
 	}
 	return out, nil
-}
-
-func (f *fakeWireLedger) SentReadByRecipient(_ context.Context, traceID string) (bool, error) {
-	return f.read[traceID], nil
 }
 
 func (f *fakeWireLedger) AssistantTurnsBetween(_ context.Context, peer string, _, _ time.Time) (int, error) {
@@ -353,14 +348,19 @@ func TestWireReadsTheStagesTheDaemonWrites(t *testing.T) {
 	uncertain("notif-uncertain-legacy", map[string]any{"item_id": "inb-2", "warning": "uncertain"})
 	// Its recipient's read receipt, kept on the human's item, settles it.
 	uncertain("notif-uncertain-read", map[string]any{"item_id": "inb-3", "warning": "uncertain", "to_peer": "beta:repow-x"})
-	ledger.read = map[string]bool{"notif-uncertain-read": true}
+	ledger.add("notif-uncertain-read", "notify", state.StageRecipientRead, "ok", "beta:repow-x", "repow-h", at, map[string]any{"item_id": "inb-3"})
+	// A surface read the item first, writing a stage with the human as its
+	// peer: the doubt's named recipient still holds it.
+	ledger.add("notif-uncertain-surface", "notify", "inbox_read", "", "repow-h", "repow-h", at, map[string]any{"item_id": "inb-4", "surface": "dashboard"})
+	uncertain("notif-uncertain-surface", map[string]any{"item_id": "inb-4", "warning": "uncertain", "to_peer": "beta:repow-x"})
 	for id, want := range map[string]struct {
 		state  string
 		holder proto.PeerID
 	}{
-		"notif-uncertain":        {"remote_uncertain", "beta:repow-x"},
-		"notif-uncertain-legacy": {"remote_uncertain", ""},
-		"notif-uncertain-read":   {"delivered", "beta:repow-x"},
+		"notif-uncertain":         {"remote_uncertain", "beta:repow-x"},
+		"notif-uncertain-legacy":  {"remote_uncertain", ""},
+		"notif-uncertain-read":    {"delivered", "beta:repow-x"},
+		"notif-uncertain-surface": {"remote_uncertain", "beta:repow-x"},
 	} {
 		got, _, err := w.Thread(ctx, id)
 		if err != nil {
