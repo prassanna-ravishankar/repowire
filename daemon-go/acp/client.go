@@ -185,13 +185,18 @@ func (c *Client) FindSession(ctx context.Context, sessionID string) (SessionInfo
 			params["cursor"] = cursor
 		}
 		var out struct {
-			Sessions   []SessionInfo `json:"sessions"`
-			NextCursor string        `json:"nextCursor"`
+			Sessions   *[]SessionInfo `json:"sessions"`
+			NextCursor string         `json:"nextCursor"`
 		}
 		if err := c.conn.call(ctx, "session/list", params, &out); err != nil {
 			return SessionInfo{}, false, err
 		}
-		for _, s := range out.Sessions {
+		if out.Sessions == nil {
+			// Not a page (no sessions array, or null): nothing about the id
+			// is established. An empty array is a page.
+			return SessionInfo{}, false, fmt.Errorf("%w: a reply with no sessions", ErrSessionListIncomplete)
+		}
+		for _, s := range *out.Sessions {
 			if s.SessionID == sessionID {
 				return s, true, nil
 			}

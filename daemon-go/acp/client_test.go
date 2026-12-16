@@ -357,3 +357,14 @@ func TestStoppingAnAgentLetsItsToolsShutDown(t *testing.T) {
 	}
 	t.Fatal("the tool never got SIGTERM")
 }
+
+// A session/list reply that is not a page (no sessions array) is an error,
+// never a miss: the id's absence is not established (#1197 review).
+func TestASessionListReplyWithoutSessionsIsAnError(t *testing.T) {
+	t.Setenv(acptest.SessionsEnv, "s-a=/work/a")
+	t.Setenv(acptest.ListEmptyEnv, "1")
+	c := pipedClient(t, Handler{})
+	if _, ok, err := c.FindSession(ctxFor(t), "s-a"); ok || !errors.Is(err, ErrSessionListIncomplete) {
+		t.Fatalf("a reply with no sessions: %v %v", ok, err)
+	}
+}

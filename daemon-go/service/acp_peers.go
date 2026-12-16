@@ -608,6 +608,12 @@ func (a *ACPPeers) start(ctx context.Context, s ACPSpawn, from *ACPAdoption) (AC
 	if a.closed {
 		a.mu.Unlock()
 		_, _ = a.reg.MarkOfflineWithReason(ctx, id, false, "daemon_stopped")
+		if from == nil {
+			// A new peer the shutdown refused never ran: its binding is
+			// not one to bring back. A recovered one's was active already,
+			// and stays so for the next daemon.
+			a.endBinding(ctx, id, s, p.session, state.BindingArchived, "daemon_stopped")
+		}
 		return fail(ErrACPStopping)
 	}
 	if old := a.peers[id]; old != nil && old != p && !old.exited() {
@@ -762,25 +768,26 @@ func (a *ACPPeers) Hold(id proto.PeerID) (release func(), err error) { return a.
 // Retire archives what is left of id's conversations after an operator
 // closed it, whether or not its agy still ran: a binding lost when its agent
 // exited, or one still active. Without it the next adopt of the conversation
-// would take the closed peer's id back. The caller holds id (Hold).
-func (a *ACPPeers) Retire(ctx context.Context, id proto.PeerID) {
+// would take the closed peer's id back. The caller holds id (Hold), and
+// closes the identity only once this succeeds, so a failed archive leaves a
+// close to retry.
+func (a *ACPPeers) Retire(ctx context.Context, id proto.PeerID) error {
 	if running := a.get(id); running != nil {
 		_ = running.stop(ctx)
 	}
 	if a.store == nil {
-		return
+		return nil
 	}
 	bindings, err := a.store.ListBindingsByPeer(ctx, string(id))
 	if err != nil {
-		log.Printf("acp: bindings of closed %s: %v", id, err)
-		return
+		return fmt.Errorf("bindings of %s: %w", id, err)
 	}
-	a.archiveClosed(ctx, id, bindings)
+	return a.archiveClosed(ctx, id, bindings)
 }
 
 // archiveClosed archives closed id's ACP bindings among bindings, each only
 // while id still owns it: bindings may be stale by the time it writes.
-func (a *ACPPeers) archiveClosed(ctx context.Context, id proto.PeerID, bindings []*state.SessionBinding) {
+func (a *ACPPeers) archiveClosed(ctx context.Context, id proto.PeerID, bindings []*state.SessionBinding) error {
 	for _, b := range bindings {
 		if b.Status == state.BindingArchived || b.Metadata["container"] != ACPInProcess || b.RuntimeSessionID == nil {
 			continue
@@ -788,9 +795,10 @@ func (a *ACPPeers) archiveClosed(ctx context.Context, id proto.PeerID, bindings 
 		// Conditional on id still owning it: an adopt that took the
 		// conversation over meanwhile keeps its binding.
 		if _, err := a.store.EndBinding(ctx, proto.AgentType(b.Backend), *b.RuntimeSessionID, id, state.BindingArchived, map[string]any{"ended": "operator_close"}); err != nil {
-			log.Printf("acp: archive binding of closed %s: %v", id, err)
+			return fmt.Errorf("archive the conversation of %s: %w", id, err)
 		}
 	}
+	return nil
 }
 
 // bindActive records the session in its binding, active: while the plug

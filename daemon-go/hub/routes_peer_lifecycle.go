@@ -452,14 +452,14 @@ func (h *Hub) unregisterPeerImpl(r *http.Request, name string, circle *string, t
 		if kind, err := h.stopOwnedPeer(ctx, p); err != nil {
 			return http.StatusInternalServerError, "kill_failed: the " + kind + " container could not stop the peer; it remains registered: " + err.Error()
 		}
+		if failed := h.retireClosed(ctx, p.PeerID); failed != nil {
+			return failed.Status, failed.Detail
+		}
 		_, _ = h.reg.ClosePeer(ctx, p.PeerID, "operator_close")
 	}
 	// Delete by the RESOLVED peer_id, not the raw name: the id is already
 	// unambiguous here, so UnregisterPeer's own ambiguity error can't fire.
 	_, _ = h.reg.UnregisterPeer(ctx, string(p.PeerID), nil)
-	if terminal {
-		h.retireClosed(ctx, p.PeerID)
-	}
 	return http.StatusOK, ""
 }
 

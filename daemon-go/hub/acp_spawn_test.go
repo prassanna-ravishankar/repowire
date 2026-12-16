@@ -3,6 +3,7 @@ package hub
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -28,6 +29,7 @@ type acpStack struct {
 	h     *Hub
 	reg   *peer.Registry
 	store *state.Store
+	db    string // the store's file
 	plug  *service.ACPPeers
 	root  string
 	exe   string
@@ -81,7 +83,7 @@ func newACPStack(t *testing.T) *acpStack {
 		reg.Close()
 		_ = store.Close()
 	})
-	return &acpStack{h: h, reg: reg, store: store, plug: plug, root: root, exe: service.ShellQuote(exe), commands: commands}
+	return &acpStack{h: h, reg: reg, store: store, db: filepath.Join(dir, "state.db"), plug: plug, root: root, exe: service.ShellQuote(exe), commands: commands}
 }
 
 func (s *acpStack) chatTurns(t *testing.T, peerID proto.PeerID, n int) []string {
@@ -844,6 +846,7 @@ func TestReAdoptingAConversationTakesItsPeerBackInItsCircle(t *testing.T) {
 		b, _ := s.store.GetByRuntimeSession(ctx, "s-again", nil, nil)
 		return b != nil && b.Status == state.BindingLost
 	})
+	s.exitSettled(t, id)
 	away, err := s.h.ask.delivery.Notify(ctx, service.NotifyParams{FromPeer: "orchestrator", ToPeer: string(id), Text: "said-while-away", BypassCircle: true})
 	if err != nil || !away.Queued() {
 		t.Fatalf("notify while away: %+v %v", away, err)
@@ -886,6 +889,7 @@ func TestAConversationWhoseExitedPeerWasClosedAdoptsAnew(t *testing.T) {
 				b, _ := s.store.GetByRuntimeSession(ctx, "s-closed", nil, nil)
 				return b != nil && b.Status == state.BindingLost
 			})
+			s.exitSettled(t, id)
 			if how == "kill" {
 				if _, err := s.h.killPeer(ctx, KillPeerRequest{PeerIdentifier: string(id)}); err != nil {
 					t.Fatalf("kill the exited peer: %v", err)
@@ -990,6 +994,7 @@ func TestAReAdoptedPeerTakesAllItsQueuedMail(t *testing.T) {
 		b, _ := s.store.GetByRuntimeSession(ctx, "s-backlog", nil, nil)
 		return b != nil && b.Status == state.BindingLost
 	})
+	s.exitSettled(t, id)
 	const backlog = 30
 	for i := 0; i < backlog; i++ {
 		res, err := s.h.ask.delivery.Notify(ctx, service.NotifyParams{FromPeer: "orchestrator", ToPeer: string(id), Text: fmt.Sprintf("away %d", i), BypassCircle: true})
@@ -1073,6 +1078,7 @@ func TestReAdoptingWithAnotherSpellingOfTheDirectoryKeepsThePeer(t *testing.T) {
 		b, _ := s.store.GetByRuntimeSession(ctx, "s-case", nil, nil)
 		return b != nil && b.Status == state.BindingLost
 	})
+	s.exitSettled(t, id)
 	again, err := s.h.spawnPeer(ctx, SpawnRequest{Path: other, Backend: &backend, Circle: "dev", SessionID: "s-case"})
 	if err != nil || again.PeerID == nil {
 		t.Fatalf("re-adopt as %s: %+v %v", other, again, err)
@@ -1143,4 +1149,62 @@ func TestAnArchivedBindingOutlivesItsRetirement(t *testing.T) {
 	if err != nil || got.PeerID == nil || *got.PeerID == old {
 		t.Fatalf("adopt = %+v %v, want a new peer, not %s", got, err, old)
 	}
+}
+
+// A close whose archive cannot be written fails, and leaves the peer
+// registered for a retry: reporting success would strand an active binding
+// that refuses every adopt of the conversation (#1197 review).
+func TestACloseThatCannotArchiveFailsAndKeepsThePeer(t *testing.T) {
+	s := newACPStack(t)
+	ctx := context.Background()
+	id := s.spawnAgy(t)
+	db, err := sql.Open("sqlite", "file:"+s.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`CREATE TRIGGER no_archive BEFORE UPDATE ON session_bindings WHEN NEW.status = 'archived' BEGIN SELECT RAISE(ABORT, 'disk full'); END`); err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.h.killPeer(ctx, KillPeerRequest{PeerIdentifier: string(id)})
+	var se *service.SpawnError
+	if !errors.As(err, &se) || se.Status != http.StatusInternalServerError {
+		t.Fatalf("kill with no archive = %v, want kill_failed", err)
+	}
+	if p, ok := s.reg.GetPeer(id); !ok || p == nil {
+		t.Fatal("a failed close removed the peer")
+	}
+	if _, err := db.Exec(`DROP TRIGGER no_archive`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.h.killPeer(ctx, KillPeerRequest{PeerIdentifier: string(id)}); err != nil {
+		t.Fatalf("the retried close: %v", err)
+	}
+	if b, _ := s.store.GetByRuntimeSession(ctx, mustSession(t, s, id), nil, nil); b == nil || b.Status != state.BindingArchived {
+		t.Fatalf("binding after the retry = %+v, want archived", b)
+	}
+}
+
+func mustSession(t *testing.T, s *acpStack, id proto.PeerID) string {
+	t.Helper()
+	bindings, err := s.store.ListBindingsByPeer(context.Background(), string(id))
+	if err != nil || len(bindings) == 0 || bindings[0].RuntimeSessionID == nil {
+		t.Fatalf("bindings of %s: %v %v", id, bindings, err)
+	}
+	return *bindings[0].RuntimeSessionID
+}
+
+// exitSettled waits for id's exit bookkeeping to finish: its binding turns
+// lost under the lifecycle reservation, which is released just after, and a
+// close or adopt meanwhile is (rightly) busy.
+func (s *acpStack) exitSettled(t *testing.T, id proto.PeerID) {
+	t.Helper()
+	eventually(t, func() bool {
+		release, err := s.plug.Hold(id)
+		if err != nil {
+			return false
+		}
+		release()
+		return true
+	})
 }

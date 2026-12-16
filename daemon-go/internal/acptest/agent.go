@@ -30,6 +30,9 @@ const SessionsEnv = "ACP_FAKE_SESSIONS"
 // finishes.
 const ListStuckEnv = "ACP_FAKE_LIST_STUCK"
 
+// ListEmptyEnv makes session/list answer {} instead of a page.
+const ListEmptyEnv = "ACP_FAKE_LIST_EMPTY"
+
 // MemoryFile, suffixed with a hash of the session id, in the session's cwd,
 // holds the plain prompts that session was sent.
 const MemoryFile = ".acp-fake-memory"
@@ -175,6 +178,9 @@ func Agent(r io.Reader, w io.Writer) {
 			}
 			if os.Getenv(ListStuckEnv) != "" {
 				result["nextCursor"] = fmt.Sprintf("page-%d", page)
+			}
+			if os.Getenv(ListEmptyEnv) != "" {
+				result = map[string]any{}
 			}
 			send(map[string]any{"id": id, "result": result})
 		case "session/close":

@@ -1886,3 +1886,26 @@ func TestAStartThatCannotBindFails(t *testing.T) {
 		t.Fatalf("%d peers run without a binding", running)
 	}
 }
+
+// A new peer the shutdown refuses between its binding and its publish is
+// not brought back by the next daemon: its binding is archived (#1197
+// review).
+func TestASpawnTheShutdownRefusedIsNotRecovered(t *testing.T) {
+	r := newACPRig(t)
+	ctx := context.Background()
+	var refused proto.PeerID
+	r.plug.whileStarting = func(_ context.Context, id proto.PeerID) {
+		refused = id
+		r.plug.Close(ctx)
+	}
+	if _, err := r.spawn(t, r.dir); !errors.Is(err, ErrACPStopping) {
+		t.Fatalf("spawn during shutdown = %v, want stopping", err)
+	}
+	if got := r.bindingStatus(t, refused); got != state.BindingArchived {
+		t.Fatalf("the refused spawn's binding = %s, want archived", got)
+	}
+	r.restartDaemon(t)
+	if adoptable, err := r.plug.Adoptable(ctx, ""); err != nil || len(adoptable) != 0 {
+		t.Fatalf("adoptable after the restart = %v %v, want none", adoptable, err)
+	}
+}
