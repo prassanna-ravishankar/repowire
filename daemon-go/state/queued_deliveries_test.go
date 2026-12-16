@@ -574,3 +574,171 @@ func TestAClaimTakesTheHeadInInsertionOrder(t *testing.T) {
 		t.Fatalf("claimed %+v %v", d, err)
 	}
 }
+
+// An ask's queued copy records how it left the queue under the ask's
+// correlation id, naming the holder it was for, whether or not the ask was
+// traced before (a scheduled ask is not), as a traced notify's does under
+// its delivery id. A row that left the queue undelivered no longer reads as
+// waiting (#1438).
+func TestQueueRecordsEachTracedAskOutcomeUnderItsCorrelationID(t *testing.T) {
+	ctx := context.Background()
+	s, err := NewStore(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	now := time.Now().UTC()
+	enqueue := func(cid, id, peer string, kind DeliveryKind, traced bool, ttl float64, max int, at time.Time) {
+		t.Helper()
+		trace := id
+		if kind == DeliveryAsk {
+			trace = cid
+		}
+		if traced {
+			if err := s.RecordTrace(ctx, trace, string(kind), "pending", "", trace, peer, "repow-a", nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+		d := QueuedDelivery{DeliveryID: id, PeerID: peer, Kind: kind, FromPeerName: "a", ToPeerName: "b", Text: "x"}
+		if kind == DeliveryAsk {
+			d.CorrelationID = &cid
+		}
+		if _, err := s.EnqueueDelivery(ctx, d, ttl, max, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	last := func(trace string) (stage, peer, deliveryID, reason string) {
+		rows, err := s.StagesFor(ctx, trace)
+		if err != nil || len(rows) == 0 {
+			return "", "", "", ""
+		}
+		r := rows[len(rows)-1]
+		reason, _ = r.Detail["reason"].(string)
+		return r.Stage, r.PeerID, r.DeliveryID, reason
+	}
+
+	enqueue("ask-expired", "d-expired", "repow-b", DeliveryAsk, true, 1, 10, now)
+	enqueue("ask-untraced", "d-untraced", "repow-b", DeliveryAsk, false, 1, 10, now)
+	enqueue("", "n-expired", "repow-b", DeliveryNotify, true, 1, 10, now)
+	enqueue("ask-moved", "d-moved", "repow-c", DeliveryAsk, true, 60, 10, now)
+	if _, err := s.DropQueuedForAsk(ctx, "ask-moved", "repow-c", "reassigned"); err != nil {
+		t.Fatal(err)
+	}
+	enqueue("ask-taken", "d-taken", "repow-d", DeliveryAsk, true, 60, 10, now)
+	if _, err := s.DeleteDelivery(ctx, "d-taken"); err != nil {
+		t.Fatal(err)
+	}
+	// Any queue read after the TTL sweeps every peer's expired rows.
+	if _, err := s.DrainDeliveries(ctx, "repow-other", 10, now.Add(2*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+
+	for trace, want := range map[string][4]string{
+		"ask-expired":  {QueueExpired, "repow-b", "d-expired", ""},
+		"ask-untraced": {QueueExpired, "repow-b", "d-untraced", ""},
+		"n-expired":    {QueueExpired, "repow-b", "n-expired", ""},
+		"ask-moved":    {QueueDropped, "repow-c", "d-moved", "reassigned"},
+		"ask-taken":    {QueueDequeued, "repow-d", "d-taken", ""},
+	} {
+		stage, peer, deliveryID, reason := last(trace)
+		if [4]string{stage, peer, deliveryID, reason} != want {
+			t.Errorf("%s last stage = %s/%s/%s/%s, want %v", trace, stage, peer, deliveryID, reason, want)
+		}
+	}
+	if left, _ := s.ListDeliveries(ctx, "repow-b", 10, now); len(left) != 0 {
+		t.Errorf("the sweep left %d rows", len(left))
+	}
+	// The conversation reads why a copy was dropped.
+	traces, err := s.TracesAbout(ctx, "repow-c", nil, 10)
+	reason := ""
+	for _, tr := range traces {
+		if tr.Stage == QueueDropped {
+			reason = tr.Reason
+		}
+	}
+	if err != nil || reason != "reassigned" {
+		t.Errorf("activity traces = %+v %v", traces, err)
+	}
+	settled, err := s.SettledTraces(ctx, []string{"n-expired", "ask-expired", "ask-moved"})
+	if err != nil || !settled["n-expired"] || !settled["ask-expired"] || !settled["ask-moved"] {
+		t.Errorf("settled = %v %v", settled, err)
+	}
+}
+
+// An undelivered copy of an ask whose close is already on its trace reads
+// dropped (ask_settled), never expired: the ask was answered. A copy handed
+// over still reads dequeued. A drain withheld after it committed records its
+// rows dropped under the same traces: every ask's, and only a traced
+// notify's (#1438).
+func TestASettledAsksCopyNeverReadsUndelivered(t *testing.T) {
+	ctx := context.Background()
+	s, err := NewStore(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	now := time.Now().UTC()
+	ask := func(cid, id string) {
+		c := cid
+		if _, err := s.EnqueueDelivery(ctx, QueuedDelivery{DeliveryID: id, PeerID: "repow-b", Kind: DeliveryAsk, CorrelationID: &c, FromPeerName: "a", ToPeerName: "b", Text: "q"}, 1, 10, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, cid := range []string{"ask-answered", "ask-open"} {
+		if err := s.RecordTrace(ctx, cid, "ask", "created", "", cid, "repow-b", "repow-a", nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.RecordTrace(ctx, "ask-answered", "ask", "closed", "", "ask-answered", "repow-b", "repow-a", map[string]any{"close_reason": "answered"}); err != nil {
+		t.Fatal(err)
+	}
+	ask("ask-answered", "d-answered")
+	ask("ask-open", "d-open")
+	if _, err := s.DrainDeliveries(ctx, "repow-other", 10, now.Add(2*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	last := func(cid string) (string, string) {
+		rows, _ := s.StagesFor(ctx, cid)
+		r := rows[len(rows)-1]
+		reason, _ := r.Detail["reason"].(string)
+		if want := map[bool]string{true: "ok", false: "fail"}[r.Stage == QueueDequeued || (r.Stage == QueueDropped && !FailedDrop[reason])]; r.Status != want {
+			t.Errorf("%s %s status = %q, want %q", cid, r.Stage, r.Status, want)
+		}
+		return r.Stage, reason
+	}
+	if stage, reason := last("ask-answered"); stage != QueueDropped || reason != "ask_settled" {
+		t.Errorf("answered ask's copy = %s %s", stage, reason)
+	}
+	if stage, _ := last("ask-open"); stage != QueueExpired {
+		t.Errorf("open ask's copy = %s", stage)
+	}
+	// Handed over stays dequeued even once the ask is closed.
+	ask("ask-answered", "d-taken")
+	if _, err := s.DrainDeliveries(ctx, "repow-b", 10, now); err != nil {
+		t.Fatal(err)
+	}
+	if stage, _ := last("ask-answered"); stage != QueueDequeued {
+		t.Errorf("a taken copy = %s", stage)
+	}
+
+	cid := "ask-open"
+	if err := s.RecordTrace(ctx, "n-traced", "notify", "pending", "", "n-traced", "repow-b", "repow-a", nil); err != nil {
+		t.Fatal(err)
+	}
+	withheld := []QueuedDelivery{
+		{DeliveryID: "d-w1", PeerID: "repow-b", Kind: DeliveryAsk, CorrelationID: &cid},
+		{DeliveryID: "n-traced", PeerID: "repow-b", Kind: DeliveryNotify},
+		{DeliveryID: "n-untraced", PeerID: "repow-b", Kind: DeliveryNotify},
+	}
+	if err := s.RecordDropped(ctx, withheld, "peer_not_addressable"); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"ask-open", "n-traced"} {
+		if stage, reason := last(id); stage != QueueDropped || reason != "peer_not_addressable" {
+			t.Errorf("%s = %s %s", id, stage, reason)
+		}
+	}
+	if rows, _ := s.StagesFor(ctx, "n-untraced"); len(rows) != 0 {
+		t.Errorf("an untraced notify got %+v", rows)
+	}
+}

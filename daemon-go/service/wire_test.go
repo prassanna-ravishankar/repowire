@@ -297,10 +297,11 @@ func TestWireReadsTheStagesTheDaemonWrites(t *testing.T) {
 	notify("notif-dequeued", state.TraceRow{Stage: "pending"}, state.TraceRow{Stage: state.QueueDequeued, Status: "ok"})
 	notify("notif-expired", state.TraceRow{Stage: "pending"}, state.TraceRow{Stage: state.QueueExpired, Status: "fail"})
 	notify("notif-dropped", state.TraceRow{Stage: "pending"}, state.TraceRow{Stage: state.QueueDropped, Status: "fail", Detail: map[string]any{"reason": "queue_cap"}})
+	notify("notif-lost", state.TraceRow{Stage: "pending"}, state.TraceRow{Stage: state.QueueLost, Status: "fail"})
 	for id, want := range map[string]string{
 		"notif-queued": "queued undelivered", "notif-drained": "unverified", "notif-receipt": "delivered",
 		"notif-noreceipt": "unverified", "notif-remote": "remote_queued", "notif-failed": "failed",
-		"notif-dequeued": "dequeued", "notif-expired": "expired", "notif-dropped": "dropped",
+		"notif-dequeued": "dequeued", "notif-expired": "expired", "notif-dropped": "dropped", "notif-lost": "lost",
 	} {
 		got, _, err := w.Thread(ctx, id)
 		if err != nil {

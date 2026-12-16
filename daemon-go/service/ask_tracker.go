@@ -489,6 +489,22 @@ func (t *AskTracker) Close(ctx context.Context, cid, reason string, cancellation
 	return ask.clone(), true
 }
 
+// CloseHeldBy closes cid for reason only while holder still holds it and no
+// reply or hand-off holds its claim, checked under the same lock as the
+// close: a copy queued for a former holder never closes an ask that has
+// moved on, nor one being answered.
+func (t *AskTracker) CloseHeldBy(ctx context.Context, cid string, holder proto.PeerID, reason string) (*Ask, bool) {
+	t.mu.Lock()
+	t.markChanged()
+	defer t.unlock()
+	ask, ok := t.asks[cid]
+	if !ok || ask.Closed || ask.ToPeerID != holder || t.claimedLocked(cid) || !t.guardLocked(ask, reason) {
+		return nil, false
+	}
+	t.closeLocked(ask, reason)
+	return ask.clone(), true
+}
+
 // Resolve closes an ask with its reply in one step: the guard sees the
 // reason and reply together, and nothing changes unless it passes. Of two
 // racing resolutions exactly one wins, whole; the loser reports false and

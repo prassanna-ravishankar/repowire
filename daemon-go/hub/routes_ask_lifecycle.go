@@ -108,7 +108,9 @@ func (h *Hub) traceAsk(ctx context.Context, cid, stage, status string, ask *serv
 		peerID = string(ask.ToPeerID)
 		fromPeerID = string(ask.FromPeerID)
 	}
-	_ = h.deliveryTraces.RecordTrace(ctx, cid, "ask", stage, status, cid, peerID, fromPeerID, detail)
+	if err := h.deliveryTraces.RecordTrace(ctx, cid, "ask", stage, status, cid, peerID, fromPeerID, detail); err != nil {
+		log.Printf("ask %s: trace %s: %v", cid, stage, err)
+	}
 }
 
 // traceAskClosed records the terminal stages. The closing reply text is kept
@@ -788,12 +790,13 @@ func (h *Hub) openAsk(ctx context.Context, req AskRequest) (AskResponse, error) 
 	}
 	recordDeliveryOutcome(ctx, h.deliveryTraces, cid, "ask", string(target.PeerID), string(fromID), deliveryResult.Transport, deliveryResult.HookDelivery)
 
-	// reply_to: close the referenced prior ask now that the new one landed.
-	// TODO(trace-coverage): this close writes no closed trace row, so the
-	// ledger cannot tell a reply_to close from an unanswered ask. Predates
-	// the router; tracked in the routing schema notes.
+	// reply_to: close the referenced prior ask now that the new one landed,
+	// and record it, so the ledger tells it from an unanswered ask and a
+	// copy of it still queued reads settled, not undelivered (#1438).
 	if closePrior {
-		_, _ = h.ask.asks.Close(ctx, *req.ReplyTo, "reply_to")
+		if prior, ok := h.ask.asks.Close(ctx, *req.ReplyTo, "reply_to"); ok {
+			h.traceAskClosed(ctx, prior, "reply_to", "")
+		}
 	}
 	return AskResponse{CorrelationID: cid, Routing: routedSummary(res.selection, target), Inbox: inboxReceipt(deliveryResult.Inbox), MessageID: deliveryResult.MessageID, Deferred: deliveryResult.Transport == "deferred"}, nil
 }

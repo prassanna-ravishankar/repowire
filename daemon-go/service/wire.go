@@ -472,7 +472,8 @@ func (w *Wire) reduceAsk(t *WireThread, rows []state.TraceRow, ask *Ask, tracked
 // a delivery receipt, a failure, pending (queued for an offline recipient),
 // remote_<outcome> across machines, or websocket_sent without a receipt.
 // The delivery queue records how a queued notify left it: dequeued (handed
-// to the reconnected peer, not a receipt), or expired or dropped (failures).
+// to the reconnected peer, not a receipt), or expired, dropped or lost
+// (failures).
 // A pending notify with no such stage is asked about: still queued, or,
 // for one queued before the queue recorded outcomes, unverified.
 func (w *Wire) reduceNotify(ctx context.Context, t *WireThread, id string, rows []state.TraceRow) error {
@@ -494,7 +495,7 @@ func (w *Wire) reduceNotify(ctx context.Context, t *WireThread, id string, rows 
 		switch {
 		case wireDelivered[r.Stage]:
 			delivered = true
-		case r.Stage == state.QueueExpired || r.Stage == state.QueueDropped:
+		case r.Stage == state.QueueExpired || r.Stage == state.QueueDropped || r.Stage == state.QueueLost:
 			outcome = r.Stage // the queue's own failure, shown as itself
 		case r.Status == "fail":
 			failed = true
