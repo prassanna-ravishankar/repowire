@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"strings"
 )
 
 // inboxItemsWhere selects inbox items by a where clause (with any ORDER BY
@@ -130,14 +129,9 @@ func (s *Store) TracesOf(ctx context.Context, traceIDs []string) ([]ActivityTrac
 	return s.tracesWhere(ctx, `trace_id IN (`+placeholders(len(traceIDs))+`) ORDER BY ts, id`, anyList(traceIDs)...)
 }
 
-// TraceStages narrows TracesAbout to the stages a reader shows: Shown
-// always, OnFail only when recorded failed. The zero value is every stage.
-type TraceStages struct{ Shown, OnFail []string }
-
 // TracesAbout pages the stages naming a peer (every stage when peer is ""),
-// of the given stages, newest first. The stages are chosen before the limit,
-// so a stage the reader hides never takes a row's place on a page (#1443).
-func (s *Store) TracesAbout(ctx context.Context, peer string, stages TraceStages, before *PageCursor, limit int) ([]ActivityTrace, error) {
+// newest first.
+func (s *Store) TracesAbout(ctx context.Context, peer string, before *PageCursor, limit int) ([]ActivityTrace, error) {
 	where, args := `1 = 1`, []any{}
 	if peer != "" {
 		where, args = `(peer_id = ? OR from_peer_id = ?)`, []any{peer, peer}
@@ -148,38 +142,13 @@ func (s *Store) TracesAbout(ctx context.Context, peer string, stages TraceStages
 		where += ` AND (ts, 'tr-' || id) < (?, ?)`
 		args = append(args, before.At, before.ID)
 	}
-	const newest = ` ORDER BY ts DESC, 'tr-' || id DESC LIMIT ?`
-	if len(stages.Shown)+len(stages.OnFail) == 0 {
-		return s.traces(ctx, `SELECT `+traceColumns+` FROM delivery_traces WHERE `+where+newest, append(args, limit)...)
-	}
-	// One newest-first part per stage, each on the (stage, ts) index and
-	// stopping at the limit, merged: a page costs about the same however
-	// dense or sparse its stages are in the history.
-	var parts []string
-	var all []any
-	part := func(stage, also string) {
-		parts = append(parts, `SELECT * FROM (SELECT `+traceColumns+` FROM delivery_traces WHERE `+where+` AND stage = ?`+also+newest+`)`)
-		all = append(append(all, args...), stage, limit)
-	}
-	for _, stage := range stages.Shown {
-		part(stage, "")
-	}
-	for _, stage := range stages.OnFail {
-		part(stage, ` AND status = 'fail'`)
-	}
-	return s.traces(ctx, `SELECT * FROM (`+strings.Join(parts, ` UNION ALL `)+`)`+newest, append(all, limit)...)
+	return s.tracesWhere(ctx, where+` ORDER BY ts DESC, 'tr-' || id DESC LIMIT ?`, append(args, limit)...)
 }
-
-// traceColumns are an ActivityTrace's columns, in traces' scan order.
-const traceColumns = `id, trace_id, kind, stage, status, COALESCE(peer_id, '') AS peer, COALESCE(from_peer_id, '') AS from_peer, ts,
-	CASE WHEN json_valid(detail_json) THEN COALESCE(json_extract(detail_json, '$.reason'), '') ELSE '' END AS reason`
 
 func (s *Store) tracesWhere(ctx context.Context, clause string, args ...any) ([]ActivityTrace, error) {
-	return s.traces(ctx, `SELECT `+traceColumns+` FROM delivery_traces WHERE `+clause, args...)
-}
-
-func (s *Store) traces(ctx context.Context, query string, args ...any) ([]ActivityTrace, error) {
-	rows, err := s.db.QueryContext(ctx, query, args...)
+	rows, err := s.db.QueryContext(ctx, `SELECT id, trace_id, kind, stage, status, COALESCE(peer_id, ''), COALESCE(from_peer_id, ''), ts,
+		CASE WHEN json_valid(detail_json) THEN COALESCE(json_extract(detail_json, '$.reason'), '') ELSE '' END
+		FROM delivery_traces WHERE `+clause, args...)
 	if err != nil {
 		return nil, fmt.Errorf("traces: %w", err)
 	}

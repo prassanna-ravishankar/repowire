@@ -636,48 +636,118 @@ func TestAllIsASupersetOfDirect(t *testing.T) {
 	}
 }
 
-// A filtered All page counts only the rows it shows: stages it hides (an
-// item's delivery_uncertain, a plain delivered, a drop that was a move) and
-// stages of a type it was not asked for never take a visible row's place
-// (#1443).
-func TestHiddenStagesTakeNoPlaceOnAFilteredPage(t *testing.T) {
+// pageWalk follows a query's older cursors to the end, returning every item
+// id in newest-first order and failing on a page that is empty without a
+// cursor before the end, or that repeats an item.
+func (s *inboxStack) pageWalk(t *testing.T, query string) []string {
+	t.Helper()
+	var ids []string
+	seen := map[string]bool{}
+	cursor := ""
+	for page := 0; page < 500; page++ {
+		q := query
+		if cursor != "" {
+			q += "&before=" + cursor
+		}
+		got := s.conversation(t, q)
+		items := anyList(got["items"])
+		for i := len(items) - 1; i >= 0; i-- { // items are oldest first
+			id := items[i].(map[string]any)["id"].(string)
+			if seen[id] {
+				t.Fatalf("%s: %s repeated on page %d", query, id, page)
+			}
+			seen[id] = true
+			ids = append(ids, id)
+		}
+		older, _ := got["older"].(string)
+		if older == "" {
+			return ids
+		}
+		cursor = older
+	}
+	t.Fatalf("%s: no end after 500 pages", query)
+	return nil
+}
+
+// A filtered All page reads trace stages in short batches up to a budget
+// (#1443): a page whose budget runs out among hidden stages ends at the scan
+// frontier with a cursor rather than coming back empty with none, the budget
+// holds, and walking the cursors reaches exactly the rows an unfiltered walk
+// shows of that type, in order, with no gap or repeat.
+func TestAFilteredPageScansABoundedBatchAndKeepsACursor(t *testing.T) {
 	s := newInboxStack(t)
 	alpha := s.connect(t, map[string]any{"display_name": "alpha", "circle": "1", "backend": "claude-code", "role": "agent", "path": "/work/alpha"}, nil)
 	ctx := context.Background()
+	defer func(b int) { traceScanBatches = b }(traceScanBatches)
+	traceScanBatches = 2
 	record := func(trace, stage, status string) {
 		t.Helper()
 		if err := s.store.RecordTrace(ctx, trace, "notify", stage, status, "", string(alpha.id), "prass", nil); err != nil {
 			t.Fatal(err)
 		}
 	}
-	record("t-failed", "send_failed", "fail")
-	record("t-nudge", "nudged", "ok")
-	record("t-drop", "dropped", "fail")
-	for i := 0; i < 12; i++ {
-		trace := fmt.Sprintf("t-noise-%d", i)
-		record(trace, "delivery_uncertain", "ok")
-		record(trace, "delivered", "ok")
-		record(trace, "dropped", "ok")
+	for round := 0; round < 3; round++ {
+		postJSON(t, s.srv.URL+"/notify", map[string]any{"from_peer": string(alpha.id), "to_peer": "prass", "text": fmt.Sprint("note ", round)}).Body.Close()
+		record(fmt.Sprint("t-failed-", round), "send_failed", "fail")
+		record(fmt.Sprint("t-drop-", round), "dropped", "fail")
+		record(fmt.Sprint("t-nudge-", round), "nudged", "ok")
+		for i := 0; i < 10; i++ { // hidden: an item's doubt, a plain delivery, a move
+			trace := fmt.Sprint("t-noise-", round, "-", i)
+			record(trace, "delivery_uncertain", "ok")
+			record(trace, "delivered", "ok")
+			record(trace, "dropped", "ok")
+		}
 	}
-	for i := 0; i < 6; i++ {
-		record(fmt.Sprintf("t-later-%d", i), "nudged", "ok")
+	// Newest of all, rows of the other type: an ask_flow page must not
+	// count them toward its fill.
+	for i := 0; i < 4; i++ {
+		record(fmt.Sprint("t-late-", i), "send_failed", "fail")
 	}
-	page := s.conversation(t, "peer=*&zoom=all&types=delivery&limit=2")
-	if got := itemIDs(page); len(got) != 2 {
-		t.Fatalf("delivery page = %v, want the failed send and the failed drop", got)
+
+	// The ask_flow page meets only hidden stages and delivery rows within its
+	// budget (2 batches of limit+1 = 3 rows): it is empty, and its cursor is
+	// the scan frontier, the 6th newest trace row.
+	first := s.conversation(t, "peer=*&zoom=all&types=ask_flow&limit=2")
+	if n := len(anyList(first["items"])); n != 0 {
+		t.Fatalf("first page = %v, want it cut by the budget", itemIDs(first))
 	}
-	excerpts := ""
-	for _, raw := range anyList(page["items"]) {
-		excerpts += fmt.Sprint(raw.(map[string]any)["excerpt"]) + ";"
+	older, _ := first["older"].(string)
+	if older == "" {
+		t.Fatal("an empty page before the end has no cursor")
 	}
-	if excerpts != "not delivered;not delivered;" {
-		t.Fatalf("delivery page excerpts = %q", excerpts)
+	frontier, err := decodeCursor(older)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if page["older"] != nil {
-		t.Fatalf("delivery page has an older cursor %v with nothing older to show", page["older"])
+	newest, err := s.store.TracesAbout(ctx, "", nil, 6)
+	if err != nil || len(newest) != 6 {
+		t.Fatalf("traces = %v %v", newest, err)
 	}
-	asks := s.conversation(t, "peer=*&zoom=all&types=ask_flow&limit=7")
-	if got := itemIDs(asks); len(got) != 7 {
-		t.Fatalf("ask_flow page = %v, want all seven nudges", got)
+	if frontier.ID != "tr-"+newest[5].ID {
+		t.Fatalf("frontier %v, want the 6th newest row %s: the budget was not held", frontier, newest[5].ID)
+	}
+
+	// Walking the cursors reaches the same rows, in the same order, as one
+	// unfiltered page shows of that type.
+	whole := anyList(s.conversation(t, "peer=*&zoom=all&limit=200")["items"])
+	var every []string
+	for i := len(whole) - 1; i >= 0; i-- {
+		every = append(every, whole[i].(map[string]any)["id"].(string))
+	}
+	if got := s.pageWalk(t, "peer=*&zoom=all&limit=2"); len(every) < 12 || fmt.Sprint(got) != fmt.Sprint(every) {
+		t.Fatalf("default walk = %v\nwant %v", got, every)
+	}
+	for _, typ := range []string{"delivery", "ask_flow"} {
+		got := s.pageWalk(t, "peer=*&zoom=all&types="+typ+"&limit=2")
+		var want []string
+		items := anyList(s.conversation(t, "peer=*&zoom=all&limit=200")["items"])
+		for i := len(items) - 1; i >= 0; i-- {
+			if it := items[i].(map[string]any); it["type"] == typ {
+				want = append(want, it["id"].(string))
+			}
+		}
+		if len(want) != map[string]int{"delivery": 10, "ask_flow": 3}[typ] || fmt.Sprint(got) != fmt.Sprint(want) {
+			t.Fatalf("%s walk = %v\nwant %v", typ, got, want)
+		}
 	}
 }

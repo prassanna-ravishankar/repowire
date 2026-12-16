@@ -586,30 +586,14 @@ func (h *Hub) allPage(ctx context.Context, ix convIndex, peer string, cursor *st
 			all = append(all, conversation.MessageItem(&msgs[i], look))
 		}
 	}
+	var frontier *state.PageCursor // where a trace scan cut by its budget stopped
 	if want("ask_flow") || want("delivery") {
-		traces, err := h.store.TracesAbout(ctx, filter, conversation.TraceStages(want), cursor, n)
+		items, cut, err := h.tracePage(ctx, filter, cursor, n, want, look)
 		if err != nil {
 			return nil, nil, err
 		}
-		// A queued row shows only while the delivery still waits.
-		var queued []string
-		for _, t := range traces {
-			if conversation.Queued(t.Stage) {
-				queued = append(queued, t.TraceID)
-			}
-		}
-		settled, err := h.store.SettledTraces(ctx, queued)
-		if err != nil {
-			return nil, nil, err
-		}
-		for _, t := range traces {
-			if conversation.Queued(t.Stage) && settled[t.TraceID] {
-				continue
-			}
-			if it, shown := conversation.TraceItem(t, look); shown {
-				all = append(all, it)
-			}
-		}
+		all = append(all, items...)
+		frontier = cut
 	}
 	var eventTypes []string
 	for typ, class := range conversation.EventTypes {
@@ -628,11 +612,25 @@ func (h *Hub) allPage(ctx context.Context, ix convIndex, peer string, cursor *st
 		}
 	}
 	all = conversation.FilterTypes(all, types)
+	if frontier != nil {
+		// The trace scan stopped at frontier: what is older than it is left
+		// to the next page, which resumes the scan there.
+		kept := all[:0]
+		for _, it := range all {
+			if !(it.CreatedAt < frontier.At || it.CreatedAt == frontier.At && it.ID < frontier.ID) {
+				kept = append(kept, it)
+			}
+		}
+		all = kept
+	}
 	conversation.SortOldestFirst(all)
 	var older *string
 	if len(all) > limit {
 		all = all[len(all)-limit:]
 		c := encodeCursor(state.PageCursor{At: all[0].CreatedAt, ID: all[0].ID})
+		older = &c
+	} else if frontier != nil {
+		c := encodeCursor(*frontier)
 		older = &c
 	}
 	if peer != conversation.AllPeers {
@@ -658,6 +656,53 @@ func (h *Hub) allPage(ctx context.Context, ix convIndex, peer string, cursor *st
 		return nil, nil, routeErrCode(http.StatusNotFound, "not_in_zoom", "item "+around+" is not in this conversation at all")
 	}
 	return all, older, nil
+}
+
+// traceScanBatches bounds the trace rows one All page reads: at most this
+// many batches of n, each its own short query, so the store's one connection
+// is held a few milliseconds at a time (#1443).
+var traceScanBatches = 8
+
+// tracePage reads trace stages newest first, before cursor, in batches of n,
+// until n of them show as a type the page wants, the history ends, or the
+// scan budget is spent. Most stages are hidden, so a page that took only
+// the first n rows could come back empty with no cursor (#1443). When the
+// budget is spent, cut is where the scan stopped: the page ends there and
+// the next resumes from it.
+func (h *Hub) tracePage(ctx context.Context, peer string, cursor *state.PageCursor, n int, want func(string) bool, look conversation.Lookup) (items []conversation.Item, cut *state.PageCursor, err error) {
+	for batch := 0; ; batch++ {
+		traces, err := h.store.TracesAbout(ctx, peer, cursor, n)
+		if err != nil {
+			return nil, nil, err
+		}
+		// A queued row shows only while the delivery still waits.
+		var queued []string
+		for _, t := range traces {
+			if conversation.Queued(t.Stage) {
+				queued = append(queued, t.TraceID)
+			}
+		}
+		settled, err := h.store.SettledTraces(ctx, queued)
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, t := range traces {
+			if conversation.Queued(t.Stage) && settled[t.TraceID] {
+				continue
+			}
+			if it, shown := conversation.TraceItem(t, look); shown && want(it.Type) {
+				items = append(items, it)
+			}
+		}
+		if len(traces) < n || len(items) >= n {
+			return items, nil, nil
+		}
+		last := traces[len(traces)-1]
+		cursor = &state.PageCursor{At: last.TS, ID: "tr-" + last.ID}
+		if batch+1 >= traceScanBatches {
+			return items, cursor, nil
+		}
+	}
 }
 
 // itemTime is when an inbox item or peer message was made; 404 for anything
