@@ -1209,3 +1209,22 @@ func TestSpawnSessionNeedsADaemonThatAdopts(t *testing.T) {
 		})
 	}
 }
+
+// A bare or empty --session is refused before the daemon is asked anything:
+// it never becomes the id "true" (#1197 review).
+func TestAnEmptySessionFlagIsRefused(t *testing.T) {
+	for _, argv := range [][]string{{"--session", ""}, {"--session"}, {"--session="}} {
+		asked := false
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			asked = true
+			_ = json.NewEncoder(w).Encode(map[string]any{"session_adoption": []string{"antigravity"}})
+		}))
+		t.Setenv("TMUX_PANE", "")
+		c := &client{base: server.URL, http: server.Client()}
+		full := append([]string{"new", t.TempDir(), "--backend", "antigravity", "--circle", "dev"}, argv...)
+		if code := peerCommand(c, full); code == 0 || asked {
+			t.Errorf("%v: exit %d, asked the daemon %v; want refused before asking", argv, code, asked)
+		}
+		server.Close()
+	}
+}

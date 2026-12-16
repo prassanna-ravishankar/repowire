@@ -49,8 +49,8 @@ func parse(argv []string, boolFlags ...string) args {
 			i++
 			value = argv[i]
 		}
-		if value == "" {
-			value = "true"
+		if value == "" && bools[name] {
+			value = "true" // a bare boolean; a bare string flag stays empty
 		}
 		out.flags[name] = append(out.flags[name], value)
 	}

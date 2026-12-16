@@ -529,6 +529,11 @@ func (a *ACPPeers) start(ctx context.Context, s ACPSpawn, from *ACPAdoption) (AC
 	}
 	startCtx, cancel := context.WithTimeout(ctx, acpStartWithin)
 	defer cancel()
+	// The bound also interrupts what a context cannot reach, a write
+	// blocked on agy's stdin pipe: when it passes, the process is stopped,
+	// which fails the write. A start that gets to its publish disarms it.
+	disarm := context.AfterFunc(startCtx, func() { _ = proc.Stop(acpStopGrace) })
+	defer disarm()
 	if _, err := proc.Initialize(startCtx); err != nil {
 		return fail(fmt.Errorf("acp initialize: %w", err))
 	}
@@ -600,6 +605,10 @@ func (a *ACPPeers) start(ctx context.Context, s ACPSpawn, from *ACPAdoption) (AC
 		return fail(fmt.Errorf("register: the registry gave %s, not %s", id, *params.ClaimedPeerID))
 	}
 	p.id, p.name = id, name
+	// A failed start ends a new peer for good; one coming back under its
+	// own id (taken back, re-adopted) only goes offline, its jobs and
+	// mail kept for a retry.
+	newPeer := params.ClaimedPeerID == nil
 	if from == nil {
 		// A new peer's start holds its lifecycle reservation from here to
 		// publish (an adopt's caller holds it already, and a re-adopt's
@@ -622,7 +631,7 @@ func (a *ACPPeers) start(ctx context.Context, s ACPSpawn, from *ACPAdoption) (AC
 		return fail(fmt.Errorf("%s was closed while it was starting", id))
 	}
 	if err := p.issueCertificate(startCtx); err != nil {
-		_, _ = a.reg.MarkOfflineWithReason(ctx, id, true, "acp_spawn_failed")
+		_, _ = a.reg.MarkOfflineWithReason(ctx, id, newPeer, "acp_spawn_failed")
 		return fail(fmt.Errorf("issue identity: %w", err))
 	}
 	a.mu.Lock()
@@ -645,8 +654,12 @@ func (a *ACPPeers) start(ctx context.Context, s ACPSpawn, from *ACPAdoption) (AC
 	// The active binding is what brings the peer back after a daemon
 	// restart: it is written before the peer runs, and a start that cannot
 	// write it fails rather than run a peer nothing would take back.
+	if !disarm() {
+		_, _ = a.reg.MarkOfflineWithReason(ctx, id, newPeer, "acp_spawn_failed")
+		return fail(fmt.Errorf("start did not finish within %s: %w", acpStartWithin, startCtx.Err()))
+	}
 	if err := a.bindActive(startCtx, id, s, p.session); err != nil {
-		_, _ = a.reg.MarkOfflineWithReason(ctx, id, true, "acp_spawn_failed")
+		_, _ = a.reg.MarkOfflineWithReason(ctx, id, newPeer, "acp_spawn_failed")
 		return fail(fmt.Errorf("record the session binding: %w", err))
 	}
 	a.mu.Lock()

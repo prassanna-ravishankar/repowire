@@ -33,6 +33,10 @@ const ListStuckEnv = "ACP_FAKE_LIST_STUCK"
 // ListEmptyEnv makes session/list answer {} instead of a page.
 const ListEmptyEnv = "ACP_FAKE_LIST_EMPTY"
 
+// ListDeafEnv makes session/list answer a page with a cursor larger than a
+// pipe holds, then stop reading stdin: the next request's write blocks.
+const ListDeafEnv = "ACP_FAKE_LIST_DEAF"
+
 // MemoryFile, suffixed with a hash of the session id, in the session's cwd,
 // holds the plain prompts that session was sent.
 const MemoryFile = ".acp-fake-memory"
@@ -181,6 +185,11 @@ func Agent(r io.Reader, w io.Writer) {
 			}
 			if os.Getenv(ListEmptyEnv) != "" {
 				result = map[string]any{}
+			}
+			if os.Getenv(ListDeafEnv) != "" {
+				result["nextCursor"] = strings.Repeat("c", 1<<20)
+				send(map[string]any{"id": id, "result": result})
+				time.Sleep(time.Hour) // never reads stdin again
 			}
 			send(map[string]any{"id": id, "result": result})
 		case "session/close":

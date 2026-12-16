@@ -2032,3 +2032,86 @@ func TestALostPeerReAdoptIsThatPeerOrNothing(t *testing.T) {
 		return len(left) == 0
 	})
 }
+
+// A re-adopt of a lost peer that cannot record its binding fails, and the
+// peer only goes offline: a terminal close would fail its jobs for good,
+// though a retry brings the same peer back (#1197 review).
+func TestAFailedReAdoptKeepsItsPeerRecoverable(t *testing.T) {
+	r := newACPRig(t)
+	ctx := context.Background()
+	spawned, ap := r.mustSpawn(t)
+	session := ap.session
+	t.Setenv(acptest.SessionsEnv, session+"="+r.dir)
+	ap.proc.Stop(time.Second)
+	acpWait(t, "the peer to be lost", func() bool {
+		b, _ := r.store.GetByRuntimeSession(ctx, session, nil, nil)
+		if b == nil || b.Status != state.BindingLost {
+			return false
+		}
+		release, err := r.plug.Hold(spawned.PeerID)
+		if err != nil {
+			return false
+		}
+		release()
+		return true
+	})
+	db, err := sql.Open("sqlite", "file:"+r.dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`CREATE TRIGGER no_active BEFORE INSERT ON session_bindings WHEN NEW.status = 'active' BEGIN SELECT RAISE(ABORT, 'disk full'); END`); err != nil {
+		t.Fatal(err)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.plug.Spawn(ctx, ACPSpawn{
+		Backend: proto.AgentAntigravity, Command: ShellQuote(exe), Path: r.dir, Circle: "dev", Role: proto.RoleAgent,
+		Env: map[string]string{acptest.Env: "plain"}, SessionID: session,
+	}); err == nil || !strings.Contains(err.Error(), "session binding") {
+		t.Fatalf("re-adopt with no binding = %v, want a binding failure", err)
+	}
+	_, offline := r.reg.seen()
+	if !strings.Contains(offline, string(spawned.PeerID)+":false:acp_spawn_failed") || strings.Contains(offline, string(spawned.PeerID)+":true:acp_spawn_failed") {
+		t.Fatalf("offline = %s, want %s non-terminal", offline, spawned.PeerID)
+	}
+}
+
+// A start blocked writing to an agent that stopped reading stdin still ends
+// at its bound: the process is stopped, which fails the write, and the
+// conversation's claim is released (#1197 review).
+func TestAStartBlockedOnADeafAgentEndsAtItsBound(t *testing.T) {
+	r := newACPRig(t)
+	ctx := context.Background()
+	was := acpStartWithin
+	acpStartWithin = 2 * time.Second
+	t.Cleanup(func() { acpStartWithin = was })
+	t.Setenv(acptest.SessionsEnv, "s-a="+r.dir+";s-b="+r.dir)
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := r.plug.Spawn(ctx, ACPSpawn{
+			Backend: proto.AgentAntigravity, Command: ShellQuote(exe), Path: r.dir, Circle: "dev", Role: proto.RoleAgent,
+			Env: map[string]string{acptest.Env: "plain", acptest.ListDeafEnv: "1"}, SessionID: "s-b",
+		})
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("an adopt blocked on a deaf agent succeeded")
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("an adopt blocked on a deaf agent's pipe was never bounded")
+	}
+	claim, err := r.plug.claimSession(ctx, proto.AgentAntigravity, "s-b", "dev", r.dir)
+	if err != nil {
+		t.Fatalf("the bounded adopt kept its claim: %v", err)
+	}
+	claim.release()
+}

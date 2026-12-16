@@ -276,6 +276,9 @@ func peerCommand(c *client, argv []string) int {
 				body[key] = value
 			}
 		}
+		if given := a.flags["session"]; len(given) > 0 && given[len(given)-1] == "" {
+			return usage("--session needs the id of the conversation to adopt")
+		}
 		if session := a.string("session", ""); session != "" {
 			// A daemon without adoption would ignore session_id and start a
 			// new conversation: ask it first.
