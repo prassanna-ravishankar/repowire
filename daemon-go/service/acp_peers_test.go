@@ -1621,7 +1621,8 @@ func TestAnOldExitLeavesItsReplacementAlone(t *testing.T) {
 
 // An adopt claims its conversation (#1197): a second adopt of it is refused
 // until the first ends; an active binding's conversation is its peer's (the
-// daemon takes it back at start); a lost or killed one's is free.
+// daemon takes it back at start); a lost or killed one's is free, for a new
+// peer.
 func TestAnAdoptClaimsItsConversation(t *testing.T) {
 	ctx := context.Background()
 	store := statetest.NewStore(t, filepath.Join(t.TempDir(), "state.db"))
@@ -1636,60 +1637,37 @@ func TestAnAdoptClaimsItsConversation(t *testing.T) {
 	observe("p-lost", "lost", state.BindingLost)
 	observe("p-kill", "killed", state.BindingArchived)
 	a := NewACPPeers(nil, store, nil, nil, nil, "/usr/bin/true")
-	first, err := a.claimSession(ctx, proto.AgentAntigravity, "outside", "", "/w")
+	first, err := a.claimSession(ctx, proto.AgentAntigravity, "outside", "")
 	if err != nil {
 		t.Fatalf("first claim: %v", err)
 	}
 	var owned *ACPSessionOwnedError
-	if _, err := a.claimSession(ctx, proto.AgentAntigravity, "outside", "", "/w"); !errors.As(err, &owned) || owned.Peer != "" {
+	if _, err := a.claimSession(ctx, proto.AgentAntigravity, "outside", ""); !errors.As(err, &owned) || owned.Peer != "" {
 		t.Fatalf("a second adopt while the first runs: %v", err)
 	}
 	first.release()
-	if again, err := a.claimSession(ctx, proto.AgentAntigravity, "outside", "", "/w"); err != nil {
+	if again, err := a.claimSession(ctx, proto.AgentAntigravity, "outside", ""); err != nil {
 		t.Fatalf("after the first ended: %v", err)
 	} else {
 		again.release()
 	}
-	if _, err := a.claimSession(ctx, proto.AgentAntigravity, "running", "", "/w"); !errors.As(err, &owned) || owned.Peer != "p-run" {
+	if _, err := a.claimSession(ctx, proto.AgentAntigravity, "running", ""); !errors.As(err, &owned) || owned.Peer != "p-run" {
 		t.Fatalf("an active binding's conversation: %v", err)
 	}
 	// A conversation a live peer of the plug runs is its own, even when its
 	// binding row was never written (the write failed or was cut short).
 	a.peers["p-live"] = &acpPeer{backend: proto.AgentAntigravity, session: "live-unbound"}
-	if _, err := a.claimSession(ctx, proto.AgentAntigravity, "live-unbound", "", "/w"); !errors.As(err, &owned) || owned.Peer != "p-live" {
+	if _, err := a.claimSession(ctx, proto.AgentAntigravity, "live-unbound", ""); !errors.As(err, &owned) || owned.Peer != "p-live" {
 		t.Fatalf("a live peer's conversation: %v", err)
 	}
 	delete(a.peers, "p-live")
-	if c, err := a.claimSession(ctx, proto.AgentAntigravity, "killed", "", "/elsewhere"); err != nil || c.lost != "" {
-		t.Fatalf("a closed peer's conversation: %+v %v, want a new peer", c, err)
-	} else {
-		c.release()
-	}
-	// A lost peer's conversation takes the peer back, held from the claim
-	// on, so a close of it meanwhile is busy (#1197 review).
-	lost, err := a.claimSession(ctx, proto.AgentAntigravity, "lost", "", "/w")
-	if err != nil || lost.lost != "p-lost" || lost.path != "/w" {
-		t.Fatalf("a lost peer's conversation: %+v %v", lost, err)
-	}
-	if _, err := a.Hold("p-lost"); !errors.Is(err, ErrACPBusy) {
-		t.Fatalf("a close during the re-adopt: %v, want busy", err)
-	}
-	lost.release()
-	if hold, err := a.Hold("p-lost"); err != nil {
-		t.Fatalf("the claim kept its lost peer: %v", err)
-	} else {
-		hold()
-	}
-	// From another directory the lost peer could not come back under its
-	// id, and a new one would strand its inbox (#1197 review).
-	var moved *ACPSessionPathError
-	if _, err := a.claimSession(ctx, proto.AgentAntigravity, "lost", "", "/moved"); !errors.As(err, &moved) || moved.Peer != "p-lost" || moved.Path != "/w" {
-		t.Fatalf("a lost peer's conversation from another directory: %v", err)
-	}
-	if c, err := a.claimSession(ctx, proto.AgentAntigravity, "lost", "", "/w"); err != nil {
-		t.Fatalf("a refused claim kept the conversation: %v", err)
-	} else {
-		c.release()
+	// A lost or closed peer's conversation is free: the adopt is a new peer.
+	for _, session := range []string{"killed", "lost"} {
+		if c, err := a.claimSession(ctx, proto.AgentAntigravity, session, ""); err != nil {
+			t.Fatalf("a %s peer's conversation: %v, want free", session, err)
+		} else {
+			c.release()
+		}
 	}
 }
 
@@ -1973,90 +1951,14 @@ func TestAStartTheShutdownRefusedLeavesTheBindingsAlone(t *testing.T) {
 	}
 }
 
-// A lost peer's conversation re-adopted by --session is that peer back, by
-// its id: a registry that will not give the id back (its recorded pid was
-// recycled by a live process) fails the adopt loud, with the lost binding
-// and the peer's queued mail left as they were, never a new id that would
-// strand the inbox; once the id is free the same peer resumes its inbox
-// (#1197 review).
-func TestALostPeerReAdoptIsThatPeerOrNothing(t *testing.T) {
+// A restart that cannot record its binding fails, and the peer only goes
+// offline: a terminal close would fail its jobs for good, though a retry
+// brings the same peer back. Only a new peer's failed start ends it (#1197
+// review).
+func TestAFailedRestartKeepsItsPeerRecoverable(t *testing.T) {
 	r := newACPRig(t)
 	ctx := context.Background()
-	spawned, ap := r.mustSpawn(t)
-	session := ap.session
-	t.Setenv(acptest.SessionsEnv, session+"="+r.dir)
-	ap.proc.Stop(time.Second) // agy exits on its own: the peer is lost
-	acpWait(t, "the peer to be lost", func() bool {
-		b, _ := r.store.GetByRuntimeSession(ctx, session, nil, nil)
-		return b != nil && b.Status == state.BindingLost && r.plug.get(spawned.PeerID) == nil
-	})
-	acpWait(t, "the exit to settle", func() bool {
-		release, err := r.plug.Hold(spawned.PeerID)
-		if err != nil {
-			return false
-		}
-		release()
-		return true
-	})
-	row := r.queueRow(t, &acpPeer{id: spawned.PeerID}, "while you were away")
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	readopt := func() (ACPSpawned, error) {
-		return r.plug.Spawn(ctx, ACPSpawn{
-			Backend: proto.AgentAntigravity, Command: ShellQuote(exe), Path: r.dir, Circle: "dev", Role: proto.RoleAgent,
-			Env: map[string]string{acptest.Env: "plain"}, SessionID: session,
-		})
-	}
-	r.reg.mu.Lock()
-	r.reg.refuseClaims = true
-	r.reg.mu.Unlock()
-	if got, err := readopt(); err == nil || !strings.Contains(err.Error(), "not "+string(spawned.PeerID)) {
-		t.Fatalf("re-adopt the registry would not give the id back = %+v %v, want a loud failure", got, err)
-	}
-	b, _ := r.store.GetByRuntimeSession(ctx, session, nil, nil)
-	if b == nil || *b.PeerID != string(spawned.PeerID) || b.Status != state.BindingLost {
-		t.Fatalf("binding after the failed re-adopt = %+v, want %s's, lost", b, spawned.PeerID)
-	}
-	if left, _ := r.store.ListDeliveries(ctx, string(spawned.PeerID), 10, time.Time{}); len(left) != 1 || left[0].DeliveryID != row {
-		t.Fatalf("the lost peer's inbox after the failed re-adopt = %v, want its row", left)
-	}
-	r.reg.mu.Lock()
-	r.reg.refuseClaims = false
-	r.reg.mu.Unlock()
-	back, err := readopt()
-	if err != nil || back.PeerID != spawned.PeerID {
-		t.Fatalf("re-adopt = %+v %v, want %s back", back, err, spawned.PeerID)
-	}
-	acpWait(t, "the same peer to take its queued mail", func() bool {
-		left, _ := r.store.ListDeliveries(ctx, string(spawned.PeerID), 10, time.Time{})
-		return len(left) == 0
-	})
-}
-
-// A re-adopt of a lost peer that cannot record its binding fails, and the
-// peer only goes offline: a terminal close would fail its jobs for good,
-// though a retry brings the same peer back (#1197 review).
-func TestAFailedReAdoptKeepsItsPeerRecoverable(t *testing.T) {
-	r := newACPRig(t)
-	ctx := context.Background()
-	spawned, ap := r.mustSpawn(t)
-	session := ap.session
-	t.Setenv(acptest.SessionsEnv, session+"="+r.dir)
-	ap.proc.Stop(time.Second)
-	acpWait(t, "the peer to be lost", func() bool {
-		b, _ := r.store.GetByRuntimeSession(ctx, session, nil, nil)
-		if b == nil || b.Status != state.BindingLost {
-			return false
-		}
-		release, err := r.plug.Hold(spawned.PeerID)
-		if err != nil {
-			return false
-		}
-		release()
-		return true
-	})
+	spawned, _ := r.mustSpawn(t)
 	db, err := sql.Open("sqlite", "file:"+r.dbPath)
 	if err != nil {
 		t.Fatal(err)
@@ -2065,15 +1967,8 @@ func TestAFailedReAdoptKeepsItsPeerRecoverable(t *testing.T) {
 	if _, err := db.Exec(`CREATE TRIGGER no_active BEFORE INSERT ON session_bindings WHEN NEW.status = 'active' BEGIN SELECT RAISE(ABORT, 'disk full'); END`); err != nil {
 		t.Fatal(err)
 	}
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := r.plug.Spawn(ctx, ACPSpawn{
-		Backend: proto.AgentAntigravity, Command: ShellQuote(exe), Path: r.dir, Circle: "dev", Role: proto.RoleAgent,
-		Env: map[string]string{acptest.Env: "plain"}, SessionID: session,
-	}); err == nil || !strings.Contains(err.Error(), "session binding") {
-		t.Fatalf("re-adopt with no binding = %v, want a binding failure", err)
+	if _, err := r.plug.Restart(ctx, spawned.PeerID); err == nil || !strings.Contains(err.Error(), "session binding") {
+		t.Fatalf("restart with no binding = %v, want a binding failure", err)
 	}
 	_, offline := r.reg.seen()
 	if !strings.Contains(offline, string(spawned.PeerID)+":false:acp_spawn_failed") || strings.Contains(offline, string(spawned.PeerID)+":true:acp_spawn_failed") {
@@ -2111,7 +2006,7 @@ func TestAStartBlockedOnADeafAgentEndsAtItsBound(t *testing.T) {
 	case <-time.After(15 * time.Second):
 		t.Fatal("an adopt blocked on a deaf agent's pipe was never bounded")
 	}
-	claim, err := r.plug.claimSession(ctx, proto.AgentAntigravity, "s-b", "dev", r.dir)
+	claim, err := r.plug.claimSession(ctx, proto.AgentAntigravity, "s-b", "dev")
 	if err != nil {
 		t.Fatalf("the bounded adopt kept its claim: %v", err)
 	}
@@ -2141,43 +2036,6 @@ func TestTheSweepSparesAnOpenTranscript(t *testing.T) {
 	tr.close()
 	if got := ExpireACPTranscripts(store)(ctx, week, time.Now()); got["acp_transcripts.delete"] != 1 {
 		t.Fatalf("a closed old transcript was kept: %v", got)
-	}
-}
-
-// A lost peer re-adopted by --session comes back in its own role, as its
-// binding recorded it, whatever role the request names: an orchestrator
-// stays one (#1197 review).
-func TestALostPeerComesBackInItsRole(t *testing.T) {
-	r := newACPRig(t)
-	ctx := context.Background()
-	session, lost := "s-boss", "p-boss"
-	t.Setenv(acptest.SessionsEnv, session+"="+r.dir)
-	path, source := r.dir, ACPSourceURI(session)
-	if _, err := r.store.UpsertObservation(ctx, state.Observation{
-		PeerID: &lost, Backend: string(proto.AgentAntigravity), ProjectPath: &path, RuntimeSessionID: &session, RuntimeSourceURI: &source,
-		Status: state.BindingLost, Metadata: map[string]any{"container": ACPInProcess, "circle": "dev", "role": string(proto.RoleOrchestrator), "ended": "acp_exited", acpLostByKey: acpLostByPlug},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	r.reg.mu.Lock()
-	r.reg.peers[proto.PeerID(lost)] = &proto.Peer{PeerID: proto.PeerID(lost), Backend: proto.AgentAntigravity, Circle: "dev", Path: r.dir, Role: proto.RoleOrchestrator}
-	r.reg.mu.Unlock()
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	back, err := r.plug.Spawn(ctx, ACPSpawn{
-		Backend: proto.AgentAntigravity, Command: ShellQuote(exe), Path: r.dir, Circle: "dev", Role: proto.RoleAgent,
-		Env: map[string]string{acptest.Env: "plain"}, SessionID: session,
-	})
-	if err != nil || back.PeerID != proto.PeerID(lost) {
-		t.Fatalf("re-adopt = %+v %v", back, err)
-	}
-	if p, _ := r.reg.GetPeer(proto.PeerID(lost)); p.Role != proto.RoleOrchestrator {
-		t.Fatalf("registered role = %s, want orchestrator", p.Role)
-	}
-	if b, _ := r.store.GetByRuntimeSession(ctx, session, nil, nil); b.Metadata["role"] != string(proto.RoleOrchestrator) {
-		t.Fatalf("binding role = %v, want orchestrator", b.Metadata["role"])
 	}
 }
 

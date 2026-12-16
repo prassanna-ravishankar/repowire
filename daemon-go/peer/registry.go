@@ -95,8 +95,8 @@ type AllocateParams struct {
 	// FreshPeerID mints a new id and takes nothing back: no pid holder, no
 	// session binding, no offline peer or mapping on the name tuple. For a
 	// registrant whose identity was decided before it got here (an agy
-	// adoption that is not a lost peer's): nil-claim reclaim would hand it an
-	// unrelated peer's id and mail. Not with ClaimedPeerID.
+	// adoption, always a new peer): reclaim would hand it an unrelated or
+	// former peer's id and mail. Not with ClaimedPeerID.
 	FreshPeerID bool
 	Metadata    map[string]any
 	AgentPID    *int

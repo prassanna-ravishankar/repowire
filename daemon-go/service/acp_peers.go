@@ -272,34 +272,16 @@ func (e *ACPSessionOwnedError) Error() string {
 	return "this conversation is " + string(e.Peer) + "'s; restart or kill that peer instead"
 }
 
-// ACPSessionCircleError refuses re-adopting a conversation in another circle
-// than its peer's: a lost peer is taken back there (one conversation, one
-// identity), a closed one's history is that circle's, and an adopt never
-// moves a conversation across circles.
+// ACPSessionCircleError refuses adopting a conversation in another circle
+// than the one its former peer (lost or closed) ran in: a conversation's
+// history is its circle's, and an adopt never moves it across circles.
 type ACPSessionCircleError struct {
 	Peer   proto.PeerID
 	Circle string
-	Closed bool // the peer was killed: the adopt is a new peer, in that circle
 }
 
 func (e *ACPSessionCircleError) Error() string {
-	if e.Closed {
-		return "this conversation was closed peer " + string(e.Peer) + "'s, in circle " + e.Circle + "; adopt it in that circle"
-	}
-	return "this conversation is peer " + string(e.Peer) + "'s, in circle " + e.Circle + "; adopt it in that circle"
-}
-
-// ACPSessionPathError refuses re-adopting a lost peer's conversation from
-// another directory than the one the peer was recorded at: the registry
-// would not give that peer_id back, and a new one would strand its inbox.
-// Adopting it there as a new peer is #1459.
-type ACPSessionPathError struct {
-	Peer proto.PeerID
-	Path string
-}
-
-func (e *ACPSessionPathError) Error() string {
-	return "this conversation is lost peer " + string(e.Peer) + "'s, recorded at " + e.Path + "; a moved conversation cannot be re-adopted yet (#1459): spawn from that directory"
+	return "this conversation was peer " + string(e.Peer) + "'s, in circle " + e.Circle + "; adopt it in that circle"
 }
 
 // ACPSessionCWDError refuses adopting a conversation in another directory
@@ -495,19 +477,10 @@ func (a *ACPPeers) start(ctx context.Context, s ACPSpawn, from *ACPAdoption) (AC
 	var claim sessionClaim
 	if from == nil && s.SessionID != "" {
 		var err error
-		if claim, err = a.claimSession(ctx, s.Backend, s.SessionID, s.Circle, s.Path); err != nil {
+		if claim, err = a.claimSession(ctx, s.Backend, s.SessionID, s.Circle); err != nil {
 			return ACPSpawned{}, err
 		}
 		defer claim.release()
-		if claim.path != "" {
-			// A lost peer comes back under its own path: the registry
-			// matches paths as written, and another spelling of the same
-			// directory (a case difference) would make a new peer.
-			s.Path = claim.path
-		}
-		if claim.role != "" {
-			s.Role = claim.role // and in its own role: an orchestrator stays one
-		}
 	}
 	argv, err := acpArgv(s.Command)
 	if err != nil {
@@ -563,16 +536,10 @@ func (a *ACPPeers) start(ctx context.Context, s ACPSpawn, from *ACPAdoption) (AC
 		if err != nil {
 			return fail(fmt.Errorf("acp session/load: %w", err))
 		}
-		// The conversation's binding alone decides who the adopt is: a
-		// lost peer's conversation is that peer back, by its id (never a
-		// new id that would strand its inbox); any other is a new peer,
-		// never one the registry would guess from backend, path and circle.
-		if claim.lost != "" {
-			lost := claim.lost
-			params.ClaimedPeerID = &lost
-		} else {
-			params.FreshPeerID = true
-		}
+		// An adopt is a new peer, never one the registry would guess from
+		// backend, path and circle, nor a former peer of the conversation:
+		// taking a lost peer back by its id is #1461.
+		params.FreshPeerID = true
 	case from == nil:
 		if p.session, err = proc.NewSession(startCtx, s.Path, servers); err != nil {
 			return fail(fmt.Errorf("acp session/new: %w", err))
@@ -580,7 +547,7 @@ func (a *ACPPeers) start(ctx context.Context, s ACPSpawn, from *ACPAdoption) (AC
 		// Its creator claims a new conversation as an adopt claims one: agy
 		// may list it before this start publishes, and one conversation is
 		// one peer, whichever claimed it first.
-		created, err := a.claimSession(ctx, s.Backend, p.session, s.Circle, s.Path)
+		created, err := a.claimSession(ctx, s.Backend, p.session, s.Circle)
 		if err != nil {
 			return fail(fmt.Errorf("claim the new conversation: %w", err))
 		}
@@ -620,22 +587,19 @@ func (a *ACPPeers) start(ctx context.Context, s ACPSpawn, from *ACPAdoption) (AC
 	}
 	p.id, p.name = id, name
 	// A failed start ends a new peer for good; one coming back under its
-	// own id (taken back, re-adopted) only goes offline, its jobs and
+	// own id (taken back at start, restarted) only goes offline, its jobs and
 	// mail kept for a retry.
 	newPeer := params.ClaimedPeerID == nil
 	if from == nil {
 		// A new peer's start holds its lifecycle reservation from here to
-		// publish (an adopt's caller holds it already, and a re-adopt's
-		// claim its lost peer's from the start): a kill meanwhile is told
-		// busy, never left racing the publish (#1197).
-		if id != claim.lost {
-			release, err := a.reserve(id)
-			if err != nil {
-				_, _ = a.reg.MarkOfflineWithReason(ctx, id, false, "acp_spawn_failed")
-				return fail(err)
-			}
-			defer release()
+		// publish: a kill meanwhile is told busy, never left racing the
+		// publish (#1197).
+		release, err := a.reserve(id)
+		if err != nil {
+			_, _ = a.reg.MarkOfflineWithReason(ctx, id, false, "acp_spawn_failed")
+			return fail(err)
 		}
+		defer release()
 		if a.whileStarting != nil {
 			a.whileStarting(startCtx, id)
 		}
@@ -684,26 +648,20 @@ func (a *ACPPeers) start(ctx context.Context, s ACPSpawn, from *ACPAdoption) (AC
 	return ACPSpawned{PeerID: id, DisplayName: name, SessionID: p.session}, nil
 }
 
-// sessionClaim is an adopt's hold on a conversation: lost and path name the
-// lost peer it takes back, if any, whose lifecycle reservation the claim
-// holds; release ends both.
+// sessionClaim is a start's hold on a conversation, adopted or created;
+// release ends it.
 type sessionClaim struct {
 	release func()
-	lost    proto.PeerID
-	path    string
-	role    proto.PeerRole // the lost peer's, as its binding recorded it
 }
 
-// claimSession reserves a conversation for one adopt. It is refused while a
-// live peer of this plug runs it, an active binding names it (a peer comes
-// back with it when the daemon starts) or another adopt holds it; when a
-// lost or closed binding names a peer in another circle than circle (a
-// conversation stays in its circle); and when a lost peer was recorded in
-// another directory than path (it could not come back under its id). A lost
-// peer's reservation is held from here, so a close of it meanwhile is busy
-// rather than lost under the re-adopt. By release, a started peer's own
-// binding is active, which keeps refusing the conversation.
-func (a *ACPPeers) claimSession(ctx context.Context, backend proto.AgentType, session, circle, path string) (sessionClaim, error) {
+// claimSession reserves a conversation for one start, an adopt or the spawn
+// that created it. It is refused while a live peer of this plug runs it, an
+// active binding names it (a peer comes back with it when the daemon
+// starts) or another start holds it, and when a lost or closed binding names
+// a peer in another circle than circle (a conversation stays in its circle).
+// By release, a started peer's own binding is active, which keeps refusing
+// the conversation.
+func (a *ACPPeers) claimSession(ctx context.Context, backend proto.AgentType, session, circle string) (sessionClaim, error) {
 	a.mu.Lock()
 	if a.claimed[session] {
 		a.mu.Unlock()
@@ -747,34 +705,14 @@ func (a *ACPPeers) claimSession(ctx context.Context, backend proto.AgentType, se
 	if b.Status != state.BindingLost && b.Status != state.BindingArchived {
 		return claim, nil
 	}
-	// A re-adopt takes a lost peer's id back only on proof it was not
-	// closed: this plug marked it lost, and no close is on record. Anything
-	// else (archived, closed, or a lost binding of unknown history) is a
-	// new peer, never that id: its mail may be stranded, never misdelivered.
-	lostHere, _ := b.Metadata[acpLostByKey].(string)
-	closed := b.Status != state.BindingLost || lostHere != acpLostByPlug || a.closedPeer(ctx, id)
+	// A lost or closed peer's conversation adopts as a new peer, in that
+	// peer's circle.
 	was, _ := b.Metadata["circle"].(string)
 	if p, ok := a.getPeer(id); ok {
 		was = p.Circle
 	}
 	if was != "" && was != circle {
-		return refuse(&ACPSessionCircleError{Peer: id, Circle: was, Closed: closed})
-	}
-	if closed {
-		return claim, nil // a closed peer's: the adopt is a new peer
-	}
-	if !sameDir(b.ProjectPath, path) {
-		return refuse(&ACPSessionPathError{Peer: id, Path: b.ProjectPath})
-	}
-	hold, err := a.reserve(id)
-	if err != nil {
-		return refuse(err)
-	}
-	unclaim := claim.release
-	claim.release = func() { hold(); unclaim() }
-	claim.lost, claim.path = id, b.ProjectPath
-	if role, _ := b.Metadata["role"].(string); role != "" {
-		claim.role = proto.PeerRole(role)
+		return refuse(&ACPSessionCircleError{Peer: id, Circle: was})
 	}
 	return claim, nil
 }
