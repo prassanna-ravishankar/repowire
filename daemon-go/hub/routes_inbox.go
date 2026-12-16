@@ -458,8 +458,9 @@ func (h *Hub) handleInboxRendered(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Surface    string `json:"surface"`
-		SurfaceRef string `json:"surface_ref"`
+		Surface    string   `json:"surface"`
+		SurfaceRef string   `json:"surface_ref"`
+		Refs       []string `json:"surface_refs"`
 	}
 	if !decodeJSON(w, r, &req) {
 		return
@@ -477,7 +478,7 @@ func (h *Hub) handleInboxRendered(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusNotFound, "no inbox item "+r.PathValue("id"))
 		return
 	}
-	if err := h.inbox.RecordRendered(r.Context(), item.ID, req.Surface, req.SurfaceRef); err != nil {
+	if err := h.inbox.RecordRendered(r.Context(), item.ID, req.Surface, req.SurfaceRef, req.Refs...); err != nil {
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
