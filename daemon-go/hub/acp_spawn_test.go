@@ -1296,3 +1296,38 @@ func TestAnEmptySessionIDIsRefused(t *testing.T) {
 		t.Fatalf("an empty session_id on the wire decodes as %v %v, want present", req.SessionID, err)
 	}
 }
+
+// A pre-upgrade close whose retirement the registry no longer holds in
+// memory (older than its load window) still adopts as a fresh peer: the
+// claim archives the closed peer's lost binding, so the registry cannot
+// give the closed id back, and nothing is left registered under it (#1197
+// review).
+func TestALegacyCloseBeyondTheRegistrysWindowAdoptsAsANewPeer(t *testing.T) {
+	s := newACPStack(t)
+	ctx := context.Background()
+	backend := proto.AgentAntigravity
+	session, old := "s-ancient", "repow-dev-closedlongago"
+	path, err := filepath.EvalSymlinks(s.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(acptest.SessionsEnv, session+"="+path)
+	source := service.ACPSourceURI(session)
+	if _, err := s.store.UpsertObservation(ctx, state.Observation{
+		PeerID: &old, Backend: string(backend), ProjectPath: &path, RuntimeSessionID: &session, RuntimeSourceURI: &source,
+		Status: state.BindingLost, Metadata: map[string]any{"container": service.ACPInProcess, "circle": "dev", "ended": "acp_exited"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Written to the store only, as an old close the registry did not load.
+	if err := s.store.Retire(ctx, proto.PeerID(old), time.Now().Add(-100*time.Hour), true); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.h.spawnPeer(ctx, SpawnRequest{Path: path, Backend: &backend, Circle: "dev", SessionID: strPtr(session)})
+	if err != nil || got.PeerID == nil || *got.PeerID == old {
+		t.Fatalf("adopt = %+v %v, want a new peer, not %s", got, err, old)
+	}
+	if p, ok := s.reg.GetPeer(proto.PeerID(old)); ok && p != nil {
+		t.Fatalf("the closed id is registered: %+v", p)
+	}
+}

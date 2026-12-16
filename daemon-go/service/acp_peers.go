@@ -505,6 +505,9 @@ func (a *ACPPeers) start(ctx context.Context, s ACPSpawn, from *ACPAdoption) (AC
 			// directory (a case difference) would make a new peer.
 			s.Path = claim.path
 		}
+		if claim.role != "" {
+			s.Role = claim.role // and in its own role: an orchestrator stays one
+		}
 	}
 	argv, err := acpArgv(s.Command)
 	if err != nil {
@@ -677,6 +680,7 @@ type sessionClaim struct {
 	release func()
 	lost    proto.PeerID
 	path    string
+	role    proto.PeerRole // the lost peer's, as its binding recorded it
 }
 
 // claimSession reserves a conversation for one adopt. It is refused while a
@@ -744,7 +748,16 @@ func (a *ACPPeers) claimSession(ctx context.Context, backend proto.AgentType, se
 		return refuse(&ACPSessionCircleError{Peer: id, Circle: was, Closed: closed})
 	}
 	if closed {
-		return claim, nil // a closed peer's: the adopt is a new peer
+		// A closed peer's: the adopt is a new peer. A close from before
+		// closes archived left the binding lost, which the registry would
+		// still read as the peer's: it is archived here, on the closed
+		// id's behalf only, so no registry cache can give that id back.
+		if b.Status == state.BindingLost {
+			if _, err := a.store.EndBinding(ctx, backend, session, id, state.BindingArchived, map[string]any{"ended": "operator_close"}); err != nil {
+				return refuse(fmt.Errorf("archive the closed peer's conversation: %w", err))
+			}
+		}
+		return claim, nil
 	}
 	if !sameDir(b.ProjectPath, path) {
 		return refuse(&ACPSessionPathError{Peer: id, Path: b.ProjectPath})
@@ -756,6 +769,9 @@ func (a *ACPPeers) claimSession(ctx context.Context, backend proto.AgentType, se
 	unclaim := claim.release
 	claim.release = func() { hold(); unclaim() }
 	claim.lost, claim.path = id, b.ProjectPath
+	if role, _ := b.Metadata["role"].(string); role != "" {
+		claim.role = proto.PeerRole(role)
+	}
 	return claim, nil
 }
 

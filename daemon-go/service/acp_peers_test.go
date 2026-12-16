@@ -2141,3 +2141,40 @@ func TestTheSweepSparesAnOpenTranscript(t *testing.T) {
 		t.Fatalf("a closed old transcript was kept: %v", got)
 	}
 }
+
+// A lost peer re-adopted by --session comes back in its own role, as its
+// binding recorded it, whatever role the request names: an orchestrator
+// stays one (#1197 review).
+func TestALostPeerComesBackInItsRole(t *testing.T) {
+	r := newACPRig(t)
+	ctx := context.Background()
+	session, lost := "s-boss", "p-boss"
+	t.Setenv(acptest.SessionsEnv, session+"="+r.dir)
+	path, source := r.dir, ACPSourceURI(session)
+	if _, err := r.store.UpsertObservation(ctx, state.Observation{
+		PeerID: &lost, Backend: string(proto.AgentAntigravity), ProjectPath: &path, RuntimeSessionID: &session, RuntimeSourceURI: &source,
+		Status: state.BindingLost, Metadata: map[string]any{"container": ACPInProcess, "circle": "dev", "role": string(proto.RoleOrchestrator), "ended": "acp_exited"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r.reg.mu.Lock()
+	r.reg.peers[proto.PeerID(lost)] = &proto.Peer{PeerID: proto.PeerID(lost), Backend: proto.AgentAntigravity, Circle: "dev", Path: r.dir, Role: proto.RoleOrchestrator}
+	r.reg.mu.Unlock()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	back, err := r.plug.Spawn(ctx, ACPSpawn{
+		Backend: proto.AgentAntigravity, Command: ShellQuote(exe), Path: r.dir, Circle: "dev", Role: proto.RoleAgent,
+		Env: map[string]string{acptest.Env: "plain"}, SessionID: session,
+	})
+	if err != nil || back.PeerID != proto.PeerID(lost) {
+		t.Fatalf("re-adopt = %+v %v", back, err)
+	}
+	if p, _ := r.reg.GetPeer(proto.PeerID(lost)); p.Role != proto.RoleOrchestrator {
+		t.Fatalf("registered role = %s, want orchestrator", p.Role)
+	}
+	if b, _ := r.store.GetByRuntimeSession(ctx, session, nil, nil); b.Metadata["role"] != string(proto.RoleOrchestrator) {
+		t.Fatalf("binding role = %v, want orchestrator", b.Metadata["role"])
+	}
+}
