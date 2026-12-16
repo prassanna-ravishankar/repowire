@@ -407,20 +407,6 @@ func (b *Telegram) replyOn(ctx context.Context, replyTo int64, text string, mess
 	if err != nil {
 		return true, err
 	}
-	if resp.StatusCode == http.StatusNotFound {
-		// A reply to an echo message whose record is still pending is the
-		// echo's: record it now, or fail loud, never a new send (#1444).
-		switch linked, err := b.recordPendingEcho(ctx, strconv.FormatInt(replyTo, 10)); {
-		case err != nil:
-			log.Printf("telegram: reply to echo message %d: %v", replyTo, err)
-			return true, b.send(ctx, "✗ Reply failed: it could not be linked to your message yet; try again", nil)
-		case linked:
-			result = nil
-			if resp, err = b.daemon.JSON(ctx, http.MethodPost, "/inbox/reply", payload, &result); err != nil {
-				return true, err
-			}
-		}
-	}
 	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusServiceUnavailable {
 		return false, nil
 	}

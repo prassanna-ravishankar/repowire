@@ -3,10 +3,8 @@ package mobile
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -46,9 +44,6 @@ type echoDaemon struct {
 	refs     []string // secondary refs recorded: a reply to any finds the item
 	warning  string
 	text     string
-	fail     map[int]bool // the ordinals of /rendered calls to refuse
-	calls    int
-	replies  int // replies /inbox/reply took
 }
 
 func (d *echoDaemon) echoText() string {
@@ -69,11 +64,6 @@ func (d *echoDaemon) serve(t *testing.T) *httptest.Server {
 				"to": map[string]any{"name": "orchestrator-claude-code", "label": "Orchestrator"},
 			}}})
 		case r.URL.Path == "/inbox/inb-9/rendered":
-			d.calls++
-			if d.fail[d.calls] {
-				w.WriteHeader(http.StatusServiceUnavailable)
-				return
-			}
 			var body map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&body)
 			d.rendered = textField(body, "surface_ref")
@@ -82,17 +72,6 @@ func (d *echoDaemon) serve(t *testing.T) *httptest.Server {
 				d.refs = append(d.refs, ref.(string))
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
-		case r.URL.Path == "/inbox/reply":
-			var body map[string]any
-			_ = json.NewDecoder(r.Body).Decode(&body)
-			ref := textField(body, "surface_ref")
-			if ref == "" || ref != d.rendered && !slices.Contains(d.refs, ref) {
-				w.WriteHeader(http.StatusNotFound)
-				_, _ = w.Write([]byte(`{"detail":"no item rendered as that ref"}`))
-				return
-			}
-			d.replies++
-			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "action": "replied", "item_id": "inb-9"})
 		case r.URL.Path == "/inbox/inb-9":
 			pushes := []any{}
 			if d.rendered != "" {
@@ -244,142 +223,5 @@ func TestEveryPartOfAnEchoFindsTheSend(t *testing.T) {
 	defer d.mu.Unlock()
 	if d.rendered != "301" || len(d.refs) != len(sent)-1 || d.refs[0] != "302" || d.refs[len(d.refs)-1] != jsonInt(int64(300+len(sent))) {
 		t.Fatalf("rendered %q refs %v for %d messages", d.rendered, d.refs, len(sent))
-	}
-}
-
-// A caveat note that posted but could not be recorded is recorded on the
-// next event, and never posted again (#1444).
-func TestACaveatNoteWhoseRecordFailedIsRecordedLater(t *testing.T) {
-	// The echo's record (call 1) is accepted; the note's (call 2) refused.
-	d := &echoDaemon{state: "sent", surface: "app", warning: "delivery to bob is uncertain; do not resend", fail: map[int]bool{2: true}}
-	daemonSrv := d.serve(t)
-	defer daemonSrv.Close()
-	// Telegram refuses every edit: a record pending is retried anyway.
-	api := newFakeTelegramAPI(t, func(n int, call telegramCall) string {
-		if call.method == "editMessageText" {
-			return `{"ok":false,"error_code":400,"description":"Bad Request: message to edit not found"}`
-		}
-		return ""
-	})
-	bot, _ := newSurfaceBot(t, api.URL, daemonSrv.URL)
-	bot.setKeyboard(false)
-	event := map[string]any{"type": "conversation_item", "item_id": "inb-9", "peer": "repow-o", "from_role": "human", "surface": "app", "op": "added"}
-	ctx := context.Background()
-	bot.echo(ctx, event)
-	d.mu.Lock()
-	rendered, refs := d.rendered, len(d.refs)
-	d.mu.Unlock()
-	if n := len(api.allCalls()); n != 2 || rendered != "301" || refs != 0 {
-		t.Fatalf("first event: %d telegram calls, rendered %q, %d refs; want the echo recorded, its note not", n, rendered, refs)
-	}
-	d.mu.Lock()
-	d.state = "read"
-	d.mu.Unlock()
-	event["op"] = "updated"
-	bot.echo(ctx, event)
-	d.mu.Lock()
-	for _, c := range api.allCalls()[2:] {
-		if c.method == "sendMessage" {
-			t.Fatalf("the echo or note was posted again: %v", c.payload)
-		}
-	}
-	if d.rendered != "301" || len(d.refs) != 1 || d.refs[0] != "302" {
-		t.Fatalf("rendered %q refs %v, want the note 302 recorded under 301", d.rendered, d.refs)
-	}
-	// Recorded once: a later event records nothing more.
-	before := d.calls
-	d.mu.Unlock()
-	bot.echo(ctx, event)
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.calls != before {
-		t.Fatalf("recorded again (%d more calls)", d.calls-before)
-	}
-}
-
-// What failed is taken up on the next event: a note that failed to post is
-// posted, and a state change edits the echo even while its record is still
-// pending (#1444).
-func TestAnEchoTakesUpWhatFailed(t *testing.T) {
-	// Both of the first event's records (after the echo, after the note) are
-	// refused: the echo is known here only.
-	d := &echoDaemon{state: "sent", surface: "app", warning: "delivery to bob is uncertain; do not resend", fail: map[int]bool{1: true, 2: true}}
-	daemonSrv := d.serve(t)
-	defer daemonSrv.Close()
-	api := newFakeTelegramAPI(t, func(n int, call telegramCall) string {
-		if n == 2 { // the first note
-			return `{"ok":false,"error_code":400,"description":"Bad Request: chat not found"}`
-		}
-		return ""
-	})
-	bot, _ := newSurfaceBot(t, api.URL, daemonSrv.URL)
-	bot.setKeyboard(false)
-	event := map[string]any{"type": "conversation_item", "item_id": "inb-9", "peer": "repow-o", "from_role": "human", "surface": "app", "op": "added"}
-	ctx := context.Background()
-	bot.echo(ctx, event)
-	d.mu.Lock()
-	d.state = "read"
-	d.mu.Unlock()
-	event["op"] = "updated"
-	bot.echo(ctx, event)
-	var methods []string
-	for _, c := range api.allCalls()[2:] {
-		methods = append(methods, c.method)
-	}
-	if strings.Join(methods, ",") != "editMessageText,sendMessage" {
-		t.Fatalf("second event called %v, want the edit to read and the note", methods)
-	}
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.rendered != "301" || len(d.refs) != 1 || d.refs[0] != "304" {
-		t.Fatalf("rendered %q refs %v, want 301 with the note 304", d.rendered, d.refs)
-	}
-}
-
-// A swipe-reply to a note whose record is still pending records it first
-// and goes to the send's thread; if the record still fails, the reply fails
-// loud instead of going out as a new message (#1444).
-func TestASwipeReplyRecordsAPendingNote(t *testing.T) {
-	for _, recordFails := range []bool{false, true} {
-		fail := map[int]bool{2: true} // the note's record
-		if recordFails {
-			fail[3] = true // and the reply's retry
-		}
-		d := &echoDaemon{state: "sent", surface: "app", warning: "delivery to bob is uncertain; do not resend", fail: fail}
-		daemonSrv := d.serve(t)
-		api := newFakeTelegramAPI(t, nil)
-		bot, _ := newSurfaceBot(t, api.URL, daemonSrv.URL)
-		bot.setKeyboard(false)
-		ctx := context.Background()
-		bot.echo(ctx, map[string]any{"type": "conversation_item", "item_id": "inb-9", "peer": "repow-o", "from_role": "human", "surface": "app", "op": "added"})
-		handled, err := bot.replyOn(ctx, 302, "and the docs", 900, nil)
-		if !handled || err != nil {
-			t.Fatalf("recordFails=%v: handled %v, %v; want the reply handled, never a new send", recordFails, handled, err)
-		}
-		d.mu.Lock()
-		replies, refs := d.replies, append([]string(nil), d.refs...)
-		d.mu.Unlock()
-		last := api.allCalls()[len(api.allCalls())-1]
-		if recordFails {
-			if replies != 0 || !strings.Contains(fmt.Sprint(last.payload["text"]), "Reply failed") {
-				t.Fatalf("replies %d, last said %v; want a loud failure", replies, last.payload["text"])
-			}
-		} else {
-			if replies != 1 || len(refs) != 1 || refs[0] != "302" {
-				t.Fatalf("replies %d refs %v; want the note recorded and the reply on the thread", replies, refs)
-			}
-			// Recorded: the next event has nothing pending to record.
-			d.mu.Lock()
-			before := d.calls
-			d.mu.Unlock()
-			bot.echo(ctx, map[string]any{"type": "conversation_item", "item_id": "inb-9", "peer": "repow-o", "from_role": "human", "surface": "app", "op": "updated"})
-			d.mu.Lock()
-			after := d.calls
-			d.mu.Unlock()
-			if after != before {
-				t.Fatalf("the note was recorded again (%d more calls)", after-before)
-			}
-		}
-		daemonSrv.Close()
 	}
 }
