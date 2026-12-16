@@ -106,9 +106,18 @@ func TestFailedSessionRegistrationDoesNotPersistEmptyPeer(t *testing.T) {
 	defer server.Close()
 	configureHookTestDaemon(t, server.URL)
 	t.Setenv("PATH", binDir+":/usr/bin:/bin")
+	// A pre-#1399 hook's files, its hook long gone, are pruned by any
+	// session start, whatever becomes of its registration (#1467).
+	legacy := filepath.Join(paneLogsDir(), "ws-hook-41.meta.json")
+	if err := os.WriteFile(legacy, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	handleSession(map[string]any{
 		"hook_event_name": "SessionStart", "session_id": "session-1", "cwd": homeDir,
 	}, "claude-code", false)
+	if _, err := os.Stat(legacy); !os.IsNotExist(err) {
+		t.Fatalf("session start left an ended legacy hook's file: %v", err)
+	}
 	if meta := ReadPaneRuntimeMetadata(testPane("%26")); len(meta) != 0 {
 		t.Fatalf("failed registration persisted pane metadata: %v", meta)
 	}

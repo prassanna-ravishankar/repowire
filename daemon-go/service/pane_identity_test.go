@@ -1,7 +1,9 @@
 package service
 
 import (
+	"encoding/json"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/repowire/repowire/daemon-go/hooks"
@@ -99,5 +101,54 @@ func TestOwnershipIsKeyedByServer(t *testing.T) {
 	}
 	if pids := PeerAgentPIDs(foreign, &proto.Peer{PeerID: p.PeerID}); len(pids) != 0 {
 		t.Fatalf("another server's pane read the daemon's pane metadata: %v", pids)
+	}
+}
+
+// A pane whose only record of its owner is a pre-#1399 hook's bare-numbered
+// file is still refused, but by name, with how it heals: the legacy file is
+// never proof. A legacy file naming another peer, or none, is the plain
+// missing_pane_metadata, and current metadata proves as before (#1467).
+func TestALegacyHookMetaIsNamedNotTrusted(t *testing.T) {
+	t.Setenv("REPOWIRE_CONFIG_DIR", t.TempDir())
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	path, pid := t.TempDir(), os.Getpid()
+	ct := &stopContainer{evidence: map[string]*TmuxPaneEvidence{
+		"%5": {PaneID: "%5", SessionName: "1", TmuxSession: "1:work", CurrentPath: path, PanePID: "1", WindowPanes: 1},
+	}}
+	svc := NewSpawnService(ct, NewFileOwnership("test-host", ct.Probe), nil, nil)
+	pane := "%5"
+	p := &proto.Peer{PeerID: "repow-1-old", PaneID: &pane, TmuxSocket: localSocket(), Path: path,
+		Backend: proto.AgentClaudeCode, Circle: "1", Role: proto.RoleAgent, AgentPID: &pid}
+	legacy := filepath.Join(home, ".cache", "repowire", "logs", "ws-hook-5.meta.json")
+	if err := os.MkdirAll(filepath.Dir(legacy), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ owner, want string }{
+		{"repow-1-old", "hook_meta_too_old"},
+		{"repow-1-someone-else", "missing_pane_metadata"},
+		{"", "missing_pane_metadata"},
+	} {
+		if err := os.WriteFile(legacy, []byte(`{"peer_id":"`+tc.owner+`","cwd":"`+path+`"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		out := svc.StopProven(NewProcessControl(), p, "")
+		if out.Stopped || len(ct.stopped) != 0 || out.Proof.ErrCode != tc.want || out.Proof.Hint == "" {
+			t.Fatalf("legacy owner %q: %+v, stopped %v; want %s with a hint and no stop", tc.owner, out, ct.stopped, tc.want)
+		}
+	}
+	// Current metadata is read first, even beside a legacy file naming the peer.
+	if err := os.WriteFile(legacy, []byte(`{"peer_id":"repow-1-old"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	current, _ := json.Marshal(map[string]any{"peer_id": "repow-1-old", "agent_pid": pid,
+		"tmux_socket": LocalPane("%5").Socket, "pane_id": "%5"})
+	if err := os.WriteFile(hooks.WSHookMetaPath(LocalPane("%5")), current, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// The current file is read (the agent here is not the pane's process,
+	// so it reads stale, not missing or legacy).
+	if proof := svc.DestructivePaneProof(NewProcessControl(), p); proof.ErrCode != "pane_metadata_stale" {
+		t.Fatalf("current metadata not read past a legacy file: %+v", proof)
 	}
 }
