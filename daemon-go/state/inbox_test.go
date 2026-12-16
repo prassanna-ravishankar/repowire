@@ -389,3 +389,39 @@ func TestRetentionKeepsAReceivedAsksDoubtWhileItsRecordLives(t *testing.T) {
 		t.Fatalf("gone stages %v, want swept", got)
 	}
 }
+
+// The same push outcome again (more refs for a message already shown) keeps
+// the push's time, which reconnect catch-up reads as its cutoff; a new
+// outcome (another status or rendering) takes the new time (#1444).
+func TestTheSamePushAgainKeepsItsTime(t *testing.T) {
+	ctx := context.Background()
+	store := newInboxStore(t)
+	item := &InboxItem{Kind: "notify", TraceID: "n-1", TraceKind: "notify", Text: "ship it"}
+	if err := store.InsertInboxItem(ctx, item); err != nil {
+		t.Fatal(err)
+	}
+	push := func(p InboxPush) string {
+		t.Helper()
+		if err := store.RecordInboxPush(ctx, item.ID, p); err != nil {
+			t.Fatal(err)
+		}
+		got, err := store.InboxItem(ctx, item.ID)
+		if err != nil || len(got.Pushes) != 1 {
+			t.Fatalf("pushes %v, %v", got, err)
+		}
+		return got.Pushes[0].TS
+	}
+	first := push(InboxPush{Surface: "telegram", Status: PushPushed, SurfaceRef: "501", TS: "2099-01-01T00:00:00.000Z"})
+	if again := push(InboxPush{Surface: "telegram", Status: PushPushed, SurfaceRef: "501", Refs: []string{"503"}, TS: "2099-01-02T00:00:00.000Z"}); again != first {
+		t.Fatalf("more refs moved the push time %s to %s", first, again)
+	}
+	if found, _ := store.InboxItemBySurfaceRef(ctx, "telegram", "503"); found == nil || found.ID != item.ID {
+		t.Fatalf("the added ref finds %v", found)
+	}
+	if moved := push(InboxPush{Surface: "telegram", Status: PushPushed, SurfaceRef: "601", TS: "2099-01-03T00:00:00.000Z"}); moved == first {
+		t.Fatal("a new rendering kept the old time")
+	}
+	if moved := push(InboxPush{Surface: "telegram", Status: PushFailed, SurfaceRef: "601", TS: "2099-01-04T00:00:00.000Z"}); moved != "2099-01-04T00:00:00.000Z" {
+		t.Fatalf("a new status kept time %s", moved)
+	}
+}

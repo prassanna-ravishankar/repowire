@@ -351,7 +351,9 @@ func (s *Store) ListInbox(ctx context.Context, filter InboxFilter) ([]InboxItem,
 }
 
 // RecordInboxPush upserts the outcome of pushing item to surface and maps
-// each rendered ref back to the item.
+// each rendered ref back to the item. The same outcome again (status and
+// rendering ref unchanged, such as more refs for a message already shown)
+// keeps the push's time, which reconnect catch-up reads as its cutoff.
 func (s *Store) RecordInboxPush(ctx context.Context, itemID string, push InboxPush) error {
 	if push.TS == "" {
 		push.TS = time.Now().UTC().Format(tsLayout)
@@ -365,7 +367,9 @@ func (s *Store) RecordInboxPush(ctx context.Context, itemID string, push InboxPu
 		VALUES (?, ?, ?, ?, ?, ?)
 		ON CONFLICT(item_id, surface) DO UPDATE SET
 			status = excluded.status, error_class = excluded.error_class,
-			surface_ref = excluded.surface_ref, ts = excluded.ts`,
+			surface_ref = excluded.surface_ref,
+			ts = CASE WHEN inbox_pushes.status = excluded.status AND inbox_pushes.surface_ref IS excluded.surface_ref
+				THEN inbox_pushes.ts ELSE excluded.ts END`,
 		itemID, push.Surface, push.Status, nullString(push.ErrorClass), nullString(push.SurfaceRef), push.TS); err != nil {
 		return fmt.Errorf("record inbox push: %w", err)
 	}
@@ -454,30 +458,6 @@ func (s *Store) ResetReleasingInboxPushes(ctx context.Context) (int64, error) {
 
 // InboxItemBySurfaceRef finds the item a surface rendered as ref (for a
 // Telegram reply-to, the message_id of any chunk). (nil, nil) when unknown.
-// AddInboxRefs makes refs more of the messages surface showed item as, so
-// InboxItemBySurfaceRef finds it from a reply to any of them. The item's
-// push on surface (its status, rendering ref and time) is left as it is.
-func (s *Store) AddInboxRefs(ctx context.Context, itemID, surface string, refs []string) error {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("begin inbox refs tx: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-	for _, ref := range refs {
-		if ref == "" {
-			continue
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO inbox_refs(surface, ref, item_id) VALUES (?, ?, ?)`,
-			surface, ref, itemID); err != nil {
-			return fmt.Errorf("add inbox ref: %w", err)
-		}
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit inbox refs: %w", err)
-	}
-	return nil
-}
-
 func (s *Store) InboxItemBySurfaceRef(ctx context.Context, surface, ref string) (*InboxItem, error) {
 	var id string
 	err := s.db.QueryRowContext(ctx, `SELECT item_id FROM inbox_refs WHERE surface = ? AND ref = ?`,
