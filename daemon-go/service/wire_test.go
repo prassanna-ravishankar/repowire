@@ -348,11 +348,29 @@ func TestWireReadsTheStagesTheDaemonWrites(t *testing.T) {
 		ledger.add(cid, "ask", "acp_queued", "ok", "repow-b", "repow-a", time.Now(), map[string]any{"note": "queued in the agent's inbox"})
 		return cid
 	}
-	waiting, written := acp(), acp()
+	waiting, written, expired := acp(), acp(), acp()
 	ledger.add(written, "ask", "thread_input_accepted", "ok", "repow-b", "repow-a", time.Now(), map[string]any{"transport": "acp"})
-	for cid, want := range map[string]string{waiting: "deferred", written: "delivered"} {
-		if got, _, _ := w.Thread(ctx, cid); got.State != want {
-			t.Errorf("acp ask %s: state %q, want %q", cid, got.State, want)
+	// Its inbox copy expired behind a long turn: open, and stuck.
+	ledger.add(expired, "ask", state.QueueExpired, "fail", "repow-b", "repow-a", time.Now(), nil)
+	// Reassigned to beta's peer gamma before the old holder's queue stage
+	// was written: it says nothing of gamma's delivery.
+	moved, err := w.asks.Register(ctx, RegisterAskParams{FromPeerID: "repow-a", ToPeerID: "repow-b", SkipHistory: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.asks.Claim(moved); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := w.asks.Delegate(ctx, moved, DelegateParams{To: "repow-c", ToName: "gamma"}); err != nil {
+		t.Fatal(err)
+	}
+	ledger.add(moved, "ask", "created", "ok", "repow-b", "repow-a", time.Now(), nil)
+	ledger.add(moved, "ask", "delegated", "ok", "repow-c", "repow-b", time.Now(), nil)
+	ledger.add(moved, "ask", "acp_queued", "ok", "repow-b", "repow-a", time.Now(), nil)
+	for cid, want := range map[string]string{waiting: "deferred", written: "delivered", expired: "sent undelivered", moved: "delegated"} {
+		got, _, _ := w.Thread(ctx, cid)
+		if s := strings.TrimSpace(got.State + " " + strings.Join(got.Stuck, ",")); !got.Open || !strings.HasPrefix(s, want) {
+			t.Errorf("acp ask %s: %q open %v, want %q", cid, s, got.Open, want)
 		}
 	}
 

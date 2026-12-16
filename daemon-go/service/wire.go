@@ -374,7 +374,7 @@ func (w *Wire) reduceRows(ctx context.Context, traceID, kind string, rows []stat
 type wireAssignment struct {
 	holder   proto.PeerID
 	at       time.Time
-	delivery string // delivered | deferred | ""
+	delivery string // delivered | deferred | undelivered | ""
 }
 
 func (w *Wire) reduceAsk(t *WireThread, rows []state.TraceRow, ask *Ask, tracked bool) {
@@ -407,11 +407,18 @@ func (w *Wire) reduceAsk(t *WireThread, rows []state.TraceRow, ask *Ask, tracked
 				cur.delivery = "delivered"
 			case r.Stage == "websocket_sent" && r.Detail["transport"] == "deferred" && cur.delivery == "":
 				cur.delivery = "deferred" // a busy or unreachable holder; its Stop hook (or the replay on reconnect) surfaces the ask
-			case r.Stage == "acp_queued" && cur.delivery == "":
+			case r.Stage == "acp_queued" && cur.delivery == "" && proto.PeerID(r.PeerID) == cur.holder:
 				// Waiting behind an ACP holder's turn, in its inbox: its
 				// prompt is written at the next turn (thread_input_accepted)
-				// (#1450).
+				// (#1450). Only the holder's own copy: a former holder's
+				// stage written after a reassign says nothing of this one.
 				cur.delivery = "deferred"
+			case (r.Stage == state.QueueExpired || r.Stage == state.QueueDropped || r.Stage == state.QueueLost) &&
+				cur.delivery == "deferred" && proto.PeerID(r.PeerID) == cur.holder:
+				// Its inbox copy left undelivered: nothing will surface it
+				// at the next turn. The ask stays open, sent and stuck
+				// undelivered (#1486 review).
+				cur.delivery = "undelivered"
 			}
 		}
 		if r.Stage == "closed" {
@@ -465,7 +472,10 @@ func (w *Wire) reduceAsk(t *WireThread, rows []state.TraceRow, ask *Ask, tracked
 	default:
 		t.Open = true
 		t.State = "sent"
-		if n := len(assigns); n > 0 && assigns[n-1].delivery != "" {
+		if n := len(assigns); n > 0 && assigns[n-1].delivery == "undelivered" {
+			// Still open, but its holder's inbox copy is gone.
+			t.Stuck = append(t.Stuck, "undelivered")
+		} else if n > 0 && assigns[n-1].delivery != "" {
 			t.State = assigns[n-1].delivery
 		} else if len(assigns) > 1 {
 			t.State = "delegated"
