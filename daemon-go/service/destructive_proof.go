@@ -114,7 +114,7 @@ func (s *SpawnService) paneProof(proc ProcessControl, p *proto.Peer) Destructive
 		return DestructiveProof{PaneID: *p.PaneID, TmuxSession: ev.TmuxSession,
 			ErrCode: "hook_meta_too_old",
 			Hint: "This pane's hook predates per-server pane files (#1399) and records its owner in the old format, which is not proof. " +
-				"It is rewritten at the agent's next session start (/clear, compaction or a relaunch); until then, restart the agent by hand."}
+				"The current binary rewrites it at the agent's next session start (/clear, compaction or a relaunch); if `repowire setup` still records an older binary for the hooks, rerun setup first. Until then, restart the agent by hand."}
 	}
 	return DestructiveProof{PaneID: *p.PaneID, TmuxSession: ev.TmuxSession,
 		ErrCode: "missing_pane_metadata",

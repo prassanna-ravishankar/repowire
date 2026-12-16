@@ -12,7 +12,9 @@ import (
 // Hooks before #1399 named a pane's files by its bare number
 // (ws-hook-<N>.meta.json, .pid, .lock, .log, .cwd). Nothing reads them as
 // proof: a bare number names a pane on any tmux server. They are read only
-// to explain a refusal, and pruned once no hook holds them.
+// to explain a refusal, and pruned once their pane's agent and hook are both
+// gone. The .lock files stay: an old binary may still open one to start a
+// hook, and must lock the same file a later prune checks.
 
 var legacyHookFile = regexp.MustCompile(`^ws-hook-(\d+)\.(meta\.json|pid|lock|log|cwd)$`)
 
@@ -45,9 +47,10 @@ func LegacyPaneOwner(paneID string) string {
 	return stringValue(meta, "peer_id")
 }
 
-// PruneLegacyHookFiles removes each pre-#1399 pane's files once no hook holds
-// its lock: a running old hook keeps its own until it ends. It returns how
-// many files it removed.
+// PruneLegacyHookFiles removes each pre-#1399 pane's files, all but its
+// .lock, once no hook holds that lock and the agent its metadata names has
+// ended: while the agent lives, an old Stop hook may still respawn its hook
+// from them. It returns how many files it removed.
 func PruneLegacyHookFiles() int {
 	dir := paneLogsDir()
 	entries, err := os.ReadDir(dir)
@@ -66,7 +69,14 @@ func PruneLegacyHookFiles() int {
 		if !free {
 			continue
 		}
+		if !legacyAgentGone(filepath.Join(dir, "ws-hook-"+n+".meta.json")) {
+			release()
+			continue
+		}
 		for _, name := range names {
+			if strings.HasSuffix(name, ".lock") {
+				continue
+			}
 			if os.Remove(filepath.Join(dir, name)) == nil {
 				removed++
 			}
@@ -92,4 +102,29 @@ func legacyLockFree(path string) (func(), bool) {
 		return func() {}, false
 	}
 	return func() { _ = f.Close() }, true
+}
+
+// legacyAgentGone reports whether the agent a legacy metadata file names has
+// ended: its pid is not running, or is running with another start time than
+// recorded (recycled). A missing or unreadable file names no agent, and
+// leaves nothing to respawn from.
+func legacyAgentGone(metaPath string) bool {
+	raw, err := os.ReadFile(metaPath)
+	if err != nil {
+		return true
+	}
+	var meta map[string]any
+	if json.Unmarshal(raw, &meta) != nil {
+		return true
+	}
+	pid := intFromAny(meta["agent_pid"])
+	if !pidAlive(pid) {
+		return true
+	}
+	recorded := stringValue(meta, "agent_started")
+	if recorded == "" {
+		return false
+	}
+	started, ok := ProcessStartTime(pid)
+	return ok && started != recorded
 }
