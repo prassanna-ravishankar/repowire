@@ -123,7 +123,7 @@ func TestTmuxSpawnUsesExactCircle(t *testing.T) {
 	}
 }
 
-type placementTmux struct{ evidence map[string]*TmuxPaneEvidence }
+type placementTmux struct{ evidence map[string]*PlaceEvidence }
 
 func (placementTmux) Kind() string                              { return "tmux" }
 func (t placementTmux) Launch(SpawnConfig) (SpawnResult, error) { return SpawnResult{}, nil }
@@ -131,14 +131,14 @@ func (t placementTmux) Reserve(SpawnConfig) (PanePlacement, error) {
 	return PanePlacement{}, nil
 }
 func (t placementTmux) Stop(string) bool { return true }
-func (t placementTmux) Probe(target string) *TmuxPaneEvidence {
+func (t placementTmux) Probe(target string) *PlaceEvidence {
 	return t.evidence[target]
 }
 
 func TestPrepareSpawnDerivesAndValidatesWindowTarget(t *testing.T) {
-	tmux := placementTmux{evidence: map[string]*TmuxPaneEvidence{
-		"%42": {PaneID: "%42", SessionName: "mesh", WindowID: "@7", WindowPanes: 2},
-		"@7":  {PaneID: "%42", SessionName: "mesh", WindowID: "@7", WindowPanes: 2},
+	tmux := placementTmux{evidence: map[string]*PlaceEvidence{
+		"%42": {PlaceID: "%42", SessionName: "mesh", WindowID: "@7"},
+		"@7":  {PlaceID: "%42", SessionName: "mesh", WindowID: "@7"},
 	}}
 	svc := NewSpawnService(tmux, nil, nil, nil).WithCircleBoundary(proto.CircleBoundaryWindow)
 	cfg, err := svc.PrepareSpawn(SpawnConfig{Circle: "window-7"})

@@ -448,7 +448,7 @@ func (s *SpawnService) PrepareSpawn(cfg SpawnConfig) (SpawnConfig, error) {
 	if evidence == nil {
 		return SpawnConfig{}, &SpawnError{Status: 409, Detail: "window-boundary spawn target is not live"}
 	}
-	circle := proto.TmuxCircle(proto.CircleBoundaryWindow, evidence.SessionName, evidence.WindowID)
+	circle := evidence.Circle(proto.CircleBoundaryWindow)
 	if circle == "" {
 		return SpawnConfig{}, &SpawnError{Status: 409, Detail: "window-boundary spawn target has invalid tmux evidence"}
 	}

@@ -44,7 +44,7 @@ func TestThePaneProbeParsesUnderANonUTF8Locale(t *testing.T) {
 				t.Fatal(err)
 			}
 			want, _ := filepath.EvalSymlinks(dir)
-			var got *TmuxPaneEvidence
+			var got *PlaceEvidence
 			deadline := time.Now().Add(5 * time.Second)
 			for {
 				// pane_current_path can lag the pane's start (Linux CI).
@@ -59,7 +59,7 @@ func TestThePaneProbeParsesUnderANonUTF8Locale(t *testing.T) {
 				}
 				time.Sleep(50 * time.Millisecond)
 			}
-			if got.SessionName != "work" || got.TmuxSession != "work:agents" || got.WindowPanes != 1 || got.PanePID == "" {
+			if got.SessionName != "work" || got.Label != "work:agents" || got.Kind != "tmux" || got.RootPID <= 0 {
 				t.Fatalf("probe = %+v", got)
 			}
 			geometry, err := (tmuxContainer{}).Describe()

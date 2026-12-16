@@ -66,7 +66,7 @@ func (s *SpawnService) paneProof(proc ProcessControl, p *proto.Peer) Destructive
 		}
 		ts := derefStr(p.TmuxSession)
 		if ownership.Evidence != nil {
-			ts = ownership.Evidence.TmuxSession
+			ts = ownership.Evidence.Label
 		} else if ownership.Record != nil {
 			ts = ownership.Record.TmuxSession
 		}
@@ -92,16 +92,16 @@ func (s *SpawnService) paneProof(proc ProcessControl, p *proto.Peer) Destructive
 		if mpid, _ := meta["peer_id"].(string); mpid != "" {
 			if mpid == string(p.PeerID) {
 				if !PaneRunsPeer(proc, ev, p) {
-					return DestructiveProof{PaneID: *p.PaneID, TmuxSession: ev.TmuxSession, ErrCode: "pane_metadata_stale",
+					return DestructiveProof{PaneID: *p.PaneID, TmuxSession: ev.Label, ErrCode: "pane_metadata_stale",
 						Hint: "Pane metadata names this peer, but its agent no longer runs in the pane."}
 				}
-				return DestructiveProof{OK: true, PaneID: *p.PaneID, TmuxSession: ev.TmuxSession,
+				return DestructiveProof{OK: true, PaneID: *p.PaneID, TmuxSession: ev.Label,
 					Mode: "verified_pane_metadata"}
 			}
 			// Meta names a DIFFERENT peer — the live pane is another peer's, not this
 			// one. Distinguish from "no metadata" for diagnostics (parity with Python
 			// pane_metadata_mismatch). Same blocking behavior either way.
-			return DestructiveProof{PaneID: *p.PaneID, TmuxSession: ev.TmuxSession,
+			return DestructiveProof{PaneID: *p.PaneID, TmuxSession: ev.Label,
 				ErrCode: "pane_metadata_mismatch",
 				Hint:    "Live pane's peer_id metadata names a different peer. Refusing destructive control."}
 		}
@@ -112,12 +112,12 @@ func (s *SpawnService) paneProof(proc ProcessControl, p *proto.Peer) Destructive
 	// naming this peer is a likely cause, not a diagnosis of the running
 	// hook: say so, and how it heals (#1467).
 	if owner := hooks.LegacyPaneOwner(pane.ID); owner != "" && owner == string(p.PeerID) {
-		return DestructiveProof{PaneID: *p.PaneID, TmuxSession: ev.TmuxSession,
+		return DestructiveProof{PaneID: *p.PaneID, TmuxSession: ev.Label,
 			ErrCode: "hook_meta_too_old",
 			Hint: "This pane has no current hook metadata, only an old-format file naming this peer: its hook may predate per-server pane files (#1399), and the old file is not proof. " +
 				"Relaunch the agent on the current binary (in Claude Code, /clear also rewrites it); if `repowire setup` still records an older binary for the hooks, rerun setup first."}
 	}
-	return DestructiveProof{PaneID: *p.PaneID, TmuxSession: ev.TmuxSession,
+	return DestructiveProof{PaneID: *p.PaneID, TmuxSession: ev.Label,
 		ErrCode: "missing_pane_metadata",
 		Hint:    "Live pane has no peer_id metadata. Path match alone is not enough for destructive controls."}
 }

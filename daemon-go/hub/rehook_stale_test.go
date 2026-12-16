@@ -21,9 +21,9 @@ func staleStack(t *testing.T, panes map[string]string, spawned ...string) (*inbo
 	t.Helper()
 	t.Setenv("HOME", t.TempDir()) // the ownership file is per HOME: never the live one
 	s := newInboxStack(t)
-	tmux := &fakeTmux{evidence: map[string]*service.TmuxPaneEvidence{}}
+	tmux := &fakeTmux{evidence: map[string]*service.PlaceEvidence{}}
 	for pane, path := range panes {
-		tmux.evidence[pane] = &service.TmuxPaneEvidence{PaneID: pane, SessionName: "1", TmuxSession: "1:repowire", CurrentPath: path, WindowPanes: 1}
+		tmux.evidence[pane] = &service.PlaceEvidence{PlaceID: pane, SessionName: "1", Label: "1:repowire", CurrentPath: path}
 	}
 	probe := tmux.Probe
 	host, _ := os.Hostname() // the machine peers here register with

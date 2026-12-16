@@ -373,12 +373,6 @@ func updateStatus(identifier, status, turnState, model string, byPane bool, nati
 	return daemonPost("/session/update", payload) != nil
 }
 
-type tmuxInfo struct {
-	PaneID, SessionName, WindowName, WindowID string
-	// Pane is PaneID on the tmux server this hook runs in (#1399).
-	Pane proto.Pane
-}
-
 // tmuxCmd is tmux on socket's server: -S names it in the call itself, so no
 // inherited or scrubbed $TMUX can send the call to another server (#1399).
 // An unknown socket leaves the choice to tmux ($TMUX, else the default).
@@ -397,23 +391,6 @@ func ownPane() proto.Pane {
 		return proto.Pane{}
 	}
 	return proto.Pane{Socket: tmuxSocket(), ID: id}
-}
-
-func tmuxPlacement(info tmuxInfo) (proto.CircleBoundary, string, string, error) {
-	cfg, err := config.Load()
-	boundary := cfg.Daemon.CircleBoundary
-	source := "tmux"
-	if boundary == proto.CircleBoundaryWindow {
-		source = "tmux_window"
-	}
-	return boundary, proto.TmuxCircle(boundary, info.SessionName, info.WindowID), source, err
-}
-
-func tmuxSession(info tmuxInfo) string {
-	if info.SessionName == "" || info.WindowName == "" {
-		return ""
-	}
-	return info.SessionName + ":" + info.WindowName
 }
 
 func getPaneID() string {
@@ -438,23 +415,6 @@ func getPaneID() string {
 	// answers for the $TMUX session's active pane, which can be another
 	// peer's (#647).
 	return ""
-}
-
-func getTmuxInfo() tmuxInfo {
-	pane := ownPane()
-	if pane.ID == "" {
-		return tmuxInfo{}
-	}
-	info := tmuxInfo{PaneID: pane.ID, Pane: pane}
-	out, err := tmuxCmd(pane.Socket, "display-message", "-t", pane.ID, "-p", "#{session_name}\t#{window_name}\t#{window_id}").Output()
-	if err != nil {
-		return info
-	}
-	parts := strings.Split(strings.TrimSpace(string(out)), "\t")
-	if len(parts) == 3 {
-		info.SessionName, info.WindowName, info.WindowID = parts[0], parts[1], parts[2]
-	}
-	return info
 }
 
 func processSnapshot() (map[int][]int, map[int]string, map[int]int, error) {

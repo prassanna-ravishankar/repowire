@@ -19,7 +19,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -67,21 +66,6 @@ type OwnershipRecord struct {
 	CreatedAt float64 `json:"created_at"`
 }
 
-// TmuxPaneEvidence is live tmux evidence for a pane id.
-type TmuxPaneEvidence struct {
-	PaneID      string
-	SessionName string
-	WindowID    string
-	WindowPanes int
-	TmuxSession string
-	CurrentPath string
-	PanePID     string
-	// ServerStart is the tmux server's start time (unix seconds). Pane ids are
-	// only unique within one server lifetime, so ownership records written
-	// before this instant cannot describe this pane. Zero when unknown.
-	ServerStart float64
-}
-
 // PeerAgentPIDs returns the agent pids known for p on paneID: its registered
 // agent_pid, and the one the pane's ws-hook metadata records for p's peer_id
 // (rejected or not: a recycled pid is still evidence the pane's proof is stale).
@@ -121,15 +105,15 @@ func sameProcess(pid int, meta map[string]any) bool {
 // records and pane metadata all outlive the agent that earned them; a running
 // process in the pane does not. The peer's registered agent, when alive, is
 // decisive: a recycled metadata pid cannot outvote it.
-func PaneRunsPeer(proc ProcessControl, ev *TmuxPaneEvidence, p *proto.Peer) bool {
-	root, _ := strconv.Atoi(ev.PanePID)
+func PaneRunsPeer(proc ProcessControl, ev *PlaceEvidence, p *proto.Peer) bool {
+	root := ev.RootPID
 	if root <= 0 {
 		return false
 	}
 	if p.AgentPID != nil && *p.AgentPID > 0 && proc.Alive(*p.AgentPID) {
 		return proc.InTree(*p.AgentPID, root)
 	}
-	pane := LocalPane(ev.PaneID) // ev is the daemon's own server's evidence
+	pane := LocalPane(ev.PlaceID) // ev is the daemon's own server's evidence
 	meta := hooks.ReadPaneRuntimeMetadata(pane)
 	for _, pid := range PeerAgentPIDs(pane, p) {
 		if proc.Alive(pid) && proc.InTree(pid, root) && sameProcess(pid, meta) {
@@ -142,8 +126,8 @@ func PaneRunsPeer(proc ProcessControl, ev *TmuxPaneEvidence, p *proto.Peer) bool
 // recordPredatesServer reports whether an ownership record was written before
 // the live tmux server started, i.e. it belongs to a pane id recycled by a new
 // server and is stale by construction.
-func recordPredatesServer(rec OwnershipRecord, ev *TmuxPaneEvidence) bool {
-	return ev != nil && ev.ServerStart > 0 && rec.CreatedAt > 0 && rec.CreatedAt < ev.ServerStart
+func recordPredatesServer(rec OwnershipRecord, ev *PlaceEvidence) bool {
+	return ev != nil && ev.Epoch > 0 && rec.CreatedAt > 0 && rec.CreatedAt < ev.Epoch
 }
 
 // OwnershipValidation is the result of validating a durable ownership record.
@@ -153,7 +137,7 @@ func recordPredatesServer(rec OwnershipRecord, ev *TmuxPaneEvidence) bool {
 type OwnershipValidation struct {
 	OK       bool
 	Record   *OwnershipRecord
-	Evidence *TmuxPaneEvidence
+	Evidence *PlaceEvidence
 	Error    string
 	Hint     string
 }
@@ -186,7 +170,7 @@ type fileOwnership struct {
 	mu          sync.Mutex
 	path        string
 	selfMachine string
-	probe       func(paneID string) *TmuxPaneEvidence
+	probe       func(paneID string) *PlaceEvidence
 	proc        ProcessControl
 	spawned     map[string]struct{}
 	// local is a pane id on the daemon's own tmux server (LocalPane; tests
@@ -219,7 +203,7 @@ func foreignPane(pane proto.Pane, local proto.Pane) OwnershipValidation {
 // daemon's hostname (records written on another host are rejected). probe is the
 // tmux pane-evidence seam (the tmux Container's Probe in main; a fake in
 // tests). A nil probe defaults to the real `tmux display-message` shell-out.
-func NewFileOwnership(selfMachine string, probe func(paneID string) *TmuxPaneEvidence) *fileOwnership {
+func NewFileOwnership(selfMachine string, probe func(paneID string) *PlaceEvidence) *fileOwnership {
 	if probe == nil {
 		probe = realProbeTmuxPane
 	}
@@ -363,7 +347,7 @@ func (o *fileOwnership) ValidateBootstrap(pane proto.Pane) OwnershipValidation {
 		o.Forget(o.local(paneID))
 		return OwnershipValidation{OK: true, Evidence: ev}
 	}
-	if ev.TmuxSession != rec.TmuxSession || NormPath(ev.CurrentPath) != NormPath(rec.Path) {
+	if ev.Label != rec.TmuxSession || NormPath(ev.CurrentPath) != NormPath(rec.Path) {
 		return OwnershipValidation{Record: &rec, Evidence: ev, Error: "pane_identity_mismatch", Hint: "Live tmux pane evidence does not match the ownership proof."}
 	}
 	return OwnershipValidation{OK: true, Record: &rec, Evidence: ev}
@@ -440,7 +424,7 @@ func (o *fileOwnership) validateDirect(p *proto.Peer) OwnershipValidation {
 		return OwnershipValidation{Record: &rec, Error: "pane_not_live",
 			Hint: "The recorded pane is not visible in tmux (or predates the running tmux server); refusing to use stale proof."}
 	}
-	if ev.TmuxSession != rec.TmuxSession || NormPath(ev.CurrentPath) != NormPath(rec.Path) {
+	if ev.Label != rec.TmuxSession || NormPath(ev.CurrentPath) != NormPath(rec.Path) {
 		return OwnershipValidation{Record: &rec, Evidence: ev, Error: "pane_identity_mismatch",
 			Hint: "Live tmux pane evidence does not match the ownership proof."}
 	}
@@ -478,7 +462,7 @@ func (o *fileOwnership) findForPeer(p *proto.Peer) OwnershipValidation {
 			sawDead = true
 			continue
 		}
-		if ev.TmuxSession != rec.TmuxSession || NormPath(ev.CurrentPath) != NormPath(rec.Path) {
+		if ev.Label != rec.TmuxSession || NormPath(ev.CurrentPath) != NormPath(rec.Path) {
 			sawMismatch = true
 			continue
 		}

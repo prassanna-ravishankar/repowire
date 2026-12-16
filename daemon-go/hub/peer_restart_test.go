@@ -26,7 +26,7 @@ import (
 // the pane it reserved, the command it was handed, and every signal and kill.
 type fakeRuntime struct {
 	mu         sync.Mutex
-	evidence   map[string]*service.TmuxPaneEvidence
+	evidence   map[string]*service.PlaceEvidence
 	nextPane   string
 	created    []service.SpawnConfig
 	launched   []service.SpawnConfig
@@ -59,7 +59,7 @@ func (f *fakeRuntime) Reserve(cfg service.SpawnConfig) (service.PanePlacement, e
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.created = append(f.created, cfg)
-	f.evidence[f.nextPane] = &service.TmuxPaneEvidence{PaneID: f.nextPane, SessionName: "mesh", WindowID: "@3", WindowPanes: 2, TmuxSession: "mesh:work", PanePID: "900"}
+	f.evidence[f.nextPane] = &service.PlaceEvidence{PlaceID: f.nextPane, SessionName: "mesh", WindowID: "@3", Label: "mesh:work", RootPID: 900}
 	return service.PanePlacement{PaneID: f.nextPane, TmuxSession: "mesh:work", DisplayName: "proj"}, nil
 }
 
@@ -71,7 +71,7 @@ func (f *fakeRuntime) Stop(paneID string) bool {
 	return true
 }
 
-func (f *fakeRuntime) Probe(paneID string) *service.TmuxPaneEvidence {
+func (f *fakeRuntime) Probe(paneID string) *service.PlaceEvidence {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.evidence[paneID]
@@ -213,7 +213,7 @@ func newRestartFixture(t *testing.T, commands map[proto.AgentType]string) *resta
 
 	project := service.NormPath(t.TempDir())
 	rt := &fakeRuntime{
-		evidence: map[string]*service.TmuxPaneEvidence{restartOldPane: {PaneID: restartOldPane, SessionName: "mesh", WindowID: "@3", WindowPanes: 1, TmuxSession: "mesh:work", CurrentPath: project, PanePID: "100"}},
+		evidence: map[string]*service.PlaceEvidence{restartOldPane: {PlaceID: restartOldPane, SessionName: "mesh", WindowID: "@3", Label: "mesh:work", CurrentPath: project, RootPID: 100}},
 		nextPane: "%11",
 		alive:    map[int]bool{101: true},
 		args:     map[int]string{101: "claude --dangerously-skip-permissions"},

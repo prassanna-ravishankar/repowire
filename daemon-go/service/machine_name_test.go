@@ -25,7 +25,7 @@ func newRenameRig(t *testing.T, names ...string) renameRig {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	own := NewFileOwnership("unused", func(string) *TmuxPaneEvidence { return nil })
+	own := NewFileOwnership("unused", func(string) *PlaceEvidence { return nil })
 	records := map[string]OwnershipRecord{}
 	for i, name := range names {
 		id := "%" + string(rune('1'+i))

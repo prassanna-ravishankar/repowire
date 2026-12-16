@@ -2,7 +2,6 @@ package service
 
 import (
 	"os"
-	"strconv"
 	"testing"
 
 	"github.com/repowire/repowire/daemon-go/proto"
@@ -11,9 +10,9 @@ import (
 func TestValidateBootstrapForgetsRecordFromReusedPaneID(t *testing.T) {
 	t.Setenv("REPOWIRE_CONFIG_DIR", t.TempDir())
 	path := t.TempDir()
-	ownership := NewFileOwnership("host", func(string) *TmuxPaneEvidence {
-		return &TmuxPaneEvidence{
-			PaneID: "%26", SessionName: "current", TmuxSession: "current:agent-dj", CurrentPath: path,
+	ownership := NewFileOwnership("host", func(string) *PlaceEvidence {
+		return &PlaceEvidence{
+			PlaceID: "%26", SessionName: "current", Label: "current:agent-dj", CurrentPath: path,
 		}
 	})
 	ownership.Record(OwnershipRecord{
@@ -32,9 +31,9 @@ func TestValidateBootstrapForgetsRecordFromReusedPaneID(t *testing.T) {
 
 func TestValidateBootstrapRejectsMismatchWithinSameSession(t *testing.T) {
 	t.Setenv("REPOWIRE_CONFIG_DIR", t.TempDir())
-	ownership := NewFileOwnership("host", func(string) *TmuxPaneEvidence {
-		return &TmuxPaneEvidence{
-			PaneID: "%26", SessionName: "mesh", TmuxSession: "mesh:renamed", CurrentPath: "/other/project",
+	ownership := NewFileOwnership("host", func(string) *PlaceEvidence {
+		return &PlaceEvidence{
+			PlaceID: "%26", SessionName: "mesh", Label: "mesh:renamed", CurrentPath: "/other/project",
 		}
 	})
 	ownership.Record(OwnershipRecord{
@@ -57,10 +56,10 @@ func TestValidateBootstrapRejectsMismatchWithinSameSession(t *testing.T) {
 func TestValidateBootstrapForgetsRecordOlderThanTmuxServer(t *testing.T) {
 	t.Setenv("REPOWIRE_CONFIG_DIR", t.TempDir())
 	serverStart := 1790683206.0 // tmux server came up
-	ownership := NewFileOwnership("host", func(string) *TmuxPaneEvidence {
-		return &TmuxPaneEvidence{
-			PaneID: "%76", SessionName: "1", TmuxSession: "1:turns", CurrentPath: "/work/turn-counting",
-			ServerStart: serverStart,
+	ownership := NewFileOwnership("host", func(string) *PlaceEvidence {
+		return &PlaceEvidence{
+			PlaceID: "%76", SessionName: "1", Label: "1:turns", CurrentPath: "/work/turn-counting",
+			Epoch: serverStart,
 		}
 	})
 	ownership.Record(OwnershipRecord{
@@ -89,10 +88,10 @@ func TestValidateBootstrapForgetsRecordOlderThanTmuxServer(t *testing.T) {
 
 func TestValidateBootstrapDoesNotCompareForeignMachineTimestamps(t *testing.T) {
 	t.Setenv("REPOWIRE_CONFIG_DIR", t.TempDir())
-	ownership := NewFileOwnership("local", func(string) *TmuxPaneEvidence {
-		return &TmuxPaneEvidence{
-			PaneID: "%76", SessionName: "1", TmuxSession: "1:turns", CurrentPath: "/work/turn-counting",
-			ServerStart: 200,
+	ownership := NewFileOwnership("local", func(string) *PlaceEvidence {
+		return &PlaceEvidence{
+			PlaceID: "%76", SessionName: "1", Label: "1:turns", CurrentPath: "/work/turn-counting",
+			Epoch: 200,
 		}
 	})
 	ownership.Record(OwnershipRecord{
@@ -115,8 +114,8 @@ func TestValidateBootstrapDoesNotCompareForeignMachineTimestamps(t *testing.T) {
 func TestValidateForPeerSurvivesARoleChange(t *testing.T) {
 	t.Setenv("REPOWIRE_CONFIG_DIR", t.TempDir())
 	path := t.TempDir()
-	ownership := NewFileOwnership("host", func(string) *TmuxPaneEvidence {
-		return &TmuxPaneEvidence{PaneID: "%14", SessionName: "1", TmuxSession: "1:orchestrator", CurrentPath: path}
+	ownership := NewFileOwnership("host", func(string) *PlaceEvidence {
+		return &PlaceEvidence{PlaceID: "%14", SessionName: "1", Label: "1:orchestrator", CurrentPath: path}
 	})
 	pid := "repow-1-orch"
 	ownership.Record(OwnershipRecord{
@@ -157,8 +156,8 @@ func TestValidateForPeerSurvivesARoleChange(t *testing.T) {
 // #707: SetRoleForPeer rewrites only records bound to that peer id.
 func TestSetRoleForPeerRewritesOnlyBoundRecords(t *testing.T) {
 	t.Setenv("REPOWIRE_CONFIG_DIR", t.TempDir())
-	own := NewFileOwnership("host", func(id string) *TmuxPaneEvidence {
-		return &TmuxPaneEvidence{PaneID: id, TmuxSession: "s:w", CurrentPath: "/p"}
+	own := NewFileOwnership("host", func(id string) *PlaceEvidence {
+		return &PlaceEvidence{PlaceID: id, Label: "s:w", CurrentPath: "/p"}
 	})
 	bound, other := "repow-1-aaaa", "repow-1-bbbb"
 	own.Record(OwnershipRecord{PaneID: "%1", PeerID: &bound, Path: "/p", Backend: "claude-code", Circle: "c", Role: "agent", TmuxSession: "s:w"})
@@ -188,8 +187,8 @@ func TestSetRoleForPeerRewritesOnlyBoundRecords(t *testing.T) {
 func TestSetRoleForPeerAdoptsUnboundRecordAtItsPane(t *testing.T) {
 	t.Setenv("REPOWIRE_CONFIG_DIR", t.TempDir())
 	self := os.Getpid()
-	own := NewFileOwnership("host", func(id string) *TmuxPaneEvidence {
-		return &TmuxPaneEvidence{PaneID: id, TmuxSession: "s:w", CurrentPath: "/p", PanePID: strconv.Itoa(self)}
+	own := NewFileOwnership("host", func(id string) *PlaceEvidence {
+		return &PlaceEvidence{PlaceID: id, Label: "s:w", CurrentPath: "/p", RootPID: self}
 	})
 	own.Record(OwnershipRecord{PaneID: "%5", Path: "/p", Backend: "claude-code", Circle: "c", Role: "agent", TmuxSession: "s:w"})
 	own.Record(OwnershipRecord{PaneID: "%6", Path: "/elsewhere", Backend: "claude-code", Circle: "c", Role: "agent", TmuxSession: "s:w"})

@@ -70,8 +70,8 @@ func resolveMCPIdentity(codexThreadID string) (string, string, string) {
 	if paneID != "" {
 		hint = consumeSpawnHint(cwd, backend)
 	}
-	info := getTmuxInfo()
-	_, circle, source, err := tmuxPlacement(info)
+	info := detectPlacement()
+	_, circle, source, err := placementCircle(info)
 	if err != nil {
 		return filepath.Base(cwd), "", ""
 	}
@@ -85,7 +85,7 @@ func resolveMCPIdentity(codexThreadID string) (string, string, string) {
 		"name": filepath.Base(cwd), "path": cwd, "circle": circle,
 		"circle_source": source, "backend": backend, "agent_pid": agentPID,
 	}
-	if target := tmuxSession(info); target != "" {
+	if target := info.Label; target != "" {
 		body["tmux_session"] = target
 	}
 	if paneID != "" {

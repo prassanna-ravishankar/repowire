@@ -80,21 +80,21 @@ func TestReleaseExecutorLeavesAnUnregisteredExecutorsPaneAlone(t *testing.T) {
 }
 
 type stopContainer struct {
-	evidence map[string]*TmuxPaneEvidence
+	evidence map[string]*PlaceEvidence
 	stopped  []string
 }
 
 func (c *stopContainer) Kind() string                               { return "tmux" }
 func (c *stopContainer) Reserve(SpawnConfig) (PanePlacement, error) { return PanePlacement{}, nil }
 func (c *stopContainer) Launch(SpawnConfig) (SpawnResult, error)    { return SpawnResult{}, nil }
-func (c *stopContainer) Probe(pane string) *TmuxPaneEvidence        { return c.evidence[pane] }
+func (c *stopContainer) Probe(pane string) *PlaceEvidence           { return c.evidence[pane] }
 func (c *stopContainer) Stop(pane string) bool                      { c.stopped = append(c.stopped, pane); return true }
 
 // StopProven pinned to a pane refuses a proof for any other pane.
 func TestStopProvenRefusesAProofForAnotherPane(t *testing.T) {
 	t.Setenv("REPOWIRE_CONFIG_DIR", t.TempDir())
 	t.Setenv("HOME", t.TempDir()) // StopProven clears ws-hook pane files under ~/.cache
-	ct := &stopContainer{evidence: map[string]*TmuxPaneEvidence{}}
+	ct := &stopContainer{evidence: map[string]*PlaceEvidence{}}
 	own := NewFileOwnership("test-host", ct.Probe)
 	own.MarkSpawned(LocalPane("%8"))
 	svc := NewSpawnService(ct, own, nil, nil)

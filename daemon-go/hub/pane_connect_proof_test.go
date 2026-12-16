@@ -55,8 +55,8 @@ func newPaneConnectHub(t *testing.T, procs paneProcs) *paneConnectHub {
 		t.Fatal(err)
 	}
 	h := NewHubWithTransport(reg, transport, "")
-	tmux := &fakeTmux{evidence: map[string]*service.TmuxPaneEvidence{
-		"%40": {PaneID: "%40", SessionName: "1", TmuxSession: "1:work", CurrentPath: path, PanePID: "900"}}}
+	tmux := &fakeTmux{evidence: map[string]*service.PlaceEvidence{
+		"%40": {PlaceID: "%40", SessionName: "1", Label: "1:work", CurrentPath: path, RootPID: 900}}}
 	h.WithSpawn(service.NewSpawnService(tmux, service.NewFileOwnership("test-host", tmux.Probe), nil, nil), reg, nil, "test-host", proto.CircleBoundarySession)
 	h.spawn.proc = procs
 	srv := httptest.NewServer(http.HandlerFunc(h.HandleWS))

@@ -110,8 +110,8 @@ func TestClaimRoleUnknownPeer(t *testing.T) {
 func TestClaimRoleSurvivesPaneReRegistration(t *testing.T) {
 	t.Setenv("REPOWIRE_CONFIG_DIR", t.TempDir())
 	path, pane := t.TempDir(), "%14"
-	evidence := &service.TmuxPaneEvidence{PaneID: pane, TmuxSession: "repowire:orch", CurrentPath: path}
-	ownership := service.NewFileOwnership("test-host", func(id string) *service.TmuxPaneEvidence {
+	evidence := &service.PlaceEvidence{PlaceID: pane, Label: "repowire:orch", CurrentPath: path}
+	ownership := service.NewFileOwnership("test-host", func(id string) *service.PlaceEvidence {
 		if id == pane {
 			return evidence
 		}
@@ -119,7 +119,7 @@ func TestClaimRoleSurvivesPaneReRegistration(t *testing.T) {
 	})
 	spawnRecord := service.OwnershipRecord{
 		PaneID: pane, Path: path, Backend: string(proto.AgentClaudeCode), Circle: "repowire",
-		Role: string(proto.RoleAgent), TmuxSession: evidence.TmuxSession, Machine: "test-host",
+		Role: string(proto.RoleAgent), TmuxSession: evidence.Label, Machine: "test-host",
 	}
 	ownership.Record(spawnRecord)
 
