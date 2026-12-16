@@ -41,7 +41,16 @@ type echoDaemon struct {
 	state    string
 	surface  string
 	rendered string
+	refs     []string // secondary refs recorded: a reply to any finds the item
 	warning  string
+	text     string
+}
+
+func (d *echoDaemon) echoText() string {
+	if d.text != "" {
+		return d.text
+	}
+	return "ship **it**"
 }
 
 func (d *echoDaemon) serve(t *testing.T) *httptest.Server {
@@ -51,13 +60,17 @@ func (d *echoDaemon) serve(t *testing.T) *httptest.Server {
 		switch {
 		case strings.HasPrefix(r.URL.Path, "/conversation"):
 			_ = json.NewEncoder(w).Encode(map[string]any{"items": []any{map[string]any{
-				"id": "inb-9", "text": "ship **it**", "state": d.state, "surface": d.surface, "delivery_warning": d.warning,
+				"id": "inb-9", "text": d.echoText(), "state": d.state, "surface": d.surface, "delivery_warning": d.warning,
 				"to": map[string]any{"name": "orchestrator-claude-code", "label": "Orchestrator"},
 			}}})
 		case r.URL.Path == "/inbox/inb-9/rendered":
 			var body map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&body)
 			d.rendered = textField(body, "surface_ref")
+			extra, _ := body["surface_refs"].([]any)
+			for _, ref := range extra {
+				d.refs = append(d.refs, ref.(string))
+			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
 		case r.URL.Path == "/inbox/inb-9":
 			pushes := []any{}
@@ -177,9 +190,38 @@ func TestAnEchoShowsAnUncertainDelivery(t *testing.T) {
 	if reply["message_id"] != float64(301) {
 		t.Fatalf("note replies to %v, want the echo (301)", reply["message_id"])
 	}
+	// The note is the item's too, so a swipe-reply to it continues the
+	// send's thread (#1444); the echo stays the ref edits anchor to.
+	d.mu.Lock()
+	rendered, refs := d.rendered, d.refs
+	d.mu.Unlock()
+	if rendered != "301" || len(refs) != 1 || refs[0] != "302" {
+		t.Fatalf("rendered %q refs %v, want 301 with the note 302", rendered, refs)
+	}
 	// The echo's own text never moved: it was not edited.
 	bot.echo(ctx, event)
 	if n := len(api.allCalls()); n != 2 {
 		t.Fatalf("an unchanged caveat posted again (%d calls)", n)
+	}
+}
+
+// A long send's echo is split, and every part is recorded as the item's, so
+// a swipe-reply to a later part continues the thread too (#1444).
+func TestEveryPartOfAnEchoFindsTheSend(t *testing.T) {
+	d := &echoDaemon{state: "sent", surface: "app", text: strings.Repeat("word ", 1700)}
+	daemonSrv := d.serve(t)
+	defer daemonSrv.Close()
+	api := newFakeTelegramAPI(t, nil)
+	bot, _ := newSurfaceBot(t, api.URL, daemonSrv.URL)
+	bot.setKeyboard(false)
+	bot.echo(context.Background(), map[string]any{"type": "conversation_item", "item_id": "inb-9", "peer": "repow-o", "from_role": "human", "surface": "app", "op": "added"})
+	sent := api.allCalls()
+	if len(sent) < 3 {
+		t.Fatalf("the echo was not split: %d messages", len(sent))
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.rendered != "301" || len(d.refs) != len(sent)-1 || d.refs[0] != "302" || d.refs[len(d.refs)-1] != jsonInt(int64(300+len(sent))) {
+		t.Fatalf("rendered %q refs %v for %d messages", d.rendered, d.refs, len(sent))
 	}
 }

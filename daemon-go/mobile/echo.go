@@ -133,9 +133,14 @@ func (p *DaemonPeer) RenderedRef(ctx context.Context, id, surface string) string
 	return ""
 }
 
-// RecordRendered records that surface showed item as ref.
-func (p *DaemonPeer) RecordRendered(ctx context.Context, id, surface, ref string) error {
-	resp, err := p.JSON(ctx, http.MethodPost, "/inbox/"+url.PathEscape(id)+"/rendered", map[string]any{"surface": surface, "surface_ref": ref}, nil)
+// RecordRendered records that surface showed item as ref, and as each of
+// more (its other messages there), so a reply to any of them finds it.
+func (p *DaemonPeer) RecordRendered(ctx context.Context, id, surface, ref string, more ...string) error {
+	body := map[string]any{"surface": surface, "surface_ref": ref}
+	if len(more) > 0 {
+		body["surface_refs"] = more
+	}
+	resp, err := p.JSON(ctx, http.MethodPost, "/inbox/"+url.PathEscape(id)+"/rendered", body, nil)
 	if err != nil {
 		return err
 	}

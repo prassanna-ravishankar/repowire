@@ -54,6 +54,37 @@ func TestHumanSendEchoContract(t *testing.T) {
 		return f["text"] != nil && f["from_role"] == "human" && strings.Contains(fmt.Sprint(f["text"]), "and the docs")
 	})
 
+	// The caveat note posted under the echo is recorded as the item's too,
+	// as a secondary ref: a swipe-reply to it continues the same thread, and
+	// the echo stays the ref edits anchor to (#1444).
+	resp = postJSON(t, s.srv.URL+"/inbox/"+id+"/rendered", map[string]any{"surface": "telegram", "surface_ref": "501", "surface_refs": []string{"503"}})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("rendered with a note = %d", resp.StatusCode)
+	}
+	resp.Body.Close()
+	out = decodeBody(t, postJSON(t, s.srv.URL+"/inbox/reply", map[string]any{"surface": "telegram", "surface_ref": "503", "ref": "504", "text": "and the tests"}))
+	if out["item_id"] != id || out["action"] != "replied" {
+		t.Fatalf("reply to the note = %v", out)
+	}
+	carol.waitFrame(func(f map[string]any) bool {
+		return f["from_role"] == "human" && strings.Contains(fmt.Sprint(f["text"]), "and the tests")
+	})
+	got, err := http.Get(s.srv.URL + "/inbox/" + id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	item := decodeBody(t, got)
+	pushes, _ := item["pushes"].([]any)
+	telegram := ""
+	for _, p := range pushes {
+		if push := p.(map[string]any); push["surface"] == "telegram" {
+			telegram = fmt.Sprint(push["surface_ref"])
+		}
+	}
+	if telegram != "501" {
+		t.Fatalf("pushes = %v, want telegram's primary ref still the echo 501", pushes)
+	}
+
 	if resp := postJSON(t, s.srv.URL+"/inbox/nope/rendered", map[string]any{"surface": "telegram", "surface_ref": "9"}); resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("unknown item = %d", resp.StatusCode)
 	}

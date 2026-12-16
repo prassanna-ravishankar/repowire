@@ -13,7 +13,9 @@ import (
 // here, so a swipe-reply to it continues the send's thread; a known one by
 // editing that message's state line when the state changed. A delivery
 // caveat (#1435) is a note under the echo, posted once when it appears, so
-// the echo's own text, and its split into messages, never moves.
+// the echo's own text, and its split into messages, never moves. Every
+// message the echo and its note took is recorded as the item's, so a reply
+// to any of them continues the send's thread (#1444).
 func (b *Telegram) echo(ctx context.Context, event map[string]any) {
 	if !echoNeeded(event, "telegram") {
 		return
@@ -29,6 +31,7 @@ func (b *Telegram) echo(ctx context.Context, event map[string]any) {
 	header := echoHeader(send)
 	chunks := mdChunks(telegramStyle, htmlEscape(header), header, send.Text, telegramMessageLimit)
 	var first int64
+	var rest []string // the echo's other messages, so a reply to one finds the send
 	if ref := b.daemon.RenderedRef(ctx, id, "telegram"); ref != "" {
 		messageID, err := strconv.ParseInt(ref, 10, 64)
 		if err != nil {
@@ -55,19 +58,30 @@ func (b *Telegram) echo(ctx context.Context, event map[string]any) {
 			}
 			if i == 0 {
 				first = sent.MessageID
+			} else {
+				rest = append(rest, strconv.FormatInt(sent.MessageID, 10))
 			}
 			b.noteShown(sent.MessageID)
 		}
-		if err := b.daemon.RecordRendered(ctx, id, "telegram", strconv.FormatInt(first, 10)); err != nil {
+		if err := b.daemon.RecordRendered(ctx, id, "telegram", strconv.FormatInt(first, 10), rest...); err != nil {
 			log.Printf("telegram: echo %s: %v", id, err)
 		}
 	}
 	if send.Warning != "" && send.Warning != prev.warning {
 		note := map[string]any{"chat_id": b.chatID, "text": "⚠️ " + send.Warning, "disable_notification": true,
 			"reply_parameters": map[string]any{"message_id": first, "allow_sending_without_reply": true}}
-		if err := b.call(ctx, "sendMessage", note, nil); err != nil {
+		var sent struct {
+			MessageID int64 `json:"message_id"`
+		}
+		if err := b.call(ctx, "sendMessage", note, &sent); err != nil {
 			log.Printf("telegram: echo %s: caveat note failed: %v", id, err)
 			send.Warning = prev.warning // tried again on the next event
+		} else if sent.MessageID != 0 {
+			// A reply to the note continues the send's thread, as one to the
+			// echo does, rather than starting a new message (#1444).
+			if err := b.daemon.RecordRendered(ctx, id, "telegram", strconv.FormatInt(first, 10), strconv.FormatInt(sent.MessageID, 10)); err != nil {
+				log.Printf("telegram: echo %s: record caveat note: %v", id, err)
+			}
 		}
 	}
 	b.noteEcho(id, echoState{known: true, state: send.State, warning: send.Warning})

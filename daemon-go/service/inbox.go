@@ -382,9 +382,11 @@ func (i *Inbox) recordOutboundItem(ctx context.Context, item *state.InboxItem, s
 }
 
 // RecordRendered records that surface showed item as ref (a surface's own
-// message id), so BySurfaceRef finds the item from a reply there.
-func (i *Inbox) RecordRendered(ctx context.Context, itemID, surface, ref string) error {
-	return i.store.RecordInboxPush(ctx, itemID, state.InboxPush{Surface: surface, Status: state.PushPushed, SurfaceRef: ref})
+// message id), and as each of more (its other messages: the rest of a split
+// text, a note under it), so BySurfaceRef finds the item from a reply to any
+// of them. ref stays the one later edits and thread replies anchor to.
+func (i *Inbox) RecordRendered(ctx context.Context, itemID, surface, ref string, more ...string) error {
+	return i.store.RecordInboxPush(ctx, itemID, state.InboxPush{Surface: surface, Status: state.PushPushed, SurfaceRef: ref, Refs: more})
 }
 
 // Get returns one item ((nil, nil) when unknown).
