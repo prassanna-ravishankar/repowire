@@ -1,6 +1,9 @@
 package hub
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 var readAddressSeeds = []string{
 	"", "*", "@", "@*", "*@alpha", "@*@alpha", "@alpha", "bob", "@bob", "@@bob",
@@ -22,8 +25,21 @@ func TestReadAddress(t *testing.T) {
 	}
 }
 
-// Reading an address twice changes nothing, and only the literal input is
-// no recipient or everyone (#1465).
+// targetMachine is the machine an address names, as remoteAddress splits
+// it: what follows its last "@", when a name comes before it; "" for a name
+// with no machine.
+func targetMachine(address string) string {
+	at := strings.LastIndex(address, "@")
+	if at <= 0 || at == len(address)-1 {
+		return ""
+	}
+	return address[at+1:]
+}
+
+// Reading an address twice changes nothing; only the literal input is no
+// recipient or everyone; and reading never changes which machine an address
+// targets: what it reads as names this machine (or none), or the machine
+// the address itself names last (#1465).
 func FuzzReadAddress(f *testing.F) {
 	for _, seed := range readAddressSeeds {
 		f.Add(seed, "alpha")
@@ -36,6 +52,9 @@ func FuzzReadAddress(f *testing.F) {
 		}
 		if (once == "" || once == "*") && once != to {
 			t.Fatalf("readAddress(%q, %q) = %q", to, self, once)
+		}
+		if m := targetMachine(once); once != to && m != "" && m != self && m != targetMachine(to) {
+			t.Fatalf("readAddress(%q, %q) = %q targets %q, not %q", to, self, once, m, targetMachine(to))
 		}
 	})
 }
