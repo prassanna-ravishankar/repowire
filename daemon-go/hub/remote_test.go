@@ -851,3 +851,84 @@ func TestSendReportsAnUncertainCrossMachineAsk(t *testing.T) {
 		t.Fatalf("send result %+v\n%s", got, text)
 	}
 }
+
+// A message header names its sender "@name@machine", and agents copy that
+// form as the target, so it reaches the same peer as name@machine (#1465).
+func TestALeadingAtNamesTheSameRemotePeer(t *testing.T) {
+	_, alpha, beta := twoMachines(t)
+	asker := alpha.agent(t, "asker", "proj", nil)
+	bob := beta.agent(t, "bob", "proj", nil)
+
+	for _, to := range []string{bob.name + "@beta", "@" + bob.name + "@beta"} {
+		result, err := alpha.h.sendMail(context.Background(), alpha.h.ask.delivery, SendRequest{FromPeer: string(asker.id), To: to, Message: "notify " + to})
+		if err != nil || !strings.Contains(sendToolResult(result), "delivered") {
+			t.Fatalf("notify to %q: %v %v", to, sendToolResult(result), err)
+		}
+		bob.next(t, "notify "+to)
+	}
+	status, sent := alpha.post(t, "/ask", map[string]any{"from_peer": string(asker.id), "to_peer": "@" + bob.name + "@beta", "text": "ask by header form"})
+	if status != 200 || sent["error"] != nil {
+		t.Fatalf("ask %d %v", status, sent)
+	}
+	if frame := bob.next(t, "ask by header form"); frame["correlation_id"] != sent["correlation_id"] {
+		t.Fatalf("bob got %v", frame)
+	}
+	result, err := beta.h.sendMail(context.Background(), beta.h.ask.delivery, SendRequest{FromPeer: string(bob.id), To: "@" + asker.name + "@alpha", Message: "back by header form"})
+	if err != nil || !strings.Contains(sendToolResult(result), "delivered") {
+		t.Fatalf("notify back: %v %v", sendToolResult(result), err)
+	}
+	asker.next(t, "back by header form")
+
+	// The same form names a peer on this machine, bare or with its own
+	// machine.
+	carol := alpha.agent(t, "carol", "proj", nil)
+	for _, to := range []string{"@" + carol.name, "@" + carol.name + "@alpha"} {
+		result, err := alpha.h.sendMail(context.Background(), alpha.h.ask.delivery, SendRequest{FromPeer: string(asker.id), To: to, Message: "local notify " + to})
+		if err != nil || !strings.Contains(sendToolResult(result), "delivered") {
+			t.Fatalf("local notify to %q: %v %v", to, sendToolResult(result), err)
+		}
+		carol.next(t, "local notify "+to)
+		status, sent := alpha.post(t, "/ask", map[string]any{"from_peer": string(asker.id), "to_peer": to, "text": "local ask " + to})
+		if status != 200 || sent["error"] != nil {
+			t.Fatalf("local ask to %q: %d %v", to, status, sent)
+		}
+		if frame := carol.next(t, "local ask "+to); frame["correlation_id"] != sent["correlation_id"] {
+			t.Fatalf("carol got %v", frame)
+		}
+	}
+	// Every form in one send names one recipient: one copy.
+	result, err = alpha.h.sendMail(context.Background(), alpha.h.ask.delivery, SendRequest{FromPeer: string(asker.id), To: []any{carol.name, "@" + carol.name, "@@" + carol.name}, Cc: []string{"@" + carol.name, "@@" + carol.name}, Message: "once"})
+	if err != nil || len(result.Recipients) != 1 {
+		t.Fatalf("every form: %+v %v", result, err)
+	}
+	carol.next(t, "once")
+	carol.quiet(t, 200*time.Millisecond)
+
+	// A doubled machine is malformed, not a second name for carol: she gets
+	// one copy, and it fails on its own.
+	result, err = alpha.h.sendMail(context.Background(), alpha.h.ask.delivery, SendRequest{FromPeer: string(asker.id), To: []any{carol.name, carol.name + "@alpha@alpha"}, Message: "doubled"})
+	if err != nil {
+		t.Fatalf("doubled: %v", err)
+	}
+	carol.next(t, "doubled")
+	carol.quiet(t, 200*time.Millisecond)
+	failed := 0
+	for _, r := range result.Recipients {
+		if r.Error != "" {
+			failed++
+		}
+	}
+	if len(result.Recipients) != 2 || failed != 1 {
+		t.Fatalf("doubled: %+v", result)
+	}
+
+	// An "@" before what is not a name keeps it from being one: no one,
+	// everyone and a circle stay unknown peers.
+	for _, to := range []string{"@", "@*", "@*@alpha", "*@alpha", "@alpha", "@circle:proj", bob.name + "@beta@alpha", "@" + bob.name + "@beta@alpha"} {
+		if _, err := alpha.h.sendMail(context.Background(), alpha.h.ask.delivery, SendRequest{FromPeer: string(asker.id), To: to, Message: "not a name " + to}); err == nil || !strings.Contains(err.Error(), "Unknown peer") {
+			t.Fatalf("send to %q: %v", to, err)
+		}
+	}
+	carol.quiet(t, 200*time.Millisecond)
+	bob.quiet(t, 200*time.Millisecond) // a machine before this one's never sends there
+}

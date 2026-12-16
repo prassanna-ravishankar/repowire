@@ -37,6 +37,7 @@ var errNotRemote = errors.New("not a remote address")
 
 // remoteAddress splits name@machine when machine is another online machine of
 // this owner. A local peer with the same literal name makes it ambiguous.
+// Callers pass an address localAddress has read.
 func (h *Hub) remoteAddress(ctx context.Context, address string) (name, machine string, err error) {
 	at := strings.LastIndex(address, "@")
 	if h.remote == nil || at <= 0 || at == len(address)-1 {
@@ -729,15 +730,41 @@ func (h *Hub) broadcastRemote(ctx context.Context, from state.RemotePrincipal, t
 	return out
 }
 
-// localAddress is to without "@<this machine>": an address a client read
-// from this machine's own rows (address, peer_id@machine) names a peer here.
+// localAddress reads the address a send names, local or remote, before
+// anything resolves it (readAddress with this machine's id).
 func (h *Hub) localAddress(to string) string {
-	if h.remote != nil && h.remote.self != "" {
-		if name, ok := strings.CutSuffix(to, "@"+h.remote.self); ok && name != "" {
-			return name
+	self := ""
+	if h.remote != nil {
+		self = h.remote.self
+	}
+	return readAddress(to, self)
+}
+
+// readAddress drops what only decorates a name: leading "@"s (a message
+// header names its sender "@name" or "@name@machine", and agents copy that
+// form as the target, #1465) and "@self" after a name here (an address a
+// client read from this machine's own rows, address or peer_id@machine). An
+// address that is not a clean name after that is malformed and comes back
+// whole, so it fails as an unknown peer: nothing or "*" (no recipient and
+// everyone are only ever the literal input), and "@self" after a name that
+// still names a machine (bob@beta@self never becomes bob@beta, a send to
+// another machine). Every result is a clean name or its unchanged input, so
+// reading it again changes nothing, and the layers that read one address
+// always agree.
+func readAddress(to, self string) string {
+	name := strings.TrimLeft(to, "@")
+	if self != "" {
+		if here, ok := strings.CutSuffix(name, "@"+self); ok {
+			if strings.Contains(here, "@") {
+				return to
+			}
+			name = here
 		}
 	}
-	return to
+	if name == "" || name == "*" {
+		return to
+	}
+	return name
 }
 
 // notifyAddress sends a notify addressed name@machine to another machine.

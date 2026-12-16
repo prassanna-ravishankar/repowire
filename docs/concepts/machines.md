@@ -1,7 +1,10 @@
 # Machines
 
 A machine is where agents run: a daemon connected to the relay. An agent's
-address names it as `name@machine`. Circles are separate. A circle is the
+address names it as `name@machine`. A message header writes the sender as
+`@name@machine` (`@name` for an agent on the same machine), and that form,
+copied as a target, reaches the same agent.
+Circles are separate. A circle is the
 team, and a shared circle spans machines. A machine is where each agent in
 it runs. Design: [rfcs/machines.md](https://github.com/prassanna-ravishankar/repowire/blob/main/rfcs/machines.md).
 
