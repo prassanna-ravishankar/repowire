@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/repowire/repowire/daemon-go/proto"
+	"github.com/repowire/repowire/daemon-go/service"
 	"github.com/repowire/repowire/daemon-go/state"
 )
 
@@ -172,4 +173,43 @@ func isBriefKey(e ast.Expr) bool {
 		return e.Value == `"brief"`
 	}
 	return false
+}
+
+// A brief comes from a reserved name or one existing peer (as its peer_id),
+// never free text that would read as another peer's name.
+func TestABriefsSenderIsAPeerOrAReservedName(t *testing.T) {
+	lead := peerWith("repow-dev-aaaa", "lead", "dev", proto.StatusOnline)
+	twinA, twinB := peerWith("repow-dev-bbbb", "twin", "dev", proto.StatusOnline), peerWith("repow-ops-cccc", "twin", "ops", proto.StatusOnline)
+	h := &Hub{}
+	h.WithSpawn(nil, &fakeSpawnRegistry{peers: []*proto.Peer{lead, twinA, twinB}}, nil, "test-host", proto.CircleBoundarySession)
+	for _, tc := range []struct{ from, want, refused string }{
+		{"", mcpDefaultIdentity, ""},
+		{"human", "human", ""},
+		{"@system", "system", ""},
+		{"lead", "repow-dev-aaaa", ""},
+		{"repow-dev-bbbb", "repow-dev-bbbb", ""},
+		{"the-boss", "", "unknown_sender"},
+		{"twin", "", "ambiguous_sender"},
+	} {
+		got, err := h.briefSender(tc.from)
+		var refused string
+		if spawnErr, ok := err.(*service.SpawnError); ok {
+			detail, _ := spawnErr.Detail.(map[string]any)
+			refused, _ = detail["error"].(string)
+		}
+		if got != tc.want || refused != tc.refused {
+			t.Errorf("briefSender(%q) = %q, %v; want %q, refused %q", tc.from, got, err, tc.want, tc.refused)
+		}
+	}
+}
+
+// A spawn whose brief names an unknown sender is refused before any pane.
+func TestASpawnWithAnUnknownBriefSenderLaunchesNothing(t *testing.T) {
+	tmux := &fakeTmux{spawnResult: service.SpawnResult{DisplayName: "w", TmuxSession: "dev:w", PaneID: "%9"}}
+	srv, _ := newSpawnTestHub(t, &fakeSpawnRegistry{}, tmux)
+	resp := postSpawnJSON(t, srv, "/spawn", map[string]any{"path": t.TempDir(), "backend": "claude-code", "circle": "dev", "message": "do it", "from_peer": "the-boss"})
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnprocessableEntity || tmux.spawnConfig.Command != "" {
+		t.Fatalf("status %d, launched %q: want 422 and no pane", resp.StatusCode, tmux.spawnConfig.Command)
+	}
 }

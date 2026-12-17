@@ -341,6 +341,13 @@ func (h *Hub) spawnPeer(ctx context.Context, req SpawnRequest) (SpawnResponse, e
 	if req.Role == "" {
 		req.Role = proto.RoleAgent
 	}
+	if req.Message != nil && strings.TrimSpace(*req.Message) != "" {
+		from, err := h.briefSender(req.FromPeer)
+		if err != nil {
+			return SpawnResponse{}, err
+		}
+		req.FromPeer = from
+	}
 
 	// Single runtime selector (mirrors SpawnRequest._single_runtime_selector).
 	if req.Backend != nil && req.Command != nil {
@@ -1337,4 +1344,35 @@ func (h *Hub) spawnerInRex(block, fromPeer string) bool {
 	}
 	ev, err := h.spawn.svc.Container().Probe(pane)
 	return err == nil && ev != nil
+// briefSenders are the names a brief may come from without being a peer: the
+// human (and the surfaces that speak for them), the daemon, and an
+// unidentified MCP caller.
+var briefSenders = map[string]bool{"human": true, "dashboard": true, "telegram": true, "slack": true, "system": true, mcpDefaultIdentity: true}
+
+// briefSender is the sender a spawn's opening message is delivered from: a
+// reserved name, or the one peer from names, as its peer_id. The brief is the
+// worker's task, so it never carries free text that would read as another
+// peer's name.
+func (h *Hub) briefSender(from string) (string, error) {
+	from = strings.TrimPrefix(strings.TrimSpace(from), "@")
+	if from == "" {
+		return mcpDefaultIdentity, nil
+	}
+	if briefSenders[strings.ToLower(from)] {
+		return from, nil
+	}
+	switch peers := h.spawn.reg.ResolvePeerStrict(from, nil); len(peers) {
+	case 1:
+		return string(peers[0].PeerID), nil
+	case 0:
+		return "", &service.SpawnError{Status: http.StatusUnprocessableEntity, Detail: map[string]any{
+			"error": "unknown_sender", "from_peer": from,
+			"hint": "from_peer names who the opening message is from: an existing peer, or human or system.",
+		}}
+	default:
+		return "", &service.SpawnError{Status: http.StatusUnprocessableEntity, Detail: map[string]any{
+			"error": "ambiguous_sender", "from_peer": from,
+			"hint": "Several peers have that name; give the sender's peer_id.",
+		}}
+	}
 }
