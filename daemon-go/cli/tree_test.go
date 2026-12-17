@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/repowire/repowire/daemon-go/hooks"
 )
 
 // The CLI has thirteen visible commands; everything else is hidden.
@@ -115,6 +117,23 @@ func TestMailOwnerInARexBlockIsItsAgent(t *testing.T) {
 	owner, _, err := mailOwner(c, nil)
 	if err != nil || owner.id != "repow-1-worker" {
 		t.Fatalf("mailOwner in %s = %+v, %v", block, owner, err)
+	}
+}
+
+// A Codex thread in a rex block reads its own mail, not the block's agent's:
+// the block may be another agent's that the thread inherited (#1491 review).
+func TestMailOwnerIsTheCodexThreadBeforeTheRexBlock(t *testing.T) {
+	asPerson(t)
+	inRexBlock(t)
+	t.Setenv("HOME", t.TempDir())
+	if err := hooks.WriteRuntimeIdentity("codex", "thread-a", map[string]any{"birth_certificate": map[string]any{"peer_id": "repow-1-thread", "nonce": "n"}}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CODEX_THREAD_ID", "thread-a")
+	c, _ := fakeDaemon(t, http.StatusOK)
+	owner, _, err := mailOwner(c, nil)
+	if err != nil || owner.id != "repow-1-thread" {
+		t.Fatalf("mailOwner = %+v, %v; want the thread's peer", owner, err)
 	}
 }
 

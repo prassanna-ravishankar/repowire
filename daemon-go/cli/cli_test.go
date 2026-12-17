@@ -127,6 +127,7 @@ func TestOwnCircleInARexBlock(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("REPOWIRE_CONFIG", config)
+	t.Setenv("REPOWIRE_DAEMON__CIRCLE_BOUNDARY", "")
 	if got := ownCircle(); got != "mesh" {
 		t.Fatalf("ownCircle() = %q, want the rex session's circle", got)
 	}

@@ -277,7 +277,7 @@ type mailbox struct{ id, name string }
 func (m mailbox) human() bool { return m.id == "" }
 
 // mailOwner picks the mailbox: --human, --peer NAME, the identity
-// REPOWIRE_PEER_ID claims, else the agent registered to this tmux pane. A
+// REPOWIRE_PEER_ID claims, else this Codex thread's peer, else the agent registered to this tmux pane or rex block. A
 // person's terminal (no pane, or a pane the daemon answers 404 for) is the
 // human, said on stderr inside tmux. An agent runtime whose identity does not
 // resolve, and any failure to look the pane up, stops the command instead, so
@@ -299,6 +299,11 @@ func mailOwner(c *client, argv []string) (mailbox, []string, error) {
 		return mailbox{id: peer, name: peer}, rest, nil
 	}
 	if id := os.Getenv("REPOWIRE_PEER_ID"); id != "" {
+		return mailbox{id: id, name: id}, rest, nil
+	}
+	// A Codex thread comes before the place, as for the sender identity: a
+	// pane or rex block it inherited may be another agent's (#1491 review).
+	if id := codexThreadPeer(c); id != "" {
 		return mailbox{id: id, name: id}, rest, nil
 	}
 	refuse := func(why string) (mailbox, []string, error) {
