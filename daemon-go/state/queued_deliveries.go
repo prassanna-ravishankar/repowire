@@ -39,6 +39,16 @@ type QueuedDelivery struct {
 	Metadata    map[string]any
 }
 
+// TraceID is the trace a queued row's delivery history goes on: its ask's
+// correlation trace for an ask (where the queue journals its exits, and the
+// Wire reads it), else its delivery id.
+func (d QueuedDelivery) TraceID() string {
+	if d.Kind == DeliveryAsk && d.CorrelationID != nil && *d.CorrelationID != "" {
+		return *d.CorrelationID
+	}
+	return d.DeliveryID
+}
+
 func newDeliveryID() (string, error) {
 	var b [16]byte // 128 bits: a receiver dedupes on it (#1366)
 	if _, err := rand.Read(b[:]); err != nil {
