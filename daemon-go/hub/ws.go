@@ -194,7 +194,9 @@ func (h *Hub) HandleWS(w http.ResponseWriter, r *http.Request) {
 	}
 	circleSource := derefString(cf.CircleSource)
 	if cf.PaneID != nil && *cf.PaneID != "" {
-		v := h.verifiedPaneIdentity(proto.PaneOf(derefString(cf.TmuxSocket), *cf.PaneID), backend, derefString(path), circle, requestedRole)
+		// No runtime session on the connect frame: a resumed agent's record
+		// moves at its SessionStart registration, before its hook connects.
+		v := h.verifiedPaneIdentity(proto.PaneOf(derefString(cf.TmuxSocket), *cf.PaneID), backend, derefString(path), circle, requestedRole, runtimeClaim{})
 		if v.status != http.StatusOK {
 			// A pane on another tmux server stays refused however often the
 			// client retries: final, so it stops and says so (#1399).
