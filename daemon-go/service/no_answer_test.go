@@ -167,6 +167,13 @@ func TestANonAnswerDecidesNothingInTheServiceLayer(t *testing.T) {
 					t.Fatalf("pane recorded %v: proof = %+v, want a retryable refusal", withPane, proof)
 				}
 			}
+			// A peer that never recorded its server is still told to rehook:
+			// a retry cannot name its server.
+			legacy := peer(true)
+			legacy.TmuxSocket = nil
+			if proof := svc.DestructivePaneProof(NewProcessControl(), legacy); proof.OK || proof.ErrCode != "rehook_first" {
+				t.Fatalf("legacy peer: proof = %+v, want rehook_first", proof)
+			}
 		},
 	}
 	for name, run := range cases {

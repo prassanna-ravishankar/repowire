@@ -327,6 +327,9 @@ func focusedBlock(view []byte, window string) (string, error) {
 		return "", fmt.Errorf("rex session view lists no windows array: %q", view)
 	}
 	for _, w := range *s.Windows {
+		if w.WindowID == "" {
+			return "", errors.New("rex session view lists a window with no id")
+		}
 		if w.WindowID == window {
 			if w.FocusedBlockID == "" {
 				return "", fmt.Errorf("rex window %s names no focused block", window)

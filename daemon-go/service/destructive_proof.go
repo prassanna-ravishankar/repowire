@@ -136,7 +136,7 @@ func (s *SpawnService) placeProof(proc ProcessControl, p *proto.Peer, own PaneOw
 	// peer pane on another server, or on one not known, is refused first
 	// (#1399). The ownership store refuses it again by its own keying.
 	pane := proto.PeerPane(p)
-	if local := LocalPane(pane.ID); pane.ID != "" && local.Socket == "" && !proto.IsRexBlock(pane.ID) {
+	if local := LocalPane(pane.ID); pane.ID != "" && pane.Socket != "" && local.Socket == "" && !proto.IsRexBlock(pane.ID) {
 		// The daemon's own server is unknown: when tmux did not answer, the
 		// pane is not known to be another server's.
 		if err := LocalServerUnread(); err != nil {
