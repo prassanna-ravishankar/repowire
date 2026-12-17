@@ -69,8 +69,9 @@ clusterkit at the native relay switch.
 **Which build is serving.** The native relay's `/health` answers
 `{"status": "ok", "commit": "<full sha>", "version": "<deploy version id>"}`.
 The build step (`relay-native/stamp-build.mjs`, run by `wrangler deploy`)
-stamps the commit of the tree it deploys from. A tree with uncommitted changes
-adds `"dirty": true`, and a build without git reports `"commit": "unknown"`.
+stamps the commit of the tree it deploys from. Uncommitted changes in
+`relay-native/` or `web/` (untracked files included) add `"dirty": true`, and
+a build without git reports `"commit": "unknown"`.
 
 **A restart is short.** On shutdown the relay stops taking daemons (`/health`
 answers 503), fails the requests waiting on them, and closes each daemon's
