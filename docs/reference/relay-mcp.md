@@ -216,11 +216,10 @@ the network shown in refused-key logs.
 
 The hosted relay runs in `cloudflare-worker` mode.
 `gclb`, the Google load balancer mode, was removed on 2026-12-17. A relay still
-configured with it starts anyway, in `direct` mode, and logs a warning: behind
-the load balancer, every caller then shares one rate-limit bucket and every
-pairing claim shows as on the owner's network, which is what refusing to start
-prevents for the modes still supported. Unset the setting and expose the relay
-directly.
+configured with it starts anyway, logs a warning, and treats every caller's
+network as unknown: all callers share one rate-limit bucket, and no pairing
+claim shows as on the owner's network (`claim_ip` reads `unknown`). Unset the
+setting and expose the relay directly.
 Self-hosted defaults and local daemon MCP remain unchanged. Behind any other
 proxy or load balancer the relay believes no forwarding header, so `direct` sees
 only the proxy's address: every caller shares one registration and new-key

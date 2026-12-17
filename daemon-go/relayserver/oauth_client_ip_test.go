@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
 func proxyRequest(remote string, xff, cf []string) *http.Request {
@@ -73,22 +74,44 @@ func TestOAuthProxyConfigurationAndIPv6Budgets(t *testing.T) {
 	}
 }
 
-// TestRetiredGCLBModeRunsDirect: a config from before the gclb mode's
-// removal still starts, in direct mode, and says so loudly. Forwarding
-// headers are then ignored.
-func TestRetiredGCLBModeRunsDirect(t *testing.T) {
+// TestRetiredGCLBModeStartsWithNetworksUnknown: a config from before the
+// gclb mode's removal still starts, says so loudly, and treats every
+// caller's network as unknown: behind the old load balancer every socket is
+// the balancer's, so no pairing claim may read as on the owner's network.
+func TestRetiredGCLBModeStartsWithNetworksUnknown(t *testing.T) {
 	var logged strings.Builder
 	log.SetOutput(&logged)
 	t.Cleanup(func() { log.SetOutput(os.Stderr) })
 	p, err := newClientProxy("gclb", "")
-	if err != nil || p.mode != proxyDirect {
-		t.Fatalf("gclb: mode %q err %v, want direct and no error", p.mode, err)
+	if err != nil || p.mode != proxyUnknownNetwork {
+		t.Fatalf("gclb: mode %q err %v, want %s and no error", p.mode, err, proxyUnknownNetwork)
 	}
-	if !strings.Contains(logged.String(), "gclb proxy mode was removed; using direct, so client IPs come from the socket") {
+	if !strings.Contains(logged.String(), "gclb proxy mode was removed; client networks are now unknown") {
 		t.Fatalf("no warning logged: %q", logged.String())
 	}
-	if got := p.clientIP(proxyRequest("35.191.1.2:1234", []string{"172.64.1.2, 192.0.2.10"}, []string{"198.51.100.8"})); got != "35.191.1.2" {
-		t.Fatalf("retired gclb believed a forwarding header: %s", got)
+	if got := p.clientIP(proxyRequest("35.191.1.2:1234", []string{"172.64.1.2, 192.0.2.10"}, []string{"198.51.100.8"})); got != unknownNetwork {
+		t.Fatalf("retired gclb read an address: %s", got)
+	}
+	// The mode is what gclb runs as, never a setting of its own.
+	if _, err := newClientProxy(proxyUnknownNetwork, ""); err == nil {
+		t.Fatal("unknown-network was accepted as a configured mode")
+	}
+
+	// End to end: owner and device on one socket address (as every caller is
+	// behind the balancer), and the owner still sees a claim from elsewhere.
+	server, s := rotationRelay(t, time.Hour)
+	s.useProxy(p)
+	owner := "rw_pairing-owner-gclb-stale"
+	code, pair := pairCall(t, server.URL, "POST", "/api/v1/pair", owner, nil)
+	if code != 200 {
+		t.Fatalf("pair = %d %v", code, pair)
+	}
+	if code, claim := pairCall(t, server.URL, "POST", "/api/v1/pair/claim", "", map[string]any{"code": pair["code"], "device_name": "phone"}); code != 200 {
+		t.Fatalf("claim = %d %v", code, claim)
+	}
+	_, view := pairCall(t, server.URL, "GET", "/api/v1/pair/"+pair["pair_id"].(string), owner, nil)
+	if view["same_network"] != false || view["claim_ip"] != unknownNetwork {
+		t.Fatalf("a stale gclb relay showed the owner %v", view)
 	}
 }
 

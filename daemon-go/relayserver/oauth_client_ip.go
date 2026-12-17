@@ -26,12 +26,22 @@ const (
 	// shared secret (REPOWIRE_RELAY_EDGE_SECRET) in edgeSecretHeader.
 	proxyWorker = "cloudflare-worker"
 	// proxyRetiredGCLB was the Google load balancer mode, removed on
-	// 2026-12-17. An old config naming it runs in direct mode with a warning,
-	// never a refusal to start: optional config must not stop an upgrade. The
-	// warning names the cost (one bucket, every pairing claim same-network),
-	// unlike an unusable mode that is still supported, which refuses.
+	// 2026-12-17. An old config naming it still starts (optional config must
+	// not stop an upgrade), warns, and runs in proxyUnknownNetwork.
 	proxyRetiredGCLB = "gclb"
+	// proxyUnknownNetwork is never configured: it is what a stale gclb
+	// setting runs as. Behind that load balancer every socket address is the
+	// balancer's, so believing it would mark every pairing claim as on the
+	// owner's network (same_network), the cue an owner approves a device by.
+	// Every caller's address is unknownNetwork instead: a pairing claim is
+	// never same-network, and the rate limits share one bucket (closed, not
+	// open).
+	proxyUnknownNetwork = "unknown-network"
 )
+
+// unknownNetwork is every caller's address in proxyUnknownNetwork. It is not
+// an IP, so sameNetwork is false for it and logs say the address is unknown.
+const unknownNetwork = "unknown"
 
 // edgeSecretHeader carries the Worker's secret. The relay drops it at the
 // door in every mode (atDoor), so no handler, tunnel or daemon ever sees it.
@@ -52,8 +62,8 @@ func newClientProxy(mode, edgeSecret string) (clientProxy, error) {
 	case "", proxyDirect:
 		return clientProxy{mode: proxyDirect}, nil
 	case proxyRetiredGCLB:
-		log.Printf("relay: WARNING: gclb proxy mode was removed; using direct, so client IPs come from the socket. Behind a load balancer every caller then shares one rate-limit bucket and every pairing claim shows as on the owner's network; expose the relay directly, and unset REPOWIRE_RELAY_OAUTH_PROXY_MODE and REPOWIRE_RELAY_OAUTH_GCLB_FORWARDING_IP")
-		return clientProxy{mode: proxyDirect}, nil
+		log.Printf("relay: WARNING: gclb proxy mode was removed; client networks are now unknown: every caller shares one rate-limit bucket and no pairing claim shows as on the owner's network. Expose the relay directly and unset REPOWIRE_RELAY_OAUTH_PROXY_MODE and REPOWIRE_RELAY_OAUTH_GCLB_FORWARDING_IP")
+		return clientProxy{mode: proxyUnknownNetwork}, nil
 	case proxyWorker:
 		if len(edgeSecret) < minEdgeSecret || !headerToken(edgeSecret) {
 			return clientProxy{mode: proxyDirect}, fmt.Errorf("cloudflare-worker proxy mode requires REPOWIRE_RELAY_EDGE_SECRET: at least %d printable ASCII characters, no spaces", minEdgeSecret)
@@ -111,6 +121,9 @@ func (p clientProxy) atDoor(r *http.Request) *http.Request {
 // Only the Worker's vouched address is believed; every other forwarding
 // header is ignored.
 func (p clientProxy) clientIP(r *http.Request) string {
+	if p.mode == proxyUnknownNetwork {
+		return unknownNetwork
+	}
 	if p.mode == proxyWorker {
 		if ip, ok := r.Context().Value(edgeClientIPKey{}).(netip.Addr); ok {
 			return ip.String()
