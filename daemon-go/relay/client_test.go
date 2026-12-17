@@ -540,3 +540,21 @@ func TestClient_HTTPRequestCutShortIsNeverPassedOffAsWhole(t *testing.T) {
 		})
 	}
 }
+
+// A refused client never dials, even lazily from /health, and its link reads
+// down with the reason as its last error (#1407).
+func TestARefusedClientNeverDials(t *testing.T) {
+	c := NewClient("ws://127.0.0.1:1/ws", "rw_test", "d1", "http://127.0.0.1:1")
+	c.Refuse("copied state")
+	c.Start(context.Background())
+	if c.EnsureRunning(context.Background()) {
+		t.Fatal("EnsureRunning relaunched a refused client")
+	}
+	s := c.Status()
+	if s.Running || s.Connected || s.LastError != "copied state" {
+		t.Fatalf("status %+v, want down with the refusal as last error", s)
+	}
+	if got := s.HealthMap()["status"]; got != "down" {
+		t.Fatalf("health status %v, want down", got)
+	}
+}

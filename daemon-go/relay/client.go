@@ -79,6 +79,7 @@ type Client struct {
 	httpc        *http.Client
 	remote       http.Handler          // the daemon's /remote API, called in-process
 	install      string                // this install's id, so the relay tells a reconnect from a same-named machine
+	refused      string                // why this daemon must not dial at all (Refuse); "" dials
 	hello        func() map[string]any // this machine's descriptor (rfcs/machines.md); nil sends none
 
 	mu            sync.Mutex
@@ -469,7 +470,7 @@ func (c *Client) WithAuthToken(token string) *Client {
 // or a loop is already running. The parent ctx bounds the loop; Stop also cancels.
 func (c *Client) Start(parent context.Context) {
 	c.mu.Lock()
-	if c.apiKey == "" || c.running || c.stopping {
+	if c.apiKey == "" || c.running || c.stopping || c.refused != "" {
 		c.mu.Unlock()
 		return
 	}
@@ -485,7 +486,7 @@ func (c *Client) Start(parent context.Context) {
 // /health (mirrors relay_client.ensure_running). Returns true if it (re)started.
 func (c *Client) EnsureRunning(parent context.Context) bool {
 	c.mu.Lock()
-	dead := c.apiKey != "" && !c.stopping && !c.running
+	dead := c.apiKey != "" && !c.stopping && !c.running && c.refused == ""
 	c.mu.Unlock()
 	if !dead {
 		return false
@@ -570,6 +571,17 @@ func (c *Client) Stop() {
 	if done != nil {
 		<-done
 	}
+}
+
+// Refuse keeps this daemon off the relay for reason, which /health reports
+// as the link's last error: a state directory copied from another machine
+// would otherwise share that machine's install and take its home on every
+// connect (#1407). Call it before Start; nothing dials afterwards.
+func (c *Client) Refuse(reason string) {
+	now := time.Now().UTC()
+	c.mu.Lock()
+	c.refused, c.lastError, c.lastErrorAt = reason, reason, &now
+	c.mu.Unlock()
 }
 
 // Status returns the current telemetry snapshot.

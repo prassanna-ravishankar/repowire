@@ -31,6 +31,7 @@ repowire setup claude|codex|opencode|pi
 repowire setup link --pane PANE --backend BACKEND [--name NAME] [--circle C] [--cwd DIR]
 repowire setup telegram|slack
 repowire setup [--git-hooks] [--relay] [--experimental-channels] [--http-mcp] [--update-checks|--no-update-checks] [--no-service] [--non-interactive]
+repowire setup --new-machine|--replace-machine
 ```
 
 One-time install. `setup RUNTIME` connects one runtime (`claude-code` works
@@ -58,6 +59,7 @@ files.
 - `--git-hooks` installs only the current repository’s `prepare-commit-msg` hook; it does not configure runtimes or restart services. Run ordinary setup separately. Existing hooks and custom `core.hooksPath` are left unchanged with instructions for manual integration.
 - `--relay` opts in to the hosted relay at `repowire.io`.
 - `--experimental-channels` enables the experimental MCP channel transport for Claude Code (v2.1.80+, claude.ai login, bun).
+- `--new-machine` and `--replace-machine` settle a state directory copied from another machine, which the daemon keeps off the relay. `--new-machine` makes this copy its own install (a new install id; give it its own `daemon.machine_name` if the copied config sets one). `--replace-machine` keeps the install, so home carries over to this machine. Either one leaves the choice for the daemon's next start and restarts the daemon; it changes nothing else. See [Configuration](configuration.md).
 - `--http-mcp` is accepted for older setup scripts. Normal setup already enables the localhost `/mcp` implementation and generates `daemon.auth_token` if needed.
 - `--update-checks` lets `repowire status` and `repowire status --check` check GitHub Releases for newer Repowire versions and suggest `repowire update`. Checks are disabled by default and updates are never auto-applied. Use `--no-update-checks` to turn the check off again.
 - `--no-service` skips daemon service installation; run `repowire daemon run` manually.

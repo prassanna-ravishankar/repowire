@@ -26,11 +26,13 @@ import (
 	"github.com/repowire/repowire/daemon-go/config"
 	"github.com/repowire/repowire/daemon-go/hub"
 	"github.com/repowire/repowire/daemon-go/internal/fsutil"
+	"github.com/repowire/repowire/daemon-go/internal/hostid"
 	"github.com/repowire/repowire/daemon-go/logfile"
 	"github.com/repowire/repowire/daemon-go/mobile"
 	"github.com/repowire/repowire/daemon-go/proto"
 	"github.com/repowire/repowire/daemon-go/relayserver"
 	"github.com/repowire/repowire/daemon-go/service"
+	"github.com/repowire/repowire/daemon-go/state"
 	"github.com/repowire/repowire/daemon-go/tmuxcmd"
 )
 
@@ -62,15 +64,25 @@ var channelLock string
 var orchestratorAssets embed.FS
 
 func runSetup(argv []string) int {
-	a := parse(argv, "git-hooks", "relay", "http-mcp", "no-service", "non-interactive", "experimental-channels", "update-checks")
+	a := parse(argv, "git-hooks", "relay", "http-mcp", "no-service", "non-interactive", "experimental-channels", "update-checks", hostid.NewMachine, hostid.ReplaceMachine)
 	if len(a.pos) > 0 {
-		return usage("setup [--git-hooks] [--relay] [--experimental-channels] [--http-mcp] [--update-checks|--no-update-checks] [--no-service] [--non-interactive]")
+		return usage("setup [--git-hooks] [--relay] [--experimental-channels] [--http-mcp] [--update-checks|--no-update-checks] [--no-service] [--non-interactive] [--new-machine|--replace-machine]")
 	}
-	allowed := map[string]bool{"git-hooks": true, "relay": true, "http-mcp": true, "no-service": true, "non-interactive": true, "experimental-channels": true, "update-checks": true}
+	allowed := map[string]bool{"git-hooks": true, "relay": true, "http-mcp": true, "no-service": true, "non-interactive": true, "experimental-channels": true, "update-checks": true, hostid.NewMachine: true, hostid.ReplaceMachine: true}
 	for name := range a.flags {
 		if !allowed[name] {
 			return fatal(fmt.Errorf("unknown setup option --%s", name))
 		}
+	}
+	if a.bool(hostid.NewMachine) || a.bool(hostid.ReplaceMachine) {
+		if a.bool(hostid.NewMachine) && a.bool(hostid.ReplaceMachine) {
+			return usage("setup --new-machine | --replace-machine")
+		}
+		mode := hostid.NewMachine
+		if a.bool(hostid.ReplaceMachine) {
+			mode = hostid.ReplaceMachine
+		}
+		return adoptThisMachine(mode)
 	}
 	if a.bool("git-hooks") {
 		if err := installGitHook(); err != nil {
@@ -126,6 +138,30 @@ func runSetup(argv []string) int {
 	if hint := orchestratorDriftHint(); hint != "" {
 		fmt.Println(hint)
 	}
+	return 0
+}
+
+// adoptThisMachine settles a state directory copied from another machine
+// (#1407): it leaves the mode for the daemon's next start, which applies it
+// (the daemon is the state database's only writer), and restarts it.
+func adoptThisMachine(mode string) int {
+	marker := filepath.Join(filepath.Dir(state.DefaultPath()), hostid.AdoptFile)
+	if err := os.WriteFile(marker, []byte(mode+"\n"), 0o600); err != nil {
+		return fatal(err)
+	}
+	if mode == hostid.NewMachine {
+		fmt.Println("this machine becomes its own install on the daemon's next start; the relay sees a new machine")
+		if cfg, err := config.Load(); err == nil && strings.TrimSpace(cfg.Daemon.MachineName) != "" {
+			fmt.Printf("config.yaml sets daemon.machine_name: %s, probably copied with the state directory: give this machine its own name so the two stay apart\n", cfg.Daemon.MachineName)
+		}
+	} else {
+		fmt.Println("this machine takes over the install it was copied from on the daemon's next start; stop the daemon on the old machine")
+	}
+	if err := restartService(); err != nil {
+		fmt.Fprintln(os.Stderr, "repowire: restart the daemon to apply it (repowire daemon restart):", err)
+		return 1
+	}
+	fmt.Println("daemon restarted; check the relay link with: repowire status --check")
 	return 0
 }
 
