@@ -365,6 +365,9 @@ type acpPeer struct {
 	// those updates are past turns, not this one.
 	loading    atomic.Bool
 	transcript *acpTranscript
+	// watched is closed when watch has done the process's exit bookkeeping
+	// (#1534).
+	watched chan struct{}
 
 	mu      sync.Mutex
 	cert    map[string]any
@@ -490,7 +493,7 @@ func (a *ACPPeers) start(ctx context.Context, s ACPSpawn, from *ACPAdoption) (AC
 	for k, v := range s.Env {
 		env = append(env, k+"="+v)
 	}
-	p := &acpPeer{plug: a, backend: s.Backend, path: s.Path, spec: s, wake: make(chan struct{}, 1), token: "acp-" + uuid.NewString()}
+	p := &acpPeer{plug: a, backend: s.Backend, path: s.Path, spec: s, wake: make(chan struct{}, 1), watched: make(chan struct{}), token: "acp-" + uuid.NewString()}
 	proc, err := acp.Start(acp.Command{Path: argv[0], Args: argv[1:], Dir: s.Path, Env: env}, acp.Handler{Update: p.update, Permission: p.permission})
 	if err != nil {
 		return ACPSpawned{}, fmt.Errorf("start %s: %w", strings.Join(argv, " "), err)
@@ -944,6 +947,7 @@ func (a *ACPPeers) forget(p *acpPeer) {
 // watch takes the peer offline, reclaimable, when its process ends on its
 // own.
 func (p *acpPeer) watch() {
+	defer close(p.watched)
 	<-p.proc.Exited()
 	// A prompt write in flight when it ended resolves first (takeMu is held
 	// from the take to the handoff), so a broken pipe is never read as a

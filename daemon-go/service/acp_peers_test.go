@@ -1092,6 +1092,9 @@ func stopWorker(t *testing.T, p *acpPeer) {
 		t.Logf("stop: %v", err)
 	}
 	<-p.proc.Exited()
+	// Its exit bookkeeping takes the peer's reservation: wait it out, so the
+	// test starts from a settled plug (#1534).
+	<-p.watched
 }
 
 // A row leaves the inbox only into the agent: a prompt that could not be
