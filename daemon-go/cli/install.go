@@ -154,15 +154,18 @@ func runSetup(argv []string) int {
 // outside, which daemon serves dbPath cannot be told for sure, and a restart
 // of the wrong one bounces the mesh for nothing.
 func adoptThisMachine(mode, dbPath string) int {
+	// Unguarded first: such a machine's daemon gives no database an install
+	// id, so asking for one would send the operator to a restart that
+	// cannot help.
+	if _, err := hostid.Raw(); err != nil {
+		fmt.Println("this machine's id cannot be read, so its daemon does not guard against a copied state directory and there is nothing to settle; a copy here needs a fresh state directory")
+		return 0
+	}
 	install, err := installID(dbPath)
 	if err != nil {
 		return fatal(err)
 	}
 	if err := hostid.WriteAdopt(dbPath, mode, install); err != nil {
-		if errors.Is(err, hostid.ErrUnavailable) {
-			fmt.Println("this machine's id cannot be read, so its daemon does not guard against a copied state directory and there is nothing to settle; a copy here needs a fresh state directory")
-			return 0
-		}
 		return fatal(err)
 	}
 	if mode == hostid.NewMachine {
@@ -174,7 +177,11 @@ func adoptThisMachine(mode, dbPath string) int {
 	} else {
 		fmt.Println("this machine takes over the install it was copied from on its daemon's next start; stop the daemon on the old machine")
 	}
-	fmt.Printf("restart the daemon that serves %s to apply it (repowire daemon restart, for the service), then check the relay link: repowire status --check\n", dbPath)
+	if dbPath == state.DefaultPath() {
+		fmt.Println("restart the daemon to apply it (repowire daemon restart), then check the relay link: repowire status --check")
+	} else {
+		fmt.Printf("restart the daemon that serves %s to apply it, then check its relay link (its /health, relay.last_error)\n", dbPath)
+	}
 	return 0
 }
 
