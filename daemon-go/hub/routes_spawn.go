@@ -584,8 +584,8 @@ func (h *Hub) killPeer(ctx context.Context, req KillPeerRequest) (KillResponse, 
 		return KillResponse{OK: true, Container: kind}, nil
 	}
 
-	peerCopy := h.peerWithAdoptedOwnership(resolved)
-	stop := h.spawn.svc.StopProven(h.spawn.proc, peerCopy, "")
+	peerCopy, svc := h.adoptOwnership(resolved)
+	stop := svc.StopProven(h.spawn.proc, peerCopy, "")
 	if stop.Proof.Retryable {
 		// The place could not be read, so nothing is known about it: keep the
 		// peer and say so, rather than close an identity whose agent may run.
@@ -1140,7 +1140,22 @@ func (h *Hub) sameHostOK(w http.ResponseWriter, p *proto.Peer, hint string) bool
 // return a copy carrying the record's pane/tmux/machine (so a rehydrated peer that
 // lost its pane fields across restart still has a kill handle).
 func (h *Hub) peerWithAdoptedOwnership(p *proto.Peer) *proto.Peer {
-	v := h.spawn.svc.Ownership().ValidateForPeer(p)
+	adopted, _ := h.adoptOwnership(p)
+	return adopted
+}
+
+// adoptOwnership is peerWithAdoptedOwnership, with the spawn service the
+// destructive control goes on through: one that does not ask again a place
+// whose server did not answer the adoption (service.SpawnService.Remembering),
+// so a silent tmux costs the control one bounded wait (#1510).
+func (h *Hub) adoptOwnership(p *proto.Peer) (*proto.Peer, *service.SpawnService) {
+	svc := h.spawn.svc.Remembering()
+	return adoptedPeer(p, svc.Ownership().ValidateForPeer(p)), svc
+}
+
+// adoptedPeer is p, or a copy carrying v's record's pane when v uniquely
+// adopts a different one.
+func adoptedPeer(p *proto.Peer, v service.OwnershipValidation) *proto.Peer {
 	if !v.OK || v.Record == nil {
 		return p
 	}

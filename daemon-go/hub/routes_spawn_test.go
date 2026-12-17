@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 
 	clienthooks "github.com/repowire/repowire/daemon-go/hooks"
@@ -98,7 +99,8 @@ type fakeTmux struct {
 	killed      []string
 	killOK      bool
 	evidence    map[string]*service.PlaceEvidence
-	unanswered  error // Probe's answer when set
+	unanswered  error        // Probe's answer when set
+	probes      atomic.Int32 // Probe calls
 }
 
 func (f *fakeTmux) Kind() string { return "tmux" }
@@ -117,6 +119,7 @@ func (f *fakeTmux) Stop(paneID string) bool {
 
 // Probe is the evidence for place, or unanswered when set: tmux gave no answer.
 func (f *fakeTmux) Probe(place proto.Pane) (*service.PlaceEvidence, error) {
+	f.probes.Add(1)
 	if f.unanswered != nil {
 		return nil, f.unanswered
 	}

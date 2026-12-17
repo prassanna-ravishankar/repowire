@@ -2,6 +2,8 @@ package service
 
 import (
 	"errors"
+	"sync"
+
 	"github.com/repowire/repowire/daemon-go/hooks"
 	"github.com/repowire/repowire/daemon-go/proto"
 )
@@ -79,12 +81,59 @@ func (s *SpawnService) provenBy(proc ProcessControl, p *proto.Peer, pane proto.P
 		}
 		return s.Container().Probe(place)
 	}
-	proof := s.placeProof(proc, p, s.Ownership().Seeing(pane.ID, ev), probe)
+	proof := s.placeProof(proc, p, s.Ownership().Probing(probe), probe)
 	if proof.PaneID == pane.ID {
 		proof.Evidence = ev
 	}
 	return proof
 }
+
+// Remembering is s for one destructive control: a place whose server did
+// not answer is not asked again within it, so a silent tmux costs the control
+// one bounded wait, not one per read (#1510). Only non-answers are kept: a
+// non-answer can only refuse, while an answer can go stale while the control
+// waits on something else (a restart's resume lookup), and acting on a stale
+// one could stop a pane tmux has since reused. Every answer is read afresh.
+func (s *SpawnService) Remembering() *SpawnService {
+	memo := &silentPlaces{probe: s.container.Probe, silent: map[proto.Pane]error{}}
+	view := *s
+	view.container = probingContainer{Container: s.container, probe: memo.read}
+	if s.own != nil {
+		view.own = s.own.Probing(memo.read)
+	}
+	return &view
+}
+
+// silentPlaces remembers the places whose server did not answer.
+type silentPlaces struct {
+	probe  func(proto.Pane) (*PlaceEvidence, error)
+	mu     sync.Mutex
+	silent map[proto.Pane]error
+}
+
+func (m *silentPlaces) read(place proto.Pane) (*PlaceEvidence, error) {
+	m.mu.Lock()
+	err, known := m.silent[place]
+	m.mu.Unlock()
+	if known {
+		return nil, err
+	}
+	ev, err := m.probe(place)
+	if err != nil {
+		m.mu.Lock()
+		m.silent[place] = err
+		m.mu.Unlock()
+	}
+	return ev, err
+}
+
+// probingContainer is a Container that reads places through probe.
+type probingContainer struct {
+	Container
+	probe func(proto.Pane) (*PlaceEvidence, error)
+}
+
+func (c probingContainer) Probe(place proto.Pane) (*PlaceEvidence, error) { return c.probe(place) }
 
 // UnansweredProof is the retryable refusal for p's place id when its server
 // did not answer: nothing is decided about the place, nothing is stopped,
