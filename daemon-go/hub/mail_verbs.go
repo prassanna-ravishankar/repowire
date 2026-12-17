@@ -694,7 +694,7 @@ func (h *Hub) waitFanOut(ctx context.Context, parentID string, req WaitRequest) 
 		if left <= 0 {
 			break
 		}
-		if _, _, err := h.ask.asks.WaitForResolution(ctx, *cid, left, true); err != nil && !errors.Is(err, service.ErrAskNotFound) {
+		if _, err := h.ask.asks.WaitForResolution(ctx, *cid, left, true); err != nil && !errors.Is(err, service.ErrAskNotFound) {
 			return nil, routeErr(http.StatusInternalServerError, err.Error())
 		}
 	}

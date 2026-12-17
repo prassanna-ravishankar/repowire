@@ -15,8 +15,8 @@ import (
 
 // lostCopy reads only the holder's own stages since its assignment: a queue
 // exit that failed to deliver ends its copy, anything that shows the copy
-// reached it keeps the ask open, and hook_received alone is not delivery
-// (#1470).
+// reached it (before or after) reads taken, nothing recorded reads "", and
+// hook_received alone is not delivery (#1470).
 func TestLostCopyReadsOnlyTheHoldersOwnLoss(t *testing.T) {
 	row := func(stage, peer string, detail map[string]any) state.TraceRow {
 		return state.TraceRow{Stage: stage, PeerID: peer, Detail: detail}
@@ -31,16 +31,17 @@ func TestLostCopyReadsOnlyTheHoldersOwnLoss(t *testing.T) {
 		"dropped by the cap":          {[]state.TraceRow{created, row("dropped", "b", map[string]any{"reason": "queue_cap"})}, "dropped"},
 		"hook received is not taken":  {[]state.TraceRow{created, row("hook_received", "b", nil), row("expired", "b", nil)}, "expired"},
 		"deferred send is not taken":  {[]state.TraceRow{created, row("websocket_sent", "b", map[string]any{"transport": "deferred"}), row("expired", "b", nil)}, "expired"},
-		"injected, then removed":      {[]state.TraceRow{created, row("pane_injected", "b", nil), row("expired", "b", nil)}, ""},
-		"dequeued, then expired":      {[]state.TraceRow{created, row("dequeued", "b", nil), row("expired", "b", nil)}, ""},
-		"live send":                   {[]state.TraceRow{created, row("websocket_sent", "b", map[string]any{"transport": "ws"}), row("expired", "b", nil)}, ""},
+		"injected, then removed":      {[]state.TraceRow{created, row("pane_injected", "b", nil), row("expired", "b", nil)}, service.AskTaken},
+		"dequeued, then expired":      {[]state.TraceRow{created, row("dequeued", "b", nil), row("expired", "b", nil)}, service.AskTaken},
+		"live send":                   {[]state.TraceRow{created, row("websocket_sent", "b", map[string]any{"transport": "ws"}), row("expired", "b", nil)}, service.AskTaken},
 		"dropped as delegated":        {[]state.TraceRow{created, row("dropped", "b", map[string]any{"reason": "delegated"})}, ""},
 		"dropped as reassigned":       {[]state.TraceRow{created, row("dropped", "b", map[string]any{"reason": "reassigned"})}, ""},
 		"dropped as cancelled":        {[]state.TraceRow{created, row("dropped", "b", map[string]any{"reason": "cancelled"})}, ""},
 		"a former holder's loss":      {[]state.TraceRow{row("created", "a", nil), row("expired", "a", nil), row("delegated", "b", nil)}, ""},
 		"a former holder's late loss": {[]state.TraceRow{row("created", "a", nil), row("delegated", "b", nil), row("expired", "a", nil)}, ""},
 		"before its assignment":       {[]state.TraceRow{row("expired", "b", nil), row("delegated", "b", nil)}, ""},
-		"its reminder reached it":     {[]state.TraceRow{created, {Stage: "reminded", Status: "delivered", PeerID: "b"}, row("expired", "b", nil)}, ""},
+		"its reminder reached it":     {[]state.TraceRow{created, {Stage: "reminded", Status: "delivered", PeerID: "b"}, row("expired", "b", nil)}, service.AskTaken},
+		"a reminder after the loss":   {[]state.TraceRow{created, row("expired", "b", nil), {Stage: "reminded", Status: "delivered", PeerID: "b"}}, service.AskTaken},
 		"its reminder only queued":    {[]state.TraceRow{created, {Stage: "reminded", Status: "queued", PeerID: "b"}, row("expired", "b", nil)}, "expired"},
 	}
 	for name, c := range cases {
@@ -443,10 +444,22 @@ func TestTheWaitRouteCarriesTheWarning(t *testing.T) {
 	if got["status"] != "pending" || got["undelivered"] != state.QueueLost || !strings.Contains(msg, "Not delivered") || !strings.Contains(msg, "a late reply arrives as mail") {
 		t.Fatalf("/wait = %+v", got)
 	}
-	// Told once: the next wait waits on and tells nothing (Codex review of
-	// #1502).
+	// The warning is state: the next wait waits its time and still shows it.
+	start := time.Now()
 	again := decodeBody(t, postJSON(t, s.srv.URL+"/wait", map[string]any{"from_peer": "repow-1-asker", "id": cid, "timeout_seconds": 1}))
-	if again["status"] != "pending" || again["undelivered"] != nil || again["message"] != nil {
-		t.Fatalf("a later /wait = %+v, want pending with nothing told", again)
+	if again["status"] != "pending" || again["undelivered"] != state.QueueLost || time.Since(start) < 900*time.Millisecond {
+		t.Fatalf("a later /wait = %+v after %v, want a full wait still showing the warning", again, time.Since(start))
+	}
+}
+
+// A trace read that fails is no answer: lostAskCopies says so, and the
+// tracker then changes nothing (Codex review of #1502).
+func TestATraceReadErrorIsNoAnswer(t *testing.T) {
+	s := newMailStack(t)
+	if err := s.h.store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if lost, err := s.h.lostAskCopies(context.Background(), []*service.Ask{{CorrelationID: "ask-x", ToPeerID: "repow-1-beta"}}); err == nil {
+		t.Fatalf("a failed trace read = %v, nil error; want the error", lost)
 	}
 }

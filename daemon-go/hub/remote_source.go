@@ -258,6 +258,15 @@ func (h *Hub) applyReceipt(ctx context.Context, row state.RemoteOutbound, receip
 	}
 	if receipt.State == state.RemoteSettled {
 		h.settleOutboundPush(ctx, row, receipt.CloseReason, receipt.Reply, refIDs(receipt.ReplyAttachments), push)
+		return
+	}
+	// Open there: its warning state is the target's, on this machine's
+	// projection and on an ask delegated to the row while it still is.
+	h.ask.asks.MirrorUndelivered(row.ID, receipt.Undelivered)
+	for _, ask := range h.ask.asks.OpenAsks() {
+		if ask.RemoteRow() == row.ID {
+			h.ask.asks.MirrorUndelivered(ask.CorrelationID, receipt.Undelivered)
+		}
 	}
 }
 
@@ -415,11 +424,10 @@ func (h *Hub) remoteNoteRead(w http.ResponseWriter, r *http.Request, req remoteS
 
 // readOutbound reads a row back from its target, waiting up to wait. It
 // applies whatever the target answers for and leaves the row alone when the
-// target cannot be reached. It returns the undelivered warning the target's
-// wait told, if any (#1470).
-func (h *Hub) readOutbound(ctx context.Context, row state.RemoteOutbound, wait time.Duration, push bool) (undelivered string) {
+// target cannot be reached.
+func (h *Hub) readOutbound(ctx context.Context, row state.RemoteOutbound, wait time.Duration, push bool) {
 	if _, busy := h.remote.checking.LoadOrStore(row.ID, true); busy {
-		return ""
+		return
 	}
 	defer h.remote.checking.Delete(row.ID)
 	var receipt remoteReceipt
@@ -427,11 +435,9 @@ func (h *Hub) readOutbound(ctx context.Context, row state.RemoteOutbound, wait t
 	switch {
 	case err == nil:
 		h.applyReceipt(ctx, row, receipt, push)
-		return receipt.Undelivered
 	case status == http.StatusGone:
 		h.settleOutboundPush(ctx, row, "result_lost", nil, nil, push)
 	}
-	return ""
 }
 
 // reconcileRemote runs on the asker's own hook requests: it reads back a
@@ -486,9 +492,13 @@ func (h *Hub) waitRemote(ctx context.Context, row state.RemoteOutbound, caller s
 	leave := h.remote.wait(row.ID)
 	defer leave()
 	deadline := time.Now().Add(timeout)
+	// A warning that arrives during this wait ends it early, as a local
+	// wait's does (#1470); one already standing does not.
+	standing := h.ask.asks.UndeliveredReason(row.ID) != ""
 	for row.State != state.RemoteSettled {
 		remaining := time.Until(deadline)
-		if remaining <= 0 || ctx.Err() != nil {
+		arrived := !standing && h.ask.asks.UndeliveredReason(row.ID) != ""
+		if remaining <= 0 || ctx.Err() != nil || arrived {
 			// A settlement that landed while this still counted as
 			// waiting was left for it: return that, not pending.
 			leave()
@@ -496,19 +506,18 @@ func (h *Hub) waitRemote(ctx context.Context, row state.RemoteOutbound, caller s
 				row = next
 				break
 			}
-			return AskWaitResponse{CorrelationID: row.ID, Status: "pending"}, nil
+			resp := AskWaitResponse{CorrelationID: row.ID, Status: "pending"}
+			if reason := h.ask.asks.UndeliveredReason(row.ID); reason != "" {
+				resp.Undelivered, resp.Message = reason, strPtr(undeliveredWarning(reason))
+			}
+			return resp, nil
 		}
 		callCtx, cancel := context.WithTimeout(ctx, min(remaining, remoteWaitCap)+5*time.Second)
-		told := h.readOutbound(callCtx, row, min(remaining, remoteWaitCap), false)
+		h.readOutbound(callCtx, row, min(remaining, remoteWaitCap), false)
 		cancel()
 		next, err := h.store.GetOutbound(ctx, row.ID)
 		if err != nil {
 			return AskWaitResponse{}, routeErr(http.StatusNotFound, "No ask with correlation_id: "+row.ID)
-		}
-		if told != "" && next.State != state.RemoteSettled {
-			// The target's wait ended on its agent's copy never reaching
-			// it: the asker hears it now, as a local wait would (#1470).
-			return AskWaitResponse{CorrelationID: row.ID, Status: "pending", Undelivered: told, Message: strPtr(undeliveredWarning(told))}, nil
 		}
 		if next.State != state.RemoteSettled && time.Until(deadline) > 0 {
 			// Unreachable target or still pending: do not spin on an offline machine.

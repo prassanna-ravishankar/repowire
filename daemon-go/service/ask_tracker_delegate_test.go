@@ -267,7 +267,7 @@ func TestEveryWaiterReturnsTheRecordedAnswer(t *testing.T) {
 	}
 	resolved := make(chan *Ask, 1)
 	go func() {
-		ask, _, _ := tr.WaitForResolution(ctx, q, 2*time.Second, false)
+		ask, _ := tr.WaitForResolution(ctx, q, 2*time.Second, false)
 		resolved <- ask
 	}()
 	for i := 0; i < 2; i++ {

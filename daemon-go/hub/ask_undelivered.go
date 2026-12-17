@@ -26,12 +26,13 @@ func (h *Hub) undeliveredAsks() service.Undelivered {
 	return service.Undelivered{Lost: h.lostAskCopies, Warned: h.recordUndelivered}
 }
 
-// lostAskCopies reads the traces of asks and returns, for each whose holder's
-// copy left the queue undelivered since the holder's assignment with nothing
-// accepting it, the queue exit that ended it.
-func (h *Hub) lostAskCopies(ctx context.Context, asks []*service.Ask) map[string]string {
+// lostAskCopies reads the traces of asks and returns, for each, the queue exit
+// that ended its holder's copy since the holder's assignment with nothing
+// accepting it, or service.AskTaken when the holder is shown to have it. A
+// trace read that fails is an error: nothing is known.
+func (h *Hub) lostAskCopies(ctx context.Context, asks []*service.Ask) (map[string]string, error) {
 	if h.store == nil || len(asks) == 0 {
-		return nil
+		return nil, nil
 	}
 	ids := make([]string, len(asks))
 	for i, a := range asks {
@@ -45,8 +46,7 @@ func (h *Hub) lostAskCopies(ctx context.Context, asks []*service.Ask) map[string
 	}
 	traces, err := h.store.StagesForMany(ctx, ids)
 	if err != nil {
-		log.Printf("ask: read traces for undelivered asks: %v", err)
-		return nil
+		return nil, err
 	}
 	out := map[string]string{}
 	for _, a := range asks {
@@ -54,12 +54,13 @@ func (h *Hub) lostAskCopies(ctx context.Context, asks []*service.Ask) map[string
 			out[a.CorrelationID] = outcome
 		}
 	}
-	return out
+	return out, nil
 }
 
 // lostCopy is the queue exit that ended holder's copy of an ask, read from
-// the ask's stages (seq order): the last since the holder's assignment, or
-// "" when none ended it or a stage since then shows the holder took it.
+// the ask's stages (seq order): the last since the holder's assignment;
+// service.AskTaken when a stage since then shows the holder took it (an
+// accept, or a reminder that reached it); "" when neither is recorded.
 func lostCopy(rows []state.TraceRow, holder string) string {
 	from := 0
 	for i, r := range rows {
@@ -75,7 +76,7 @@ func lostCopy(rows []state.TraceRow, holder string) string {
 		switch {
 		case askAccepted[r.Stage], r.Stage == "websocket_sent" && r.Detail["transport"] != "deferred",
 			r.Stage == "reminded" && r.Status == "delivered": // its reminder reached it
-			return ""
+			return service.AskTaken
 		case r.Stage == state.QueueExpired, r.Stage == state.QueueLost,
 			r.Stage == state.QueueDropped && r.Detail["reason"] == "queue_cap":
 			lost = r.Stage

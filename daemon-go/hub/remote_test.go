@@ -944,12 +944,12 @@ func TestRemoteWaitHearsAnUndeliveredWarning(t *testing.T) {
 	cid := sent["correlation_id"].(string)
 	bob.next(t, "q")
 	// Beta's copy for bob never reached him.
-	beta.h.ask.asks.SetUndelivered(service.Undelivered{Lost: func(_ context.Context, asks []*service.Ask) map[string]string {
+	beta.h.ask.asks.SetUndelivered(service.Undelivered{Lost: func(_ context.Context, asks []*service.Ask) (map[string]string, error) {
 		out := map[string]string{}
 		for _, a := range asks {
 			out[a.CorrelationID] = state.QueueLost
 		}
-		return out
+		return out, nil
 	}})
 	start := time.Now()
 	_, wait := alpha.post(t, "/asks/"+cid+"/wait", map[string]any{"peer_id": string(asker.id), "timeout_seconds": 5})
@@ -957,8 +957,44 @@ func TestRemoteWaitHearsAnUndeliveredWarning(t *testing.T) {
 	if wait["status"] != "pending" || wait["undelivered"] != state.QueueLost || !strings.Contains(msg, "Not delivered") || time.Since(start) > 4*time.Second {
 		t.Fatalf("wait = %v after %v, want pending with the lost warning, early", wait, time.Since(start))
 	}
+	start = time.Now()
 	_, again := alpha.post(t, "/asks/"+cid+"/wait", map[string]any{"peer_id": string(asker.id), "timeout_seconds": 1})
-	if again["status"] != "pending" || again["undelivered"] != nil {
-		t.Fatalf("a later wait = %v, want pending with nothing told", again)
+	if again["status"] != "pending" || again["undelivered"] != state.QueueLost || time.Since(start) < 900*time.Millisecond {
+		t.Fatalf("a later wait = %v after %v, want a full wait still showing the warning", again, time.Since(start))
+	}
+}
+
+// An ask delegated to another machine shows the warning its holder there
+// earns: the reconciliation read of the carrier row carries the target's
+// state back onto the original ask, while it still points at that row
+// (Codex review of #1502).
+func TestADelegatedAskShowsItsRemoteHoldersWarning(t *testing.T) {
+	_, alpha, beta := twoMachines(t)
+	carol := alpha.agent(t, "carol", "proj", nil)
+	dave := alpha.agent(t, "dave", "proj", nil)
+	bob := beta.agent(t, "bob", "proj", nil)
+	_, asked := alpha.post(t, "/ask", map[string]any{"from_peer": string(carol.id), "to_peer": dave.name, "text": "which port?"})
+	cid := asked["correlation_id"].(string)
+	dave.next(t, "which port?")
+	if code, out := alpha.post(t, "/forward", map[string]any{"from_peer": string(dave.id), "message_id": cid, "to": bob.name + "@beta"}); code != 200 || out["outcome"] != "delegated" {
+		t.Fatalf("forward = %d %+v", code, out)
+	}
+	frame := bob.next(t, "which port?")
+	carrier, _ := frame["correlation_id"].(string)
+	beta.h.ask.asks.SetUndelivered(service.Undelivered{Lost: func(_ context.Context, asks []*service.Ask) (map[string]string, error) {
+		out := map[string]string{}
+		for _, a := range asks {
+			out[a.CorrelationID] = state.QueueLost
+		}
+		return out, nil
+	}})
+	ctx := context.Background()
+	row, err := alpha.store.GetOutbound(ctx, carrier)
+	if err != nil {
+		t.Fatal(err)
+	}
+	alpha.h.readOutbound(ctx, row, 0, true)
+	if got := alpha.h.ask.asks.UndeliveredReason(cid); got != state.QueueLost {
+		t.Fatalf("carol's ask shows %q, want its holder's loss there", got)
 	}
 }

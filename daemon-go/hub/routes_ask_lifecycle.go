@@ -2038,7 +2038,7 @@ func (h *Hub) waitOnAck(ctx context.Context, cid string, req AskWaitRequest) (As
 		})
 	}
 
-	ask, told, err := h.ask.asks.WaitForResolution(ctx, cid, timeout, true)
+	ask, err := h.ask.asks.WaitForResolution(ctx, cid, timeout, true)
 	if err != nil {
 		if errors.Is(err, service.ErrAskNotFound) {
 			return AskWaitResponse{}, routeErr(http.StatusNotFound, "No ask with correlation_id: "+cid)
@@ -2050,8 +2050,8 @@ func (h *Hub) waitOnAck(ctx context.Context, cid string, req AskWaitRequest) (As
 		if current, ok := h.ask.asks.Get(cid); ok {
 			resp.Delegations = delegationViews(current.Delegations)
 		}
-		if told != "" {
-			resp.Undelivered, resp.Message = told, strPtr(undeliveredWarning(told))
+		if reason := h.ask.asks.UndeliveredReason(cid); reason != "" {
+			resp.Undelivered, resp.Message = reason, strPtr(undeliveredWarning(reason))
 		}
 		return resp, nil
 	}

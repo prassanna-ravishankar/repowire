@@ -16,7 +16,7 @@ import (
 func warner(t *testing.T, during func(), warned *[]string) Undelivered {
 	t.Helper()
 	return Undelivered{
-		Lost: func(_ context.Context, asks []*Ask) map[string]string {
+		Lost: func(_ context.Context, asks []*Ask) (map[string]string, error) {
 			if during != nil {
 				during()
 			}
@@ -24,7 +24,7 @@ func warner(t *testing.T, during func(), warned *[]string) Undelivered {
 			for _, a := range asks {
 				out[a.CorrelationID] = "expired"
 			}
-			return out
+			return out, nil
 		},
 		Warned: func(_ context.Context, a *Ask, reason string) {
 			*warned = append(*warned, a.CorrelationID+":"+reason)
@@ -101,32 +101,35 @@ func TestAStaleWarningNeverMarksARetriedHandOff(t *testing.T) {
 	}
 }
 
-// A warning ends the asker's wait once and never closes the ask: the ask
-// stays open, a later wait waits on for a late reply, and that reply closes
-// the ask as usual (#1470).
-func TestAWarningEndsAWaitOnceAndTheAskStaysOpen(t *testing.T) {
+// A warning ends the wait it arrives in and never closes the ask: the ask
+// stays open, a later wait waits on for a late reply while still showing the
+// warning, and that reply closes the ask as usual (#1470).
+func TestAWarningEndsTheWaitItArrivesInAndTheAskStaysOpen(t *testing.T) {
 	ctx := context.Background()
 	tr := NewAskTracker(0)
 	cid := openAskTo(t, tr, "repow-1-beta")
 	var warned []string
 	tr.SetUndelivered(warner(t, nil, &warned))
 	start := time.Now()
-	if ask, told, err := tr.WaitForResolution(ctx, cid, 5*time.Second, true); err != nil || ask != nil || told != "expired" {
-		t.Fatalf("first wait = %+v %q %v, want pending, told expired", ask, told, err)
+	if ask, err := tr.WaitForResolution(ctx, cid, 5*time.Second, true); err != nil || ask != nil {
+		t.Fatalf("first wait = %+v %v, want pending", ask, err)
 	}
 	if time.Since(start) > 2*time.Second || tr.UndeliveredReason(cid) != "expired" || len(warned) != 1 {
 		t.Fatalf("the first wait was not ended by the warning: %v, %q, %v", time.Since(start), tr.UndeliveredReason(cid), warned)
 	}
 	start = time.Now()
-	if ask, told, _ := tr.WaitForResolution(ctx, cid, 200*time.Millisecond, true); ask != nil || told != "" || time.Since(start) < 150*time.Millisecond {
-		t.Fatalf("a wait after the warning was told did not wait on, untold: %+v %q after %v", ask, told, time.Since(start))
+	if ask, _ := tr.WaitForResolution(ctx, cid, 200*time.Millisecond, true); ask != nil || time.Since(start) < 150*time.Millisecond {
+		t.Fatalf("a wait with the warning standing did not wait on: %+v after %v", ask, time.Since(start))
+	}
+	if tr.UndeliveredReason(cid) != "expired" {
+		t.Fatal("the warning stopped showing while still true")
 	}
 	if ask, _ := tr.Get(cid); ask == nil || ask.Closed {
 		t.Fatalf("the warning closed the ask: %+v", ask)
 	}
 	reply := "late, but here"
 	done := make(chan *Ask, 1)
-	go func() { a, _, _ := tr.WaitForResolution(ctx, cid, 5*time.Second, true); done <- a }()
+	go func() { a, _ := tr.WaitForResolution(ctx, cid, 5*time.Second, true); done <- a }()
 	time.Sleep(50 * time.Millisecond)
 	if _, ok := tr.Resolve(ctx, cid, "acked", &reply, nil); !ok {
 		t.Fatal("the late reply was refused")
@@ -173,16 +176,16 @@ func TestAWarningWakesAWaitingAsker(t *testing.T) {
 	var lost atomic.Bool
 	u := warner(t, nil, &warned)
 	inner := u.Lost
-	u.Lost = func(ctx context.Context, asks []*Ask) map[string]string {
+	u.Lost = func(ctx context.Context, asks []*Ask) (map[string]string, error) {
 		if !lost.Load() {
-			return nil
+			return nil, nil
 		}
 		return inner(ctx, asks)
 	}
 	tr.SetUndelivered(u)
 	done := make(chan time.Duration, 1)
 	start := time.Now()
-	go func() { _, _, _ = tr.WaitForResolution(ctx, cid, 5*time.Second, true); done <- time.Since(start) }()
+	go func() { _, _ = tr.WaitForResolution(ctx, cid, 5*time.Second, true); done <- time.Since(start) }()
 	time.Sleep(50 * time.Millisecond)
 	lost.Store(true) // the queue gives the copy up
 	tr.NoteUndelivered(ctx, cid)
@@ -278,34 +281,35 @@ func TestABufferedReceiptWinsOverCancellation(t *testing.T) {
 	}
 }
 
-// A wait that is cancelled tells nothing: the warning stays for the next
-// wait (Codex review of #1502). The cancel lands while the tracker is held,
-// so the wait leaves by the cancel with the warning already set.
-func TestACancelledWaitLeavesTheWarningUntold(t *testing.T) {
+// Every waiter sees a warning arrive: two waits on one ask both end early
+// (Codex review of #1502).
+func TestEveryWaiterSeesTheWarningArrive(t *testing.T) {
+	ctx := context.Background()
 	tr := NewAskTracker(0)
 	cid := openAskTo(t, tr, "repow-1-beta")
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	type result struct {
-		told string
-		err  error
+	var lost atomic.Bool
+	var warned []string
+	u := warner(t, nil, &warned)
+	inner := u.Lost
+	u.Lost = func(ctx context.Context, asks []*Ask) (map[string]string, error) {
+		if !lost.Load() {
+			return nil, nil
+		}
+		return inner(ctx, asks)
 	}
-	done := make(chan result, 1)
-	go func() { _, told, err := tr.WaitForResolution(ctx, cid, 5*time.Second, true); done <- result{told, err} }()
-	waitFor(t, "the wait", func() bool { tr.mu.Lock(); defer tr.mu.Unlock(); return tr.asks[cid].pullWaiters == 1 })
-	time.Sleep(20 * time.Millisecond) // the wait is in its select
-	tr.mu.Lock()
-	cancel()
-	time.Sleep(20 * time.Millisecond) // the wait took the cancel and waits for the tracker
-	ask := tr.asks[cid]
-	ask.undelivered, ask.undeliveredGen = "expired", ask.Generation
-	tr.unlock()
-	first := <-done
-	if first.told != "" || !errors.Is(first.err, context.Canceled) {
-		t.Fatalf("cancelled wait = %q %v, want nothing told and the cancel", first.told, first.err)
+	tr.SetUndelivered(u)
+	done := make(chan time.Duration, 2)
+	start := time.Now()
+	for range 2 {
+		go func() { _, _ = tr.WaitForResolution(ctx, cid, 5*time.Second, true); done <- time.Since(start) }()
 	}
-	if _, again, _ := tr.WaitForResolution(context.Background(), cid, 0, true); again != "expired" {
-		t.Fatalf("the next wait told %q, want expired", again)
+	waitFor(t, "both waits", func() bool { tr.mu.Lock(); defer tr.mu.Unlock(); return tr.asks[cid].pullWaiters == 2 })
+	lost.Store(true)
+	tr.NoteUndelivered(ctx, cid)
+	for range 2 {
+		if d := <-done; d > 3*time.Second {
+			t.Fatalf("a waiter did not see the warning arrive: %v", d)
+		}
 	}
 }
 
@@ -317,13 +321,13 @@ func TestAReplyDuringTheOpeningCheckGoesToTheWait(t *testing.T) {
 	cid := openAskTo(t, tr, "repow-1-beta")
 	reply := "here"
 	var delivery string
-	tr.SetUndelivered(Undelivered{Lost: func(context.Context, []*Ask) map[string]string {
+	tr.SetUndelivered(Undelivered{Lost: func(context.Context, []*Ask) (map[string]string, error) {
 		if closed, ok := tr.Resolve(ctx, cid, "acked", &reply, nil); ok {
 			delivery = closed.ReplyDelivery
 		}
-		return nil
+		return nil, nil
 	}})
-	ask, _, err := tr.WaitForResolution(ctx, cid, time.Second, true)
+	ask, err := tr.WaitForResolution(ctx, cid, time.Second, true)
 	if err != nil || ask == nil || ask.ReplyText == nil || *ask.ReplyText != reply {
 		t.Fatalf("wait = %+v %v, want the reply", ask, err)
 	}
@@ -332,30 +336,37 @@ func TestAReplyDuringTheOpeningCheckGoesToTheWait(t *testing.T) {
 	}
 }
 
-// A warning clears once its holder is shown to have the ask (a reminder
-// reached it): the next read no longer counts it undelivered (Codex review of
-// #1502).
-func TestAWarningClearsOnceTheHolderHasTheAsk(t *testing.T) {
+// A warning clears only once its holder is shown to have the ask (a reminder
+// reached it): a read that names nothing, or fails, leaves it standing (Codex
+// review of #1502).
+func TestAWarningClearsOnlyOnEvidenceTheHolderHasTheAsk(t *testing.T) {
 	ctx := context.Background()
 	tr := NewAskTracker(0)
 	cid := openAskTo(t, tr, "repow-1-beta")
-	var lost atomic.Bool
-	lost.Store(true)
-	var warned []string
-	u := warner(t, nil, &warned)
-	inner := u.Lost
-	u.Lost = func(ctx context.Context, asks []*Ask) map[string]string {
-		if !lost.Load() {
-			return nil
+	var answer atomic.Value
+	answer.Store("expired")
+	tr.SetUndelivered(Undelivered{Lost: func(context.Context, []*Ask) (map[string]string, error) {
+		switch a := answer.Load().(string); a {
+		case "none":
+			return nil, nil
+		case "error":
+			return nil, errors.New("trace read failed")
+		default:
+			return map[string]string{cid: a}, nil
 		}
-		return inner(ctx, asks)
-	}
-	tr.SetUndelivered(u)
+	}})
 	tr.NoteUndelivered(ctx, cid)
 	if tr.UndeliveredReason(cid) != "expired" {
 		t.Fatal("not warned")
 	}
-	lost.Store(false) // a reminder reached the holder
+	for _, a := range []string{"none", "error"} {
+		answer.Store(a)
+		tr.NoteUndelivered(ctx, cid)
+		if tr.UndeliveredReason(cid) != "expired" {
+			t.Fatalf("a read answering %q cleared the warning", a)
+		}
+	}
+	answer.Store(AskTaken)
 	tr.NoteUndelivered(ctx, cid)
 	if got := tr.UndeliveredReason(cid); got != "" {
 		t.Fatalf("still warned %q after the holder had the ask", got)
@@ -369,10 +380,10 @@ func TestAStaleReadNeverClearsANewerWarning(t *testing.T) {
 	tr := NewAskTracker(0)
 	cid := openAskTo(t, tr, "repow-1-beta")
 	reads := 0
-	tr.SetUndelivered(Undelivered{Lost: func(_ context.Context, asks []*Ask) map[string]string {
+	tr.SetUndelivered(Undelivered{Lost: func(_ context.Context, asks []*Ask) (map[string]string, error) {
 		reads++
 		if reads > 1 {
-			return map[string]string{cid: "expired"} // the new holder's copy is lost
+			return map[string]string{cid: "expired"}, nil // the new holder's copy is lost
 		}
 		// While the first read is out, the ask moves on and its new holder
 		// is warned.
@@ -384,7 +395,7 @@ func TestAStaleReadNeverClearsANewerWarning(t *testing.T) {
 		}
 		tr.Release(cid)
 		tr.NoteUndelivered(ctx, cid)
-		return nil // the old holder's copy was fine
+		return map[string]string{cid: AskTaken}, nil // the old holder had its copy
 	}})
 	tr.NoteUndelivered(ctx, cid)
 	if got := tr.UndeliveredReason(cid); got != "expired" {

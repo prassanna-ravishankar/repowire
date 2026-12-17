@@ -145,9 +145,9 @@ type remoteReceipt struct {
 	// stage keeps it, so an identical repeat create of the still-open ask
 	// says so too (#1435).
 	DeliveryUncertain bool `json:"delivery_uncertain,omitempty"`
-	// Undelivered: the read's wait ended on its agent's copy never reaching
-	// it (expired, lost or dropped), told once, as a local wait tells it. The
-	// ask stays open (#1470).
+	// Undelivered: the open ask's agent's copy never reached it (expired,
+	// lost or dropped); "" when it did or nothing says. State, as a local
+	// ask's is: every read carries it. The ask stays open (#1470).
 	Undelivered string `json:"undelivered,omitempty"`
 }
 
@@ -633,10 +633,9 @@ func (h *Hub) remoteRead(w http.ResponseWriter, r *http.Request) {
 	}
 	horizon := time.Now().Add(-remoteCreateHorizon).Unix()
 	record, err := h.store.ReadInbound(ctx, id, fromMachine, req.From.PeerID, created, horizon)
-	told := ""
 	if err == nil && record.State != state.RemoteSettled && record.Kind == "ask" && req.Wait > 0 {
 		wait := min(time.Duration(req.Wait*float64(time.Second)), remoteWaitCap)
-		_, told, _ = h.ask.asks.WaitForResolution(ctx, id, wait, true)
+		_, _ = h.ask.asks.WaitForResolution(ctx, id, wait, true)
 		record, err = h.store.ReadInbound(ctx, id, fromMachine, req.From.PeerID, created, horizon)
 	}
 	switch {
@@ -652,8 +651,9 @@ func (h *Hub) remoteRead(w http.ResponseWriter, r *http.Request) {
 			responder = string(p.DisplayName)
 		}
 		receipt := h.remote.receipt(record, responder)
-		if record.State != state.RemoteSettled {
-			receipt.Undelivered = told
+		if record.State != state.RemoteSettled && record.Kind == "ask" {
+			h.ask.asks.NoteUndelivered(ctx, id)
+			receipt.Undelivered = h.ask.asks.UndeliveredReason(id)
 		}
 		writeJSON(w, http.StatusOK, receipt)
 	}
