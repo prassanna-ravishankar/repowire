@@ -4,6 +4,7 @@ import (
 	"context"
 	"log"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/repowire/repowire/daemon-go/proto"
@@ -12,6 +13,19 @@ import (
 
 var workMarker = regexp.MustCompile(`\bwork-[0-9a-f]{12}`)
 var attemptMarker = regexp.MustCompile(`\battempt-[0-9a-f]{12}`)
+
+// AskPreview is an ask's text as a reminder quotes it: one line, at most 150
+// characters, without the job markers a dispatch prompt carries. Only the
+// prompt's own delivery may start its fire: a reminder that quoted the
+// markers could arm a fire whose prompt was never taken (#1523).
+func AskPreview(text string) string {
+	text = attemptMarker.ReplaceAllString(workMarker.ReplaceAllString(text, ""), "")
+	body := strings.Join(strings.Fields(text), " ")
+	if r := []rune(body); len(r) > 150 {
+		body = string(r[:149]) + "…"
+	}
+	return body
+}
 
 type JobCompletion struct {
 	store    *state.Store

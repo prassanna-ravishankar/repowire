@@ -269,3 +269,49 @@ func TestAMaximalJobTurnIsNeverCut(t *testing.T) {
 		t.Fatalf("job not completed after a cut answer: %s", completed.State)
 	}
 }
+
+// A reminder quotes its ask without the job markers: only the dispatch
+// prompt's own delivery starts the fire, never a reminder of it (#1523).
+func TestAReminderOfADispatchPromptDoesNotArmItsFire(t *testing.T) {
+	ctx := context.Background()
+	store, err := state.NewStore(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	work, err := store.CreateWork(ctx, state.WorkCreate{Title: "test job"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	attemptID := "attempt-0123456789ab"
+	if _, err := store.AcquireForDispatch(ctx, work.WorkID, state.AcquireOptions{RunnerOwnerID: "test", AttemptID: attemptID, IgnoreDueAt: true}); err != nil {
+		t.Fatal(err)
+	}
+	status, assigned := "deferred", "repow-test-worker"
+	if _, err := store.UpdateAttempt(ctx, work.WorkID, attemptID, state.AttemptUpdate{Status: &status, Phase: &status, AssignedPeerID: &assigned}); err != nil {
+		t.Fatal(err)
+	}
+	prompt := "job_id: " + work.WorkID + "\nattempt_id: " + attemptID + "\n\nSummarise the release notes."
+	preview := AskPreview(prompt)
+	if workMarker.MatchString(preview) || attemptMarker.MatchString(preview) || preview != "job_id: attempt_id: Summarise the release notes." {
+		t.Fatalf("preview = %q", preview)
+	}
+	completion := NewJobCompletion(store, nil, nil, nil, nil)
+	completion.OnChatTurn(ctx, proto.PeerID(assigned), "user", "You still have open asks.\nStill open, from @jobs: "+preview)
+	if got, _ := store.GetWork(ctx, work.WorkID); got.State != "deferred" {
+		t.Fatalf("after a reminder: %s, want deferred", got.State)
+	}
+	completion.OnChatTurn(ctx, proto.PeerID(assigned), "user", prompt)
+	if got, _ := store.GetWork(ctx, work.WorkID); got.State != "running" {
+		t.Fatalf("after its prompt: %s, want running", got.State)
+	}
+}
+
+// A preview is one line of at most 150 characters.
+func TestAskPreviewIsOneShortLine(t *testing.T) {
+	long := strings.Repeat("word ", 60)
+	got := AskPreview("a\n\n b\t" + long)
+	if strings.ContainsAny(got, "\n\t") || len([]rune(got)) != 150 || !strings.HasPrefix(got, "a b word") || !strings.HasSuffix(got, "…") {
+		t.Fatalf("preview = %q (%d)", got, len([]rune(got)))
+	}
+}

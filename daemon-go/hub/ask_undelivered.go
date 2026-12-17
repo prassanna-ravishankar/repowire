@@ -78,11 +78,19 @@ func lostCopy(rows []state.TraceRow, holder string) string {
 			r.Stage == "reminded" && r.Status == "delivered": // its reminder reached it
 			return service.AskTaken
 		case r.Stage == state.QueueExpired, r.Stage == state.QueueLost,
-			r.Stage == state.QueueDropped && r.Detail["reason"] == "queue_cap":
+			r.Stage == state.QueueDropped && failedDrop(r):
 			lost = r.Stage
 		}
 	}
 	return lost
+}
+
+// failedDrop says a dropped copy failed to reach its holder (a full queue,
+// or a holder that cannot take input: state.FailedDrop), as opposed to one
+// dropped because its ask closed or moved (#1523).
+func failedDrop(r state.TraceRow) bool {
+	reason, _ := r.Detail["reason"].(string)
+	return state.FailedDrop[reason]
 }
 
 // recordUndelivered records a new warning on the ask's trace: an
