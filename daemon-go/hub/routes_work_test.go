@@ -208,15 +208,16 @@ type fakeAskOpener struct {
 	circle         string
 	replyDelivery  string
 	calls          int
+	deferred       bool // the ask waits in the executor's queue or inbox
 }
 
-func (f *fakeAskOpener) OpenScheduledAsk(ctx context.Context, fromPeer, toPeer, text string, circle *string, replyDelivery string) (string, error) {
+func (f *fakeAskOpener) OpenScheduledAsk(ctx context.Context, fromPeer, toPeer, text string, circle *string, replyDelivery string) (string, bool, error) {
 	f.calls++
 	f.from, f.to, f.text, f.replyDelivery = fromPeer, toPeer, text, replyDelivery
 	if circle != nil {
 		f.circle = *circle
 	}
-	return "ask-cid-123", nil
+	return "ask-cid-123", f.deferred, nil
 }
 
 // TestWorkRoutesCreateListStatus drives the primary HTTP path: POST /work
@@ -425,5 +426,45 @@ func TestRunJobRejectsTerminalState(t *testing.T) {
 	}
 	if out != nil {
 		t.Fatalf("RunJob on completed work returned %#v, want nil", out)
+	}
+}
+
+// A job whose ask waits in the executor's queue or inbox (it is busy, or an
+// ACP agent's turn is running) is recorded deferred, not delivered; the turn
+// that starts with its prompt moves it to running (#1447).
+func TestADeferredJobAskIsNotDeliveredUntilItsTurnStarts(t *testing.T) {
+	store := newWorkTestStore(t)
+	ctx := context.Background()
+	pane := "%42"
+	executor := &proto.Peer{PeerID: "repow-default-abc12345", DisplayName: "claude-1", Path: "/tmp/proj",
+		Backend: proto.AgentClaudeCode, Circle: "default", Status: proto.StatusOnline, PaneID: &pane}
+	reg := &fakeControlRegistry{peers: []*proto.Peer{executor}, byPane: map[string]*proto.Peer{pane: executor}}
+	opener := &fakeAskOpener{deferred: true}
+	runner := service.NewJobRunner(store, opener, service.NewSessionControl(reg, &fakeSpawner{pane: pane, display: "claude-1", session: "default:0"}, store))
+	runner.SetSenderPeerID("repow-jobs-svc")
+	work, err := store.CreateWork(ctx, state.WorkCreate{Title: "job", Circle: strp("default"), Request: map[string]any{"execution": map[string]any{
+		"prompt": map[string]any{"body": "do the thing", "source": "inline"},
+		"target": map[string]any{"path": "/tmp/proj", "backend": "claude-code"}, "process_scope": "per_fire", "continuity": "fresh",
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := runner.RunJob(ctx, work.WorkID, true, false)
+	if err != nil || out == nil {
+		t.Fatalf("RunJob: %v %v", out, err)
+	}
+	if out.State != "deferred" || out.CorrelationID == nil || *out.CorrelationID != "ask-cid-123" {
+		t.Fatalf("work = %q (cid %v), want deferred with its ask", out.State, out.CorrelationID)
+	}
+	attempts, _ := out.Provenance["runner"].(map[string]any)["attempts"].([]any)
+	if len(attempts) != 1 || attempts[0].(map[string]any)["delivery_state"] != "deferred" {
+		t.Fatalf("attempts = %+v, want one deferred", attempts)
+	}
+
+	// The executor's turn starts with the prompt: it has the job.
+	service.NewJobCompletion(store, nil, nil, nil, nil).OnChatTurn(ctx, executor.PeerID, "user", opener.text)
+	running, err := store.GetWork(ctx, work.WorkID)
+	if err != nil || running == nil || running.State != "running" {
+		t.Fatalf("after its turn started: %+v %v, want running", running, err)
 	}
 }

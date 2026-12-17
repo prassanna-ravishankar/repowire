@@ -397,7 +397,7 @@ func TestOpenScheduledAskRollsBackOnSendFailure(t *testing.T) {
 	asks := NewAskTracker(0)
 	d := NewPeerDelivery(reg, newRouterWithFake(f), f, asks, nil)
 
-	_, err := d.OpenScheduledAsk(context.Background(), "alpha", "beta", "scheduled", nil, "pull")
+	_, _, err := d.OpenScheduledAsk(context.Background(), "alpha", "beta", "scheduled", nil, "pull")
 	if err == nil {
 		t.Fatalf("expected send failure to propagate")
 	}
@@ -411,7 +411,7 @@ func TestOpenScheduledAskRequiresTracker(t *testing.T) {
 	reg := &fakeRegistry{}
 	f := &fakeTransport{}
 	d := NewPeerDelivery(reg, newRouterWithFake(f), f, nil, nil)
-	if _, err := d.OpenScheduledAsk(context.Background(), "a", "b", "x", nil, "push"); err == nil {
+	if _, _, err := d.OpenScheduledAsk(context.Background(), "a", "b", "x", nil, "push"); err == nil {
 		t.Fatalf("expected error when AskTracker is nil")
 	}
 }
@@ -639,5 +639,25 @@ func TestAQueuedAskKeepsItsLiveDeliveryID(t *testing.T) {
 	f.mu.Unlock()
 	if len(q.enqueued) != 1 || live == "" || q.enqueued[0].DeliveryID != live {
 		t.Fatalf("live delivery_id %q, queued %+v", live, q.enqueued)
+	}
+}
+
+// A scheduled ask to a busy holder waits in its queue: OpenScheduledAsk says
+// so, so a job is not recorded delivered while its prompt waits (#1447). One
+// sent at once is not deferred.
+func TestOpenScheduledAskReportsADeferredAsk(t *testing.T) {
+	for _, tc := range []struct {
+		status proto.PeerStatus
+		want   bool
+	}{{proto.StatusBusy, true}, {proto.StatusOnline, false}} {
+		target := peerWith("repow-default-bbbb", "beta", "default", tc.status)
+		reg := &fakeRegistry{peers: []*proto.Peer{target}}
+		f := &fakeTransport{ackFrame: map[string]any{"status": "injected"}}
+		q := &fakeQueue{}
+		d := NewPeerDelivery(reg, newRouterWithFake(f), f, NewAskTracker(0), q)
+		cid, deferred, err := d.OpenScheduledAsk(context.Background(), "alpha", "beta", "scheduled", nil, "pull")
+		if err != nil || cid == "" || deferred != tc.want {
+			t.Errorf("%s holder: cid %q deferred %v err %v, want deferred %v", tc.status, cid, deferred, err, tc.want)
+		}
 	}
 }

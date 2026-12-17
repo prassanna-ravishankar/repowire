@@ -32,6 +32,7 @@ type WorkState = string
 var workStates = map[string]struct{}{
 	"queued":         {},
 	"dispatching":    {},
+	"deferred":       {},
 	"delivered":      {},
 	"running":        {},
 	"awaiting_input": {},

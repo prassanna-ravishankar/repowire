@@ -92,8 +92,10 @@ available. Use `continuity=fresh` to avoid backend resume.
 ## Jobs State Semantics
 
 Fire completion is structural: dispatch asks come from the built-in `@jobs`
-service peer, the daemon arms the fire when the executor's prompt turn is
-observed (`running` / phase `turn_started`), and the executor's next assistant
+service peer, a fire whose prompt waits in a busy executor's queue or an ACP
+agent's inbox is `deferred` (not `delivered`), the daemon arms the fire when
+the executor's prompt turn is observed (`running` / phase `turn_started`), and
+the executor's next assistant
 turn completes it with the final message as `result_summary`. Executor death
 (terminal peer offline or daemon-restart reconcile) fails in-flight fires with
 `executor_died`. Only the runner's `dispatching` phase is lease-bounded —

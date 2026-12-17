@@ -44,38 +44,48 @@ func TestJobCompletionArmsAndCompletesFromChatTurns(t *testing.T) {
 	}
 }
 
+// An executor's death fails its delivered or deferred fire, whether it is seen
+// going terminal or found gone at a daemon restart: a deferred prompt waits on
+// an executor that will never take it (#1447).
 func TestJobCompletionFailsWorkWhenExecutorDies(t *testing.T) {
-	ctx := context.Background()
-	store, err := state.NewStore(filepath.Join(t.TempDir(), "state.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
-	work, err := store.CreateWork(ctx, state.WorkCreate{Title: "terminal executor"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	attemptID := "attempt-abcdef012345"
-	if _, err := store.AcquireForDispatch(ctx, work.WorkID, state.AcquireOptions{RunnerOwnerID: "test", AttemptID: attemptID, IgnoreDueAt: true}); err != nil {
-		t.Fatal(err)
-	}
-	status, phase, assigned := "delivered", "delivered", "repow-dead-worker"
-	if _, err := store.UpdateAttempt(ctx, work.WorkID, attemptID, state.AttemptUpdate{Status: &status, Phase: &phase, AssignedPeerID: &assigned}); err != nil {
-		t.Fatal(err)
-	}
+	for _, held := range []string{"delivered", "deferred"} {
+		for _, restart := range []bool{false, true} {
+			ctx := context.Background()
+			store, err := state.NewStore(filepath.Join(t.TempDir(), "state.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			work, err := store.CreateWork(ctx, state.WorkCreate{Title: "terminal executor"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			attemptID := "attempt-abcdef012345"
+			if _, err := store.AcquireForDispatch(ctx, work.WorkID, state.AcquireOptions{RunnerOwnerID: "test", AttemptID: attemptID, IgnoreDueAt: true}); err != nil {
+				t.Fatal(err)
+			}
+			status, phase, assigned := held, held, "repow-dead-worker"
+			if _, err := store.UpdateAttempt(ctx, work.WorkID, attemptID, state.AttemptUpdate{Status: &status, Phase: &phase, AssignedPeerID: &assigned}); err != nil {
+				t.Fatal(err)
+			}
 
-	completion := NewJobCompletion(store, nil, nil, nil, nil)
-	completion.OnPeerTerminalOffline(proto.PeerID(assigned), "agent process exited")
+			detail := "agent process exited"
+			if restart {
+				// The registry no longer knows the executor.
+				detail = "daemon_restart_reconcile"
+				NewJobCompletion(store, nil, nil, &fakeRegistry{}, nil).ReconcileInflight(ctx)
+			} else {
+				NewJobCompletion(store, nil, nil, nil, nil).OnPeerTerminalOffline(proto.PeerID(assigned), detail)
+			}
 
-	failed, err := store.GetWork(ctx, work.WorkID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if failed.State != "failed" || failed.Phase == nil || *failed.Phase != "executor_died" {
-		t.Fatalf("work not failed after executor death: %#v", failed)
-	}
-	if failed.Error["detail"] != "agent process exited" {
-		t.Fatalf("terminal reason not preserved: %#v", failed.Error)
+			failed, err := store.GetWork(ctx, work.WorkID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if failed.State != "failed" || failed.Phase == nil || *failed.Phase != "executor_died" || failed.Error["detail"] != detail {
+				t.Errorf("%s, restart %v: work not failed after executor death: %#v", held, restart, failed)
+			}
+			store.Close()
+		}
 	}
 }
 
