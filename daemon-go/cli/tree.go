@@ -331,6 +331,9 @@ func mailOwner(c *client, argv []string) (mailbox, []string, error) {
 	if err != nil {
 		return mailbox{}, nil, fmt.Errorf("could not tell which agent place %s is: %w (pass --peer NAME or --human)", pane, err)
 	}
+	if err := inheritedPlace(peer, pane); err != nil {
+		return mailbox{}, nil, err
+	}
 	id := first(stringValue(peer, "peer_id"), stringValue(peer, "display_name"), stringValue(peer, "name"))
 	if id == "" {
 		return mailbox{}, nil, fmt.Errorf("the daemon named no agent for place %s (pass --peer NAME or --human)", pane)

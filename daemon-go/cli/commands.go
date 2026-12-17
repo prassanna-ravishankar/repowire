@@ -17,6 +17,7 @@ import (
 
 	"github.com/repowire/repowire/daemon-go/config"
 	"github.com/repowire/repowire/daemon-go/hooks"
+	"github.com/repowire/repowire/daemon-go/proto"
 	"github.com/repowire/repowire/daemon-go/service"
 	"gopkg.in/yaml.v3"
 )
@@ -501,8 +502,10 @@ func peerCommand(c *client, argv []string) int {
 			id = thread
 		}
 		lookup := ""
-		if pane := hooks.OwnPane(); pane.ID != "" && id == "" {
-			lookup = pane.LookupPath()
+		if id == "" {
+			if pane := hooks.OwnPane(); pane.ID != "" {
+				lookup = pane.LookupPath()
+			}
 		}
 		if lookup == "" {
 			if id == "" {
@@ -642,6 +645,21 @@ func codexThreadPeer(c *client) (string, error) {
 	return id, nil
 }
 
+// inheritedPlace refuses peer, the agent registered to this shell's pane or
+// rex block, as the caller when this shell is a Codex thread's
+// ($CODEX_THREAD_ID) whose own peer did not resolve and that agent does not
+// run Codex: the place was inherited, and its agent is someone else (#1491
+// review). A Codex started in a pane registers by that pane, so it passes.
+func inheritedPlace(peer map[string]any, pane string) error {
+	if os.Getenv("CODEX_THREAD_ID") == "" {
+		return nil
+	}
+	if backend := stringValue(peer, "backend"); backend != "" && backend != string(proto.AgentCodex) {
+		return fmt.Errorf("this Codex thread has no registered peer, and %s belongs to a %s agent, not this thread (pass --peer NAME)", pane, backend)
+	}
+	return nil
+}
+
 func cliPeerIdentity(c *client) (string, error) {
 	if id, err := codexThreadPeer(c); id != "" || err != nil {
 		return id, err
@@ -654,6 +672,9 @@ func cliPeerIdentity(c *client) (string, error) {
 	peer, err := c.request(http.MethodGet, place.LookupPath(), nil)
 	if err != nil {
 		return "", fmt.Errorf("no registered peer for pane %s; run `repowire peers whoami --register --backend BACKEND`: %w", pane, err)
+	}
+	if err := inheritedPlace(peer, pane); err != nil {
+		return "", err
 	}
 	identity := first(stringValue(peer, "peer_id"), stringValue(peer, "display_name"), stringValue(peer, "name"))
 	if identity == "" {
