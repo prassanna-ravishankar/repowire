@@ -161,6 +161,10 @@ func (h *Hub) registerPeerImpl(r *http.Request, req RegisterPeerRequest, persist
 		return RegisterResponse{}, http.StatusUnprocessableEntity,
 			"name must match ^[a-zA-Z0-9._-]+$ and be <= 64 chars"
 	}
+	paneBacked := req.PaneID != nil && *req.PaneID != ""
+	if paneBacked && req.Circle != nil && !isValidIdentifier(*req.Circle) {
+		req.Circle = nil // the pane's live evidence decides its circle (#1493)
+	}
 	if req.Circle != nil && *req.Circle != "" && !isValidIdentifier(*req.Circle) {
 		return RegisterResponse{}, http.StatusUnprocessableEntity,
 			"Circle must match ^[a-zA-Z0-9._-]+$ and be <= 64 chars"

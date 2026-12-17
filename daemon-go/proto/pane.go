@@ -198,7 +198,7 @@ func validCircleID(s string) bool {
 // label with each run of other characters made one "-" (rex accepts labels
 // such as "Client Work"; a circle id matches ^[a-zA-Z0-9._-]+$ and is at most
 // 64 characters), trimmed of "-" at its ends and cut to 64. A label with no
-// valid character has no circle (""). Hook detection, the daemon's probe,
+// valid character is "rex-" and 8 hex digits of its hash. Hook detection, the daemon's probe,
 // rename handling and spawn's session lookup all derive it here, so they
 // agree (#1493).
 func RexSessionCircle(label string) string {
@@ -219,6 +219,12 @@ func RexSessionCircle(label string) string {
 	circle := strings.Trim(b.String(), "-")
 	if len(circle) > 64 {
 		circle = strings.TrimRight(circle[:64], "-")
+	}
+	if circle == "" && label != "" {
+		// No valid character (a label such as "日本"): a stable id from the
+		// label itself, so every site derives the same circle.
+		sum := sha256.Sum256([]byte(label))
+		circle = "rex-" + hex.EncodeToString(sum[:4])
 	}
 	return circle
 }

@@ -468,3 +468,19 @@ func TestARexRecordSurvivesALabelThatIsNoCircleID(t *testing.T) {
 		t.Fatalf("circle = %q", got)
 	}
 }
+
+// A rex session label may hold ":": ownership compares the session as a
+// prefix of the locator, so a record for "Client:Work:proj" survives
+// (#1493 review).
+func TestARexRecordSurvivesALabelWithAColon(t *testing.T) {
+	t.Setenv("REPOWIRE_CONFIG_DIR", t.TempDir())
+	path := t.TempDir()
+	const block = "block:01a27fb9-8a0b-7afc-9340-08e7336abbac"
+	ev := &PlaceEvidence{Kind: "rex", PlaceID: block, SessionName: "Client:Work", Label: "Client:Work:proj", CurrentPath: path, RootPID: 900, Epoch: 1}
+	own := NewFileOwnership("test-host", func(proto.Pane) (*PlaceEvidence, error) { return ev, nil })
+	own.Record(OwnershipRecord{PaneID: block, Path: path, Backend: string(proto.AgentClaudeCode), Circle: "Client-Work",
+		Role: string(proto.RoleOrchestrator), TmuxSession: "Client:Work:proj", Machine: "test-host", ServerEpoch: 1})
+	if proof := own.ValidateBootstrap(proto.Pane{ID: block}); !proof.OK || proof.Record == nil {
+		t.Fatalf("proof = %+v", proof)
+	}
+}

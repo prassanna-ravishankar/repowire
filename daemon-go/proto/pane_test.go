@@ -187,7 +187,7 @@ func TestRexSessionCircle(t *testing.T) {
 		"  a / b  ":   "a-b",
 		"proj.v2_x-y": "proj.v2_x-y",
 		"café":        "caf",
-		"日本":          "",
+		"日本":          "rex-cf2abf0c",
 		"":            "",
 		"-lead-":      "-lead-", " lead ": "lead",
 		long:            strings.Repeat("a", 63),
