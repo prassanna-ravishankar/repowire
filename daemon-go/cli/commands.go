@@ -491,15 +491,16 @@ func peerCommand(c *client, argv []string) int {
 				return usage("peers whoami --register --backend BACKEND --circle CIRCLE")
 			}
 			metadata := map[string]any{"repowire_cli_fallback": true}
-			// A Codex thread registering itself records the thread as the
-			// peer's runtime session: that binding is what lets this shell
-			// name the peer as its caller later (threadOwns, #1536).
+			// A Codex thread registers itself by its thread, never by the
+			// pane it may have inherited from the agent that started it:
+			// claiming that pane could detach that agent (#1536). The thread
+			// is the peer's runtime session, which the daemon binds durably.
 			thread := os.Getenv("CODEX_THREAD_ID")
 			if thread != "" && backend == "codex" {
 				metadata["runtime_session_id"] = thread
 			}
 			body := map[string]any{"name": a.string("name", filepath.Base(path)), "path": path, "backend": backend, "circle": circle, "metadata": metadata}
-			if pane := callerPlace(); pane.ID != "" {
+			if pane := callerPlace(); pane.ID != "" && thread == "" {
 				body["pane_id"] = pane.ID
 				if pane.Socket != "" {
 					body["tmux_socket"] = pane.Socket
@@ -510,9 +511,22 @@ func peerCommand(c *client, argv []string) int {
 				return fatal(err)
 			}
 			printJSON(result)
-			if thread != "" && callerPlace().ID == "" {
-				// No place to find it by: this shell names it explicitly.
-				fmt.Fprintf(os.Stderr, "this Codex thread has no pane: name its peer explicitly (--from-peer %s, --peer %s, --peer-id %s)\n", stringValue(result, "peer_id"), stringValue(result, "peer_id"), stringValue(result, "peer_id"))
+			if thread != "" {
+				// The thread's shells find their peer as a bridged thread's
+				// do: by the certificate recorded under the thread.
+				cert, _ := result["birth_certificate"].(map[string]any)
+				recorded := false
+				if cert != nil && backend == "codex" {
+					if err := hooks.WriteRuntimeIdentity("codex", thread, map[string]any{"birth_certificate": cert, "mesh_closed": false}); err != nil {
+						fmt.Fprintf(os.Stderr, "could not record this thread's peer: %v\n", err)
+					} else {
+						recorded = true
+					}
+				}
+				if !recorded {
+					id := stringValue(result, "peer_id")
+					fmt.Fprintf(os.Stderr, "this Codex thread's shells do not find this peer by themselves: name it explicitly (--from-peer %s, --peer %s, --peer-id %s)\n", id, id, id)
+				}
 			}
 			return 0
 		}

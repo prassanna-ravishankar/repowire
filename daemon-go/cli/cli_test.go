@@ -1286,6 +1286,7 @@ func TestPeersWhoamiShowsTheCodexThreadsPeer(t *testing.T) {
 	}))
 	defer server.Close()
 	endpoint, _ := url.Parse(server.URL)
+	pinDaemon(t, endpoint)
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("TMUX_PANE", "%25")
@@ -1316,6 +1317,7 @@ func TestPeersWhoamiRefusesAnInheritedBlocksAgent(t *testing.T) {
 	}))
 	defer server.Close()
 	endpoint, _ := url.Parse(server.URL)
+	pinDaemon(t, endpoint)
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("CODEX_THREAD_ID", "thread-unregistered")
@@ -1408,6 +1410,7 @@ func TestPeersWhoamiRefusesAnInheritedPanesAgent(t *testing.T) {
 	}))
 	defer server.Close()
 	endpoint, _ := url.Parse(server.URL)
+	pinDaemon(t, endpoint)
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("TMUX_PANE", "%25")
@@ -1426,19 +1429,26 @@ func TestPeersWhoamiRefusesAnInheritedPanesAgent(t *testing.T) {
 	}
 }
 
-// `peers whoami --register --backend codex` in a Codex thread's shell records
-// the thread as the peer's runtime session, the binding a later lookup of its
-// pane matches (#1536); another backend records none.
+// `peers whoami --register` in a Codex thread's shell registers the thread,
+// never the pane it inherited (claiming that could detach the agent there),
+// with the thread as a codex peer's runtime session; the certificate the
+// daemon answers with is recorded under the thread, so its shells then name
+// that peer as their caller (#1536).
 func TestRegisteringFromACodexThreadRecordsTheThread(t *testing.T) {
 	var bodies []map[string]any
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			_ = json.NewEncoder(w).Encode(map[string]any{"peer_id": strings.TrimPrefix(r.URL.Path, "/peers/")})
+			return
+		}
 		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		bodies = append(bodies, body)
-		_ = json.NewEncoder(w).Encode(map[string]any{"peer_id": "repow-1-t"})
+		_ = json.NewEncoder(w).Encode(map[string]any{"peer_id": "repow-1-t", "birth_certificate": map[string]any{"peer_id": "repow-1-t", "nonce": "n"}})
 	}))
 	defer server.Close()
 	endpoint, _ := url.Parse(server.URL)
+	pinDaemon(t, endpoint)
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("TMUX_PANE", "%25")
@@ -1457,9 +1467,30 @@ func TestRegisteringFromACodexThreadRecordsTheThread(t *testing.T) {
 	if len(bodies) != 2 {
 		t.Fatalf("requests = %v", bodies)
 	}
+	for _, body := range bodies {
+		if body["pane_id"] != nil || body["tmux_socket"] != nil {
+			t.Fatalf("a thread registered its inherited pane: %v", body)
+		}
+	}
 	codex, _ := bodies[0]["metadata"].(map[string]any)
 	claude, _ := bodies[1]["metadata"].(map[string]any)
 	if codex["runtime_session_id"] != "thread-t" || claude["runtime_session_id"] != nil {
 		t.Fatalf("codex metadata %v, claude metadata %v", codex, claude)
+	}
+	c := &client{base: server.URL, http: server.Client()}
+	if id, err := cliPeerIdentity(c); err != nil || id != "repow-1-t" {
+		t.Fatalf("after registering, this thread is %q, %v; want repow-1-t", id, err)
+	}
+}
+
+// pinDaemon points the CLI at endpoint whatever the environment says: the
+// daemon host and port variables outrank the config file.
+func pinDaemon(t *testing.T, endpoint *url.URL) {
+	t.Helper()
+	for _, name := range []string{"REPOWIRE_DAEMON__HOST", "REPOWIRE_DAEMON_HOST"} {
+		t.Setenv(name, endpoint.Hostname())
+	}
+	for _, name := range []string{"REPOWIRE_DAEMON__PORT", "REPOWIRE_DAEMON_PORT"} {
+		t.Setenv(name, endpoint.Port())
 	}
 }
