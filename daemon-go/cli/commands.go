@@ -648,12 +648,16 @@ func codexThreadPeer(c *client) (string, error) {
 // callerPlace is the place the CLI names its agent by, from its environment
 // as a hook's place is named: $TMUX_PANE on the tmux server $TMUX names, else
 // $REX_BLOCK on $REX_SERVER (#1491). A tmux pane wins: a tmux inside a rex tab
-// is the innermost place. A Codex thread's shell keeps to $TMUX_PANE alone:
+// is the innermost place, so a shell in tmux ($TMUX) that lost $TMUX_PANE
+// names no place rather than the rex block outside it. A Codex thread's shell keeps to $TMUX_PANE alone:
 // its identity is the thread's (codexThreadPeer), and a block it inherited
 // may be another agent's; matching a thread to its place is #1536.
 func callerPlace() proto.Pane {
 	if pane := os.Getenv("TMUX_PANE"); pane != "" {
 		return proto.Pane{Socket: proto.EnvTmuxSocket(), ID: pane}
+	}
+	if os.Getenv("TMUX") != "" {
+		return proto.Pane{}
 	}
 	if block := os.Getenv("REX_BLOCK"); proto.IsRexBlock(block) && os.Getenv("CODEX_THREAD_ID") == "" {
 		return proto.Pane{Socket: os.Getenv("REX_SERVER"), ID: block}

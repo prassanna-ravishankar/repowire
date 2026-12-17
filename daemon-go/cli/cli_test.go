@@ -116,6 +116,16 @@ func TestCLIPeerIdentityNamesTheRexBlock(t *testing.T) {
 	}
 }
 
+// A shell in a tmux nested in a rex block that lost $TMUX_PANE is not the
+// outer block's agent (#1491 review): it names no place.
+func TestCallerPlaceInTmuxWithoutAPaneIsNotTheRexBlock(t *testing.T) {
+	inRexBlock(t)
+	t.Setenv("TMUX", "/no/such/rwsock,1,0")
+	if got := callerPlace(); got.ID != "" {
+		t.Fatalf("callerPlace() = %+v, want none", got)
+	}
+}
+
 // The circle of a rex block is its session's, as the hooks derive it, so
 // spawn and whoami --register default to it.
 func TestOwnCircleInARexBlock(t *testing.T) {
