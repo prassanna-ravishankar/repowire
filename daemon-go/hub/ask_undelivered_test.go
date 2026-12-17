@@ -247,9 +247,11 @@ func TestAReceiptlessReplayHoldsItsRowThroughTheWrite(t *testing.T) {
 			t.Error(err)
 		}
 		other := "ask-other"
-		if _, err := s.store.EnqueueDelivery(ctx, state.QueuedDelivery{PeerID: string(id), Kind: state.DeliveryAsk, CorrelationID: &other,
-			FromPeerName: "asker", ToPeerName: "pi", Text: "more"}, 3600, 1, time.Time{}); err != nil {
-			t.Error(err)
+		for range 2 {
+			if _, err := s.store.EnqueueDelivery(ctx, state.QueuedDelivery{PeerID: string(id), Kind: state.DeliveryAsk, CorrelationID: &other,
+				FromPeerName: "asker", ToPeerName: "pi", Text: "more"}, 3600, 2, time.Time{}); err != nil {
+				t.Error(err)
+			}
 		}
 	}
 	c := s.connect(t, map[string]any{"peer_id": string(id), "display_name": string(display), "circle": "1", "backend": "pi", "role": "agent", "path": path}, nil)
@@ -299,5 +301,29 @@ func TestATakenReceiptFinishesThroughShutdown(t *testing.T) {
 	rows, _ := s.store.StagesFor(ctx, cid)
 	if last := rows[len(rows)-1]; last.Stage != state.QueueDequeued {
 		t.Fatalf("last stage = %+v", last)
+	}
+}
+
+// An ask its holder read from its inbox before its queued copy left reached
+// it: it stays open, so the holder can still answer (Codex review of #1502).
+func TestAnAskItsHolderReadStaysOpen(t *testing.T) {
+	s := newMailStack(t)
+	ctx := context.Background()
+	id, _ := receiptsAgent(t, s, "beta")
+	cid := openTracedAsk(t, s, id)
+	msg := &state.PeerMessage{Kind: state.MessageAsk, PeerID: string(id), PeerName: "beta", FromPeerID: "repow-1-asker", FromName: "asker", CorrelationID: cid, TraceID: cid, Text: "there?"}
+	if err := s.store.InsertPeerMessage(ctx, msg); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.store.MarkPeerMessageRead(ctx, msg.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.store.EnqueueDelivery(ctx, state.QueuedDelivery{PeerID: string(id), Kind: state.DeliveryAsk, CorrelationID: &cid,
+		FromPeerName: "asker", ToPeerName: "beta", Text: "there?"}, 1, 10, time.Now().Add(-time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	s.h.ask.asks.SettleUndelivered(ctx, cid)
+	if ask, _ := s.h.ask.asks.Get(cid); ask == nil || ask.Closed {
+		t.Fatalf("an ask its holder read closed: %+v", ask)
 	}
 }

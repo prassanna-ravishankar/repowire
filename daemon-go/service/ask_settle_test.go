@@ -249,3 +249,70 @@ func TestADeferredDefaultRechecksDelivery(t *testing.T) {
 		t.Fatal("the wait never returned")
 	}
 }
+
+// A default whose commit waited on a claim checks delivery on a context of
+// its own: the waiter leaving meanwhile does not let the default commit
+// unchecked (Codex review of #1502).
+func TestADeferredDefaultChecksAfterItsWaiterLeft(t *testing.T) {
+	tr := NewAskTracker(0)
+	cid := openAskTo(t, tr, "repow-1-beta")
+	var closed []string
+	u := settler(t, nil, &closed)
+	lost := u.Lost
+	u.Lost = func(ctx context.Context, asks []*Ask) map[string]string {
+		if ctx.Err() != nil {
+			return nil // a store read on a cancelled context fails
+		}
+		return lost(ctx, asks)
+	}
+	if _, err := tr.Claim(cid); err != nil {
+		t.Fatal(err)
+	}
+	tr.SetUndelivered(u)
+	ctx, leave := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = tr.WaitForAnswer(ctx, cid, 20*time.Millisecond, nil)
+	}()
+	time.Sleep(100 * time.Millisecond) // the timer fired; its default waits on the claim
+	leave()
+	<-done
+	tr.Release(cid) // runs the deferred default
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		ask, _ := tr.Get(cid)
+		if ask != nil && ask.Closed {
+			if ask.CloseReason != CloseUndelivered {
+				t.Fatalf("ask = %+v, want undelivered, not a default", ask)
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the deferred default never ran")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// A fan-out's status settles all its children in one read.
+func TestAFanOutSettlesItsChildrenTogether(t *testing.T) {
+	ctx := context.Background()
+	tr := NewAskTracker(0)
+	a, b := openAskTo(t, tr, "repow-1-beta"), openAskTo(t, tr, "repow-1-gamma")
+	var closed []string
+	reads := 0
+	u := settler(t, func() { reads++ }, &closed)
+	tr.SetUndelivered(u)
+	m := NewAskManyTracker(tr)
+	p := m.Create("asker", "there?", 60)
+	m.AddChild(p.ParentID, AskManyChild{PeerName: "beta", CorrelationID: &a})
+	m.AddChild(p.ParentID, AskManyChild{PeerName: "gamma", CorrelationID: &b})
+	if !m.Exists(p.ParentID) || reads != 0 {
+		t.Fatalf("Exists read %d times", reads)
+	}
+	_, _ = m.Status(ctx, p.ParentID, time.Time{})
+	if reads != 1 || len(closed) != 2 {
+		t.Fatalf("reads = %d, closed = %v, want one read closing both", reads, closed)
+	}
+}

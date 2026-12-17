@@ -666,7 +666,7 @@ func (h *Hub) waitMail(ctx context.Context, req WaitRequest) (any, error) {
 		}
 		id = msg.CorrelationID
 	}
-	if _, ok := h.ask.askMany.Status(ctx, id, time.Time{}); ok {
+	if h.ask.askMany.Exists(id) {
 		return h.waitFanOut(ctx, id, req)
 	}
 	return h.waitOnAck(ctx, id, AskWaitRequest{PeerID: req.FromPeer, TimeoutSeconds: req.TimeoutSeconds})

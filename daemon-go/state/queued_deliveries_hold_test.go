@@ -2,6 +2,7 @@ package state
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 )
@@ -51,12 +52,19 @@ func TestAHeldRowLeavesTheQueueOnce(t *testing.T) {
 	if out, err := s.LoseDelivery(ctx, "d-held", later); err != nil || out != "" {
 		t.Fatalf("a held row was lost: %q %v", out, err)
 	}
-	// The cap counts it but drops another.
+	// The cap counts it but drops another; full of held rows, it refuses.
 	for i := range 10 {
 		c := "ask-other"
-		if _, err := s.EnqueueDelivery(ctx, QueuedDelivery{PeerID: "repow-b", Kind: DeliveryAsk, CorrelationID: &c, FromPeerName: "a", ToPeerName: "b", Text: "q"}, 3600, 1, later.Add(time.Duration(i)*time.Millisecond)); err != nil {
+		if _, err := s.EnqueueDelivery(ctx, QueuedDelivery{PeerID: "repow-b", Kind: DeliveryAsk, CorrelationID: &c, FromPeerName: "a", ToPeerName: "b", Text: "q"}, 3600, 2, later.Add(time.Duration(i)*time.Millisecond)); err != nil {
 			t.Fatal(err)
 		}
+	}
+	c := "ask-refused"
+	if _, err := s.EnqueueDelivery(ctx, QueuedDelivery{PeerID: "repow-b", Kind: DeliveryAsk, CorrelationID: &c, FromPeerName: "a", ToPeerName: "b", Text: "q"}, 3600, 1, later); !errors.Is(err, ErrInboxFull) {
+		t.Fatalf("a queue full of held rows took a row it cannot keep: %v", err)
+	}
+	if got := queueExits(t, s, "ask-refused"); len(got) != 0 {
+		t.Fatalf("a refused row left exits: %v", got)
 	}
 	if got := queueExits(t, s, "ask-1"); len(got) != 0 {
 		t.Fatalf("a held row left the queue: %v", got)

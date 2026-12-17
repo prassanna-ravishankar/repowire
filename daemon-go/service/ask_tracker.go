@@ -508,17 +508,21 @@ func (t *AskTracker) SetUndelivered(u Undelivered) {
 	t.undelivered = u
 }
 
+// settleCheckTimeout bounds a settlement check that runs on its own context.
+const settleCheckTimeout = 5 * time.Second
+
 // SettleUndelivered closes cid as undelivered if its holder's copy left the
 // queue without reaching it (see Undelivered). The queue's own loss calls it
 // at once; every tracker read that would show or wait on an open ask runs
 // the same settlement lazily, so a copy that expired unseen is settled by
 // the next read.
-func (t *AskTracker) SettleUndelivered(ctx context.Context, cid string) {
+func (t *AskTracker) SettleUndelivered(ctx context.Context, cids ...string) {
 	t.mu.Lock()
-	ask, ok := t.asks[cid]
 	var open []*Ask
-	if ok && !ask.Closed {
-		open = []*Ask{ask.clone()}
+	for _, cid := range cids {
+		if ask, ok := t.asks[cid]; ok && !ask.Closed {
+			open = append(open, ask.clone())
+		}
 	}
 	t.unlock()
 	t.settleUndelivered(ctx, open)
@@ -1021,9 +1025,13 @@ func (t *AskTracker) WaitForAnswer(ctx context.Context, cid string, timeout time
 		// An ask whose copy never reached its holder closes undelivered,
 		// not with the default: delivery is checked under the claim that
 		// commits, after any reply or hand-off that held it has failed.
+		// It may run later, once a claim is released, after this caller
+		// left: the check gets a context of its own.
 		t.runClaimedOn(cid, ask, func(*Ask) {
-			if !t.settleClaimed(ctx, cid) {
-				_, _ = t.AnswerClaimed(ctx, cid, resolvedDefault)
+			cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), settleCheckTimeout)
+			defer cancel()
+			if !t.settleClaimed(cctx, cid) {
+				_, _ = t.AnswerClaimed(cctx, cid, resolvedDefault)
 			}
 		})
 		select {

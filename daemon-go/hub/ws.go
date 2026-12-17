@@ -730,7 +730,16 @@ func (h *Hub) releaseHeld(ctx context.Context, key heldKey, conn *websocket.Conn
 func (h *Hub) settleHeld(ctx context.Context, key heldKey, conn *websocket.Conn, token string, d state.QueuedDelivery, awaitAck func(context.Context, time.Duration) map[string]any) {
 	ack := awaitAck(ctx, cmp.Or(h.replayAckTimeout, defaultHeldAckTimeout))
 	if ack == nil || service.ReceiptFailed(ack) {
-		defer h.releaseHeld(ctx, key, conn, token)
+		defer func() {
+			h.releaseHeld(ctx, key, conn, token)
+			// The last replay allowed ended untaken: it is given up now, not
+			// at a replay that may never come (the peer may stay idle).
+			if state.ReplayAttempts(d)+1 >= state.MaxReplayAttempts && !h.held(key.peer, key.delivery) {
+				lctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), flushWriteTimeout)
+				defer cancel()
+				h.loseQueued(lctx, key.peer, d)
+			}
+		}()
 	} else {
 		defer h.holding.CompareAndDelete(key, conn)
 	}

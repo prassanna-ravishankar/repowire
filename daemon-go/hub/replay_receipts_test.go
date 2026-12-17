@@ -159,8 +159,9 @@ func TestAHeldRowIsNotSentTwice(t *testing.T) {
 }
 
 // A row its client never takes is replayed state.MaxReplayAttempts times,
-// then given up: the next replay sends nothing, the row leaves as lost and
-// is journaled, and the human's own mail reads lost.
+// then given up as its last replay ends untaken (not at a replay that may
+// never come): the row leaves as lost and is journaled, the human's own mail
+// reads lost, and the next replay sends nothing.
 func TestARowNeverTakenIsGivenUpAsLost(t *testing.T) {
 	s := newMailStack(t)
 	s.h.replayAckTimeout = 200 * time.Millisecond
@@ -179,11 +180,9 @@ func TestARowNeverTakenIsGivenUpAsLost(t *testing.T) {
 		}
 		until(t, "replay settles", func() bool { return framesOf(beta, mid) == n && settledAt(t, s, id, n) })
 	}
-	if len(queuedFor(t, s, id)) != 1 {
-		t.Fatal("the row left before its last replay")
-	}
+	until(t, "the last replay's row is given up", func() bool { return len(queuedFor(t, s, id)) == 0 })
 
-	s.h.replayQueue(ctx, id) // the 6th: given up, not sent
+	s.h.replayQueue(ctx, id) // nothing left to send
 	if n := framesOf(beta, mid); n != state.MaxReplayAttempts {
 		t.Fatalf("frames = %d, want %d", n, state.MaxReplayAttempts)
 	}

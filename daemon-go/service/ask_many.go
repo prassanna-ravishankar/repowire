@@ -82,6 +82,15 @@ func (t *AskManyTracker) AddChild(parentID string, child AskManyChild) {
 	}
 }
 
+// Exists reports whether parentID is a fan-out still open to status, with
+// no other effect.
+func (t *AskManyTracker) Exists(parentID string) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	parent := t.parents[parentID]
+	return parent != nil && !t.expired(parent, time.Now().UTC())
+}
+
 func (t *AskManyTracker) Status(ctx context.Context, parentID string, now time.Time) (map[string]any, bool) {
 	if now.IsZero() {
 		now = time.Now().UTC()
@@ -98,11 +107,14 @@ func (t *AskManyTracker) Status(ctx context.Context, parentID string, now time.T
 
 	counts := map[string]int{"acked": 0, "replied": 0, "pending": 0, "failed": 0}
 	children := make([]map[string]any, 0, len(cp.Children))
+	// One settlement for every child, not one per child.
+	var cids []string
 	for _, child := range cp.Children {
 		if child.CorrelationID != nil {
-			t.asks.SettleUndelivered(ctx, *child.CorrelationID)
+			cids = append(cids, *child.CorrelationID)
 		}
 	}
+	t.asks.SettleUndelivered(ctx, cids...)
 	for _, child := range cp.Children {
 		var ask *Ask
 		if child.CorrelationID != nil {

@@ -264,14 +264,20 @@ func (s *Store) enqueue(ctx context.Context, d QueuedDelivery, ttlSeconds float6
 	if err := deleteExpiredTx(ctx, tx, out.CreatedAt); err != nil {
 		return nil, err
 	}
-	if refuseFull {
-		var n int
-		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM queued_deliveries WHERE peer_id = ?`, out.PeerID).Scan(&n); err != nil {
-			return nil, fmt.Errorf("count queued deliveries: %w", err)
-		}
-		if n >= maxPerPeer {
-			return nil, ErrInboxFull
-		}
+	// What the queue counts toward the cap: every row, or for a dropping
+	// queue only the rows held for a frame in flight, which the cap never
+	// drops. Full of either, the new row would not be kept: it is refused,
+	// never acknowledged and then dropped (#1470).
+	full, args := `SELECT COUNT(*) FROM queued_deliveries WHERE peer_id = ?`, []any{out.PeerID}
+	if !refuseFull {
+		full, args = full+` AND `+freshClaim, append(args, claimCutoff(out.CreatedAt))
+	}
+	var n int
+	if err := tx.QueryRowContext(ctx, full, args...).Scan(&n); err != nil {
+		return nil, fmt.Errorf("count queued deliveries: %w", err)
+	}
+	if n >= maxPerPeer {
+		return nil, ErrInboxFull
 	}
 
 	const insert = `INSERT INTO queued_deliveries(

@@ -50,11 +50,32 @@ func (h *Hub) lostAskCopies(ctx context.Context, asks []*service.Ask) map[string
 	}
 	out := map[string]string{}
 	for _, a := range asks {
-		if outcome := lostCopy(traces[a.CorrelationID], string(a.ToPeerID)); outcome != "" {
+		if outcome := lostCopy(traces[a.CorrelationID], string(a.ToPeerID)); outcome != "" && !h.holderRead(ctx, a) {
 			out[a.CorrelationID] = outcome
 		}
 	}
 	return out
+}
+
+// holderRead reports whether ask's holder read its own message of the ask
+// (through its inbox) before its queued copy left: then the ask reached it,
+// and it can still answer. A read that cannot be checked counts as read: an
+// ask is never closed on a guess.
+func (h *Hub) holderRead(ctx context.Context, ask *service.Ask) bool {
+	id, err := h.store.AskMessageID(ctx, string(ask.ToPeerID), ask.CorrelationID)
+	if err != nil {
+		log.Printf("ask %s: read check: %v", ask.CorrelationID, err)
+		return true
+	}
+	if id == "" {
+		return false
+	}
+	msg, err := h.store.PeerMessage(ctx, id)
+	if err != nil {
+		log.Printf("ask %s: read check: %v", ask.CorrelationID, err)
+		return true
+	}
+	return msg != nil && msg.ReadAt != ""
 }
 
 // lostCopy is the queue exit that ended holder's copy of an ask, read from
