@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -66,6 +67,60 @@ type mcpDeps struct {
 	toolSet state.MCPToolSet
 	// stale counts the stale calls answered (answerStaleToolCall).
 	stale staleCalls
+	// streams are the open subscriptions/listen requests (EndMCPStreams).
+	streams mcpStreams
+}
+
+// mcpStreams are the subscriptions/listen event streams being served. Each
+// stays open until its client leaves, so the daemon's shutdown ends them
+// rather than wait out its drain on them.
+type mcpStreams struct {
+	mu     sync.Mutex
+	next   int
+	cancel map[int]context.CancelFunc
+	ended  bool
+}
+
+// open gives a stream its context, ended by end; done forgets it.
+func (s *mcpStreams) open(parent context.Context) (ctx context.Context, done func()) {
+	ctx, cancel := context.WithCancel(parent)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ended {
+		cancel()
+		return ctx, func() {}
+	}
+	if s.cancel == nil {
+		s.cancel = map[int]context.CancelFunc{}
+	}
+	s.next++
+	id := s.next
+	s.cancel[id] = cancel
+	return ctx, func() {
+		s.mu.Lock()
+		delete(s.cancel, id)
+		s.mu.Unlock()
+		cancel()
+	}
+}
+
+func (s *mcpStreams) end() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.ended = true
+	for id, cancel := range s.cancel {
+		cancel()
+		delete(s.cancel, id)
+	}
+}
+
+// EndMCPStreams ends every open subscriptions/listen stream, and any opened
+// after: the daemon is stopping (http.Server.RegisterOnShutdown). A client's
+// proxy reports the end, so it listens again once the daemon is back.
+func (h *Hub) EndMCPStreams() {
+	if h.mcp != nil {
+		h.mcp.streams.end()
+	}
 }
 
 // WithMCP builds the MCP server (tools bound to this hub + delivery) and wraps
@@ -120,6 +175,11 @@ func (h *Hub) handleMCP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.validateMCPIdentity(r)
+	if r.Header.Get("Mcp-Method") == "subscriptions/listen" {
+		ctx, done := h.mcp.streams.open(r.Context())
+		defer done()
+		r = r.WithContext(ctx)
+	}
 	h.mcp.handler.ServeHTTP(w, r)
 }
 

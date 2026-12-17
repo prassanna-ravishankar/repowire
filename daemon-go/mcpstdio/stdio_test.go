@@ -1,7 +1,9 @@
 package mcpstdio
 
 import (
+	"bufio"
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -9,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestRunRefreshesIdentityForEveryRequest(t *testing.T) {
@@ -161,6 +164,134 @@ func TestAnAnswerOverTheLimitIsRefusedNotCut(t *testing.T) {
 		}
 		if !tc.cut && !strings.Contains(got, strings.Repeat("x", 200)) {
 			t.Errorf("under the limit: %q, want the answer whole", got)
+		}
+	}
+}
+
+// A subscriptions/listen answer is an event stream that stays open: the
+// proxy passes on its events as they come and goes on answering the next
+// lines. A client's cancel closes it quietly; a stream that ends with no
+// answer (the daemon gone) gets the proxy's error, so the client can listen
+// again.
+func TestAnOpenEventStreamDoesNotHoldUpTheNextRequests(t *testing.T) {
+	closed := make(chan string, 2)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if len(req.ID) == 0 { // a notification: accepted, no body
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
+		if req.Method != "subscriptions/listen" {
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":{"skills":[]}}`, req.ID)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprintf(w, "event: message\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/subscriptions/acknowledged\",\"params\":{\"for\":%s}}\n\n", req.ID)
+		w.(http.Flusher).Flush()
+		if string(req.ID) == `"answers"` { // the stream's own answer ends it
+			fmt.Fprintf(w, "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{}}\n\n", req.ID)
+			return
+		}
+		if string(req.ID) == `"drops"` {
+			closed <- "dropped"
+			return // the daemon went away mid-stream
+		}
+		<-r.Context().Done()
+		closed <- "cancelled"
+	}))
+	defer server.Close()
+	port, _ := strconv.Atoi(strings.TrimPrefix(server.URL, "http://127.0.0.1:"))
+	t.Setenv("REPOWIRE_CONFIG", t.TempDir()+"/missing.yaml")
+	t.Setenv("REPOWIRE_DAEMON__HOST", "127.0.0.1")
+	t.Setenv("REPOWIRE_DAEMON__PORT", strconv.Itoa(port))
+	original := resolveIdentity
+	t.Cleanup(func() { resolveIdentity = original })
+	resolveIdentity = func(string) (string, string, string) { return "", "", "" }
+
+	stdin, feed := io.Pipe()
+	stdout, sink := io.Pipe()
+	done := make(chan int)
+	go func() { done <- run(stdin, sink); sink.Close() }()
+	// stdout is drained as it is written, as a runtime's stdio pipe is
+	// buffered: the proxy is never held up by a slow reader here.
+	out := make(chan string, 64)
+	go func() {
+		lines := bufio.NewScanner(stdout)
+		for lines.Scan() {
+			out <- lines.Text()
+		}
+		close(out)
+	}()
+	next := func() string {
+		t.Helper()
+		select {
+		case l := <-out:
+			return l
+		case <-time.After(5 * time.Second):
+			t.Fatal("no line from the proxy: it is held up")
+			return ""
+		}
+	}
+	send := func(s string) { fmt.Fprintln(feed, s) }
+
+	send(`{"jsonrpc":"2.0","id":"sub","method":"subscriptions/listen","params":{}}`)
+	if l := next(); !strings.Contains(l, "acknowledged") || !strings.Contains(l, `"for":"sub"`) {
+		t.Fatalf("ack = %q", l)
+	}
+	send(`{"jsonrpc":"2.0","id":2,"method":"skills/list","params":{}}`)
+	if l := next(); !strings.Contains(l, `"id":2`) || !strings.Contains(l, "skills") {
+		t.Fatalf("a request after the stream = %q", l)
+	}
+	send(`{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"sub"}}`)
+	select {
+	case how := <-closed:
+		if how != "cancelled" {
+			t.Fatalf("stream ended %s", how)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the client's cancel did not close the stream")
+	}
+	// A stream that ends with its answer gets no error after it (one would
+	// arrive before the next stream's, a round trip later).
+	send(`{"jsonrpc":"2.0","id":"answers","method":"subscriptions/listen","params":{}}`)
+	if l := next(); !strings.Contains(l, "acknowledged") {
+		t.Fatalf("ack = %q", l)
+	}
+	if l := next(); !strings.Contains(l, `"id":"answers","result"`) {
+		t.Fatalf("answer = %q", l)
+	}
+	send(`{"jsonrpc":"2.0","id":"drops","method":"subscriptions/listen","params":{}}`)
+	var got []string
+	for len(got) < 2 {
+		l := next()
+		if strings.Contains(l, `"answers"`) {
+			t.Fatalf("after its answer: %q", l)
+		}
+		if strings.Contains(l, `"drops"`) {
+			got = append(got, l)
+		}
+	}
+	if !strings.Contains(got[0], "acknowledged") || !strings.Contains(got[1], "-32000") || !strings.Contains(got[1], "without an answer") {
+		t.Fatalf("a dropped stream = %q", got)
+	}
+	feed.Close()
+	select {
+	case code := <-done:
+		if code != 0 {
+			t.Fatalf("run = %d", code)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("run did not end with stdin")
+	}
+	// The cancelled stream wrote nothing after its cancel.
+	for l := range out {
+		if strings.Contains(l, `"sub"`) || strings.Contains(l, `"answers"`) {
+			t.Fatalf("after its cancel: %q", l)
 		}
 	}
 }

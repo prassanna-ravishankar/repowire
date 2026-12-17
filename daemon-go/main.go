@@ -659,6 +659,9 @@ func runDaemon() {
 
 	// A request aimed at another machine never runs here (rfcs/machines.md).
 	srv := &http.Server{Addr: *addr, Handler: hub.MachineGuard(selfMachine, mux)}
+	// An open subscriptions/listen stream would hold the drain to its
+	// deadline: shutdown ends them first.
+	srv.RegisterOnShutdown(h.EndMCPStreams)
 
 	// (14) Graceful shutdown on SIGINT/SIGTERM: stop accepting, drain, stop the
 	// dispatch loops, close DB.

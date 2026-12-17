@@ -23,7 +23,7 @@ npx skills add https://github.com/prassanna-ravishankar/repowire/tree/main/daemo
 npx skills add https://github.com/prassanna-ravishankar/repowire/tree/main/daemon-go/skills/cross-agent-review
 ```
 
-The repository root is not the pack: it also holds the relay companion's skills of the same names. If you installed with `npx skills add prassanna-ravishankar/repowire` before this release, `cross-agent-plan` and `cross-agent-review` may now resolve to the relay versions on update. Run the pack command above once: it replaces the installed copies and tracks the new path.
+The repository root is not the pack: it also holds the relay companion's skills of the same names. If you installed with `npx skills add prassanna-ravishankar/repowire` before this release, `cross-agent-plan` and `cross-agent-review` may now resolve to the relay versions on update. Run the pack command above once, in the scope you installed in (add `-g` if you installed globally): it replaces the installed copies and tracks the new path.
 
 Claude Code plugin marketplace installs can also bundle the same skills:
 

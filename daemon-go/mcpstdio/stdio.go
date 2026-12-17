@@ -3,11 +3,14 @@ package mcpstdio
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
+	"strings"
+	"sync"
 
 	"github.com/repowire/repowire/daemon-go/config"
 	"github.com/repowire/repowire/daemon-go/hooks"
@@ -40,20 +43,28 @@ func run(in io.Reader, out io.Writer) int {
 	endpoint := fmt.Sprintf("http://%s:%d/mcp", cfg.Daemon.Host, cfg.Daemon.Port)
 	scanner := bufio.NewScanner(in)
 	scanner.Buffer(make([]byte, 64*1024), 16<<20)
-	writer := bufio.NewWriter(out)
-	defer writer.Flush()
+	writer := &output{w: bufio.NewWriter(out)}
+	streams := &openStreams{cancel: map[string]context.CancelFunc{}}
+	// At the end of stdin every open stream is closed, and waited for, so
+	// nothing is written after run returns.
+	defer streams.closeAll()
 	client := &http.Client{}
 	for scanner.Scan() {
-		line := bytes.TrimSpace(scanner.Bytes())
+		line := bytes.Clone(bytes.TrimSpace(scanner.Bytes()))
 		if len(line) == 0 {
 			continue
 		}
 		env := readEnvelope(line)
+		if env.Method == "notifications/cancelled" {
+			streams.close(env.Params.RequestID) // and the daemon is told too
+		}
 		threadID, _ := env.Params.Meta["threadId"].(string)
 		identity, proof, problem := resolveIdentity(threadID)
-		req, err := http.NewRequest(http.MethodPost, endpoint, bytes.NewReader(line))
+		ctx, cancel := context.WithCancel(context.Background())
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(line))
 		if err != nil {
-			writeError(writer, line, err.Error())
+			cancel()
+			writer.fail(line, err.Error())
 			continue
 		}
 		req.Header.Set("Content-Type", "application/json")
@@ -78,30 +89,35 @@ func run(in io.Reader, out io.Writer) int {
 		}
 		resp, err := client.Do(req)
 		if err != nil {
-			writeError(writer, line, err.Error())
+			cancel()
+			writer.fail(line, err.Error())
+			continue
+		}
+		// An event stream (a 2026-07-28 subscriptions/listen) stays open:
+		// it is passed on as its events arrive, while the next lines are
+		// read.
+		if resp.StatusCode >= 200 && resp.StatusCode < 300 && strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
+			streams.open(env.ID, cancel, func(ctx context.Context) { stream(ctx, resp.Body, line, env.ID, writer) })
 			continue
 		}
 		body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse+1))
 		resp.Body.Close()
+		cancel()
 		if err == nil && int64(len(body)) > maxResponse {
 			err = fmt.Errorf("the response is over %d bytes", maxResponse)
 		}
 		if err != nil {
-			writeError(writer, line, err.Error())
+			writer.fail(line, err.Error())
 			continue
 		}
 		// From 2026-07-28 a JSON-RPC error comes with a 4xx status: it is
 		// the server's answer, passed on as it is, so its code reaches the
 		// client. Only a status with no JSON-RPC answer becomes the proxy's.
 		if (resp.StatusCode < 200 || resp.StatusCode >= 300) && !isRPCResponse(body) {
-			writeError(writer, line, fmt.Sprintf("HTTP %d: %s", resp.StatusCode, bytes.TrimSpace(body)))
+			writer.fail(line, fmt.Sprintf("HTTP %d: %s", resp.StatusCode, bytes.TrimSpace(body)))
 			continue
 		}
-		if len(bytes.TrimSpace(body)) > 0 {
-			writer.Write(bytes.TrimSpace(body)) //nolint:errcheck
-			writer.WriteByte('\n')              //nolint:errcheck
-			writer.Flush()
-		}
+		writer.line(body)
 	}
 	if err := scanner.Err(); err != nil {
 		fmt.Fprintln(os.Stderr, "repowire mcp:", err)
@@ -124,11 +140,13 @@ func isRPCResponse(body []byte) bool {
 // envelope is what the proxy reads of a request line: the thread it runs in,
 // and what the 2026-07-28 HTTP transport repeats in headers.
 type envelope struct {
-	Method string `json:"method"`
+	ID     json.RawMessage `json:"id"`
+	Method string          `json:"method"`
 	Params struct {
-		Meta map[string]any `json:"_meta"`
-		Name string         `json:"name"`
-		URI  string         `json:"uri"`
+		Meta      map[string]any  `json:"_meta"`
+		Name      string          `json:"name"`
+		URI       string          `json:"uri"`
+		RequestID json.RawMessage `json:"requestId"` // notifications/cancelled
 	} `json:"params"`
 }
 
@@ -163,7 +181,27 @@ func (e envelope) httpHeaders() map[string]string {
 	return headers
 }
 
-func writeError(writer *bufio.Writer, request []byte, message string) {
+// output is the runtime's stdout: one message a line, whole, whichever
+// request or stream writes it.
+type output struct {
+	mu sync.Mutex
+	w  *bufio.Writer
+}
+
+func (o *output) line(msg []byte) {
+	msg = bytes.TrimSpace(msg)
+	if len(msg) == 0 {
+		return
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.w.Write(msg)      //nolint:errcheck
+	o.w.WriteByte('\n') //nolint:errcheck
+	o.w.Flush()
+}
+
+// fail answers request with the proxy's error; a notification gets none.
+func (o *output) fail(request []byte, message string) {
 	var envelope struct {
 		ID any `json:"id"`
 	}
@@ -175,7 +213,110 @@ func writeError(writer *bufio.Writer, request []byte, message string) {
 		"jsonrpc": "2.0", "id": envelope.ID,
 		"error": map[string]any{"code": -32000, "message": message},
 	})
-	writer.Write(raw)      //nolint:errcheck
-	writer.WriteByte('\n') //nolint:errcheck
-	writer.Flush()
+	o.line(raw)
+}
+
+// openStreams are the event streams being passed on, by request id, so a
+// client's notifications/cancelled can close one.
+type openStreams struct {
+	mu     sync.Mutex
+	cancel map[string]context.CancelFunc
+	wg     sync.WaitGroup
+}
+
+func idKey(id json.RawMessage) string {
+	var b bytes.Buffer
+	if json.Compact(&b, id) != nil {
+		return string(id)
+	}
+	return b.String()
+}
+
+func (s *openStreams) open(id json.RawMessage, cancel context.CancelFunc, run func(context.Context)) {
+	ctx, stop := context.WithCancel(context.Background())
+	key := idKey(id)
+	s.mu.Lock()
+	s.cancel[key] = func() { stop(); cancel() }
+	s.mu.Unlock()
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		defer s.close(id)
+		run(ctx)
+	}()
+}
+
+func (s *openStreams) close(id json.RawMessage) {
+	if len(id) == 0 {
+		return
+	}
+	key := idKey(id)
+	s.mu.Lock()
+	cancel := s.cancel[key]
+	delete(s.cancel, key)
+	s.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func (s *openStreams) closeAll() {
+	s.mu.Lock()
+	for key, cancel := range s.cancel {
+		cancel()
+		delete(s.cancel, key)
+	}
+	s.mu.Unlock()
+	s.wg.Wait()
+}
+
+// stream passes an event stream's messages on as they arrive. A stream that
+// ends with no answer to its request, unless the client closed it, gets the
+// proxy's error, so the client knows to listen again (after a daemon
+// restart, say).
+func stream(ctx context.Context, body io.ReadCloser, request []byte, id json.RawMessage, writer *output) {
+	stop := context.AfterFunc(ctx, func() { body.Close() })
+	defer stop()
+	defer body.Close()
+	scanner := bufio.NewScanner(body)
+	scanner.Buffer(make([]byte, 64*1024), int(maxResponse))
+	var data [][]byte
+	answered := false
+	flush := func() {
+		if len(data) == 0 {
+			return
+		}
+		msg := bytes.Join(data, []byte("\n"))
+		data = nil
+		if isRPCResponse(msg) && idKey(responseID(msg)) == idKey(id) {
+			answered = true
+		}
+		writer.line(msg)
+	}
+	for scanner.Scan() {
+		line := scanner.Bytes()
+		switch {
+		case len(line) == 0:
+			flush()
+		case bytes.HasPrefix(line, []byte("data:")):
+			data = append(data, bytes.Clone(bytes.TrimPrefix(bytes.TrimPrefix(line, []byte("data:")), []byte(" "))))
+		}
+	}
+	flush()
+	if answered || ctx.Err() != nil {
+		return
+	}
+	reason := "the event stream ended without an answer"
+	if err := scanner.Err(); err != nil {
+		reason += ": " + err.Error()
+	}
+	writer.fail(request, reason)
+}
+
+func responseID(msg []byte) json.RawMessage {
+	var r struct {
+		ID json.RawMessage `json:"id"`
+	}
+	_ = json.Unmarshal(msg, &r)
+	return r.ID
 }
