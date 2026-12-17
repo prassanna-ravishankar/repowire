@@ -160,22 +160,56 @@ func TestAHintWithoutItsServerIsNeverJudgedGone(t *testing.T) {
 	}
 }
 
-// A runtime sure of its tmux pane leaves a rex block's hint; the Codex
-// bridge, whose scan cannot see blocks, still takes it with the live claim
-// among blocks, and leaves tmux panes' hints to their panes.
-func TestALiveClaimAmongRexBlocksLeavesTmuxHints(t *testing.T) {
+// A runtime sure of its tmux pane leaves rex blocks' hints. The Codex bridge,
+// whose scan cannot see blocks, takes the oldest block's hint first come,
+// judging none: skipping a gone block's would hand a thread started by hand
+// a live spawn's hint. Tmux panes' hints stay for their panes.
+func TestAFirstComeClaimAmongRexBlocksJudgesNone(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	cwd := t.TempDir()
-	const block = "block:01a27fb9-8a0b-7afc-9340-08e7336abbac"
-	target := queueHints(t, cwd, "%22", block)
-	stubGone(t)
+	const gone, live = "block:01a27fb9-8a0b-7afc-9340-08e7336abbac", "block:02b38fc0-9b1c-7bfd-a451-19f8447bbcbd"
+	target := queueHints(t, cwd, "%22", gone, live)
+	asked := stubGone(t, gone)
 	if hint := ConsumeSpawnHint(cwd, "codex", proto.Pane{ID: "%40"}); hint != nil {
 		t.Fatalf("pane %%40 took %#v", hint)
 	}
-	if hint := ConsumeLiveSpawnHint(cwd, "codex", proto.IsRexBlock); stringValue(hint, "pane_id") != block {
-		t.Fatalf("took %#v, want the block's hint", hint)
+	if hint := ConsumeFirstSpawnHint(cwd, "codex", proto.IsRexBlock); stringValue(hint, "pane_id") != gone {
+		t.Fatalf("took %#v, want the oldest block's hint", hint)
 	}
-	if got := queuedPanes(t, target); len(got) != 1 || got[0] != "%22" {
-		t.Fatalf("queue = %v, want the tmux pane's hint left", got)
+	if len(*asked) != 0 {
+		t.Fatalf("the first-come claim judged %v", *asked)
+	}
+	if got := fmt.Sprint(queuedPanes(t, target)); got != "[%22 "+live+"]" {
+		t.Fatalf("queue = %s", got)
+	}
+}
+
+// A hint the daemon queues while a claim is judging the queue survives the
+// claim's write-back: the claim applies its verdicts under the lock, to the
+// queue as it is by then.
+func TestAHintQueuedDuringAClaimSurvivesIt(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	cwd := t.TempDir()
+	target := queueHints(t, cwd, "%20", "%24")
+	previous := spawnHintPaneGone
+	spawnHintPaneGone = func(p proto.Pane) bool {
+		if p.ID == "%20" { // while %20 is judged, a new spawn queues %30
+			raw, _ := os.ReadFile(target)
+			var queue []map[string]any
+			_ = json.Unmarshal(raw, &queue)
+			queue = append(queue, map[string]any{"circle": "new", "pane_id": "%30", "tmux_socket": testHintServer, "ts": float64(time.Now().Unix())})
+			raw, _ = json.Marshal(queue)
+			_ = os.WriteFile(target, raw, 0o600)
+			return true
+		}
+		return false
+	}
+	t.Cleanup(func() { spawnHintPaneGone = previous })
+
+	if hint := ConsumeSpawnHint(cwd, "codex", proto.Pane{}); stringValue(hint, "pane_id") != "%24" {
+		t.Fatalf("took %#v, want %%24", hint)
+	}
+	if got := fmt.Sprint(queuedPanes(t, target)); got != "[%30]" {
+		t.Fatalf("queue = %s, want the hint queued during the claim kept", got)
 	}
 }

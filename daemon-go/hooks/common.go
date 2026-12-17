@@ -22,6 +22,7 @@ import (
 
 	"github.com/repowire/repowire/daemon-go/birthcert"
 	"github.com/repowire/repowire/daemon-go/config"
+	"github.com/repowire/repowire/daemon-go/internal/fsutil"
 	"github.com/repowire/repowire/daemon-go/proto"
 	"github.com/repowire/repowire/daemon-go/rexcmd"
 	"github.com/repowire/repowire/daemon-go/tmuxcmd"
@@ -681,6 +682,20 @@ func ConsumeLiveSpawnHint(path, backend string, among func(pane string) bool) ma
 	})
 }
 
+// ConsumeFirstSpawnHint claims the oldest hint whose pane among accepts,
+// judging none: first come, as every claim was before #1531. It is for a
+// reader that cannot tell whether such a hint is its own, so skipping a gone
+// one would only hand it a live spawn's instead (the Codex bridge, on rex
+// blocks its tmux scan cannot see; #1355 would let it tell).
+func ConsumeFirstSpawnHint(path, backend string, among func(pane string) bool) map[string]any {
+	return takeSpawnHint(path, backend, func(hint map[string]any) hintVerdict {
+		if among(stringValue(hint, "pane_id")) {
+			return hintTake
+		}
+		return hintKeep
+	})
+}
+
 // spawnHintPaneGone is paneGone, a seam so tests need no tmux.
 var spawnHintPaneGone = paneGone
 
@@ -715,6 +730,51 @@ func takeSpawnHint(path, backend string, choose func(map[string]any) hintVerdict
 	hash := sha256.Sum256([]byte(abs + "::" + backend))
 	key := hex.EncodeToString(hash[:])[:16]
 	target := cachePath("spawn-hints", key+".json")
+	// Judge on a first read, outside the lock: choose may ask tmux or rex
+	// whether a pane is gone, and the daemon must not wait on that to queue
+	// a new spawn's hint. Then apply the verdicts under the lock to the queue
+	// as it is by then; a hint queued in between is kept.
+	verdicts := map[string]hintVerdict{}
+	for _, item := range readSpawnHints(target) {
+		if verdict := choose(item); verdict != hintKeep {
+			verdicts[spawnHintKey(item)] = verdict
+			if verdict == hintTake {
+				break
+			}
+		}
+	}
+	if len(verdicts) == 0 {
+		return nil // nothing matched: leave the queue as it was
+	}
+	var selected map[string]any
+	fsutil.Locked(target, func() {
+		var fresh []map[string]any
+		changed := false
+		for _, item := range readSpawnHints(target) {
+			switch verdict := verdicts[spawnHintKey(item)]; {
+			case verdict == hintTake && selected == nil:
+				selected, changed = item, true
+			case verdict == hintDrop:
+				changed = true
+			default:
+				fresh = append(fresh, item)
+			}
+		}
+		if !changed {
+			return
+		}
+		if len(fresh) == 0 {
+			_ = os.Remove(target)
+		} else if raw, err := json.Marshal(fresh); err == nil {
+			_ = os.WriteFile(target, raw, 0o600)
+		}
+	})
+	return selected
+}
+
+// readSpawnHints is the queue at target without expired or malformed hints,
+// accepting the legacy single-hint format.
+func readSpawnHints(target string) []map[string]any {
 	raw, err := os.ReadFile(target)
 	if err != nil {
 		return nil
@@ -726,38 +786,22 @@ func takeSpawnHint(path, backend string, choose func(map[string]any) hintVerdict
 			queue = []map[string]any{one}
 		}
 	}
-	var selected map[string]any
-	var fresh []map[string]any
-	dropped := false
+	var valid []map[string]any
 	now := time.Now()
 	for _, item := range queue {
 		ts, ok := item["ts"].(float64)
-		circle, valid := item["circle"].(string)
-		if !ok || !valid || circle == "" || now.Sub(time.Unix(int64(ts), 0)) > hintTTL {
-			continue
-		}
-		if selected != nil {
-			fresh = append(fresh, item)
-			continue
-		}
-		switch choose(item) {
-		case hintTake:
-			selected = item
-		case hintDrop:
-			dropped = true
-		default:
-			fresh = append(fresh, item)
+		circle, isString := item["circle"].(string)
+		if ok && isString && circle != "" && now.Sub(time.Unix(int64(ts), 0)) <= hintTTL {
+			valid = append(valid, item)
 		}
 	}
-	if selected == nil && !dropped {
-		return nil // nothing matched: leave the queue as it was
-	}
-	if len(fresh) == 0 {
-		_ = os.Remove(target)
-	} else if raw, err := json.Marshal(fresh); err == nil {
-		_ = os.WriteFile(target, raw, 0o600)
-	}
-	return selected
+	return valid
+}
+
+// spawnHintKey names one queued hint across two reads of the queue.
+func spawnHintKey(hint map[string]any) string {
+	ts, _ := hint["ts"].(float64)
+	return fmt.Sprintf("%s\x00%s\x00%v", stringValue(hint, "pane_id"), stringValue(hint, "peer_id"), ts)
 }
 
 // markOffline retires peerID terminally on behalf of the execution in paneID

@@ -590,13 +590,14 @@ func (b *Bridge) addThread(thread map[string]any, fresh bool) {
 	// The thread's own pane, when one pane runs codex in its cwd, picks its
 	// spawn's hint out of those queued for the path (#1531). The scan sees
 	// tmux only: with no hint for that pane, a rex block's spawn may still be
-	// this thread's.
+	// this thread's, or the pane's thread may have been started by hand; it
+	// cannot tell, so it takes the oldest block's hint, as before.
 	tmux := threadTmuxPlacement(cwd, b.boundary)
 	if cert == nil && !fresh {
 		b.hintMu.Lock()
 		hint = hooks.ConsumeSpawnHint(cwd, "codex", proto.Pane{ID: tmux.paneID})
 		if hint == nil && tmux.paneID != "" {
-			hint = hooks.ConsumeLiveSpawnHint(cwd, "codex", proto.IsRexBlock)
+			hint = hooks.ConsumeFirstSpawnHint(cwd, "codex", proto.IsRexBlock)
 		}
 		b.hintMu.Unlock()
 	}
