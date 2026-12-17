@@ -11,17 +11,19 @@
 // frame, an answer re-encoded for its source) are not held: nothing else
 // runs in that turn, so no admission can be refused for them.
 //
-// Before #1507 each request held its frame while it waited, but every
-// suspended handler also kept the raw message and the parsed body, so four
-// 10 MiB crossings both ways could pass the 128 MB isolate limit under a
-// budget that read 53 MiB. BODY_BUDGET is from G1: four 10 MiB uploads at
-// once (about 53 MiB of frames, beside four 10 MiB downloads) ran without a
-// reset, so 64 MiB admits those and refuses a fifth large one with 429,
-// which a caller retries. The conformance sections "budget edge" and
-// "cross-machine" (4 and 5 concurrent 10 MiB crossings) prove it only where
-// they pass against a deployed relay (the native shadow): wrangler dev does
-// not enforce the isolate limit.
-export const BODY_BUDGET = 64 << 20;
+// BODY_BUDGET is 32 MiB, from the native shadow (#1507): with nothing held
+// across a wait, bursts of 10 MiB crossings both ways still reset the
+// isolate (128 MB) at four at once, 7 rounds in 10, because each large frame
+// briefly exists as the raw message, the parsed body, the re-encoded frame
+// and its send buffer. Two at once never did. 32 MiB admits two 10 MiB
+// bodies (13.3 MiB each, base64) and refuses a third 429, which callers
+// retry, while small requests keep flowing. It is admission control for a
+// fixed isolate, not a tuning knob: carrying more large bodies at once needs
+// them out of the frame (chunked, or out of band), not a larger budget. The
+// conformance sections "budget edge" and "crossing memory" prove it only
+// where they pass against a deployed relay: wrangler dev does not enforce
+// the isolate limit.
+export const BODY_BUDGET = 32 << 20;
 
 export class Budget {
 	private held = 0;
