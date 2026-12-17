@@ -1,0 +1,140 @@
+package rexcmd
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestParseBlockFromRexJSON(t *testing.T) {
+	view, _ := os.ReadFile("testdata/session.json")
+	proc, _ := os.ReadFile("testdata/process.json")
+	const id = "block:01a27fb9-8a0b-7afc-9340-08e7336abbac"
+	b, err := parseBlock(id, view, proc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := Block{ID: id, SessionID: "session:01a27ef1-d0b0-796a-858f-3c1bfdeb46d1", SessionLabel: "mesh",
+		WindowID: "window:01a27fb9-8a2d-7ed8-9da4-aa8b12a6e85c", WindowLabel: "project",
+		RootPID: 44306, Command: "claude", Cwd: "/work/project"}
+	if b != want {
+		t.Fatalf("got %+v\nwant %+v", b, want)
+	}
+	if b, _ := parseBlock(id, view, []byte(`{"last_exit":{"exit_code":3}}`)); !b.Exited || b.RootPID != 0 {
+		t.Fatalf("an exited block: %+v", b)
+	}
+}
+
+func TestOnlyRexsAnswerIsNotFound(t *testing.T) {
+	if !NotFound(&Error{Err: errors.New("exit status 3"), Stderr: `Error: block target "block:x" not found`}) {
+		t.Error("rex's not-found was not read as not found")
+	}
+	for _, err := range []error{nil, errors.New("signal: killed"), &Error{Err: errors.New("exit status 1"), Stderr: "connection refused"}} {
+		if NotFound(err) {
+			t.Errorf("%v read as not found", err)
+		}
+	}
+}
+
+// Repowire acts on three session events: a closed block, a renamed tab and a
+// renamed session (shapes from rex 1.0.1); the stream's others do not count.
+func TestParseEventReadsOnlyWhatRepowireActsOn(t *testing.T) {
+	for line, want := range map[string]Event{
+		`{"type":"session_event","payload":{"session_id":"session:1","event":{"type":"block_closed","payload":{"block_id":"block:01a27fc1-1ac3-7c5c-8a72-f44b5339a6d0"}}}}`: {Type: BlockClosedEvent, SessionID: "session:1", BlockID: "block:01a27fc1-1ac3-7c5c-8a72-f44b5339a6d0"},
+		`{"type":"session_event","payload":{"session_id":"session:1","event":{"type":"window_label_changed","payload":{"window_id":"window:2","label":"renamed"}}}}`:        {Type: WindowLabelEvent, SessionID: "session:1", WindowID: "window:2", Label: "renamed"},
+		`{"type":"session_event","payload":{"session_id":"session:1","event":{"type":"session_label_changed","payload":{"label":"mesh2"}}}}`:                                {Type: SessionLabelEvent, SessionID: "session:1", Label: "mesh2"},
+	} {
+		if got, ok := ParseEvent([]byte(line)); !ok || got != want {
+			t.Errorf("%s read as %+v %v", line, got, ok)
+		}
+	}
+	for _, line := range []string{
+		`{"type":"session_event","payload":{"session_id":"session:1","event":{"type":"block_event","payload":{"block_id":"block:x","name":"child_exited"}}}}`,
+		`{"type":"session_event","payload":{"session_id":"session:1","event":{"type":"block_closed","payload":{}}}}`,
+		`{"type":"session_event","payload":{"session_id":"session:1","event":{"type":"window_label_changed","payload":{"label":"x"}}}}`,
+		`not json`,
+	} {
+		if _, ok := ParseEvent([]byte(line)); ok {
+			t.Errorf("%s read as an event to act on", line)
+		}
+	}
+}
+
+func TestFocusedBlockNamesAWindowsBlock(t *testing.T) {
+	view, err := os.ReadFile("testdata/session.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := focusedBlock(view, "window:01a27fb9-8a2d-7ed8-9da4-aa8b12a6e85c"); got != "block:01a27fb9-8a0b-7afc-9340-08e7336abbac" {
+		t.Fatalf("focused block = %q", got)
+	}
+	if got := focusedBlock(view, "window:01a27fb9-0000-7000-8000-000000000000"); got != "" {
+		t.Fatalf("an unknown window named %q", got)
+	}
+	if _, err := BlockOf("", "%3"); err == nil {
+		t.Fatal("a tmux pane passed for a rex place")
+	}
+	if got, _ := BlockOf("", "block:x"); got != "block:x" {
+		t.Fatalf("a block resolved to %q", got)
+	}
+}
+
+// The CLI is found in a block's $REX_BIN_DIR, then on PATH, then where
+// Rex.app keeps it on macOS (it is not on PATH there).
+func TestBinaryFindsRexOffPath(t *testing.T) {
+	home, bin := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv("REX_BIN_DIR", "")
+	if got := Binary(); got != "rex" {
+		t.Fatalf("no rex anywhere: %q, want the bare name", got)
+	}
+	app := filepath.Join(home, macAppCLI)
+	if err := os.MkdirAll(filepath.Dir(app), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(app, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := Binary(); got != app {
+		t.Fatalf("Rex.app's CLI: %q, want %q", got, app)
+	}
+	onPath := filepath.Join(bin, "rex")
+	if err := os.WriteFile(onPath, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	if got := Binary(); got != onPath {
+		t.Fatalf("rex on PATH: %q, want %q", got, onPath)
+	}
+	t.Setenv("REX_BIN_DIR", filepath.Dir(app))
+	if got := Binary(); got != app {
+		t.Fatalf("a block's REX_BIN_DIR: %q, want %q", got, app)
+	}
+}
+
+// rex 1.0.1's whoami names its instance's start; that is the epoch.
+func TestStartedReadsWhoami(t *testing.T) {
+	got, err := startedAt([]byte(`{"endpoint":"unix:///x/server.sock","instance_id":"a70edf3b-19a7-4721-b784-8958e6c92163","started_at":"2026-12-17T00:28:32.321815Z"}`))
+	if err != nil || got < 1797467312 || got > 1797467313 {
+		t.Fatalf("started_at = %v, %v", got, err)
+	}
+	if _, err := startedAt([]byte(`{"endpoint":"x"}`)); err == nil {
+		t.Fatal("a whoami without started_at gave an epoch")
+	}
+}
+
+// A daemon that finds no rex says so; it never exits over it.
+func TestAMissingRexIsAClearError(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv("REX_BIN_DIR", "")
+	if _, err := Output("", "ls", "--json"); err == nil || !strings.Contains(err.Error(), "rex CLI not found") {
+		t.Fatalf("missing rex: %v", err)
+	}
+	if _, found, err := Inspect("", "block:01a27fb9-8a0b-7afc-9340-08e7336abbac"); err == nil || !found {
+		t.Fatalf("a missing rex said the block is gone: found %v err %v", found, err)
+	}
+}

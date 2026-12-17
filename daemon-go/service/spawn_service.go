@@ -60,6 +60,10 @@ type PanePlacement struct {
 	PaneID      string
 	TmuxSession string
 	DisplayName string
+	// Epoch is the server instance the place was reserved under, for a plug
+	// whose server restores places under the same id (rex): a launch under
+	// another instance would fill a restored place. Zero for tmux.
+	Epoch float64
 }
 
 // SpawnResult is the outcome of a spawn: the (possibly suffixed) display name, the
@@ -71,6 +75,10 @@ type SpawnResult struct {
 	PaneID      string
 	Circle      string
 	Message     *string
+	// Epoch is the server instance the place was launched under, for a plug
+	// whose server restores places under the same id (rex): proof of the
+	// place holds only while that instance does. Zero for tmux.
+	Epoch float64
 }
 
 // SpawnError carries an HTTP status + structured detail so the routes can surface
@@ -439,10 +447,14 @@ func (s *SpawnService) PrepareSpawn(cfg SpawnConfig) (SpawnConfig, error) {
 	}
 	if cfg.TargetPane == "" {
 		id := strings.TrimPrefix(cfg.Circle, "window-")
-		if id == "" || strings.Trim(id, "0123456789") != "" {
-			return SpawnConfig{}, &SpawnError{Status: 422, Detail: "window-boundary circle must be a stable window-N id"}
+		switch {
+		case proto.RexWindowOfCircle(cfg.Circle) != "":
+			cfg.TargetPane = proto.RexWindowOfCircle(cfg.Circle)
+		case id == "" || strings.Trim(id, "0123456789") != "":
+			return SpawnConfig{}, &SpawnError{Status: 422, Detail: "window-boundary circle must be a stable window id"}
+		default:
+			cfg.TargetPane = "@" + id
 		}
-		cfg.TargetPane = "@" + id
 	}
 	evidence := s.container.Probe(cfg.TargetPane)
 	if evidence == nil {
@@ -450,7 +462,7 @@ func (s *SpawnService) PrepareSpawn(cfg SpawnConfig) (SpawnConfig, error) {
 	}
 	circle := evidence.Circle(proto.CircleBoundaryWindow)
 	if circle == "" {
-		return SpawnConfig{}, &SpawnError{Status: 409, Detail: "window-boundary spawn target has invalid tmux evidence"}
+		return SpawnConfig{}, &SpawnError{Status: 409, Detail: "window-boundary spawn target has invalid window evidence"}
 	}
 	if cfg.Circle == "" {
 		cfg.Circle = circle
@@ -562,7 +574,7 @@ func (s *SpawnService) Reserve(cfg SpawnConfig) (SpawnConfig, error) {
 	}
 	placement, err := s.container.Reserve(cfg)
 	if err != nil {
-		return SpawnConfig{}, &SpawnError{Status: 500, Detail: err.Error()}
+		return SpawnConfig{}, spawnFailure(err)
 	}
 	cfg.Reserved = &placement
 	return s.withEnv(cfg), nil
@@ -573,11 +585,11 @@ func (s *SpawnService) Reserve(cfg SpawnConfig) (SpawnConfig, error) {
 func (s *SpawnService) Launch(cfg SpawnConfig) (SpawnResult, error) {
 	result, err := s.container.Launch(cfg)
 	if err != nil {
-		return SpawnResult{}, &SpawnError{Status: 500, Detail: err.Error()}
+		return SpawnResult{}, spawnFailure(err)
 	}
 
 	if result.PaneID != "" {
-		s.own.MarkSpawned(LocalPane(result.PaneID))
+		s.own.MarkSpawned(LocalPane(result.PaneID), result.Epoch)
 		var peerID *string
 		if cfg.PeerID != nil {
 			id := string(*cfg.PeerID)
@@ -593,6 +605,7 @@ func (s *SpawnService) Launch(cfg SpawnConfig) (SpawnResult, error) {
 			TmuxSession: result.TmuxSession,
 			PeerID:      peerID,
 			Profile:     cfg.Profile,
+			ServerEpoch: result.Epoch,
 		})
 	}
 	result.Circle = cfg.Circle
@@ -640,6 +653,12 @@ func writeHint(path, backend, circle, paneID string, role *string, peerID *proto
 	}
 	if paneID != "" {
 		payload["pane_id"] = paneID
+		// The rex server the block is on, so a registration from the hint
+		// (the Codex bridge) names it and destructive proof can find the
+		// block. A tmux hint stays as it was.
+		if server := LocalPane(paneID).Socket; proto.IsRexBlock(paneID) && server != "" {
+			payload["tmux_socket"] = server
+		}
 	}
 	if role != nil && *role != "" {
 		payload["role"] = *role
@@ -657,6 +676,28 @@ func writeHint(path, backend, circle, paneID string, role *string, peerID *proto
 	queue := readHintQueue(target)
 	queue = append(queue, payload)
 	blob, err := json.Marshal(queue)
+	if err != nil {
+		return
+	}
+	_ = os.WriteFile(target, blob, 0o644)
+}
+
+// dropHint takes back the queued hint for paneID (a launch that never
+// reached its place), so a later registration from the same path cannot
+// take it.
+func dropHint(path, backend, paneID string) {
+	target := hintPath(path, backend)
+	queue := readHintQueue(target)
+	kept := queue[:0]
+	for _, hint := range queue {
+		if pane, _ := hint["pane_id"].(string); pane != paneID {
+			kept = append(kept, hint)
+		}
+	}
+	if len(kept) == len(queue) {
+		return
+	}
+	blob, err := json.Marshal(kept)
 	if err != nil {
 		return
 	}
@@ -710,4 +751,14 @@ func ShellQuote(v string) string {
 		return v
 	}
 	return "'" + strings.ReplaceAll(v, "'", `'\''`) + "'"
+}
+
+// spawnFailure is a plug's error as a spawn error: a refusal the plug already
+// gave a status keeps it, anything else is the plug failing (500).
+func spawnFailure(err error) *SpawnError {
+	var refusal *SpawnError
+	if errors.As(err, &refusal) {
+		return refusal
+	}
+	return &SpawnError{Status: 500, Detail: err.Error()}
 }

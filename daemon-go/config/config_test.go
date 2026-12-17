@@ -622,3 +622,28 @@ func TestLegacyRelayURLBecomesTheRelayHost(t *testing.T) {
 		})
 	}
 }
+
+// daemon.container picks the plug new spawns go to: tmux unless set, rex when
+// asked, and an unknown plug keeps tmux with a warning rather than failing.
+func TestDaemonContainer(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	t.Setenv("REPOWIRE_CONFIG", path)
+	t.Setenv("REPOWIRE_DAEMON__CONTAINER", "")
+	for _, tc := range []struct{ yaml, want string }{{"", "tmux"}, {"daemon:\n  container: rex\n", "rex"}, {"daemon:\n  container: screen\n", "tmux"}} {
+		if err := os.WriteFile(path, []byte(tc.yaml), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := Load()
+		if err != nil || cfg.Daemon.Container != tc.want {
+			t.Fatalf("%q: container %q err %v, want %q", tc.yaml, cfg.Daemon.Container, err, tc.want)
+		}
+		warned := slices.ContainsFunc(cfg.Warnings, func(w string) bool { return strings.Contains(w, "daemon.container") })
+		if warned != strings.Contains(tc.yaml, "screen") {
+			t.Fatalf("%q: warned %v", tc.yaml, warned)
+		}
+	}
+	t.Setenv("REPOWIRE_DAEMON__CONTAINER", "rex")
+	if cfg, _ := Load(); cfg.Daemon.Container != "rex" {
+		t.Fatalf("env override: %q", cfg.Daemon.Container)
+	}
+}

@@ -548,7 +548,7 @@ func TestBridgeWaitsForSharedAppServerAndReconnects(t *testing.T) {
 }
 
 // writeRestartHint queues the spawn hint a peer restart leaves for peerID.
-func writeRestartHint(t *testing.T, cwd, peerID, pane string) {
+func writeRestartHint(t *testing.T, cwd, peerID, pane string, server ...string) {
 	t.Helper()
 	abs, _ := filepath.Abs(cwd)
 	sum := sha256.Sum256([]byte(abs + "::codex"))
@@ -563,7 +563,7 @@ func writeRestartHint(t *testing.T, cwd, peerID, pane string) {
 	}
 	raw, _ := json.Marshal(append(queue, map[string]any{
 		"path": abs, "backend": "codex", "circle": "mesh", "pane_id": pane, "peer_id": peerID,
-		"ts": float64(time.Now().Unix()),
+		"ts": float64(time.Now().Unix()), "tmux_socket": strings.Join(server, ""),
 	}))
 	if err := os.WriteFile(target, raw, 0o600); err != nil {
 		t.Fatal(err)
@@ -627,7 +627,7 @@ func TestRegisterDropsADeadPaneInsteadOfRetryingIt(t *testing.T) {
 	var bodies []map[string]any
 	daemon := paneCheckingDaemon(t, "%91", &bodies)
 	stubTmuxPlacement(t, tmuxPlacement{})
-	p := &threadPeer{bridge: &Bridge{daemonHTTP: daemon.URL}, id: "thread-1", cwd: t.TempDir(), circle: "mesh", role: "agent", peerID: "repow-stable", hintedPane: "%91", tmux: map[string]any{"pane_id": "%91"}}
+	p := &threadPeer{bridge: &Bridge{daemonHTTP: daemon.URL}, id: "thread-1", cwd: t.TempDir(), circle: "mesh", role: "agent", peerID: "repow-stable", hintedPane: "%91", hintedServer: "/tmp/tmux-1/default", tmux: map[string]any{"pane_id": "%91"}}
 
 	if err := p.register(context.Background()); err == nil {
 		t.Fatal("the first attempt with the dead pane must fail")
@@ -635,8 +635,8 @@ func TestRegisterDropsADeadPaneInsteadOfRetryingIt(t *testing.T) {
 	if err := p.register(context.Background()); err != nil {
 		t.Fatalf("second attempt: %v", err)
 	}
-	if len(bodies) != 2 || bodies[1]["pane_id"] != nil {
-		t.Fatalf("registrations = %#v, want the retry without a pane", bodies)
+	if len(bodies) != 2 || bodies[1]["pane_id"] != nil || bodies[1]["tmux_socket"] != nil {
+		t.Fatalf("registrations = %#v, want the retry without a pane or its server", bodies)
 	}
 	if evidence := registeredTmuxEvidence(bodies[1]); evidence != nil {
 		t.Fatalf("the retry still carries the dead pane's tmux_evidence %#v", evidence)
@@ -1122,5 +1122,25 @@ func TestTurnReport(t *testing.T) {
 	}
 	if got := turnReport(false); got["status"] != "online" || got["turn_state"] != "idle" {
 		t.Fatalf("idle = %v", got)
+	}
+}
+
+// A spawn hint names its place's server (a rex endpoint here), and the
+// bridge registers the place on it: destructive proof finds a place only on
+// a known server.
+func TestRegisterNamesTheHintedPlacesServer(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	cwd := t.TempDir()
+	const block, server = "block:01a27fb9-8a0b-7afc-9340-08e7336abbac", "unix:///run/rex/server.sock"
+	writeRestartHint(t, cwd, "repow-stable", block, server)
+	var bodies []map[string]any
+	daemon := paneCheckingDaemon(t, "%91", &bodies)
+	stubTmuxPlacement(t, tmuxPlacement{})
+	p := &threadPeer{bridge: &Bridge{daemonHTTP: daemon.URL}, id: "thread-1", cwd: cwd, circle: "mesh", role: "agent", peerID: "repow-stable"}
+	if err := p.register(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(bodies) != 1 || bodies[0]["pane_id"] != block || bodies[0]["tmux_socket"] != server {
+		t.Fatalf("registrations = %#v, want the block on its server", bodies)
 	}
 }

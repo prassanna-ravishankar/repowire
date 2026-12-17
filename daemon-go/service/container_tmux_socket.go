@@ -56,10 +56,16 @@ func TmuxServerSocket() string {
 	return socket
 }
 
-// LocalPane is pane id in the daemon's own tmux server: the server every
-// daemon tmux call (probe, spawn, kill, capture) reaches. Tests replace
-// LocalServerSocket to stand in for a server.
-func LocalPane(id string) proto.Pane { return proto.Pane{Socket: LocalServerSocket(), ID: id} }
+// LocalPane is place id on the daemon's own server: the tmux server every
+// daemon tmux call (probe, spawn, kill, capture) reaches, or for a rex block
+// the rex server the rex plug reaches. Tests replace LocalServerSocket to
+// stand in for a tmux server.
+func LocalPane(id string) proto.Pane {
+	if proto.IsRexBlock(id) {
+		return proto.Pane{Socket: RexServerAddress(), ID: id}
+	}
+	return proto.Pane{Socket: LocalServerSocket(), ID: id}
+}
 
 var LocalServerSocket = TmuxServerSocket
 

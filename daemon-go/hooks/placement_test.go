@@ -4,10 +4,13 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/repowire/repowire/daemon-go/proto"
 )
 
-// circle_source stays "tmux" / "tmux_window" for a tmux place, and outside
-// any plug there is no circle to source (callers fall back to a spawn hint).
+// circle_source stays "tmux" / "tmux_window" for any pane-backed place, a rex
+// block too (daemons accept only those), and outside any plug there is no
+// circle to source (callers fall back to a spawn hint).
 func TestPlacementCircleSourceIsThePlugKind(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -28,7 +31,26 @@ func TestPlacementCircleSourceIsThePlugKind(t *testing.T) {
 	if _, circle, source, err := placementCircle(p); err != nil || circle != "window-7" || source != "tmux_window" {
 		t.Fatalf("window boundary: circle %q source %q err %v", circle, source, err)
 	}
-	if _, circle, _, _ := placementCircle(placement{}); circle != "" {
-		t.Fatalf("no place resolved circle %q", circle)
+	rex := placement{Kind: "rex", SessionName: "mesh", WindowID: "window:01a27fb9-8a2d-7ed8-9da4-aa8b12a6e85c"}
+	if _, _, source, _ := placementCircle(rex); source != "tmux_window" {
+		t.Fatalf("rex block under the window boundary: source %q", source)
+	}
+	if _, circle, source, _ := placementCircle(placement{}); circle != "" || source != "" {
+		t.Fatalf("no place resolved circle %q source %q", circle, source)
+	}
+}
+
+// A ws-hook started for a rex block (by SessionStart, or by rehook from the
+// daemon, which has no rex environment) is told its block and server, never
+// handed a $TMUX built from a rex address; a tmux pane still gets its $TMUX.
+func TestPlaceEnvNamesTheServerByPlug(t *testing.T) {
+	t.Setenv("TMUX", "")
+	rex := proto.Pane{Socket: "unix:///home/dev/rex/server.sock", ID: "block:01a27fb9-8a0b-7afc-9340-08e7336abbac"}
+	got := placeEnv(rex)
+	if len(got) != 2 || got[0] != "REX_BLOCK="+rex.ID || got[1] != "REX_SERVER="+rex.Socket {
+		t.Fatalf("rex block env = %v", got)
+	}
+	if got := placeEnv(proto.Pane{Socket: "/tmp/tmux-1/default", ID: "%3"}); len(got) != 1 || got[0] != "TMUX=/tmp/tmux-1/default,0,0" {
+		t.Fatalf("tmux pane env = %v", got)
 	}
 }

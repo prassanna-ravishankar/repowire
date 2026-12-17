@@ -11,6 +11,7 @@ import (
 	"github.com/repowire/repowire/daemon-go/internal/tmuxtest"
 	"github.com/repowire/repowire/daemon-go/peer"
 	"github.com/repowire/repowire/daemon-go/proto"
+	"github.com/repowire/repowire/daemon-go/rexcmd"
 	"github.com/repowire/repowire/daemon-go/service"
 )
 
@@ -106,5 +107,60 @@ func TestGetPeerByPaneNamesTheServer(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("a third server's %%3: status %d, want 404", resp.StatusCode)
+	}
+}
+
+// A closed rex block (the rex events watch reports it as a pane death) takes
+// its peer offline and clears its state, like a tmux pane of the daemon's
+// own server.
+func TestPaneDiedForARexBlock(t *testing.T) {
+	h := newTestHub(t)
+	var forgotten, cleared []string
+	lh := NewLifecycleHandler(h.reg, h.transport, fakePaneLister{},
+		func(pane proto.Pane) { forgotten = append(forgotten, pane.ID) },
+		func(pane proto.Pane) { cleared = append(cleared, pane.ID) }, proto.CircleBoundarySession)
+	const block, server = "block:01a27fc1-1ac3-7c5c-8a72-f44b5339a6d0", "unix:///home/dev/rex/server.sock"
+	id := registerSocketPeer(t, h.reg, "/w/rex", server, block)
+	lh.HandlePaneDied(context.Background(), server, block)
+	if p, _ := h.reg.GetPeer(id); p.Status != proto.StatusOffline {
+		t.Fatalf("rex peer status %s, want OFFLINE", p.Status)
+	}
+	if len(forgotten) != 1 || forgotten[0] != block || len(cleared) != 1 || cleared[0] != block {
+		t.Fatalf("rex block state: forgot %v, cleared %v", forgotten, cleared)
+	}
+}
+
+// A renamed rex tab or session moves its peers' locators and ownership as a
+// tmux rename does, with the labels read back from the session; a rename in
+// another tab leaves a peer alone (Codex review of #1487: a stale label
+// refused the peer's reconnect).
+func TestRexRenamesFollowTheSession(t *testing.T) {
+	h := newTestHub(t)
+	type placed struct{ pane, tmuxSession, circle string }
+	var updates []placed
+	lh := NewLifecycleHandler(h.reg, h.transport, fakePaneLister{}, func(proto.Pane) {}, func(proto.Pane) {}, proto.CircleBoundarySession).
+		WithPlacementUpdater(func(pane proto.Pane, tmuxSession, circle string) {
+			updates = append(updates, placed{pane.ID, tmuxSession, circle})
+		})
+	const server = "unix:///home/dev/rex/server.sock"
+	const ours, other = "block:01a27fc1-1ac3-7c5c-8a72-f44b5339a6d0", "block:01a27fc1-0000-7000-8000-000000000002"
+	id := registerSocketPeer(t, h.reg, "/w/rex", server, ours)
+	h.reg.UpdateTmuxSession(context.Background(), id, "mesh:proj")
+	session, windows := "mesh", []rexcmd.Window{{ID: "window:a", Label: "proj", Blocks: []string{ours}}, {ID: "window:b", Label: "other", Blocks: []string{other}}}
+	read := func(string) (string, []rexcmd.Window, error) { return session, windows, nil }
+
+	lh.HandleRexEvent(context.Background(), server, rexcmd.Event{Type: rexcmd.WindowLabelEvent, SessionID: "session:1", WindowID: "window:b", Label: "x"}, read)
+	if p, _ := h.reg.GetPeer(id); *p.TmuxSession != "mesh:proj" || len(updates) != 0 {
+		t.Fatalf("another tab's rename moved the peer: %q %v", *p.TmuxSession, updates)
+	}
+	windows[0].Label = "renamed"
+	lh.HandleRexEvent(context.Background(), server, rexcmd.Event{Type: rexcmd.WindowLabelEvent, SessionID: "session:1", WindowID: "window:a", Label: "renamed"}, read)
+	if p, _ := h.reg.GetPeer(id); *p.TmuxSession != "mesh:renamed" || len(updates) != 1 || updates[0] != (placed{ours, "mesh:renamed", "default"}) {
+		t.Fatalf("tab rename: %q %v", *p.TmuxSession, updates)
+	}
+	session = "mesh2"
+	lh.HandleRexEvent(context.Background(), server, rexcmd.Event{Type: rexcmd.SessionLabelEvent, SessionID: "session:1", Label: "mesh2"}, read)
+	if p, _ := h.reg.GetPeer(id); *p.TmuxSession != "mesh2:renamed" || p.Circle != "mesh2" || len(updates) != 2 || updates[1] != (placed{ours, "mesh2:renamed", "mesh2"}) {
+		t.Fatalf("session rename: %q circle %q %v", *p.TmuxSession, p.Circle, updates)
 	}
 }

@@ -92,19 +92,22 @@ const (
 )
 
 type threadPeer struct {
-	bridge      *Bridge
-	id          string
-	cwd         string
-	circle      string
-	circleSrc   string
-	role        string
-	hintedID    string
-	hintedPane  string
-	birthCert   map[string]any
-	renewing    bool
-	peerID      string
-	displayName string
-	model       string
+	bridge     *Bridge
+	id         string
+	cwd        string
+	circle     string
+	circleSrc  string
+	role       string
+	hintedID   string
+	hintedPane string
+	// hintedServer is the server of hintedPane, as the spawn that placed it
+	// recorded it (tmux socket or rex endpoint), so proof can find the place.
+	hintedServer string
+	birthCert    map[string]any
+	renewing     bool
+	peerID       string
+	displayName  string
+	model        string
 	// nativeName is the thread's own name in Codex (Thread.name); the daemon
 	// makes it the peer's address. publishedName is the last one the daemon
 	// acknowledged; publishName drains the gap, latest name wins.
@@ -597,7 +600,7 @@ func (b *Bridge) addThread(thread map[string]any, fresh bool) {
 	if configured := os.Getenv("REPOWIRE_CODEX_CIRCLE"); configured != "" {
 		circle, source = configured, "fallback"
 	}
-	role, hintedID, hintedPane := "agent", "", ""
+	role, hintedID, hintedPane, hintedServer := "agent", "", "", ""
 	if hint != nil {
 		if value := stringValue(hint, "circle"); value != "" {
 			circle, source = value, "spawn_hint"
@@ -607,11 +610,12 @@ func (b *Bridge) addThread(thread map[string]any, fresh bool) {
 		}
 		hintedID = stringValue(hint, "peer_id")
 		hintedPane = stringValue(hint, "pane_id")
+		hintedServer = stringValue(hint, "tmux_socket")
 	}
 	peerCtx, cancel := context.WithCancel(b.ctx)
 	gitInfo, _ := thread["gitInfo"].(map[string]any)
 	p := &threadPeer{
-		bridge: b, id: id, cwd: cwd, circle: circle, circleSrc: source, role: role, hintedID: hintedID, hintedPane: hintedPane, birthCert: cert, cancel: cancel,
+		bridge: b, id: id, cwd: cwd, circle: circle, circleSrc: source, role: role, hintedID: hintedID, hintedPane: hintedPane, hintedServer: hintedServer, birthCert: cert, cancel: cancel,
 		model: stringValue(thread, "model"), nativeName: stringValue(thread, "name"), branch: stringValue(gitInfo, "branch"), gitStatus: repositoryStatus(cwd),
 		toolCalls: map[string][]map[string]string{}, seenItems: map[string]map[string]bool{},
 	}
@@ -857,10 +861,13 @@ func (p *threadPeer) connectMesh(ctx context.Context) (*websocket.Conn, error) {
 		"peer_id": peerID, "capabilities": []string{"delivery_receipts", "thread_steering"},
 	}
 	p.mu.Lock()
-	pane := p.hintedPane
+	pane, server := p.hintedPane, p.hintedServer
 	p.mu.Unlock()
 	if pane != "" {
 		connect["pane_id"] = pane
+		if server != "" {
+			connect["tmux_socket"] = server
+		}
 	}
 	if p.bridge.token != "" {
 		connect["auth_token"] = p.bridge.token
@@ -922,12 +929,12 @@ func (p *threadPeer) registerLocked(ctx context.Context) error {
 		hint := hooks.ConsumeSpawnHintFor(p.cwd, "codex", claim)
 		p.bridge.hintMu.Unlock()
 		if pane := stringValue(hint, "pane_id"); pane != "" {
-			p.movePane(pane)
+			p.movePane(pane, stringValue(hint, "tmux_socket"))
 			log.Printf("codex bridge: thread %s moves to pane %s (spawn hint for %s)", p.id, pane, claim)
 		}
 	}
 	p.mu.Lock()
-	pane, tmux, nativeName := p.hintedPane, p.tmux, p.nativeName
+	pane, server, tmux, nativeName := p.hintedPane, p.hintedServer, p.tmux, p.nativeName
 	provenance, nickname, threadSource, version := p.provenance, p.nickname, p.threadSource, p.provVersion
 	p.mu.Unlock()
 	metadata := map[string]any{
@@ -951,6 +958,9 @@ func (p *threadPeer) registerLocked(ctx context.Context) error {
 	}
 	if pane != "" {
 		body["pane_id"] = pane
+		if server != "" {
+			body["tmux_socket"] = server
+		}
 	}
 	if nativeName != "" {
 		body["native_name"] = nativeName
@@ -968,7 +978,7 @@ func (p *threadPeer) registerLocked(ctx context.Context) error {
 		// the next attempt registers without a pane.
 		p.mu.Lock()
 		if p.hintedPane == pane {
-			p.hintedPane = ""
+			p.hintedPane, p.hintedServer = "", ""
 		}
 		if stringValue(p.tmux, "pane_id") == pane {
 			p.tmux = nil
@@ -1638,13 +1648,13 @@ func (t tmuxPlacement) evidence() map[string]any {
 
 // movePane registers the thread from pane, keeping tmux evidence only when a
 // scan finds this thread's cwd running codex in that same pane.
-func (p *threadPeer) movePane(pane string) {
+func (p *threadPeer) movePane(pane, server string) {
 	evidence := map[string]any(nil)
 	if tmux := threadTmuxPlacement(p.cwd, p.bridge.boundary); tmux.paneID == pane {
 		evidence = tmux.evidence()
 	}
 	p.mu.Lock()
-	p.hintedPane, p.tmux = pane, evidence
+	p.hintedPane, p.hintedServer, p.tmux = pane, server, evidence
 	p.mu.Unlock()
 }
 

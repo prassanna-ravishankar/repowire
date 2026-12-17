@@ -226,7 +226,7 @@ func TestKillPeerSpawnedPaneKillsAndUnregisters(t *testing.T) {
 	srv, svc := newSpawnTestHub(t, reg, tmux)
 
 	// Mark the pane as daemon-spawned this life — the strongest destructive proof.
-	svc.Ownership().MarkSpawned(service.LocalPane(pane))
+	svc.Ownership().MarkSpawned(service.LocalPane(pane), 0)
 
 	resp := postSpawnJSON(t, srv, "/kill-peer", KillPeerRequest{PeerIdentifier: string(p.PeerID)})
 	defer resp.Body.Close()

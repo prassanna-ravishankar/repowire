@@ -1,0 +1,5 @@
+{"session_id":"session:01a27ef1-d0b0-796a-858f-3c1bfdeb46d1","label":"mesh","active_window_id":"window:01a27fb9-8a2d-7ed8-9da4-aa8b12a6e85c","revision":13,"clients":[],
+ "windows":[
+  {"window_id":"window:01a27ef1-d0b0-7c8e-a48f-28a7cbca0de1","label":"other","focused_block_id":"block:01a27ef1-0000-7000-8000-000000000001","layers":[{"layer_id":"layer:1","kind":"tiled","blocks":[{"block_id":"block:01a27ef1-0000-7000-8000-000000000001","label":"shell"}]}]},
+  {"window_id":"window:01a27fb9-8a2d-7ed8-9da4-aa8b12a6e85c","label":"project","focused_block_id":"block:01a27fb9-8a0b-7afc-9340-08e7336abbac","layers":[{"layer_id":"layer:2","kind":"tiled","blocks":[{"block_id":"block:01a27fb9-8a0b-7afc-9340-08e7336abbac","label":"agent"}]}]}
+ ]}

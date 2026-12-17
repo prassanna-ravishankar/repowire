@@ -155,6 +155,18 @@ func TestPrepareSpawnDerivesAndValidatesWindowTarget(t *testing.T) {
 	}
 }
 
+func TestPrepareSpawnTargetsARexWindowCircle(t *testing.T) {
+	const window = "window:01a27fb9-8a2d-7ed8-9da4-aa8b12a6e85c"
+	plug := placementTmux{evidence: map[string]*PlaceEvidence{
+		window: {Kind: "rex", PlaceID: "block:01a27fb9-8a0b-7afc-9340-08e7336abbac", SessionName: "mesh", WindowID: window},
+	}}
+	svc := NewSpawnService(plug, nil, nil, nil).WithCircleBoundary(proto.CircleBoundaryWindow)
+	cfg, err := svc.PrepareSpawn(SpawnConfig{Circle: "window-01a27fb9-8a2d-7ed8-9da4-aa8b12a6e85c"})
+	if err != nil || cfg.TargetPane != window {
+		t.Fatalf("prepared config = %+v, err=%v, want target %s", cfg, err, window)
+	}
+}
+
 func TestPrepareSpawnLeavesSessionPlacementUnchanged(t *testing.T) {
 	svc := NewSpawnService(nil, nil, nil, nil)
 	cfg, err := svc.PrepareSpawn(SpawnConfig{Circle: "mesh"})

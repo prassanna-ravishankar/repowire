@@ -37,7 +37,7 @@ func staleStack(t *testing.T, panes map[string]string, spawned ...string) (*inbo
 	}
 	t.Cleanup(func() { replacePane = old })
 	for _, pane := range spawned {
-		ownership.MarkSpawned(service.LocalPane(pane))
+		ownership.MarkSpawned(service.LocalPane(pane), 0)
 	}
 	return s, &replaced
 }

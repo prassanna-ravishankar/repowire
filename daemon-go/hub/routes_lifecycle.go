@@ -36,6 +36,7 @@ import (
 	clienthooks "github.com/repowire/repowire/daemon-go/hooks"
 	"github.com/repowire/repowire/daemon-go/peer"
 	"github.com/repowire/repowire/daemon-go/proto"
+	"github.com/repowire/repowire/daemon-go/rexcmd"
 	"github.com/repowire/repowire/daemon-go/service"
 )
 
@@ -165,6 +166,9 @@ func NewLifecycleHandler(
 func (h *LifecycleHandler) HandlePaneDied(ctx context.Context, socket, paneID string) {
 	pane := proto.PaneOf(socket, paneID)
 	own := service.TmuxServerSocket()
+	if proto.IsRexBlock(paneID) {
+		own = service.RexServerAddress() // a closed rex block, from the rex events watch
+	}
 	local := pane.Socket == "" || own == "" || pane.Socket == own
 	if local {
 		h.forgetSpawnedPane(service.LocalPane(paneID))
@@ -200,6 +204,9 @@ func (h *LifecycleHandler) HandlePaneDied(ctx context.Context, socket, paneID st
 func (h *LifecycleHandler) HandleSessionClosed(ctx context.Context, sessionName string) {
 	var peers []*proto.Peer
 	for _, p := range h.reg.GetAllPeers() {
+		if p.PaneID != nil && proto.IsRexBlock(*p.PaneID) {
+			continue // a tmux session's close says nothing about a rex block, even in a same-named session
+		}
 		if p.TmuxSession == nil {
 			if p.Circle == sessionName { // legacy registration without a tmux locator
 				peers = append(peers, p)
@@ -330,6 +337,33 @@ func (h *LifecycleHandler) HandleWindowRenamed(ctx context.Context, socket, sess
 				h.updatePlacement(proto.PaneOf(socket, paneID), tmuxSession, p.Circle)
 			}
 		}
+	}
+}
+
+// HandleRexEvent is a rex server's lifecycle event, as tmux's hooks report
+// theirs: a closed block is its pane-died, and a renamed tab or session
+// updates its peers' locators and ownership as a tmux rename does, with the
+// labels and blocks read back from the session (readSession) rather than
+// trusted from the event.
+func (h *LifecycleHandler) HandleRexEvent(ctx context.Context, socket string, ev rexcmd.Event, readSession func(string) (string, []rexcmd.Window, error)) {
+	if ev.Type == rexcmd.BlockClosedEvent {
+		h.HandlePaneDied(ctx, socket, ev.BlockID)
+		return
+	}
+	session, windows, err := readSession(ev.SessionID)
+	if err != nil {
+		log.Printf("rex %s in %s: could not read the session: %v", ev.Type, ev.SessionID, err)
+		return
+	}
+	var blocks []string
+	for _, w := range windows {
+		if ev.Type == rexcmd.WindowLabelEvent && w.ID == ev.WindowID {
+			h.HandleWindowRenamed(ctx, socket, session, w.Label, w.Blocks)
+		}
+		blocks = append(blocks, w.Blocks...)
+	}
+	if ev.Type == rexcmd.SessionLabelEvent {
+		h.HandleSessionRenamed(ctx, socket, session, blocks)
 	}
 }
 

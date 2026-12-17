@@ -236,6 +236,28 @@ func TestSessionClosedOfflinesGonePane(t *testing.T) {
 	}
 }
 
+// A tmux session's close says nothing about a rex block, so a rex peer in a
+// rex session of the same name is spared while the tmux peer goes.
+func TestSessionClosedSparesRexBlocks(t *testing.T) {
+	h := newTestHub(t)
+	mux := http.NewServeMux()
+	lister := fakePaneLister{panes: []PaneInfo{{PaneID: "%8", Session: "other"}}}
+	h.WithLifecycle(NewLifecycleHandler(h.reg, h.transport, lister, nil, nil, proto.CircleBoundarySession))
+	h.Routes(mux)
+	tmuxPeer := registerPanePeer(t, h.reg, "circle-a", "%7")
+	rexPeer := registerPanePeer(t, h.reg, "circle-a", "block:01a27fb9-8a0b-7afc-9340-08e7336abbac")
+
+	if rec := postLifecycle(t, mux, "/hooks/lifecycle/session-closed", sessionClosedRequest{SessionName: "circle-a"}); rec.Code != http.StatusOK {
+		t.Fatalf("status %d", rec.Code)
+	}
+	if p, _ := h.reg.GetPeer(tmuxPeer); p.Status != proto.StatusOffline {
+		t.Fatalf("tmux peer status = %s, want OFFLINE", p.Status)
+	}
+	if p, _ := h.reg.GetPeer(rexPeer); p.Status != proto.StatusOnline {
+		t.Fatalf("rex peer was offlined by a tmux session close: %s", p.Status)
+	}
+}
+
 // TestSessionRenamedReCircles: peers identified by pane id move to the new circle.
 func TestSessionRenamedReCircles(t *testing.T) {
 	h := newTestHub(t)

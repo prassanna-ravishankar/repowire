@@ -23,6 +23,7 @@ import (
 	"github.com/repowire/repowire/daemon-go/birthcert"
 	"github.com/repowire/repowire/daemon-go/config"
 	"github.com/repowire/repowire/daemon-go/proto"
+	"github.com/repowire/repowire/daemon-go/rexcmd"
 	"github.com/repowire/repowire/daemon-go/tmuxcmd"
 )
 
@@ -390,7 +391,7 @@ func ownPane() proto.Pane {
 	if id == "" {
 		return proto.Pane{}
 	}
-	return proto.Pane{Socket: tmuxSocket(), ID: id}
+	return proto.Pane{Socket: placeSocket(id), ID: id}
 }
 
 func getPaneID() string {
@@ -411,9 +412,14 @@ func getPaneID() string {
 			}
 		}
 	}
-	// No pane is ours. Fail closed: an untargeted `tmux display-message`
+	// No tmux pane is ours. Fail closed: an untargeted `tmux display-message`
 	// answers for the $TMUX session's active pane, which can be another
-	// peer's (#647).
+	// peer's (#647). A rex block is named by its own environment, as
+	// $TMUX_PANE names a tmux pane; tmux wins above because a tmux inside a
+	// rex tab is the innermost place.
+	if block := os.Getenv("REX_BLOCK"); proto.IsRexBlock(block) {
+		return block
+	}
 	return ""
 }
 
@@ -458,6 +464,16 @@ func processParents(start int) map[int]bool {
 	return out
 }
 
+// paneCommand is the command in the foreground of pane, by its plug; false
+// when the plug could not tell.
+func paneCommand(pane proto.Pane) (string, bool) {
+	if proto.IsRexBlock(pane.ID) {
+		b, found, err := rexcmd.Inspect(pane.Socket, pane.ID)
+		return b.Command, found && err == nil
+	}
+	return tmuxValue(pane, "#{pane_current_command}")
+}
+
 func tmuxValue(pane proto.Pane, format string) (string, bool) {
 	out, err := tmuxCmd(pane.Socket, "display-message", "-t", pane.ID, "-p", format).Output()
 	if err != nil {
@@ -476,6 +492,13 @@ func tmuxValue(pane proto.Pane, format string) (string, bool) {
 // and exit 0 from inside a client, which must read as gone, not inconclusive,
 // or the pane's ws-hook never exits.
 func panePID(pane proto.Pane) (int, bool) {
+	if proto.IsRexBlock(pane.ID) {
+		b, found, err := rexcmd.Inspect(pane.Socket, pane.ID)
+		if !found {
+			return 0, true
+		}
+		return b.RootPID, err == nil
+	}
 	out, err := tmuxCmd(pane.Socket, "display-message", "-t", pane.ID, "-p", "#{pane_id} #{pane_pid}").Output()
 	if err != nil {
 		var exit *exec.ExitError
@@ -496,6 +519,10 @@ func panePID(pane proto.Pane) (int, bool) {
 // about the pane, so it is never "gone": unlike panePID, which counts every
 // exit error as an answer and is only read behind a strike limit.
 func paneGone(pane proto.Pane) bool {
+	if proto.IsRexBlock(pane.ID) {
+		gone, _, _ := rexcmd.Gone(pane.Socket, pane.ID)
+		return gone
+	}
 	out, err := tmuxCmd(pane.Socket, "display-message", "-t", pane.ID, "-p", "#{pane_id}").Output()
 	if err == nil {
 		return strings.TrimSpace(string(out)) != pane.ID
@@ -589,7 +616,7 @@ func paneSafe(pane proto.Pane, expectedCommand string) *bool {
 		return nil
 	}
 	if expectedCommand == "" {
-		command, conclusive := tmuxValue(pane, "#{pane_current_command}")
+		command, conclusive := paneCommand(pane)
 		if !conclusive {
 			return nil
 		}
@@ -772,12 +799,24 @@ func randomHex(n int) string {
 	return hex.EncodeToString(buf)[:n]
 }
 
-// setTmuxSocket adds the tmux server this hook runs in to a body that names a
-// pane: a pane id is unique only within one server (#1033).
+// setTmuxSocket adds the server of the pane a body names (its pane_id) to
+// it: a pane id is unique only within one server (#1033). The key keeps its
+// name for a rex block, whose server is its rex server (placeSocket).
 func setTmuxSocket(body map[string]any) {
-	if socket := tmuxSocket(); socket != "" {
+	id, _ := body["pane_id"].(string)
+	if socket := placeSocket(id); socket != "" {
 		body["tmux_socket"] = socket
 	}
+}
+
+// placeSocket is the server of place id as this hook sees it: for a rex
+// block, $REX_SERVER (the hook runs in that block, or under its agent);
+// otherwise the tmux server this hook's pane lives on (tmuxSocket).
+func placeSocket(id string) string {
+	if proto.IsRexBlock(id) {
+		return os.Getenv("REX_SERVER")
+	}
+	return tmuxSocket()
 }
 
 // knownTmuxSocket keeps tmuxSocket's answer once tmux gave one.
@@ -797,6 +836,9 @@ func tmuxSocket() string {
 	pane := getPaneID()
 	if pane == "" {
 		return ""
+	}
+	if proto.IsRexBlock(pane) {
+		return "" // a rex block is on no tmux server (placeSocket)
 	}
 	knownTmuxSocket.Lock()
 	defer knownTmuxSocket.Unlock()
@@ -818,7 +860,7 @@ func tmuxSocket() string {
 // paneQuery is the query naming pane in this hook's tmux server.
 func paneQuery(pane string) url.Values {
 	q := url.Values{"pane_id": {pane}}
-	if socket := tmuxSocket(); socket != "" {
+	if socket := placeSocket(pane); socket != "" {
 		q.Set("tmux_socket", socket)
 	}
 	return q

@@ -13,6 +13,15 @@ type DestructiveProof struct {
 	Mode        string
 	ErrCode     string
 	Hint        string
+	// Retryable marks a refusal that decided nothing: the place could not be
+	// read (rex did not answer), so whether it is the peer's is unknown. A
+	// caller keeps the peer and reports the refusal for a retry; it never
+	// closes the identity as it does for a place proven not to be the peer's.
+	Retryable bool
+	// Evidence is the place evidence a rex block's proof was judged on, read
+	// once: anything later in the same control uses it rather than probing
+	// again. Nil for tmux.
+	Evidence *PlaceEvidence
 }
 
 // DestructivePaneProof ports _destructive_pane_proof: the only accepted proofs
@@ -30,7 +39,10 @@ func (s *SpawnService) DestructivePaneProof(proc ProcessControl, p *proto.Peer) 
 	// A known agent outside a visible pane vetoes every Mode: the pane's proof
 	// was earned by a runtime that is no longer there. An unseen pane is left to
 	// the caller, which cannot kill it either.
-	ev := s.Container().Probe(proof.PaneID)
+	ev := proof.Evidence
+	if ev == nil {
+		ev = s.Container().Probe(proof.PaneID)
+	}
 	if ev != nil && !PaneRunsPeer(proc, ev, p) {
 		return DestructiveProof{PaneID: proof.PaneID, TmuxSession: proof.TmuxSession, ErrCode: "agent_not_in_pane",
 			Hint: "The peer's agent is not running in its proven pane; refusing to kill whatever runs there now."}
@@ -38,9 +50,36 @@ func (s *SpawnService) DestructivePaneProof(proc ProcessControl, p *proto.Peer) 
 	return proof
 }
 
+// paneProof judges p's place. A rex block is read once, conclusively, and
+// judged on that one reading: its proof is keyed on the rex server instance
+// it was spawned under, and a block rex does not answer for is a retryable
+// refusal, never a place proven not to be the peer's.
 func (s *SpawnService) paneProof(proc ProcessControl, p *proto.Peer) DestructiveProof {
-	own := s.Ownership()
+	pane := proto.PeerPane(p)
+	if !proto.IsRexBlock(pane.ID) {
+		return s.placeProof(proc, p, s.Ownership(), s.Container().Probe)
+	}
+	ev, err := rexEvidence(pane.ID)
+	if err != nil {
+		return DestructiveProof{PaneID: pane.ID, TmuxSession: derefStr(p.TmuxSession), ErrCode: "rex_unavailable", Retryable: true,
+			Hint: "rex did not answer for this block (" + err.Error() + "), so Repowire cannot tell whether it still holds the agent it spawned or a block a restarted rex server restored. Nothing was stopped and the peer stays registered; retry once rex answers."}
+	}
+	probe := func(id string) *PlaceEvidence {
+		if id == pane.ID {
+			return ev
+		}
+		return s.Container().Probe(id)
+	}
+	proof := s.placeProof(proc, p, s.Ownership().Seeing(pane.ID, ev), probe)
+	if proof.PaneID == pane.ID {
+		proof.Evidence = ev
+	}
+	return proof
+}
 
+// placeProof is paneProof's judgement, with the ownership store and probe it
+// reads the place through.
+func (s *SpawnService) placeProof(proc ProcessControl, p *proto.Peer, own PaneOwnership, probe func(string) *PlaceEvidence) DestructiveProof {
 	// Every proof below probes and kills on the daemon's own tmux server, so a
 	// peer pane on another server, or on one not known, is refused first
 	// (#1399). The ownership store refuses it again by its own keying.
@@ -78,7 +117,7 @@ func (s *SpawnService) paneProof(proc ProcessControl, p *proto.Peer) Destructive
 			Hint: "Peer has no pane id, so Repowire has no pane to kill."}
 	}
 
-	ev := s.Container().Probe(*p.PaneID)
+	ev := probe(*p.PaneID)
 	if ev == nil {
 		return DestructiveProof{PaneID: *p.PaneID, ErrCode: "pane_not_live",
 			Hint: "The peer's recorded pane is not visible in tmux."}
@@ -129,6 +168,18 @@ func derefStr(s *string) string {
 	return *s
 }
 
+// StopPlace stops proven place id. A rex block is stopped only while the
+// server instance its proof was judged under (proven, the proof's Evidence)
+// still holds it, read again conclusively just before the close: a rex
+// restart since the proof restored another process under the id. Without
+// that reading it is not stopped. A tmux place stops as before.
+func (s *SpawnService) StopPlace(id string, proven *PlaceEvidence) bool {
+	if proto.IsRexBlock(id) {
+		return rexClose(id, proven)
+	}
+	return s.Container().Stop(id)
+}
+
 // StopOutcome is what StopProven did: the proof it acted on, and whether the
 // proven place was stopped and forgotten.
 type StopOutcome struct {
@@ -149,7 +200,7 @@ func (s *SpawnService) StopProven(proc ProcessControl, p *proto.Peer, want strin
 		return StopOutcome{Proof: DestructiveProof{PaneID: proof.PaneID, TmuxSession: proof.TmuxSession, ErrCode: "pane_mismatch",
 			Hint: "The proven pane is not the one this stop was for; refusing."}}
 	}
-	if !proof.OK || proof.PaneID == "" || !s.Container().Stop(proof.PaneID) {
+	if !proof.OK || proof.PaneID == "" || !s.StopPlace(proof.PaneID, proof.Evidence) {
 		return StopOutcome{Proof: proof}
 	}
 	s.Ownership().Forget(LocalPane(proof.PaneID))

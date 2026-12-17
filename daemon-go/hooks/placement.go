@@ -5,6 +5,7 @@ import (
 
 	"github.com/repowire/repowire/daemon-go/config"
 	"github.com/repowire/repowire/daemon-go/proto"
+	"github.com/repowire/repowire/daemon-go/rexcmd"
 )
 
 // placement is where this hook's agent runs: the container plug hosting it
@@ -13,7 +14,7 @@ import (
 // only says which one it is in. The wire keeps today's names (pane_id,
 // tmux_session).
 type placement struct {
-	// Kind names the plug ("tmux"); empty outside any known one.
+	// Kind names the plug ("tmux" or "rex"); empty outside any known one.
 	Kind string
 	// PaneID is the place id, and Pane is it on the plug's server (#1399).
 	PaneID string
@@ -24,26 +25,26 @@ type placement struct {
 	Label string
 }
 
-// detectPlacement finds the place this hook runs in. tmux is the only plug
-// today; another one adds its detector ahead of the zero placement.
+// detectPlacement finds the place this hook runs in: its own pane, a tmux
+// pane or else a rex block (ownPane), described by that place's plug.
 func detectPlacement() placement {
-	if p, ok := detectTmux(); ok {
-		return p
+	pane := ownPane()
+	switch {
+	case pane.ID == "":
+		return placement{}
+	case proto.IsRexBlock(pane.ID):
+		return detectRex(pane)
+	default:
+		return detectTmux(pane)
 	}
-	return placement{}
 }
 
-// detectTmux is the tmux detector: the hook's own pane ($TMUX_PANE, else
-// found from its parent processes) on its own server.
-func detectTmux() (placement, bool) {
-	pane := ownPane()
-	if pane.ID == "" {
-		return placement{}, false
-	}
+// detectTmux describes a tmux pane on its own server.
+func detectTmux(pane proto.Pane) placement {
 	p := placement{Kind: "tmux", PaneID: pane.ID, Pane: pane}
 	out, err := tmuxCmd(pane.Socket, "display-message", "-t", pane.ID, "-p", "#{session_name}\t#{window_name}\t#{window_id}").Output()
 	if err != nil {
-		return p, true
+		return p
 	}
 	if parts := strings.Split(strings.TrimSpace(string(out)), "\t"); len(parts) == 3 {
 		p.SessionName, p.WindowID = parts[0], parts[2]
@@ -51,7 +52,20 @@ func detectTmux() (placement, bool) {
 			p.Label = parts[0] + ":" + parts[1]
 		}
 	}
-	return p, true
+	return p
+}
+
+// detectRex describes a rex block: its session is the circle under the
+// session boundary, as a tmux session is, and its tab under the window one.
+func detectRex(pane proto.Pane) placement {
+	p := placement{Kind: "rex", PaneID: pane.ID, Pane: pane}
+	if b, found, err := rexcmd.Inspect(pane.Socket, pane.ID); found && err == nil {
+		p.SessionName, p.WindowID = b.SessionLabel, b.WindowID
+		if b.SessionLabel != "" && b.WindowLabel != "" {
+			p.Label = b.SessionLabel + ":" + b.WindowLabel
+		}
+	}
+	return p
 }
 
 // circle is the place's circle under boundary.
@@ -60,15 +74,20 @@ func (p placement) circle(boundary proto.CircleBoundary) string {
 }
 
 // placementCircle reads the configured boundary and answers the place's
-// circle under it, with the circle_source the daemon records: the plug's
-// kind ("tmux"), suffixed "_window" under the window boundary. Outside any
-// plug the circle is empty and callers fall back to a spawn hint.
+// circle under it, with the circle_source the daemon records: "tmux",
+// suffixed "_window" under the window boundary. That is the wire's name for
+// pane evidence whatever the plug (a rex block too): daemons accept only it,
+// and the daemon decides a pane-backed peer's source itself. Outside any
+// plug the circle and source are empty and callers fall back to a spawn hint.
 func placementCircle(p placement) (proto.CircleBoundary, string, string, error) {
 	cfg, err := config.Load()
 	boundary := cfg.Daemon.CircleBoundary
-	source := p.Kind
-	if boundary == proto.CircleBoundaryWindow {
-		source += "_window"
+	source := ""
+	if p.Kind != "" {
+		source = "tmux"
+		if boundary == proto.CircleBoundaryWindow {
+			source += "_window"
+		}
 	}
 	return boundary, p.circle(boundary), source, err
 }

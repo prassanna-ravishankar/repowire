@@ -3,6 +3,7 @@ package proto
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -123,5 +124,55 @@ func TestPaneTokenNamesTheServer(t *testing.T) {
 		if tok := PaneToken(p); tok != "" {
 			t.Errorf("PaneToken(%+v) = %q, want none", p, tok)
 		}
+	}
+}
+
+// A rex block keeps hook state by its uuid on its server's address, which is
+// a URL CanonicalSocket leaves alone; anything else after "block:" has none.
+func TestPaneTokenNamesARexBlock(t *testing.T) {
+	const server = "unix:///home/dev/rex/server.sock"
+	if got := CanonicalSocket(server); got != server {
+		t.Fatalf("CanonicalSocket(%q) = %q, want it unchanged", server, got)
+	}
+	a := Pane{server, "block:01a27fb9-8a0b-7afc-9340-08e7336abbac"}
+	b := Pane{server, "block:01a27fc0-e6e9-7e77-84f8-baf601277ecb"}
+	if !IsRexBlock(a.ID) || IsRexBlock("%3") {
+		t.Fatal("IsRexBlock misreads a place id")
+	}
+	if ta, tb := PaneToken(a), PaneToken(b); ta == "" || ta == tb || !strings.HasSuffix(ta, "-01a27fb9-8a0b-7afc-9340-08e7336abbac") {
+		t.Errorf("block tokens %q, %q", ta, tb)
+	}
+	for _, id := range []string{"block:", "block:../x", "block:a/b"} {
+		if tok := PaneToken(Pane{server, id}); tok != "" {
+			t.Errorf("PaneToken(%q) = %q, want none", id, tok)
+		}
+	}
+}
+
+func TestRexWindowNamesItsCircle(t *testing.T) {
+	const w = "window:01a27fb9-8a2d-7ed8-9da4-aa8b12a6e85c"
+	circle := TmuxCircle(CircleBoundaryWindow, "", w)
+	if circle != "window-01a27fb9-8a2d-7ed8-9da4-aa8b12a6e85c" {
+		t.Fatalf("circle = %q", circle)
+	}
+	if RexWindowOfCircle(circle) != w || !IsRexPlace(w) || IsRexPlace("@3") {
+		t.Fatal("a rex window circle does not round-trip to its window")
+	}
+	if SharedCircle(circle) {
+		t.Fatal("a rex window circle is shared off the machine")
+	}
+	if TmuxCircle(CircleBoundaryWindow, "", "window:nope") != "" || RexWindowOfCircle("window-12") != "" {
+		t.Fatal("a malformed window id named a circle")
+	}
+}
+
+func TestPaneLookupPathNamesTheServerByPlug(t *testing.T) {
+	t.Setenv("TMUX", "/tmp/tmux-1/default,1,0")
+	t.Setenv("REX_SERVER", "unix:///tmp/rex.sock")
+	if got := PaneLookupPath("block:01a27fb9-8a0b-7afc-9340-08e7336abbac"); !strings.Contains(got, "tmux_socket=unix%3A%2F%2F%2Ftmp%2Frex.sock") {
+		t.Fatalf("rex block lookup = %q", got)
+	}
+	if got := PaneLookupPath("%3"); strings.Contains(got, "rex.sock") {
+		t.Fatalf("tmux pane lookup named the rex server: %q", got)
 	}
 }

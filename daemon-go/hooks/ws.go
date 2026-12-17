@@ -27,6 +27,21 @@ const (
 // is the pane's hook lock, held, when the caller took it; without it (an
 // older hook still holds it) the new hook takes it once connected, as the
 // daemon's handover retires the older one.
+// placeEnv is what a ws-hook started for pane needs to find its server. The
+// hook's own tmux calls name pane's server with -S; $TMUX is set for whatever
+// reads it instead (a hook started by the daemon has none). A rex block's
+// hook gets its block and server the way rex sets them in the block, so a
+// hook rehook starts from the daemon reads them too.
+func placeEnv(pane proto.Pane) []string {
+	if proto.IsRexBlock(pane.ID) {
+		return []string{"REX_BLOCK=" + pane.ID, "REX_SERVER=" + pane.Socket}
+	}
+	if proto.EnvTmuxSocket() != proto.CanonicalSocket(pane.Socket) {
+		return []string{"TMUX=" + pane.Socket + ",0,0"}
+	}
+	return nil
+}
+
 func startWSHook(pane proto.Pane, peerID, displayName, backend, cwd string, agentPID int, epoch string, lock *os.File) error {
 	if wsHookPath(pane, "") == "" {
 		return fmt.Errorf("pane %q has no known tmux server; a ws-hook needs one (#1399)", pane.ID)
@@ -51,11 +66,7 @@ func startWSHook(pane proto.Pane, peerID, displayName, backend, cwd string, agen
 	if lock != nil {
 		env = append(env, "REPOWIRE_HOOK_LOCK_FD=3")
 	}
-	// The hook's own tmux calls name pane's server with -S; $TMUX is set for
-	// whatever reads it instead (a hook started by the daemon has none).
-	if proto.EnvTmuxSocket() != proto.CanonicalSocket(pane.Socket) {
-		env = append(env, "TMUX="+pane.Socket+",0,0")
-	}
+	env = append(env, placeEnv(pane)...)
 	meta := ReadPaneRuntimeMetadata(pane)
 	if socket := stringValue(meta, "claude_messaging_socket"); socket != "" {
 		env = append(env, claudeMessagingSocketEnv+"="+socket)
@@ -314,7 +325,7 @@ func RunWS() int {
 		agentPID = replacementPID
 	}
 	if expectedCommand == "" {
-		if command, ok := tmuxValue(pane, "#{pane_current_command}"); ok {
+		if command, ok := paneCommand(pane); ok {
 			command = strings.TrimPrefix(strings.ToLower(command), "-")
 			if !shellCommands[command] {
 				expectedCommand = command

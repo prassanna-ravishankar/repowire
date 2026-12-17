@@ -575,6 +575,16 @@ func (h *Hub) killPeer(ctx context.Context, req KillPeerRequest) (KillResponse, 
 
 	peerCopy := h.peerWithAdoptedOwnership(resolved)
 	stop := h.spawn.svc.StopProven(h.spawn.proc, peerCopy, "")
+	if stop.Proof.Retryable {
+		// The place could not be read, so nothing is known about it: keep the
+		// peer and say so, rather than close an identity whose agent may run.
+		return KillResponse{}, &service.SpawnError{Status: http.StatusServiceUnavailable, Detail: map[string]any{
+			"error":               stop.Proof.ErrCode,
+			"hint":                stop.Proof.Hint,
+			"pane_id":             stop.Proof.PaneID,
+			"retry_after_seconds": 5,
+		}}
+	}
 	if !stop.Proof.OK || stop.Proof.PaneID == "" {
 		// No proof: close the identity but DO NOT touch any pane. tmux_killed=null.
 		if err := h.closeKilledPeer(ctx, peerCopy); err != nil {

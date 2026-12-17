@@ -44,6 +44,7 @@ import (
 	"github.com/repowire/repowire/daemon-go/proto"
 	"github.com/repowire/repowire/daemon-go/push"
 	"github.com/repowire/repowire/daemon-go/relay"
+	"github.com/repowire/repowire/daemon-go/rexcmd"
 	"github.com/repowire/repowire/daemon-go/routing"
 	"github.com/repowire/repowire/daemon-go/service"
 	"github.com/repowire/repowire/daemon-go/state"
@@ -73,9 +74,9 @@ func (realPaneProbe) HasRuntimeEvidence(p *proto.Peer) bool {
 	if p.PaneID == nil || *p.PaneID == "" {
 		return false
 	}
-	// tmux answers no pane pid once the pane is gone. Best-effort: any error
-	// means "no evidence".
-	return service.TmuxPanePID(*p.PaneID) != ""
+	// The place's plug answers no root pid once it is gone. Best-effort: any
+	// error means "no evidence".
+	return service.PlacePID(*p.PaneID) > 0
 }
 
 // realProcessProbe implements peer.ProcessProbe for the destructive pane-claim
@@ -120,11 +121,8 @@ func (realProcessProbe) Ancestors(pid int) (map[int]struct{}, bool) {
 }
 
 func (realProcessProbe) PaneRootPID(paneID string) (int, bool) {
-	pid, err := strconv.Atoi(service.TmuxPanePID(paneID))
-	if err != nil {
-		return 0, false
-	}
-	return pid, true
+	pid := service.PlacePID(paneID)
+	return pid, pid > 0
 }
 
 // ----------------------------------------------------------------------------
@@ -375,7 +373,7 @@ func runDaemon() {
 	// shares the SAME *SpawnService instance with the work/jobs runner so an
 	// executor acquired for a durable job records ownership the spawn routes can
 	// later consult.
-	container := service.NewTmuxContainer()
+	container := service.NewContainer(cfg.Daemon.Container)
 	ownership := service.NewFileOwnership(selfMachine, container.Probe)
 	if store != nil && identity.Settle {
 		hostname, _ := os.Hostname()
@@ -528,6 +526,13 @@ func runDaemon() {
 	for _, warning := range routingWarnings {
 		log.Printf("WARNING %s", warning)
 	}
+	// forgetSpawnedPane drops a dead pane from the spawn-ownership store so
+	// destructivePaneProof can't authorize kill/restart against a reused pane id.
+	// clearPaneRuntimeState is nil here because NewLifecycleHandler defaults
+	// it to hooks.ClearPaneRuntimeState.
+	lifecycle := hub.NewLifecycleHandler(reg, transport, hub.TmuxPaneLister{}, spawnService.Ownership().Forget, nil, cfg.Daemon.CircleBoundary).
+		WithPlacementUpdater(spawnService.Ownership().UpdatePlacement).
+		WithExitWatch(exitWatch)
 	h.WithReadDeps(asks, store).
 		WithMessages(messages).
 		StartRoutingHistory(ctx).
@@ -550,13 +555,13 @@ func runDaemon() {
 		// same delivery service the notify/broadcast routes use. No-op route when
 		// disabled, so /mcp falls through to the dashboard catch-all as before.
 		WithMCP(cfg.Daemon.MCPHTTP, delivery).
-		// forgetSpawnedPane drops a dead pane from the spawn-ownership store so
-		// destructivePaneProof can't authorize kill/restart against a reused pane id.
-		// clearPaneRuntimeState is nil here because NewLifecycleHandler defaults
-		// it to hooks.ClearPaneRuntimeState.
-		WithLifecycle(hub.NewLifecycleHandler(reg, transport, hub.TmuxPaneLister{}, spawnService.Ownership().Forget, nil, cfg.Daemon.CircleBoundary).
-			WithPlacementUpdater(spawnService.Ownership().UpdatePlacement).
-			WithExitWatch(exitWatch))
+		WithLifecycle(lifecycle)
+	// rex's events stand in for tmux's lifecycle hooks.
+	service.OnRexEvent(ctx, func(ev rexcmd.Event) {
+		lifecycle.HandleRexEvent(ctx, service.RexServerAddress(), ev, func(session string) (string, []rexcmd.Window, error) {
+			return rexcmd.SessionWindows("", session)
+		})
+	})
 	// Reviews defaults its JSON store at Routes() time if unset; leave it.
 
 	// Runtimes the daemon runs itself over ACP (agy): no pane and no hooks.
