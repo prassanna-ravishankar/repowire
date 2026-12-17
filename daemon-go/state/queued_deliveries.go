@@ -902,11 +902,12 @@ func (s *Store) DeliveryQueued(ctx context.Context, id string, now time.Time) (b
 // AskCopyQueued reports whether peerID still has a takeable copy of ask
 // correlationID in the queue (#1488): one the expiry sweep would keep at now,
 // whichever transport queued it (a hook replay or an ACP inbox). The queue
-// is the authority on this; the trace is only its history.
+// is the authority on this; the trace is only its history. A parked copy
+// does not count: replay, the Stop drain and ACP claims all skip it.
 func (s *Store) AskCopyQueued(ctx context.Context, correlationID, peerID string, now time.Time) (bool, error) {
 	at := formatISO(now.UTC())
 	var n int
-	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM queued_deliveries WHERE peer_id = ? AND correlation_id = ? AND `+takeable,
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM queued_deliveries WHERE peer_id = ? AND correlation_id = ? AND `+takeable+` AND `+notParked,
 		peerID, correlationID, at, claimCutoff(at)).Scan(&n)
 	if err != nil {
 		return false, fmt.Errorf("queued copy of %s for %s: %w", correlationID, peerID, err)

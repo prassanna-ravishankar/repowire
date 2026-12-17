@@ -177,7 +177,7 @@ func TestTheCapCountsAHeldRow(t *testing.T) {
 // AskCopyQueued is the queue's own answer to "can the holder still take this
 // ask" (#1488): the expiry sweep's predicate, so a copy past its expiry but
 // not yet swept is gone, a held copy past its expiry still counts, and a
-// dropped or another peer's copy never does.
+// dropped, parked or another peer's copy never does.
 func TestAnAskCopyIsQueuedOnlyWhileTheSweepWouldKeepIt(t *testing.T) {
 	s := newQDStore(t)
 	ctx := context.Background()
@@ -195,13 +195,17 @@ func TestAnAskCopyIsQueuedOnlyWhileTheSweepWouldKeepIt(t *testing.T) {
 	queuedAskCopy(t, s, "ask-expired", "d-expired", 1, now)
 	queuedAskCopy(t, s, "ask-held", "d-held", 1, now)
 	queuedAskCopy(t, s, "ask-dropped", "d-dropped", 3600, now)
+	queuedAskCopy(t, s, "ask-parked", "d-parked", 3600, now)
+	if parked, err := s.ParkDelivery(ctx, "d-parked", 1<<20); err != nil || !parked {
+		t.Fatalf("park: %v %v", parked, err)
+	}
 	if held, err := s.HoldDelivery(ctx, "d-held", "hold-1", now); err != nil || !held {
 		t.Fatalf("hold: %v %v", held, err)
 	}
 	if n, err := s.DropQueuedForAsk(ctx, "ask-dropped", "repow-b", "reassigned"); err != nil || n != 1 {
 		t.Fatalf("drop: %d %v", n, err)
 	}
-	for cid, want := range map[string]bool{"ask-live": true, "ask-expired": false, "ask-held": true, "ask-dropped": false, "ask-none": false} {
+	for cid, want := range map[string]bool{"ask-live": true, "ask-expired": false, "ask-held": true, "ask-dropped": false, "ask-parked": false, "ask-none": false} {
 		if got := queued(cid, "repow-b", later); got != want {
 			t.Errorf("%s at its holder: queued %v, want %v", cid, got, want)
 		}
