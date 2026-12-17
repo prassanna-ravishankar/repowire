@@ -655,8 +655,15 @@ func ConsumeSpawnHint(path, backend string, place proto.Pane) map[string]any {
 	if place.ID == "" {
 		return ConsumeLiveSpawnHint(path, backend, func(string) bool { return true })
 	}
+	place = proto.PaneOf(place.Socket, place.ID)
 	return takeSpawnHint(path, backend, func(hint map[string]any) hintVerdict {
-		if pane := stringValue(hint, "pane_id"); pane == "" || pane == place.ID {
+		pane := stringValue(hint, "pane_id")
+		if pane == "" {
+			return hintTake
+		}
+		// A pane id names a pane only within one tmux server: when the hint
+		// and the reader both name theirs, they must agree (#1033).
+		if match, _ := proto.PaneOf(stringValue(hint, "tmux_socket"), pane).Matches(place); match {
 			return hintTake
 		}
 		return hintKeep
@@ -723,9 +730,15 @@ const (
 )
 
 func takeSpawnHint(path, backend string, choose func(map[string]any) hintVerdict) map[string]any {
+	// The daemon keys a hint by the path with its symlinks resolved
+	// (service.NormPath); a runtime's working directory may name it through
+	// a symlink (/tmp on macOS).
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		abs = path
+	}
+	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+		abs = resolved
 	}
 	hash := sha256.Sum256([]byte(abs + "::" + backend))
 	key := hex.EncodeToString(hash[:])[:16]
@@ -766,7 +779,7 @@ func takeSpawnHint(path, backend string, choose func(map[string]any) hintVerdict
 		if len(fresh) == 0 {
 			_ = os.Remove(target)
 		} else if raw, err := json.Marshal(fresh); err == nil {
-			_ = os.WriteFile(target, raw, 0o600)
+			_ = fsutil.WriteFileAtomic(target, raw, 0o600)
 		}
 	})
 	return selected
