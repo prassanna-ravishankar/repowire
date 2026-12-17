@@ -2,10 +2,6 @@
 # Manual deploy for repowire.io apex (web/marketing landing).
 # Run from repowire repo root.
 # Requires: gcloud authed against baldmaninc, docker running, helm installed.
-#
-# Prereq: charts/repowire-relay/values.yaml must already have `repowire.io`
-# REMOVED from hostnames (see #147) AND `helm upgrade repowire-relay` applied.
-# Otherwise two HTTPRoutes claim the same host on the same Gateway.
 
 set -euo pipefail
 

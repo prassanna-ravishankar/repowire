@@ -10,7 +10,7 @@ Repowire also ships hosted surfaces:
 
 - Docs site: Zensical static site built by `.github/workflows/docs.yml` and deployed on each release tag, so it matches the released binary (see [versioning](../contributing/versioning.md#releasing)).
 - Dashboard web bundle: built separately for the daemon and hosted web deployment.
-- Relay: the Go relay in a Cloudflare Container behind a Worker (`deploy/cloudflare/`), since 2026-12-17. The GKE deployment (`relay.yml` and the Helm chart) is kept, paused, as the rollback until the native relay switch. See [relay](relay.md#deploying-the-hosted-relay).
+- Relay: the Go relay in a Cloudflare Container behind a Worker (`deploy/cloudflare/`), since 2026-12-17. The GKE relay deployment's workflow and Helm chart were removed from the repository on 2026-12-17 (git history keeps them). See [relay](relay.md#deploying-the-hosted-relay).
 
 ## Contributor notes
 

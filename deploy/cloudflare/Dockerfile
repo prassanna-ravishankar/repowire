@@ -1,4 +1,4 @@
-# The hosted relay as a Cloudflare Container: the same Go relay as GKE and
+# The hosted relay as a Cloudflare Container: the same Go relay as
 # self-host, with its SQLite file streamed to R2 by Litestream, because a
 # container's disk is wiped on every restart. Built from the repo root.
 

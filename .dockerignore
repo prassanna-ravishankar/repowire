@@ -1,3 +1,4 @@
+# The build context of deploy/cloudflare/Dockerfile, which builds from the repository root.
 .git
 .venv
 bin
