@@ -20,10 +20,10 @@ var askAccepted = map[string]bool{
 // askAssigned are the stages that hand an ask to a holder.
 var askAssigned = map[string]bool{"created": true, "delegated": true, "reassigned": true}
 
-// undeliveredAsks is the tracker's Undelivered socket (#1470): it settles an
+// undeliveredAsks is the tracker's Undelivered socket (#1470): it warns an
 // open ask whose holder's queued copy left the queue undelivered.
 func (h *Hub) undeliveredAsks() service.Undelivered {
-	return service.Undelivered{Lost: h.lostAskCopies, Closed: h.recordUndelivered}
+	return service.Undelivered{Lost: h.lostAskCopies, Warned: h.recordUndelivered}
 }
 
 // lostAskCopies reads the traces of asks and returns, for each whose holder's
@@ -38,44 +38,23 @@ func (h *Hub) lostAskCopies(ctx context.Context, asks []*service.Ask) map[string
 		ids[i] = a.CorrelationID
 	}
 	// A copy past its TTL records its exit only when swept: sweep first, on
-	// this read, so an expired copy settles its ask without waiting for
+	// this read, so an expired copy warns its asker without waiting for
 	// another queue operation.
 	if err := h.store.SweepExpired(ctx, time.Time{}); err != nil {
-		log.Printf("ask: sweep expired copies before settling asks: %v", err)
+		log.Printf("ask: sweep expired copies before reading asks: %v", err)
 	}
 	traces, err := h.store.StagesForMany(ctx, ids)
 	if err != nil {
-		log.Printf("ask: read traces to settle undelivered asks: %v", err)
+		log.Printf("ask: read traces for undelivered asks: %v", err)
 		return nil
 	}
 	out := map[string]string{}
 	for _, a := range asks {
-		if outcome := lostCopy(traces[a.CorrelationID], string(a.ToPeerID)); outcome != "" && !h.holderRead(ctx, a) {
+		if outcome := lostCopy(traces[a.CorrelationID], string(a.ToPeerID)); outcome != "" {
 			out[a.CorrelationID] = outcome
 		}
 	}
 	return out
-}
-
-// holderRead reports whether ask's holder read its own message of the ask
-// (through its inbox) before its queued copy left: then the ask reached it,
-// and it can still answer. A read that cannot be checked counts as read: an
-// ask is never closed on a guess.
-func (h *Hub) holderRead(ctx context.Context, ask *service.Ask) bool {
-	id, err := h.store.AskMessageID(ctx, string(ask.ToPeerID), ask.CorrelationID)
-	if err != nil {
-		log.Printf("ask %s: read check: %v", ask.CorrelationID, err)
-		return true
-	}
-	if id == "" {
-		return false
-	}
-	msg, err := h.store.PeerMessage(ctx, id)
-	if err != nil {
-		log.Printf("ask %s: read check: %v", ask.CorrelationID, err)
-		return true
-	}
-	return msg != nil && msg.ReadAt != ""
 }
 
 // lostCopy is the queue exit that ended holder's copy of an ask, read from
@@ -105,14 +84,13 @@ func lostCopy(rows []state.TraceRow, holder string) string {
 	return lost
 }
 
-// recordUndelivered records the close settlement made: its outcome and the
-// terminal stage, naming how the copy left the queue.
+// recordUndelivered records a new warning on the ask's trace: an
+// undelivered stage naming how its holder's copy left the queue. The ask
+// stays open.
 func (h *Hub) recordUndelivered(ctx context.Context, ask *service.Ask, queueOutcome string) {
-	// The close is decided; its record finishes even if the read that
-	// settled it is cancelled.
+	// The warning is decided; its record finishes even if the read that
+	// noted it is cancelled.
 	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	detail := map[string]any{"close_reason": service.CloseUndelivered, "queue_outcome": queueOutcome}
-	h.closeOutcome(wctx, ask, detail)
-	h.traceAsk(wctx, ask.CorrelationID, "closed", "fail", ask, detail)
+	h.traceAsk(wctx, ask.CorrelationID, "undelivered", "fail", ask, map[string]any{"queue_outcome": queueOutcome})
 }

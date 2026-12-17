@@ -107,14 +107,14 @@ func (t *AskManyTracker) Status(ctx context.Context, parentID string, now time.T
 
 	counts := map[string]int{"acked": 0, "replied": 0, "pending": 0, "failed": 0}
 	children := make([]map[string]any, 0, len(cp.Children))
-	// One settlement for every child, not one per child.
+	// One undelivered check for every child, not one per child.
 	var cids []string
 	for _, child := range cp.Children {
 		if child.CorrelationID != nil {
 			cids = append(cids, *child.CorrelationID)
 		}
 	}
-	t.asks.SettleUndelivered(ctx, cids...)
+	t.asks.NoteUndelivered(ctx, cids...)
 	for _, child := range cp.Children {
 		var ask *Ask
 		if child.CorrelationID != nil {
@@ -124,10 +124,16 @@ func (t *AskManyTracker) Status(ctx context.Context, parentID string, now time.T
 		}
 		status := askManyChildStatus(ask)
 		counts[status]++
-		var reply, closeReason any
+		var reply, closeReason, undelivered any
 		if ask != nil {
 			reply = ask.ReplyText
 			closeReason = ask.CloseReason
+			// Still pending, and open to a late reply: the warning only says
+			// its copy never reached the agent (#1470).
+			if reason := ask.undeliveredReason(); reason != "" {
+				undelivered = reason
+				counts["undelivered"]++
+			}
 		}
 		children = append(children, map[string]any{
 			"peer":           child.PeerName,
@@ -136,6 +142,7 @@ func (t *AskManyTracker) Status(ctx context.Context, parentID string, now time.T
 			"status":         status,
 			"reply":          reply,
 			"close_reason":   closeReason,
+			"undelivered":    undelivered,
 			"error":          child.DeliveryError,
 		})
 	}
@@ -163,6 +170,8 @@ func (t *AskManyTracker) Status(ctx context.Context, parentID string, now time.T
 			"replied": counts["replied"],
 			"pending": counts["pending"],
 			"failed":  counts["failed"],
+			// Pending children whose copy never reached their agent (#1470).
+			"undelivered": counts["undelivered"],
 		},
 		"children": children,
 	}, true

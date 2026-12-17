@@ -10,9 +10,9 @@ import (
 	"github.com/repowire/repowire/daemon-go/proto"
 )
 
-// settler is an Undelivered socket that reports every ask it is shown as
-// lost (expired), running during first before it answers.
-func settler(t *testing.T, during func(), closed *[]string) Undelivered {
+// warner is an Undelivered socket that reports every ask it is shown as
+// lost (expired), running during first, and records each warning.
+func warner(t *testing.T, during func(), warned *[]string) Undelivered {
 	t.Helper()
 	return Undelivered{
 		Lost: func(_ context.Context, asks []*Ask) map[string]string {
@@ -25,8 +25,8 @@ func settler(t *testing.T, during func(), closed *[]string) Undelivered {
 			}
 			return out
 		},
-		Closed: func(_ context.Context, a *Ask, outcome string) {
-			*closed = append(*closed, a.CorrelationID+":"+outcome)
+		Warned: func(_ context.Context, a *Ask, reason string) {
+			*warned = append(*warned, a.CorrelationID+":"+reason)
 		},
 	}
 }
@@ -40,15 +40,14 @@ func openAskTo(t *testing.T, tr *AskTracker, to proto.PeerID) string {
 	return cid
 }
 
-// A settlement read under one assignment never closes the next: a hand-off
-// between the read and the close keeps the ask open for its new holder
-// (#1470).
-func TestAStaleSettleNeverClosesANewAssignment(t *testing.T) {
+// A warning read under one assignment never marks the next: a hand-off
+// between the read and the mark leaves the new holder unwarned (#1470).
+func TestAStaleWarningNeverMarksANewAssignment(t *testing.T) {
 	ctx := context.Background()
 	tr := NewAskTracker(0)
 	cid := openAskTo(t, tr, "repow-1-beta")
-	var closed []string
-	tr.SetUndelivered(settler(t, func() {
+	var warned []string
+	tr.SetUndelivered(warner(t, func() {
 		if _, err := tr.Claim(cid); err != nil {
 			t.Error(err)
 		}
@@ -56,17 +55,17 @@ func TestAStaleSettleNeverClosesANewAssignment(t *testing.T) {
 		if _, _, err := tr.Delegate(ctx, cid, DelegateParams{By: "repow-1-beta", To: "repow-1-gamma", ToName: "gamma"}); err != nil {
 			t.Error(err)
 		}
-	}, &closed))
-	tr.SettleUndelivered(ctx, cid)
-	if ask, _ := tr.Get(cid); ask == nil || ask.Closed || ask.ToPeerID != "repow-1-gamma" || len(closed) != 0 {
-		t.Fatalf("a stale settle closed the new assignment: %+v %v", ask, closed)
+	}, &warned))
+	tr.NoteUndelivered(ctx, cid)
+	if len(warned) != 0 || tr.UndeliveredReason(cid) != "" {
+		t.Fatalf("a stale read warned the new holder's assignment: %v %q", warned, tr.UndeliveredReason(cid))
 	}
 }
 
-// The same holder under a new assignment is a new assignment too: a hand-off
-// undone and made again (a retried delegation) gets a fresh generation, and
-// a settle read under the old one never closes it.
-func TestAStaleSettleNeverClosesARetriedHandOff(t *testing.T) {
+// Nor a retried hand-off: an undone and repeated delegation returns the ask
+// to the same holder under a new generation, which a read under the old one
+// never warns.
+func TestAStaleWarningNeverMarksARetriedHandOff(t *testing.T) {
 	ctx := context.Background()
 	tr := NewAskTracker(0)
 	cid := openAskTo(t, tr, "repow-1-beta")
@@ -83,8 +82,8 @@ func TestAStaleSettleNeverClosesARetriedHandOff(t *testing.T) {
 		return hop
 	}
 	hop := delegate()
-	var closed []string
-	tr.SetUndelivered(settler(t, func() {
+	var warned []string
+	tr.SetUndelivered(warner(t, func() {
 		if _, err := tr.Claim(cid); err != nil {
 			t.Fatal(err)
 		}
@@ -94,217 +93,147 @@ func TestAStaleSettleNeverClosesARetriedHandOff(t *testing.T) {
 			t.Fatal("undo")
 		}
 		delegate()
-	}, &closed))
-	tr.SettleUndelivered(ctx, cid)
-	if ask, _ := tr.Get(cid); ask == nil || ask.Closed || ask.ToPeerID != "repow-1-gamma" || len(closed) != 0 {
-		t.Fatalf("a settle read under generation %d closed generation %d: %+v %v", hop.Generation, ask.Generation, ask, closed)
+	}, &warned))
+	tr.NoteUndelivered(ctx, cid)
+	if ask, _ := tr.Get(cid); ask == nil || ask.ToPeerID != "repow-1-gamma" || len(warned) != 0 || tr.UndeliveredReason(cid) != "" {
+		t.Fatalf("a read under generation %d warned generation %d: %+v %v", hop.Generation, ask.Generation, ask, warned)
 	}
 }
 
-// Nor while a reply or hand-off holds the ask's claim: once it lets go
-// without settling the ask, the next read closes it undelivered.
-func TestAClaimedAskSettlesOnceItsClaimIsReleased(t *testing.T) {
+// A warning ends the asker's wait once and never closes the ask: the ask
+// stays open, a later wait waits on for a late reply, and that reply closes
+// the ask as usual (#1470).
+func TestAWarningEndsAWaitOnceAndTheAskStaysOpen(t *testing.T) {
 	ctx := context.Background()
 	tr := NewAskTracker(0)
 	cid := openAskTo(t, tr, "repow-1-beta")
-	var closed []string
-	tr.SetUndelivered(settler(t, nil, &closed))
+	var warned []string
+	tr.SetUndelivered(warner(t, nil, &warned))
+	start := time.Now()
+	if ask, err := tr.WaitForResolution(ctx, cid, 5*time.Second, true); err != nil || ask != nil {
+		t.Fatalf("first wait = %+v %v, want pending", ask, err)
+	}
+	if time.Since(start) > 2*time.Second || tr.UndeliveredReason(cid) != "expired" || len(warned) != 1 {
+		t.Fatalf("the first wait was not ended by the warning: %v, %q, %v", time.Since(start), tr.UndeliveredReason(cid), warned)
+	}
+	start = time.Now()
+	if ask, _ := tr.WaitForResolution(ctx, cid, 200*time.Millisecond, true); ask != nil || time.Since(start) < 150*time.Millisecond {
+		t.Fatalf("a wait after the warning was told did not wait on: %+v after %v", ask, time.Since(start))
+	}
+	if ask, _ := tr.Get(cid); ask == nil || ask.Closed {
+		t.Fatalf("the warning closed the ask: %+v", ask)
+	}
+	reply := "late, but here"
+	done := make(chan *Ask, 1)
+	go func() { a, _ := tr.WaitForResolution(ctx, cid, 5*time.Second, true); done <- a }()
+	time.Sleep(50 * time.Millisecond)
+	if _, ok := tr.Resolve(ctx, cid, "acked", &reply, nil); !ok {
+		t.Fatal("the late reply was refused")
+	}
+	if got := <-done; got == nil || got.CloseReason != "acked" || got.ReplyText == nil || *got.ReplyText != reply {
+		t.Fatalf("the late reply closed the ask as %+v", got)
+	}
+	if len(warned) != 1 {
+		t.Fatalf("warned %v, want once", warned)
+	}
+}
+
+// A hand-off clears the warning: the new holder's copy is a new one.
+func TestAHandOffClearsTheWarning(t *testing.T) {
+	ctx := context.Background()
+	tr := NewAskTracker(0)
+	cid := openAskTo(t, tr, "repow-1-beta")
+	var warned []string
+	tr.SetUndelivered(warner(t, nil, &warned))
+	tr.NoteUndelivered(ctx, cid)
+	if tr.UndeliveredReason(cid) != "expired" {
+		t.Fatal("not warned")
+	}
+	tr.SetUndelivered(Undelivered{})
 	if _, err := tr.Claim(cid); err != nil {
 		t.Fatal(err)
 	}
-	tr.SettleUndelivered(ctx, cid)
-	if ask, _ := tr.Get(cid); ask == nil || ask.Closed {
-		t.Fatalf("a claimed ask settled: %+v", ask)
-	}
+	_, _, err := tr.Delegate(ctx, cid, DelegateParams{By: "repow-1-beta", To: "repow-1-gamma", ToName: "gamma"})
 	tr.Release(cid)
-	if open, _ := tr.PendingForPeer(ctx, "repow-1-beta", -1, "inbound"); len(open) != 0 {
-		t.Fatalf("the holder is still reminded of an ask never handed to it: %+v", open)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if ask, _ := tr.Get(cid); ask == nil || ask.CloseReason != CloseUndelivered || len(closed) != 1 || closed[0] != cid+":expired" {
-		t.Fatalf("ask = %+v, closed = %v", ask, closed)
+	if got := tr.UndeliveredReason(cid); got != "" {
+		t.Fatalf("the new holder's assignment reads %q", got)
 	}
 }
 
-// Every read that shows or waits on an open ask settles it first: a waiting
-// asker hears undelivered at its timer, not a default; the age sweep closes
-// it undelivered before it evicts; a fan-out's status reads it.
-func TestEveryAskReadSettlesFirst(t *testing.T) {
-	ctx := context.Background()
-	reads := map[string]func(tr *AskTracker, cid string) string{
-		"wait for answer": func(tr *AskTracker, cid string) string {
-			ans, err := tr.WaitForAnswer(ctx, cid, 10*time.Millisecond, nil)
-			if err != nil || ans.Message == nil {
-				return ""
-			}
-			return *ans.Message
-		},
-		"wait for resolution": func(tr *AskTracker, cid string) string {
-			ask, _ := tr.WaitForResolution(ctx, cid, 10*time.Millisecond, true)
-			if ask == nil {
-				return ""
-			}
-			return ask.CloseReason
-		},
-		"pending": func(tr *AskTracker, cid string) string {
-			_, _ = tr.PendingForPeer(ctx, "repow-1-beta", -1, "inbound")
-			ask, _ := tr.Get(cid)
-			return ask.CloseReason
-		},
-		"fan-out status": func(tr *AskTracker, cid string) string {
-			m := NewAskManyTracker(tr)
-			p := m.Create("asker", "there?", 60)
-			m.AddChild(p.ParentID, AskManyChild{PeerName: "beta", CorrelationID: &cid})
-			_, _ = m.Status(ctx, p.ParentID, time.Time{})
-			ask, _ := tr.Get(cid)
-			return ask.CloseReason
-		},
-	}
-	for name, read := range reads {
-		t.Run(name, func(t *testing.T) {
-			tr := NewAskTracker(0)
-			cid := openAskTo(t, tr, "repow-1-beta")
-			var closed []string
-			tr.SetUndelivered(settler(t, nil, &closed))
-			if got := read(tr, cid); got != CloseUndelivered || len(closed) != 1 {
-				t.Fatalf("read = %q, closed = %v", got, closed)
-			}
-		})
-	}
-	// A copy lost while the asker waits: its timer settles it.
-	for name, read := range map[string]func(tr *AskTracker, cid string) string{
-		"wait for answer at its timer": reads["wait for answer"], "wait for resolution at its timer": reads["wait for resolution"],
-	} {
-		t.Run(name, func(t *testing.T) {
-			tr := NewAskTracker(0)
-			cid := openAskTo(t, tr, "repow-1-beta")
-			var closed []string
-			calls := 0
-			u := settler(t, nil, &closed)
-			lost := u.Lost
-			u.Lost = func(ctx context.Context, asks []*Ask) map[string]string {
-				if calls++; calls == 1 {
-					return nil // not yet lost when the wait starts
-				}
-				return lost(ctx, asks)
-			}
-			tr.SetUndelivered(u)
-			if got := read(tr, cid); got != CloseUndelivered || len(closed) != 1 || calls != 2 {
-				t.Fatalf("read = %q, closed = %v, reads = %d", got, closed, calls)
-			}
-		})
-	}
-	t.Run("age sweep", func(t *testing.T) {
-		tr := NewAskTracker(time.Millisecond)
-		cid := openAskTo(t, tr, "repow-1-beta")
-		var closed []string
-		var seen *Ask
-		tr.SetOnSettled(func(ev AskSettled) {
-			if seen == nil {
-				seen = ev.Ask
-			}
-		})
-		tr.SetUndelivered(settler(t, nil, &closed))
-		time.Sleep(5 * time.Millisecond)
-		if n := tr.EvictExpired(ctx); n != 1 || len(closed) != 1 || seen == nil || seen.CloseReason != CloseUndelivered {
-			t.Fatalf("evicted %d, closed %v, first close %+v (%s)", n, closed, seen, cid)
-		}
-	})
-}
-
-// A wait that times out while a reply holds the ask commits its default
-// only once delivery is rechecked under its own claim: a reply that then
-// fails leaves the asker hearing undelivered, not the default (Codex review
-// of #1502).
-func TestADeferredDefaultRechecksDelivery(t *testing.T) {
+// A warning arriving while the asker waits wakes it at once.
+func TestAWarningWakesAWaitingAsker(t *testing.T) {
 	ctx := context.Background()
 	tr := NewAskTracker(0)
 	cid := openAskTo(t, tr, "repow-1-beta")
-	var closed []string
-	var lostNow atomic.Bool
-	u := settler(t, nil, &closed)
-	lost := u.Lost
+	var warned []string
+	var lost atomic.Bool
+	u := warner(t, nil, &warned)
+	inner := u.Lost
 	u.Lost = func(ctx context.Context, asks []*Ask) map[string]string {
-		if !lostNow.Load() {
+		if !lost.Load() {
 			return nil
 		}
-		return lost(ctx, asks)
+		return inner(ctx, asks)
 	}
 	tr.SetUndelivered(u)
-	if _, err := tr.Claim(cid); err != nil {
-		t.Fatal(err)
-	}
-	answered := make(chan Answer, 1)
-	go func() {
-		ans, _ := tr.WaitForAnswer(ctx, cid, 20*time.Millisecond, nil)
-		answered <- ans
-	}()
-	time.Sleep(100 * time.Millisecond) // the timer fired; its default waits on the claim
-	lostNow.Store(true)
-	tr.Release(cid) // the reply failed
+	done := make(chan time.Duration, 1)
+	start := time.Now()
+	go func() { _, _ = tr.WaitForResolution(ctx, cid, 5*time.Second, true); done <- time.Since(start) }()
+	time.Sleep(50 * time.Millisecond)
+	lost.Store(true) // the queue gives the copy up
+	tr.NoteUndelivered(ctx, cid)
 	select {
-	case ans := <-answered:
-		if ans.Outcome != "cancelled" || ans.Message == nil || *ans.Message != CloseUndelivered {
-			t.Fatalf("the asker heard %+v", ans)
+	case d := <-done:
+		if d > 2*time.Second {
+			t.Fatalf("woke after %v", d)
 		}
 	case <-time.After(3 * time.Second):
-		t.Fatal("the wait never returned")
+		t.Fatal("the waiting asker was not woken")
 	}
 }
 
-// A default whose commit waited on a claim checks delivery on a context of
-// its own: the waiter leaving meanwhile does not let the default commit
-// unchecked (Codex review of #1502).
-func TestADeferredDefaultChecksAfterItsWaiterLeft(t *testing.T) {
+// The timeout is the only closer: a warned ask with a default still closes
+// with its default at the timeout, not undelivered, and a warned ask the
+// tracker ages out closes as any other does.
+func TestTheTimeoutIsTheOnlyCloser(t *testing.T) {
+	ctx := context.Background()
 	tr := NewAskTracker(0)
 	cid := openAskTo(t, tr, "repow-1-beta")
-	var closed []string
-	u := settler(t, nil, &closed)
-	lost := u.Lost
-	u.Lost = func(ctx context.Context, asks []*Ask) map[string]string {
-		if ctx.Err() != nil {
-			return nil // a store read on a cancelled context fails
-		}
-		return lost(ctx, asks)
+	var warned []string
+	tr.SetUndelivered(warner(t, nil, &warned))
+	tr.NoteUndelivered(ctx, cid)
+	def := "go ahead"
+	if _, err := tr.WaitForAnswer(ctx, cid, 50*time.Millisecond, &Answer{Outcome: "answered", Text: &def}); err != nil {
+		t.Fatalf("WaitForAnswer: %v", err)
 	}
-	if _, err := tr.Claim(cid); err != nil {
-		t.Fatal(err)
+	if ask, _ := tr.Get(cid); ask == nil || !ask.Closed || ask.CloseReason == CloseUndelivered {
+		t.Fatalf("ask = %+v, want closed by its default", ask)
 	}
-	tr.SetUndelivered(u)
-	ctx, leave := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		_, _ = tr.WaitForAnswer(ctx, cid, 20*time.Millisecond, nil)
-	}()
-	time.Sleep(100 * time.Millisecond) // the timer fired; its default waits on the claim
-	leave()
-	<-done
-	tr.Release(cid) // runs the deferred default
-	deadline := time.Now().Add(3 * time.Second)
-	for {
-		ask, _ := tr.Get(cid)
-		if ask != nil && ask.Closed {
-			if ask.CloseReason != CloseUndelivered {
-				t.Fatalf("ask = %+v, want undelivered, not a default", ask)
-			}
-			return
+	for _, read := range []func(){
+		func() { _, _ = tr.PendingForPeer(ctx, "repow-1-beta", -1, "inbound") },
+		func() { tr.EvictExpired(ctx) },
+	} {
+		other := openAskTo(t, tr, "repow-1-beta")
+		tr.NoteUndelivered(ctx, other)
+		read()
+		if ask, ok := tr.Get(other); ok && ask.Closed && ask.CloseReason == CloseUndelivered {
+			t.Fatalf("a read closed a warned ask undelivered: %+v", ask)
 		}
-		if time.Now().After(deadline) {
-			t.Fatal("the deferred default never ran")
-		}
-		time.Sleep(5 * time.Millisecond)
 	}
 }
 
-// A fan-out's status settles all its children in one read.
-func TestAFanOutSettlesItsChildrenTogether(t *testing.T) {
+// A fan-out's status notes all its children in one read, and shows each
+// warned child still pending, with its reason.
+func TestAFanOutNotesItsChildrenTogether(t *testing.T) {
 	ctx := context.Background()
 	tr := NewAskTracker(0)
 	a, b := openAskTo(t, tr, "repow-1-beta"), openAskTo(t, tr, "repow-1-gamma")
-	var closed []string
+	var warned []string
 	reads := 0
-	u := settler(t, func() { reads++ }, &closed)
-	tr.SetUndelivered(u)
+	tr.SetUndelivered(warner(t, func() { reads++ }, &warned))
 	m := NewAskManyTracker(tr)
 	p := m.Create("asker", "there?", 60)
 	m.AddChild(p.ParentID, AskManyChild{PeerName: "beta", CorrelationID: &a})
@@ -312,9 +241,14 @@ func TestAFanOutSettlesItsChildrenTogether(t *testing.T) {
 	if !m.Exists(p.ParentID) || reads != 0 {
 		t.Fatalf("Exists read %d times", reads)
 	}
-	_, _ = m.Status(ctx, p.ParentID, time.Time{})
-	if reads != 1 || len(closed) != 2 {
-		t.Fatalf("reads = %d, closed = %v, want one read closing both", reads, closed)
+	status, _ := m.Status(ctx, p.ParentID, time.Time{})
+	if reads != 1 || len(warned) != 2 {
+		t.Fatalf("reads = %d, warned = %v, want one read warning both", reads, warned)
+	}
+	counts, _ := status["rollup"].(map[string]int)
+	children, _ := status["children"].([]map[string]any)
+	if counts["pending"] != 2 || counts["undelivered"] != 2 || len(children) != 2 || children[0]["undelivered"] != "expired" || children[0]["status"] != "pending" {
+		t.Fatalf("status = %+v", status)
 	}
 }
 

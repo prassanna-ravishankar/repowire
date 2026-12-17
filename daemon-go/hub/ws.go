@@ -782,8 +782,8 @@ func (h *Hub) finishTaken(ctx context.Context, key heldKey, conn *websocket.Conn
 
 // loseQueued gives up a row replayed state.MaxReplayAttempts times and never
 // taken: it leaves the queue as lost, is journaled (delivery_lost), and its
-// sender learns it: an ask closes as undelivered, and the human's own mail
-// reads lost. A row's own expiry still removes it first when that comes
+// sender learns it: an ask's waiting asker is warned undelivered (the ask
+// stays open), and the human's own mail reads lost. A row's own expiry still removes it first when that comes
 // sooner, as expired. Only an exit recorded as lost is reported lost: a copy
 // of an ask settled meanwhile leaves as dropped (#1470).
 func (h *Hub) loseQueued(ctx context.Context, id proto.PeerID, d state.QueuedDelivery, attempts int) {
@@ -792,7 +792,7 @@ func (h *Hub) loseQueued(ctx context.Context, id proto.PeerID, d state.QueuedDel
 		log.Printf("ws: %v", err)
 	}
 	// Only a loss is reported; past its TTL the row left as expired, and its
-	// ask settles all the same.
+	// asker is warned all the same.
 	if outcome == state.QueueLost {
 		log.Printf("ws: gave up %s %s for %s after %d replays", d.Kind, d.DeliveryID, id, attempts)
 		h.reg.AddEvent(ctx, "delivery_lost", map[string]any{
@@ -801,13 +801,12 @@ func (h *Hub) loseQueued(ctx context.Context, id proto.PeerID, d state.QueuedDel
 		})
 	}
 	if d.Kind == state.DeliveryAsk && d.CorrelationID != nil && h.ask != nil && h.ask.asks != nil {
-		// The loss is on the ask's trace; settlement closes it now if its
-		// holder still holds it unclaimed, else at the next read once a
-		// reply holding it has failed. The row is gone, so this finishes
-		// even when the replay is cancelled (shutdown) meanwhile.
+		// The loss is on the ask's trace: its waiting asker is warned now.
+		// The row is gone, so this finishes even when the replay is
+		// cancelled (shutdown) meanwhile.
 		wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		h.ask.asks.SettleUndelivered(wctx, *d.CorrelationID)
+		h.ask.asks.NoteUndelivered(wctx, *d.CorrelationID)
 	}
 	if outcome != state.QueueLost || h.inbox == nil || h.messages == nil {
 		return

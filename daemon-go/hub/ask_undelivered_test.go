@@ -2,6 +2,7 @@ package hub
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -74,43 +75,47 @@ func askCopy(t *testing.T, s *inboxStack, cid string, id proto.PeerID, ttl float
 	return row
 }
 
-// With the queue's TTL shorter than the ask's, a copy that expires unseen
-// closes the ask undelivered: a waiting asker hears it, the holder's Stop
-// reminder no longer shows it, and the trace says how the copy left.
-func TestAnAskWhoseCopyExpiresClosesUndelivered(t *testing.T) {
+// With the queue's TTL shorter than the ask's, a copy that expired unseen
+// warns the asker at its next wait, with the reason, and the ask stays open:
+// its holder is still reminded of it, the trace records the warning, and a
+// late reply from the holder lands as mail and closes the ask as usual.
+func TestAnAskWhoseCopyExpiresWarnsItsAsker(t *testing.T) {
 	s := newMailStack(t)
 	ctx := context.Background()
 	id, _ := receiptsAgent(t, s, "beta")
 	cid := openTracedAsk(t, s, id)
 	askCopy(t, s, cid, id, 1)
-	waited := make(chan *service.Ask, 1)
-	go func() {
-		ask, _ := s.h.ask.asks.WaitForResolution(ctx, cid, 3*time.Second, true)
-		waited <- ask
-	}()
 	if _, err := s.store.ListDeliveries(ctx, string(id), 10, time.Now().Add(2*time.Second)); err != nil {
 		t.Fatal(err) // the sweep expires the copy
 	}
-	if open, _ := s.h.ask.asks.PendingForPeer(ctx, id, -1, "inbound"); len(open) != 0 {
-		t.Fatalf("the holder is reminded of an ask it never got: %+v", open)
+	start := time.Now()
+	resp, err := s.h.waitOnAck(ctx, cid, AskWaitRequest{PeerID: "repow-1-asker", TimeoutSeconds: ptrFloat(5)})
+	if err != nil || resp.Status != "pending" || resp.Undelivered != state.QueueExpired || resp.Message == nil || !strings.Contains(*resp.Message, "expired") {
+		t.Fatalf("wait = %+v %v, want pending with the expired warning", resp, err)
 	}
-	select {
-	case ask := <-waited:
-		if ask == nil || ask.CloseReason != service.CloseUndelivered {
-			t.Fatalf("the asker heard %+v", ask)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("the asker never heard")
+	if time.Since(start) > 2*time.Second {
+		t.Fatalf("the warning did not end the wait early: %v", time.Since(start))
+	}
+	if open, _ := s.h.ask.asks.PendingForPeer(ctx, id, -1, "inbound"); len(open) != 1 {
+		t.Fatalf("the holder is no longer reminded of an open ask: %+v", open)
 	}
 	rows, _ := s.store.StagesFor(ctx, cid)
 	last := rows[len(rows)-1]
-	if last.Stage != "closed" || last.Detail["close_reason"] != service.CloseUndelivered || last.Detail["queue_outcome"] != state.QueueExpired {
+	if last.Stage != "undelivered" || last.Detail["queue_outcome"] != state.QueueExpired {
 		t.Fatalf("last stage = %+v", last)
+	}
+	reply := "late, but here"
+	if _, ok := s.h.ask.asks.Resolve(ctx, cid, "acked", &reply, nil); !ok {
+		t.Fatal("the late reply was refused")
+	}
+	resp, err = s.h.waitOnAck(ctx, cid, AskWaitRequest{PeerID: "repow-1-asker", TimeoutSeconds: ptrFloat(1)})
+	if err != nil || resp.Status != "resolved" || resp.Reply == nil || *resp.Reply != reply || resp.Undelivered != "" {
+		t.Fatalf("after the late reply, wait = %+v %v", resp, err)
 	}
 }
 
 // A delegation and a cancel each drop the old holder's copy, and neither
-// closes the ask: only a copy that failed to deliver does.
+// warns the asker: only a copy that failed to deliver does.
 func TestDroppingAMovedCopyLeavesTheAskOpen(t *testing.T) {
 	s := newMailStack(t)
 	ctx := context.Background()
@@ -121,9 +126,9 @@ func TestDroppingAMovedCopyLeavesTheAskOpen(t *testing.T) {
 		if n, err := s.store.DropQueuedForAsk(ctx, cid, string(id), reason); err != nil || n != 1 {
 			t.Fatalf("%s: drop %d %v", reason, n, err)
 		}
-		s.h.ask.asks.SettleUndelivered(ctx, cid)
-		if ask, _ := s.h.ask.asks.Get(cid); ask == nil || ask.Closed {
-			t.Fatalf("%s: dropping the copy closed the ask: %+v", reason, ask)
+		s.h.ask.asks.NoteUndelivered(ctx, cid)
+		if ask, _ := s.h.ask.asks.Get(cid); ask == nil || ask.Closed || s.h.ask.asks.UndeliveredReason(cid) != "" {
+			t.Fatalf("%s: dropping the copy warned or closed the ask: %+v", reason, ask)
 		}
 	}
 }
@@ -187,9 +192,9 @@ func TestACloseRacingTheFinalReplayReportsNothingLost(t *testing.T) {
 	}
 }
 
-// A reply that holds the ask while its copy is given up, then fails, leaves
-// the ask to close undelivered at the next read (#1469 review).
-func TestAReplyThatFailsAfterTheFinalReplayLeavesTheAskUndelivered(t *testing.T) {
+// A copy given up while a reply holds the ask warns the asker all the same,
+// and closes nothing: the reply, or the timeout, decides.
+func TestAGivenUpCopyWarnsAndLeavesTheAskToItsHolder(t *testing.T) {
 	s := newMailStack(t)
 	ctx := context.Background()
 	id, _ := receiptsAgent(t, s, "beta")
@@ -199,21 +204,18 @@ func TestAReplyThatFailsAfterTheFinalReplayLeavesTheAskUndelivered(t *testing.T)
 		t.Fatal(err)
 	}
 	s.h.loseQueued(ctx, id, *row, state.MaxReplayAttempts)
-	if ask, _ := s.h.ask.asks.Get(cid); ask == nil || ask.Closed {
-		t.Fatalf("closed under a reply's claim: %+v", ask)
+	s.h.ask.asks.Release(cid)
+	if ask, _ := s.h.ask.asks.Get(cid); ask == nil || ask.Closed || s.h.ask.asks.UndeliveredReason(cid) != state.QueueLost {
+		t.Fatalf("ask = %+v, reason %q: want open and warned lost", ask, s.h.ask.asks.UndeliveredReason(cid))
 	}
-	s.h.ask.asks.Release(cid) // the reply failed
-	if open, _ := s.h.ask.asks.PendingForPeer(ctx, id, -1, "inbound"); len(open) != 0 {
-		t.Fatalf("still reminded: %+v", open)
-	}
-	if ask, _ := s.h.ask.asks.Get(cid); ask == nil || ask.CloseReason != service.CloseUndelivered {
-		t.Fatalf("ask = %+v", ask)
+	if open, _ := s.h.ask.asks.PendingForPeer(ctx, id, -1, "inbound"); len(open) != 1 {
+		t.Fatalf("the holder is no longer reminded: %+v", open)
 	}
 }
 
-// A copy past its TTL that no queue operation has swept yet still settles
-// its ask: settlement sweeps on its own read (Codex review of #1502).
-func TestAnUnsweptExpiredCopySettlesItsAsk(t *testing.T) {
+// A copy past its TTL that no queue operation has swept yet still warns its
+// asker: the check sweeps on its own read (Codex review of #1502).
+func TestAnUnsweptExpiredCopyWarnsItsAsker(t *testing.T) {
 	s := newMailStack(t)
 	ctx := context.Background()
 	id, _ := receiptsAgent(t, s, "beta")
@@ -222,9 +224,9 @@ func TestAnUnsweptExpiredCopySettlesItsAsk(t *testing.T) {
 		FromPeerName: "asker", ToPeerName: "beta", Text: "there?"}, 1, 10, time.Now().Add(-time.Minute)); err != nil {
 		t.Fatal(err)
 	}
-	s.h.ask.asks.SettleUndelivered(ctx, cid)
-	if ask, _ := s.h.ask.asks.Get(cid); ask == nil || ask.CloseReason != service.CloseUndelivered {
-		t.Fatalf("an expired, unswept copy left its ask %+v", ask)
+	s.h.ask.asks.NoteUndelivered(ctx, cid)
+	if ask, _ := s.h.ask.asks.Get(cid); ask == nil || ask.Closed || s.h.ask.asks.UndeliveredReason(cid) != state.QueueExpired {
+		t.Fatalf("an expired, unswept copy left its ask %+v unwarned", ask)
 	}
 }
 
@@ -273,9 +275,9 @@ func TestAReceiptlessReplayHoldsItsRowThroughTheWrite(t *testing.T) {
 			t.Fatalf("a row in flight left as %s: %+v", r.Stage, rows)
 		}
 	}
-	s.h.ask.asks.SettleUndelivered(ctx, cid)
-	if ask, _ := s.h.ask.asks.Get(cid); ask == nil || ask.Closed {
-		t.Fatalf("a delivered ask settled: %+v", ask)
+	s.h.ask.asks.NoteUndelivered(ctx, cid)
+	if s.h.ask.asks.UndeliveredReason(cid) != "" {
+		t.Fatalf("a delivered ask was warned undelivered")
 	}
 }
 
@@ -303,30 +305,6 @@ func TestATakenReceiptFinishesThroughShutdown(t *testing.T) {
 	rows, _ := s.store.StagesFor(ctx, cid)
 	if last := rows[len(rows)-1]; last.Stage != state.QueueDequeued {
 		t.Fatalf("last stage = %+v", last)
-	}
-}
-
-// An ask its holder read from its inbox before its queued copy left reached
-// it: it stays open, so the holder can still answer (Codex review of #1502).
-func TestAnAskItsHolderReadStaysOpen(t *testing.T) {
-	s := newMailStack(t)
-	ctx := context.Background()
-	id, _ := receiptsAgent(t, s, "beta")
-	cid := openTracedAsk(t, s, id)
-	msg := &state.PeerMessage{Kind: state.MessageAsk, PeerID: string(id), PeerName: "beta", FromPeerID: "repow-1-asker", FromName: "asker", CorrelationID: cid, TraceID: cid, Text: "there?"}
-	if err := s.store.InsertPeerMessage(ctx, msg); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.store.MarkPeerMessageRead(ctx, msg.ID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.store.EnqueueDelivery(ctx, state.QueuedDelivery{PeerID: string(id), Kind: state.DeliveryAsk, CorrelationID: &cid,
-		FromPeerName: "asker", ToPeerName: "beta", Text: "there?"}, 1, 10, time.Now().Add(-time.Minute)); err != nil {
-		t.Fatal(err)
-	}
-	s.h.ask.asks.SettleUndelivered(ctx, cid)
-	if ask, _ := s.h.ask.asks.Get(cid); ask == nil || ask.Closed {
-		t.Fatalf("an ask its holder read closed: %+v", ask)
 	}
 }
 
@@ -421,8 +399,8 @@ func TestTheLastReplaysEndDecidesOnlyWhatHappened(t *testing.T) {
 		if got := lostCopy(rows[cid], string(id)); got != state.QueueExpired {
 			t.Fatalf("the copy's exit reads %q, want expired", got)
 		}
-		if ask, _ := s.h.ask.asks.Get(cid); ask == nil || ask.CloseReason != service.CloseUndelivered {
-			t.Fatalf("ask = %+v, want undelivered", ask)
+		if ask, _ := s.h.ask.asks.Get(cid); ask == nil || ask.Closed || s.h.ask.asks.UndeliveredReason(cid) != state.QueueExpired {
+			t.Fatalf("ask = %+v, want open and warned expired", ask)
 		}
 	})
 }
@@ -446,5 +424,23 @@ func TestGivingUpARowAlreadyGoneReportsNothing(t *testing.T) {
 	}
 	if ask, _ := s.h.ask.asks.Get(cid); ask == nil || ask.Closed {
 		t.Fatalf("ask = %+v, want open", ask)
+	}
+}
+
+func ptrFloat(f float64) *float64 { return &f }
+
+// The mail wait route carries the warning as the CLI reads it: pending, the
+// reason in undelivered, and the message naming it (#1470).
+func TestTheWaitRouteCarriesTheWarning(t *testing.T) {
+	s := newMailStack(t)
+	ctx := context.Background()
+	id, _ := receiptsAgent(t, s, "beta")
+	cid := openTracedAsk(t, s, id)
+	row := askCopy(t, s, cid, id, 3600)
+	s.h.loseQueued(ctx, id, *row, state.MaxReplayAttempts)
+	got := decodeBody(t, postJSON(t, s.srv.URL+"/wait", map[string]any{"from_peer": "repow-1-asker", "id": cid, "timeout_seconds": 5}))
+	msg, _ := got["message"].(string)
+	if got["status"] != "pending" || got["undelivered"] != state.QueueLost || !strings.Contains(msg, "Not delivered") || !strings.Contains(msg, "a late reply arrives as mail") {
+		t.Fatalf("/wait = %+v", got)
 	}
 }

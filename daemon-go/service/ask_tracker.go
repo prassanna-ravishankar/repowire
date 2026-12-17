@@ -126,6 +126,13 @@ type Ask struct {
 	// hand-off that failed and was retried to the same peer cannot match.
 	Generation int
 	issued     int // the highest generation this ask has issued
+	// undelivered warns that the assignment undeliveredGen's queued copy
+	// left the queue without reaching its holder (expired, lost or
+	// dropped), and undeliveredTold that a wait has returned with it
+	// (#1470). It never closes the ask.
+	undelivered     string
+	undeliveredGen  int
+	undeliveredTold bool
 
 	// registeredDelivery is the delivery the ask was opened with. A waiter
 	// (WaitForResolution with pull) switches ReplyDelivery to pull only while
@@ -167,6 +174,7 @@ type AskTracker struct {
 	settleSeq    uint64
 	closeGuard   func(ask *Ask, reason string) error
 	undelivered  Undelivered
+	warnings     map[string]chan struct{} // closed when an ask is warned undelivered
 	// Durability (#718, ask_persist.go): changed marks open-ask state as
 	// changed under t.mu; unlock then hands persist a snapshot numbered
 	// persistSeq. persist is nil until Restore.
@@ -388,6 +396,7 @@ func (t *AskTracker) closeLocked(ask *Ask, reason string, cancellation ...Cancel
 	}
 	ask.Closed = true
 	ask.CloseReason = reason
+	delete(t.warnings, ask.CorrelationID)
 	if ask.done != nil {
 		close(ask.done)
 	}
@@ -490,119 +499,100 @@ func (t *AskTracker) Close(ctx context.Context, cid, reason string, cancellation
 	return ask.clone(), true
 }
 
-// Undelivered is the socket by which open asks whose copy never reached
-// their holder are closed (#1470). The queue decides each copy's fate once
-// and records it on the ask's trace; Lost reads those traces and names, per
-// ask, the queue exit (expired, lost, or dropped for the cap) that ended its
-// current holder's copy since the assignment, when nothing accepted it.
-// Closed records the close it led to. Both run outside the tracker's lock.
+// Undelivered is the socket by which an open ask learns that its holder's
+// queued copy left the queue without reaching it (#1470). Lost reads the
+// queue's recorded exits and names, per ask, the exit (expired, lost, or
+// dropped for the cap) that ended its current holder's copy since the
+// assignment, when nothing accepted it. Warned records a new warning. Both
+// run outside the tracker's lock. A warning never closes the ask: the holder
+// may have it by another route, so the ask stays open to a late reply and its
+// timeout stays the only closer. Only a waiting asker stops waiting.
 type Undelivered struct {
 	Lost   func(ctx context.Context, asks []*Ask) map[string]string
-	Closed func(ctx context.Context, ask *Ask, queueOutcome string)
+	Warned func(ctx context.Context, ask *Ask, reason string)
 }
 
-// SetUndelivered installs the socket settleUndelivered reads.
+// SetUndelivered installs the socket NoteUndelivered reads.
 func (t *AskTracker) SetUndelivered(u Undelivered) {
 	t.mu.Lock()
 	defer t.unlock()
 	t.undelivered = u
 }
 
-// settleCheckTimeout bounds a settlement check that runs on its own context.
-const settleCheckTimeout = 5 * time.Second
-
-// SettleUndelivered closes cid as undelivered if its holder's copy left the
-// queue without reaching it (see Undelivered). The queue's own loss calls it
-// at once; every tracker read that would show or wait on an open ask runs
-// the same settlement lazily, so a copy that expired unseen is settled by
-// the next read.
-func (t *AskTracker) SettleUndelivered(ctx context.Context, cids ...string) {
+// UndeliveredReason is cid's warning for its current assignment: how its
+// holder's queued copy left the queue undelivered, or "".
+func (t *AskTracker) UndeliveredReason(cid string) string {
 	t.mu.Lock()
-	var open []*Ask
-	for _, cid := range cids {
-		if ask, ok := t.asks[cid]; ok && !ask.Closed {
-			open = append(open, ask.clone())
-		}
+	defer t.unlock()
+	if ask, ok := t.asks[cid]; ok {
+		return ask.undeliveredReason()
 	}
-	t.unlock()
-	t.settleUndelivered(ctx, open)
+	return ""
 }
 
-// settleUndelivered settles snaps, snapshots of open asks taken by the
-// caller. Each closes only the assignment it was read under: the same
-// holder and generation, still open, and no reply or hand-off holding its
-// claim (one that then fails leaves it for the next read).
-func (t *AskTracker) settleUndelivered(ctx context.Context, snaps []*Ask) {
+func (a *Ask) undeliveredReason() string {
+	if a.Closed || a.undeliveredGen != a.Generation {
+		return ""
+	}
+	return a.undelivered
+}
+
+// NoteUndelivered warns each of cids' open asks whose holder's copy left the
+// queue undelivered (see Undelivered), waking its waiting asker. The queue's
+// own give-up calls it at once; a waiting asker and a fan-out's status call
+// it as they read, so a copy that expired unseen is noted by the next read.
+func (t *AskTracker) NoteUndelivered(ctx context.Context, cids ...string) {
 	t.mu.Lock()
 	u := t.undelivered
+	var snaps []*Ask
+	for _, cid := range cids {
+		if ask, ok := t.asks[cid]; ok && !ask.Closed && ask.undeliveredReason() == "" {
+			snaps = append(snaps, ask.clone())
+		}
+	}
 	t.unlock()
 	if u.Lost == nil || len(snaps) == 0 {
 		return
 	}
 	lost := u.Lost(ctx, snaps)
 	for _, snap := range snaps {
-		outcome, ok := lost[snap.CorrelationID]
-		if !ok {
-			continue
-		}
-		if closed := t.closeAssignment(snap, CloseUndelivered, false); closed != nil && u.Closed != nil {
-			u.Closed(ctx, closed, outcome)
+		if reason, ok := lost[snap.CorrelationID]; ok {
+			if warned := t.warn(snap, reason); warned != nil && u.Warned != nil {
+				u.Warned(ctx, warned, reason)
+			}
 		}
 	}
 }
 
-// settleClaimed is SettleUndelivered by a caller that holds cid's claim (a
-// timed-out wait about to commit its default): the claim is the caller's
-// own, so it does not hold the close back. It reports whether cid closed.
-func (t *AskTracker) settleClaimed(ctx context.Context, cid string) bool {
+// warn records reason on snap's ask while it is still the assignment snap
+// read, and wakes its waiting asker. It returns the warned snapshot, or nil.
+func (t *AskTracker) warn(snap *Ask, reason string) *Ask {
 	t.mu.Lock()
-	u := t.undelivered
-	var snap *Ask
-	if ask, ok := t.asks[cid]; ok && !ask.Closed {
-		snap = ask.clone()
-	}
-	t.unlock()
-	if snap == nil || u.Lost == nil {
-		return false
-	}
-	outcome, lost := u.Lost(ctx, []*Ask{snap})[cid]
-	if !lost {
-		return false
-	}
-	closed := t.closeAssignment(snap, CloseUndelivered, true)
-	if closed != nil && u.Closed != nil {
-		u.Closed(ctx, closed, outcome)
-	}
-	return closed != nil
-}
-
-// closeAssignment closes snap's ask with reason only while it is still the
-// assignment snap read, and unclaimed unless the caller holds the claim
-// (claimed). It returns the closed snapshot, or nil.
-func (t *AskTracker) closeAssignment(snap *Ask, reason string, claimed bool) *Ask {
-	t.mu.Lock()
-	t.markChanged()
 	defer t.unlock()
 	ask, ok := t.asks[snap.CorrelationID]
-	if !ok || ask.Closed || ask.ToPeerID != snap.ToPeerID || ask.Generation != snap.Generation ||
-		(!claimed && t.claimedLocked(snap.CorrelationID)) || !t.guardLocked(ask, reason) {
+	// The generation names the assignment: hop numbers are never reused.
+	if !ok || ask.Closed || ask.Generation != snap.Generation || ask.undeliveredReason() != "" {
 		return nil
 	}
-	t.closeLocked(ask, reason)
+	ask.undelivered, ask.undeliveredGen, ask.undeliveredTold = reason, ask.Generation, false
+	if ch, ok := t.warnings[ask.CorrelationID]; ok {
+		close(ch)
+		delete(t.warnings, ask.CorrelationID)
+	}
 	return ask.clone()
 }
 
-// openSnapshots returns snapshots of the open asks keep selects.
-func (t *AskTracker) openSnapshots(keep func(*Ask) bool) []*Ask {
-	t.mu.Lock()
-	defer t.unlock()
-	var out []*Ask
-	for _, ask := range t.asks {
-		if !ask.Closed && keep(ask) {
-			out = append(out, ask.clone())
-		}
+// warningLocked is the channel closed when cid is next warned.
+func (t *AskTracker) warningLocked(cid string) chan struct{} {
+	if t.warnings == nil {
+		t.warnings = map[string]chan struct{}{}
 	}
-	return out
+	ch, ok := t.warnings[cid]
+	if !ok {
+		ch = make(chan struct{})
+		t.warnings[cid] = ch
+	}
+	return ch
 }
 
 // Resolve closes an ask with its reply in one step: the guard sees the
@@ -980,7 +970,6 @@ func (t *AskTracker) WaitForAnswer(ctx context.Context, cid string, timeout time
 	if defaultAnswer != nil {
 		resolvedDefault = *defaultAnswer
 	}
-	t.SettleUndelivered(ctx, cid)
 	t.mu.Lock()
 	t.markChanged()
 	ask, ok := t.asks[cid]
@@ -1022,18 +1011,7 @@ func (t *AskTracker) WaitForAnswer(ctx context.Context, cid string, timeout time
 		// hand-off holding it. Whatever closes the ask first (this default,
 		// a real answer, another waiter's default, a close or an eviction)
 		// closes done, and every waiter returns what was recorded.
-		// An ask whose copy never reached its holder closes undelivered,
-		// not with the default: delivery is checked under the claim that
-		// commits, after any reply or hand-off that held it has failed.
-		// It may run later, once a claim is released, after this caller
-		// left: the check gets a context of its own.
-		t.runClaimedOn(cid, ask, func(*Ask) {
-			cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), settleCheckTimeout)
-			defer cancel()
-			if !t.settleClaimed(cctx, cid) {
-				_, _ = t.AnswerClaimed(cctx, cid, resolvedDefault)
-			}
-		})
+		t.runClaimedOn(cid, ask, func(*Ask) { _, _ = t.AnswerClaimed(ctx, cid, resolvedDefault) })
 		select {
 		case <-ask.done:
 		case <-ctx.Done():
@@ -1050,7 +1028,7 @@ func (t *AskTracker) WaitForAnswer(ctx context.Context, cid string, timeout time
 // ask still open, it goes back to the delivery it was opened with: nobody is
 // waiting any more, so a later reply must be pushed.
 func (t *AskTracker) WaitForResolution(ctx context.Context, cid string, timeout time.Duration, pull bool) (*Ask, error) {
-	t.SettleUndelivered(ctx, cid)
+	t.NoteUndelivered(ctx, cid)
 	t.mu.Lock()
 	ask, ok := t.asks[cid]
 	if !ok {
@@ -1066,6 +1044,10 @@ func (t *AskTracker) WaitForResolution(ctx context.Context, cid string, timeout 
 		ask.ReplyDelivery = "pull"
 		ask.pullWaiters++
 	}
+	// An undelivered warning the asker has not been told yet ends the wait
+	// at once; one it was told lets it wait on, for a late reply.
+	untold := ask.undeliveredReason() != "" && !ask.undeliveredTold
+	warned := t.warningLocked(cid)
 	t.unlock()
 	// leave ends this wait. An ask that closed while the wait was ending was
 	// resolved for this waiter (it was still in pull), so it is returned.
@@ -1081,24 +1063,29 @@ func (t *AskTracker) WaitForResolution(ctx context.Context, cid string, timeout 
 		if ask.Closed {
 			return ask.clone()
 		}
+		if ask.undeliveredReason() != "" {
+			ask.undeliveredTold = true
+		}
 		return nil
 	}
 
 	// A wait of zero or less only looks: it never blocks (#1017).
-	if timeout <= 0 {
+	if timeout <= 0 || untold {
 		return leave(), nil
 	}
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 	select {
 	case <-ask.done:
+	case <-warned:
+		return leave(), nil
 	case <-ctx.Done():
 		if snap := leave(); snap != nil {
 			return snap, nil
 		}
 		return nil, ctx.Err()
 	case <-timer.C:
-		t.SettleUndelivered(ctx, cid)
+		t.NoteUndelivered(ctx, cid)
 		return leave(), nil
 	}
 	// Resolved: the snapshot of this instance, even if it has since been
@@ -1117,6 +1104,8 @@ func (t *AskTracker) PendingForPeer(ctx context.Context, id proto.PeerID, maxRes
 		return nil, fmt.Errorf("invalid direction: %q", direction)
 	}
 	t.maybeEvictExpired(ctx)
+	t.mu.Lock()
+	defer t.unlock()
 	matches := func(ask *Ask) bool {
 		switch direction {
 		case "inbound":
@@ -1127,11 +1116,6 @@ func (t *AskTracker) PendingForPeer(ctx context.Context, id proto.PeerID, maxRes
 			return ask.ToPeerID == id || ask.FromPeerID == id
 		}
 	}
-	// What a Stop reminder or a listing shows never includes an ask its
-	// holder was never handed.
-	t.settleUndelivered(ctx, t.openSnapshots(matches))
-	t.mu.Lock()
-	defer t.unlock()
 	var candidates []*Ask
 	for _, ask := range t.asks {
 		if matches(ask) && !ask.Closed {
@@ -1239,9 +1223,6 @@ func (t *AskTracker) ForgetPeer(ctx context.Context, id proto.PeerID) int {
 // removal so any holder of a reference sees why they vanished. Returns count.
 func (t *AskTracker) EvictExpired(ctx context.Context) int {
 	cutoff := time.Now().UTC().Add(-t.ttl)
-	// One whose copy never reached its holder closes as undelivered first,
-	// so its record says why, not just that it aged out.
-	t.settleUndelivered(ctx, t.openSnapshots(func(a *Ask) bool { return a.CreatedAt.Before(cutoff) }))
 	t.mu.Lock()
 	t.markChanged()
 	defer t.unlock()

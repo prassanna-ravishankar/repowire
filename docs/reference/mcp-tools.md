@@ -270,6 +270,14 @@ with each child's status. The result is JSON
 (`status: "resolved" | "pending"`, `reply`, ...). Plain mail opens no thread,
 so there is nothing to wait on: the call says so.
 
+If the recipient's queued copy never reached it (it expired, was given up
+after 5 replays, or was dropped by the per-peer cap), the wait returns early,
+once, still `pending`, with `undelivered` set to that reason and a `message`
+saying so. The thread stays open: the recipient may still have it another
+way, a late reply arrives as mail, and a later `wait` waits as usual. A
+fan-out marks each such child `undelivered` (still `pending`) and counts them
+in `rollup.undelivered`.
+
 ### `inbox` / `read`
 
 ```text

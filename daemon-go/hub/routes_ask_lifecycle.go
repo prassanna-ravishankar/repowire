@@ -33,6 +33,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -1961,6 +1962,24 @@ type AskWaitResponse struct {
 	Responder     *string          `json:"responder,omitempty"`
 	Attachments   []map[string]any `json:"attachments,omitempty"`
 	Delegations   []DelegationView `json:"delegations,omitempty"`
+	// Undelivered, on a pending ask, is how its holder's queued copy left
+	// the queue without reaching it: expired, lost (given up after its
+	// replays) or dropped (the queue was full). The ask stays open (#1470).
+	Undelivered string `json:"undelivered,omitempty"`
+}
+
+// undeliveredWarning is the message a pending wait carries for an ask whose
+// holder's copy never reached it.
+func undeliveredWarning(reason string) string {
+	why := map[string]string{
+		state.QueueExpired: "it expired in the queue",
+		state.QueueLost:    "it was given up after " + strconv.Itoa(state.MaxReplayAttempts) + " replays",
+		state.QueueDropped: "the agent's queue was full",
+	}[reason]
+	if why == "" {
+		why = reason
+	}
+	return "Not delivered: the agent's copy never reached it (" + why + "). The ask stays open: the agent may still have it another way, and a late reply arrives as mail."
 }
 
 // handleAskWait blocks (bounded) until the ask resolves; pending on timeout. Only
@@ -2030,6 +2049,9 @@ func (h *Hub) waitOnAck(ctx context.Context, cid string, req AskWaitRequest) (As
 		resp := AskWaitResponse{CorrelationID: cid, Status: "pending"}
 		if current, ok := h.ask.asks.Get(cid); ok {
 			resp.Delegations = delegationViews(current.Delegations)
+		}
+		if reason := h.ask.asks.UndeliveredReason(cid); reason != "" {
+			resp.Undelivered, resp.Message = reason, strPtr(undeliveredWarning(reason))
 		}
 		return resp, nil
 	}
