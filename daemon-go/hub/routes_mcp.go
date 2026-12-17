@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"sync"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/repowire/repowire/daemon-go/config"
@@ -67,60 +67,6 @@ type mcpDeps struct {
 	toolSet state.MCPToolSet
 	// stale counts the stale calls answered (answerStaleToolCall).
 	stale staleCalls
-	// streams are the open subscriptions/listen requests (EndMCPStreams).
-	streams mcpStreams
-}
-
-// mcpStreams are the subscriptions/listen event streams being served. Each
-// stays open until its client leaves, so the daemon's shutdown ends them
-// rather than wait out its drain on them.
-type mcpStreams struct {
-	mu     sync.Mutex
-	next   int
-	cancel map[int]context.CancelFunc
-	ended  bool
-}
-
-// open gives a stream its context, ended by end; done forgets it.
-func (s *mcpStreams) open(parent context.Context) (ctx context.Context, done func()) {
-	ctx, cancel := context.WithCancel(parent)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.ended {
-		cancel()
-		return ctx, func() {}
-	}
-	if s.cancel == nil {
-		s.cancel = map[int]context.CancelFunc{}
-	}
-	s.next++
-	id := s.next
-	s.cancel[id] = cancel
-	return ctx, func() {
-		s.mu.Lock()
-		delete(s.cancel, id)
-		s.mu.Unlock()
-		cancel()
-	}
-}
-
-func (s *mcpStreams) end() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.ended = true
-	for id, cancel := range s.cancel {
-		cancel()
-		delete(s.cancel, id)
-	}
-}
-
-// EndMCPStreams ends every open subscriptions/listen stream, and any opened
-// after: the daemon is stopping (http.Server.RegisterOnShutdown). A client's
-// proxy reports the end, so it listens again once the daemon is back.
-func (h *Hub) EndMCPStreams() {
-	if h.mcp != nil {
-		h.mcp.streams.end()
-	}
 }
 
 // WithMCP builds the MCP server (tools bound to this hub + delivery) and wraps
@@ -152,7 +98,23 @@ func (h *Hub) newMCPServer(cfg config.MCPHTTPConfig, delivery *service.PeerDeliv
 	registerMCPTools(srv, h, delivery, cfg)
 	serveMCPSkills(srv)
 	srv.AddReceivingMiddleware(h.rejectUnprovenToolCalls)
+	srv.AddReceivingMiddleware(refuseSubscriptions)
 	return srv
+}
+
+// refuseSubscriptions answers subscriptions/listen with method-not-found,
+// as the relay does. The server is stateless: a listen stream would carry
+// nothing but its acknowledgment (a tool change comes with a daemon restart,
+// answered by the stale-tool reply), yet stay open, holding the daemon's
+// shutdown and its client's proxy. Decided on the decoded method, so a
+// listen without the Mcp-Method header is refused too.
+func refuseSubscriptions(next mcp.MethodHandler) mcp.MethodHandler {
+	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+		if method == "subscriptions/listen" {
+			return nil, &jsonrpc.Error{Code: jsonrpc.CodeMethodNotFound, Message: "subscriptions are not served"}
+		}
+		return next(ctx, method, req)
+	}
 }
 
 // registerMCPRoutes wires POST /mcp when the endpoint is configured+enabled.
@@ -175,11 +137,6 @@ func (h *Hub) handleMCP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.validateMCPIdentity(r)
-	if r.Header.Get("Mcp-Method") == "subscriptions/listen" {
-		ctx, done := h.mcp.streams.open(r.Context())
-		defer done()
-		r = r.WithContext(ctx)
-	}
 	h.mcp.handler.ServeHTTP(w, r)
 }
 

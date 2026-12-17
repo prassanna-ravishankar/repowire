@@ -1,9 +1,7 @@
 package mcpstdio
 
 import (
-	"bufio"
 	"bytes"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -11,7 +9,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 )
 
 func TestRunRefreshesIdentityForEveryRequest(t *testing.T) {
@@ -168,51 +165,17 @@ func TestAnAnswerOverTheLimitIsRefusedNotCut(t *testing.T) {
 	}
 }
 
-// A subscriptions/listen answer is an event stream that stays open: the
-// proxy passes on its events as they come and goes on answering the next
-// lines. A client's cancel closes it quietly; a stream that ends with no
-// answer (the daemon gone) gets the proxy's error, so the client can listen
-// again.
-func TestAnOpenEventStreamDoesNotHoldUpTheNextRequests(t *testing.T) {
-	closed := make(chan string, 2)
+// An answer framed as an event stream is passed on one message a line: an
+// event's data lines make one compact message, and an event the body's end
+// cut off is dropped, never written half.
+func TestAnEventStreamAnswerIsOneMessageAnEvent(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var req struct {
-			ID     json.RawMessage `json:"id"`
-			Method string          `json:"method"`
-		}
-		_ = json.NewDecoder(r.Body).Decode(&req)
-		if len(req.ID) == 0 { // a notification: accepted, no body
-			w.WriteHeader(http.StatusAccepted)
-			return
-		}
-		if req.Method != "subscriptions/listen" {
-			w.Header().Set("Content-Type", "application/json")
-			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":{"skills":[]}}`, req.ID)
-			return
-		}
 		w.Header().Set("Content-Type", "text/event-stream")
-		fmt.Fprintf(w, "event: message\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/subscriptions/acknowledged\",\"params\":{\"for\":%s}}\n\n", req.ID)
-		w.(http.Flusher).Flush()
-		var sid string
-		_ = json.Unmarshal(req.ID, &sid)
-		if sid == "esc" { // asked as "\u0065sc", answered as "esc": one id
-			fmt.Fprint(w, "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":\"esc\",\"result\":{}}\n\n")
-			return
-		}
-		if sid == "split" { // one event over two data lines, then one cut off
-			fmt.Fprint(w, "event: message\ndata: {\"jsonrpc\":\"2.0\",\ndata: \"method\":\"notifications/x\",\"params\":{\"for\":\"split\"}}\n\ndata: {\"jsonrpc\":\"2.0\",\"id\":\"split\",\"res")
-			return
-		}
-		if string(req.ID) == `"answers"` { // the stream's own answer ends it
-			fmt.Fprintf(w, "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{}}\n\n", req.ID)
-			return
-		}
-		if string(req.ID) == `"drops"` {
-			closed <- "dropped"
-			return // the daemon went away mid-stream
-		}
-		<-r.Context().Done()
-		closed <- "cancelled"
+		fmt.Fprint(w, "event: message\ndata: {\"jsonrpc\":\"2.0\",\n"+
+			"data:  \"method\":\"notifications/x\"}\n\n"+
+			"event: message\r\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}\r\n\r\n"+
+			"data: not json\n\n"+
+			"data: {\"jsonrpc\":\"2.0\",\"id\":1,\"res")
 	}))
 	defer server.Close()
 	port, _ := strconv.Atoi(strings.TrimPrefix(server.URL, "http://127.0.0.1:"))
@@ -223,106 +186,12 @@ func TestAnOpenEventStreamDoesNotHoldUpTheNextRequests(t *testing.T) {
 	t.Cleanup(func() { resolveIdentity = original })
 	resolveIdentity = func(string) (string, string, string) { return "", "", "" }
 
-	stdin, feed := io.Pipe()
-	stdout, sink := io.Pipe()
-	done := make(chan int)
-	go func() { done <- run(stdin, sink); sink.Close() }()
-	// stdout is drained as it is written, as a runtime's stdio pipe is
-	// buffered: the proxy is never held up by a slow reader here.
-	out := make(chan string, 64)
-	go func() {
-		lines := bufio.NewScanner(stdout)
-		for lines.Scan() {
-			out <- lines.Text()
-		}
-		close(out)
-	}()
-	next := func() string {
-		t.Helper()
-		select {
-		case l := <-out:
-			return l
-		case <-time.After(5 * time.Second):
-			t.Fatal("no line from the proxy: it is held up")
-			return ""
-		}
+	var out bytes.Buffer
+	if code := run(strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`+"\n"), &out); code != 0 {
+		t.Fatalf("run returned %d", code)
 	}
-	send := func(s string) { fmt.Fprintln(feed, s) }
-
-	send(`{"jsonrpc":"2.0","id":"sub","method":"subscriptions/listen","params":{}}`)
-	if l := next(); !strings.Contains(l, "acknowledged") || !strings.Contains(l, `"for":"sub"`) {
-		t.Fatalf("ack = %q", l)
-	}
-	send(`{"jsonrpc":"2.0","id":2,"method":"skills/list","params":{}}`)
-	if l := next(); !strings.Contains(l, `"id":2`) || !strings.Contains(l, "skills") {
-		t.Fatalf("a request after the stream = %q", l)
-	}
-	send(`{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"sub"}}`)
-	select {
-	case how := <-closed:
-		if how != "cancelled" {
-			t.Fatalf("stream ended %s", how)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("the client's cancel did not close the stream")
-	}
-	// A stream that ends with its answer gets no error after it (one would
-	// arrive before the next stream's, a round trip later).
-	send(`{"jsonrpc":"2.0","id":"answers","method":"subscriptions/listen","params":{}}`)
-	if l := next(); !strings.Contains(l, "acknowledged") {
-		t.Fatalf("ack = %q", l)
-	}
-	if l := next(); !strings.Contains(l, `"id":"answers","result"`) {
-		t.Fatalf("answer = %q", l)
-	}
-	send(`{"jsonrpc":"2.0","id":"drops","method":"subscriptions/listen","params":{}}`)
-	var got []string
-	for len(got) < 2 {
-		l := next()
-		if strings.Contains(l, `"answers"`) {
-			t.Fatalf("after its answer: %q", l)
-		}
-		if strings.Contains(l, `"drops"`) {
-			got = append(got, l)
-		}
-	}
-	if !strings.Contains(got[0], "acknowledged") || !strings.Contains(got[1], "-32000") || !strings.Contains(got[1], "without an answer") {
-		t.Fatalf("a dropped stream = %q", got)
-	}
-	// An id is matched by value: its answer ends the stream with no error
-	// (one would arrive before the next stream's).
-	send(`{"jsonrpc":"2.0","id":"\u0065sc","method":"subscriptions/listen","params":{}}`)
-	if l := next(); !strings.Contains(l, "acknowledged") {
-		t.Fatalf("ack = %q", l)
-	}
-	if l := next(); l != `{"jsonrpc":"2.0","id":"esc","result":{}}` {
-		t.Fatalf("answer = %q", l)
-	}
-	// An event's data lines make one message on one line; an event the
-	// stream's end cuts off is dropped, and the stream gets the proxy's error.
-	send(`{"jsonrpc":"2.0","id":"split","method":"subscriptions/listen","params":{}}`)
-	if l := next(); strings.Contains(l, `"esc"`) || !strings.Contains(l, "acknowledged") {
-		t.Fatalf("ack = %q", l)
-	}
-	if l := next(); l != `{"jsonrpc":"2.0","method":"notifications/x","params":{"for":"split"}}` {
-		t.Fatalf("a two-line event = %q", l)
-	}
-	if l := next(); !strings.Contains(l, `"id":"split"`) || !strings.Contains(l, "-32000") {
-		t.Fatalf("after a cut-off event = %q", l)
-	}
-	feed.Close()
-	select {
-	case code := <-done:
-		if code != 0 {
-			t.Fatalf("run = %d", code)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("run did not end with stdin")
-	}
-	// The cancelled stream wrote nothing after its cancel.
-	for l := range out {
-		if strings.Contains(l, `"sub"`) || strings.Contains(l, `"answers"`) || strings.Contains(l, `"esc"`) || strings.Contains(l, "split") {
-			t.Fatalf("after its cancel: %q", l)
-		}
+	want := `{"jsonrpc":"2.0","method":"notifications/x"}` + "\n" + `{"jsonrpc":"2.0","id":1,"result":{}}` + "\n"
+	if out.String() != want {
+		t.Fatalf("out = %q, want %q", out.String(), want)
 	}
 }

@@ -2,6 +2,7 @@ package hub
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -233,54 +234,37 @@ func TestABinarySkillFileIsReadAsItsBytes(t *testing.T) {
 	}
 }
 
-// A subscriptions/listen stream stays open until its client leaves; the
-// daemon's shutdown ends it (and refuses to hold one opened after), so the
-// drain never waits on it.
-func TestShutdownEndsOpenListenStreams(t *testing.T) {
+// subscriptions/listen is refused at once, as the relay refuses it: no
+// stream is opened, with or without the version and its headers.
+func TestSubscriptionsAreRefusedWithoutAStream(t *testing.T) {
 	h, _ := newMCPTestHub(t, config.MCPHTTPConfig{Enabled: true, AllowUnauthenticatedLocalhost: true})
 	mux := http.NewServeMux()
 	h.Routes(mux)
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
-	listen := func() (*http.Response, error) {
-		line, _ := json.Marshal(modernCall("subscriptions/listen", map[string]any{"notifications": map[string]any{"toolsListChanged": true}}))
-		req, _ := http.NewRequest(http.MethodPost, srv.URL+"/mcp", bytes.NewReader(line))
+	modern, _ := json.Marshal(modernCall("subscriptions/listen", map[string]any{"notifications": map[string]any{"toolsListChanged": true}}))
+	legacy := []byte(`{"jsonrpc":"2.0","id":1,"method":"subscriptions/listen","params":{"notifications":{"resourcesListChanged":true}}}`)
+	for name, line := range map[string][]byte{"modern": modern, "without a version": legacy} {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+"/mcp", bytes.NewReader(line))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Accept", "application/json, text/event-stream")
 		for k, v := range mcpstdio.HTTPHeaders(line) {
 			req.Header.Set(k, v)
 		}
-		return http.DefaultClient.Do(req)
-	}
-	ended := func(resp *http.Response) bool {
-		got := make(chan struct{})
-		go func() { _, _ = io.Copy(io.Discard, resp.Body); close(got) }()
-		select {
-		case <-got:
-			return true
-		case <-time.After(3 * time.Second):
-			return false
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			cancel()
+			t.Fatal(err)
 		}
-	}
-	resp, err := listen()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer resp.Body.Close()
-	buf := make([]byte, 64)
-	if n, _ := resp.Body.Read(buf); !strings.Contains(string(buf[:n]), "acknowledged") && !strings.Contains(string(buf[:n]), "event:") {
-		t.Fatalf("first bytes = %q", buf[:n])
-	}
-	h.EndMCPStreams()
-	if !ended(resp) {
-		t.Fatal("an open stream outlived the shutdown")
-	}
-	after, err := listen()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer after.Body.Close()
-	if !ended(after) {
-		t.Fatal("a stream opened during the shutdown stayed open")
+		body, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		cancel()
+		if err != nil {
+			t.Fatalf("%s: the answer stayed open: %v %q", name, err, body)
+		}
+		if !strings.Contains(string(body), "-32601") || strings.Contains(string(body), "acknowledged") {
+			t.Fatalf("%s: answer = %q, want -32601 and no acknowledgment", name, body)
+		}
 	}
 }

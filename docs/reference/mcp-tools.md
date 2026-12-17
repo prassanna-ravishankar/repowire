@@ -71,11 +71,12 @@ failure with no JSON-RPC answer becomes the proxy's `-32000` error. An
 answer over 24 MiB is refused with that error rather than cut short. Every
 request carries `X-Repowire-Stdio-Proxy`, which tells the daemon that a stale
 tool call may be followed by `notifications/tools/list_changed`.
-An answer that is an event stream (a `subscriptions/listen`) is passed on
-event by event while the proxy goes on with the next requests. A client's
-`notifications/cancelled` for it closes it, and a stream that ends without
-its answer (the daemon restarted) gets the proxy's `-32000` error, so the
-client can listen again.
+An answer framed as an event stream is passed on one message a line.
+
+The daemon serves no subscriptions: `subscriptions/listen` gets `-32601`
+(method not found), as from the relay. The server is stateless, so a stream
+would carry nothing but its acknowledgment; a tool change comes with a daemon
+restart, which the stale-tool answer above covers.
 
 Setup normally configures both pieces:
 
