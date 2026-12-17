@@ -163,6 +163,12 @@ func inboxLine(item map[string]any) string {
 // digest, never pushed (#740 step 4). arg is n as typed ("" for the
 // default). ok is false for a bad n or an unreadable conversation; lines is
 // then the reason.
+// allPages and allDeadline bound the pages one digest reads and the time it
+// takes reading them.
+const allPages = 8
+
+var allDeadline = 20 * time.Second
+
 func allDigest(ctx context.Context, d *DaemonPeer, arg, usage string) (lines []string, ok bool) {
 	n := allDefault
 	if arg != "" {
@@ -172,18 +178,51 @@ func allDigest(ctx context.Context, d *DaemonPeer, arg, usage string) (lines []s
 		}
 		n = min(parsed, allMax)
 	}
-	var page struct {
-		Items []map[string]any `json:"items"`
+	// An All page can end early, at the daemon's activity scan budget, with a
+	// cursor (#1443): follow it until there are n items or history ends.
+	// One deadline for every page, so a slow daemon holds the chat's update
+	// loop no longer than one read did.
+	ctx, cancel := context.WithTimeout(ctx, allDeadline)
+	defer cancel()
+	var items []map[string]any // oldest first
+	before, more := "", false
+	for pages := 0; len(items) < n; pages++ {
+		if pages == allPages || pages > 0 && ctx.Err() != nil {
+			more = true // stopped early, not at the end of history
+			break
+		}
+		var page struct {
+			Items []map[string]any `json:"items"`
+			Older *string          `json:"older"`
+		}
+		path := "/conversation?peer=" + url.QueryEscape("*") + "&zoom=all&limit=" + strconv.Itoa(n-len(items))
+		if before != "" {
+			path += "&before=" + url.QueryEscape(before)
+		}
+		resp, err := d.JSON(ctx, http.MethodGet, path, nil, &page)
+		if err != nil && pages > 0 && ctx.Err() != nil {
+			more = true // the deadline ended a later page: show what came
+			break
+		}
+		if err != nil || resp.StatusCode >= 300 {
+			return []string{"Couldn't read the conversation: " + daemonDetail(nil, resp, err)}, false
+		}
+		items = append(page.Items, items...)
+		if page.Older == nil {
+			break
+		}
+		before = *page.Older
 	}
-	resp, err := d.JSON(ctx, http.MethodGet, "/conversation?peer="+url.QueryEscape("*")+"&zoom=all&limit="+strconv.Itoa(n), nil, &page)
-	if err != nil || resp.StatusCode >= 300 {
-		return []string{"Couldn't read the conversation: " + daemonDetail(nil, resp, err)}, false
-	}
-	if len(page.Items) == 0 {
+	// Never a short digest passed off as the whole history.
+	const older = "Stopped early: older history goes on."
+	if len(items) == 0 {
+		if more {
+			return []string{"Nothing recent to show. " + older}, true
+		}
 		return []string{"Nothing yet."}, true
 	}
-	lines = append(lines, fmt.Sprintf("Last %d, every agent:", len(page.Items)))
-	for _, item := range page.Items { // oldest first
+	lines = append(lines, fmt.Sprintf("Last %d, every agent:", len(items)))
+	for _, item := range items { // oldest first
 		from, _ := item["from"].(map[string]any)
 		who := senderLabel(firstText(textField(from, "label"), textField(item, "peer_label")), firstText(textField(from, "name"), textField(item, "peer_name")), firstNonNil(from["remote"], item["remote"]))
 		line := "• " + ageOf(textField(item, "created_at")) + " " + who + ": " + excerptLine(textField(item, "excerpt"))
@@ -191,6 +230,9 @@ func allDigest(ctx context.Context, d *DaemonPeer, arg, usage string) (lines []s
 			line += "\n  ⚠️ " + textField(item, "delivery_warning") // never a retry (#1435)
 		}
 		lines = append(lines, line)
+	}
+	if more {
+		lines = append(lines, older)
 	}
 	return lines, true
 }
