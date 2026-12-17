@@ -242,10 +242,15 @@ func (h *Hub) answerStaleToolCall(w http.ResponseWriter, r *http.Request) bool {
 		caller = "an unidentified caller"
 	}
 	log.Printf("mcp: stale tool list: %s called %q (%s); told %s", caller, call.Params.Name, runtime, told)
-	answer, _ := json.Marshal(map[string]any{
-		"jsonrpc": "2.0", "id": call.ID,
-		"result": mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: text}}},
-	})
+	result := map[string]any{}
+	raw, _ := json.Marshal(mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: text}}})
+	_ = json.Unmarshal(raw, &result)
+	// A 2026-07-28 caller (its version in _meta) requires the result's type;
+	// this answer bypasses the SDK, which would add it.
+	if _, modern := call.Params.Meta[mcp.MetaKeyProtocolVersion]; modern {
+		result["resultType"] = "complete"
+	}
+	answer, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": call.ID, "result": result})
 	if proxy {
 		answer = append(append(answer, '\n'), toolListChanged...)
 	}

@@ -273,4 +273,11 @@ func TestAStaleCallThroughTheProxyOnTheNewRevisionStillRefreshes(t *testing.T) {
 	if len(msgs) != 2 || msgs[1]["method"] != "notifications/tools/list_changed" || !strings.Contains(staleText(t, msgs[0]), "refreshed") {
 		t.Fatalf("messages = %v", msgs)
 	}
+	// The 2026-07-28 result names its type; an older caller's does not.
+	if got := msgs[0]["result"].(map[string]any)["resultType"]; got != "complete" {
+		t.Fatalf("resultType = %v, want complete", got)
+	}
+	if old := staleCall(t, staleServer(t), "whoami", claudeMeta, nil); old[0]["result"].(map[string]any)["resultType"] != nil {
+		t.Fatalf("a 2025 caller's result = %v", old[0])
+	}
 }
