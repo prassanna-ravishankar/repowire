@@ -39,14 +39,18 @@ type SpawnConfig struct {
 	Path           string
 	Circle         string
 	CircleBoundary proto.CircleBoundary
-	TargetPane     string
-	Backend        proto.AgentType
-	Command        string
-	Profile        string
-	Message        *string
-	Role           proto.PeerRole
-	PeerID         *proto.PeerID
-	Env            map[string]string
+	// Container is the plug a new place goes to ("tmux" or "rex"), chosen
+	// per spawn; "" is daemon.container. A place beside TargetPane (same
+	// window, window boundary) stays in TargetPane's own plug (#1557).
+	Container  string
+	TargetPane string
+	Backend    proto.AgentType
+	Command    string
+	Profile    string
+	Message    *string
+	Role       proto.PeerRole
+	PeerID     *proto.PeerID
+	Env        map[string]string
 	// SameWindow splits TargetPane's window even under the session boundary
 	// (restart keeps the replacement beside the pane it replaces). A failed
 	// split falls back to the boundary's normal placement.

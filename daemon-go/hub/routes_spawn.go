@@ -24,6 +24,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -44,6 +45,7 @@ type spawnRegistry interface {
 	AllocateAndRegister(ctx context.Context, p peer.AllocateParams) (proto.PeerID, proto.DisplayName, error)
 	GetPeer(id proto.PeerID) (*proto.Peer, bool)
 	GetPeerByPane(pane proto.Pane) (*proto.Peer, bool)
+	GetAllPeers() []*proto.Peer
 	UnregisterPeer(ctx context.Context, identifier string, circle *string) (bool, error)
 	ClosePeer(ctx context.Context, id proto.PeerID, reason string) (int, error)
 	MarkOffline(ctx context.Context, id proto.PeerID, terminal bool) (int, error)
@@ -136,6 +138,11 @@ type SpawnConfigResponse struct {
 	// omits the field, and would ignore session_id: a client checks here
 	// first, so its opening message never goes to a new conversation.
 	SessionAdoption []proto.AgentType `json:"session_adoption"`
+	// Container is daemon.container, where a spawn goes by default;
+	// Containers are those a spawn's container may name (#1557). A daemon
+	// that predates the choice omits both, and would ignore container.
+	Container  string   `json:"container"`
+	Containers []string `json:"containers"`
 }
 
 func (h *Hub) handleSpawnConfig(w http.ResponseWriter, r *http.Request) {
@@ -156,6 +163,8 @@ func (h *Hub) handleSpawnConfig(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, SpawnConfigResponse{
 		Enabled:         svc.Enabled(),
 		CircleBoundary:  h.spawn.boundary,
+		Container:       h.spawn.svc.Container().Kind(),
+		Containers:      service.Containers,
 		Commands:        commands,
 		Profiles:        spawnProfiles(svc.Profiles()),
 		AllowedCommands: allowed,
@@ -231,6 +240,13 @@ type SpawnRequest struct {
 	Message    *string          `json:"message"`
 	Role       proto.PeerRole   `json:"role"`
 	SourcePane string           `json:"source_pane,omitempty"`
+	// Container places this spawn in "tmux" or "rex" instead of
+	// daemon.container, which it never changes (#1557). Empty: rex when the
+	// spawner sits in a proven rex block, else daemon.container.
+	Container string `json:"container,omitempty"`
+	// fork marks a backend fork: its SourcePane is the source peer's, not
+	// the caller's, so it is no evidence of where the caller sits.
+	fork bool
 	// FromPeer is the spawner's identity, used as the sender of the opening
 	// message once the new peer registers. Empty → the daemon's MCP identity.
 	FromPeer string `json:"from_peer,omitempty"`
@@ -373,6 +389,11 @@ func (h *Hub) spawnPeer(ctx context.Context, req SpawnRequest) (SpawnResponse, e
 		}}
 	}
 
+	container, cerr := h.spawnContainer(ctx, req, backend, boundary)
+	if cerr != nil {
+		return SpawnResponse{}, cerr
+	}
+
 	svc := h.spawn.svc
 	// Resolve command BEFORE spawn so a 422/403 surfaces without a pane.
 	command, err := svc.ResolveCommand(backend, req.Profile)
@@ -393,7 +414,7 @@ func (h *Hub) spawnPeer(ctx context.Context, req SpawnRequest) (SpawnResponse, e
 		defer func() { release(result.PaneID) }() // "" when the launch failed or panicked
 	}
 	result, err = svc.Spawn(service.SpawnConfig{
-		Path: req.Path, Circle: req.Circle, TargetPane: req.SourcePane,
+		Path: req.Path, Circle: req.Circle, TargetPane: req.SourcePane, Container: container,
 		Backend: backend, Command: command, Message: req.Message, Role: req.Role, Profile: derefString(req.Profile),
 	})
 	if err != nil {
@@ -817,6 +838,7 @@ func (h *Hub) handleForkBackend(w http.ResponseWriter, r *http.Request) {
 		sourcePane = *peerCopy.PaneID
 	}
 	spawnResp, spawnErr := h.spawnPeer(ctx, SpawnRequest{
+		fork:       true,
 		Path:       peerCopy.Path,
 		Backend:    &req.NewBackend,
 		Circle:     spawnCircle,
@@ -1211,4 +1233,108 @@ func (h *Hub) writeQuiesceError(w http.ResponseWriter, qerr error, ctx context.C
 		"error": inProgressErr,
 		"hint":  inProgressHint,
 	})
+}
+
+// spawnContainer is the plug req's new place goes to: req.Container when
+// given (refused when unknown, for a backend the daemon runs itself, or
+// against a window-boundary source pane in the other plug); else "rex" when
+// the spawner sits in a rex block it proved at registration; else "" for
+// daemon.container (#1557).
+func (h *Hub) spawnContainer(ctx context.Context, req SpawnRequest, backend proto.AgentType, boundary proto.CircleBoundary) (string, error) {
+	if req.Container == "" {
+		// No choice: the container the circle's live agents run in, when
+		// they all agree; else rex beside a spawner in a proven rex block;
+		// else daemon.container (""). A backend fork's source pane is the
+		// source peer's, not the caller's, so a fork infers nothing, and
+		// rex is never inferred for a backend that cannot run there.
+		if req.fork || acpBackend(backend) {
+			return "", nil
+		}
+		// The command the spawn will launch: rex refuses some by their
+		// command (Claude in channel mode), not only by backend.
+		command := ""
+		if h.spawn != nil && h.spawn.svc != nil {
+			command, _ = h.spawn.svc.ResolveCommand(backend, req.Profile)
+		}
+		runs := func(kind string) bool { return kind != "rex" || service.RexRefusal(backend, command) == nil }
+		if h.spawn != nil && h.spawn.reg != nil {
+			h.spawn.reg.LazyRepair(ctx) // the circle's statuses, not a stale snapshot
+		}
+		if kind := h.circleContainer(req.Circle); kind != "" && runs(kind) {
+			return kind, nil
+		}
+		if h.spawnerInRex(req.SourcePane, req.FromPeer) && runs("rex") {
+			return "rex", nil
+		}
+		return "", nil
+	}
+	refuse := func(code, hint string) error {
+		return &service.SpawnError{Status: http.StatusUnprocessableEntity, Detail: map[string]any{"error": code, "container": req.Container, "hint": hint}}
+	}
+	if !slices.Contains(service.Containers, req.Container) {
+		return "", refuse("invalid_container", "container is tmux or rex")
+	}
+	if acpBackend(backend) {
+		return "", refuse("container_unsupported", string(backend)+" runs as a daemon child, in no container")
+	}
+	if boundary == proto.CircleBoundaryWindow {
+		// The spawn goes into the window its source pane or circle names,
+		// in that window's own container.
+		target := req.SourcePane
+		if target == "" {
+			target = proto.RexWindowOfCircle(req.Circle) // "" for a tmux window circle
+		}
+		if kind := service.PlugKind(target); kind != req.Container {
+			return "", refuse("container_mismatch", "under daemon.circle_boundary: window the spawn goes into its source pane's or circle's window, which is in "+kind)
+		}
+	}
+	return req.Container, nil
+}
+
+// spawnerInRex reports whether block is a rex block on the daemon's rex
+// server that a live registered peer holds (its pane was proved from rex's
+// own evidence when it registered), that peer is the spawner when one is
+// named (by peer id), and rex reads the block live now. The spawner's environment alone
+// ($REX_BLOCK, sent as source_pane) is never enough.
+// circleContainer is the container every live pane-backed agent of circle
+// on this host runs in, or "" when it has none or they run in both: a
+// circle can span containers (same name, same circle), and only a circle
+// that agrees decides.
+func (h *Hub) circleContainer(circle string) string {
+	if circle == "" || h.spawn == nil || h.spawn.reg == nil {
+		return ""
+	}
+	kind := ""
+	for _, p := range h.spawn.reg.GetAllPeers() {
+		if p.Circle != circle || p.Status == proto.StatusOffline || p.PaneID == nil || *p.PaneID == "" ||
+			(p.Machine != "" && p.Machine != h.spawn.selfMachine) {
+			continue
+		}
+		switch k := service.PlugKind(*p.PaneID); {
+		case kind == "":
+			kind = k
+		case kind != k:
+			return ""
+		}
+	}
+	return kind
+}
+
+func (h *Hub) spawnerInRex(block, fromPeer string) bool {
+	if !proto.IsRexBlock(block) || h.spawn == nil || h.spawn.reg == nil || h.spawn.svc == nil {
+		return false
+	}
+	pane := service.LocalPane(block)
+	if pane.Socket == "" {
+		return false
+	}
+	p, ok := h.spawn.reg.GetPeerByPane(pane)
+	if !ok || p.Status == proto.StatusOffline {
+		return false
+	}
+	if fromPeer != "" && fromPeer != string(p.PeerID) {
+		return false // a display name can be shared: only the holder's id counts
+	}
+	ev, err := h.spawn.svc.Container().Probe(pane)
+	return err == nil && ev != nil
 }

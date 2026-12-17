@@ -1,6 +1,7 @@
 package service
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/repowire/repowire/daemon-go/proto"
@@ -164,5 +165,26 @@ func TestARexRecordNeedsItsServerInstance(t *testing.T) {
 	tmux := OwnershipRecord{PaneID: "%7", CreatedAt: 1797500001}
 	if recordPredatesServer(tmux, &PlaceEvidence{Epoch: 1797500000}) || !recordPredatesServer(tmux, &PlaceEvidence{Epoch: 1797500002}) || recordPredatesServer(tmux, nil) {
 		t.Error("a tmux record is no longer judged by when it was written")
+	}
+}
+
+// A spawn's own container choice places it in that plug whatever
+// daemon.container says; a place beside a target pane stays in the target's
+// plug (#1557).
+func TestASpawnChoosesItsContainer(t *testing.T) {
+	var calls []string
+	r := routedContainer{tmux: fakePlug{"tmux", &calls}, rex: fakePlug{"rex", &calls}}
+	r.spawn = r.tmux
+	_, _ = r.Reserve(SpawnConfig{Container: "rex"})
+	_, _ = r.Launch(SpawnConfig{Container: "rex"})
+	r.spawn = r.rex
+	_, _ = r.Reserve(SpawnConfig{Container: "tmux"})
+	_, _ = r.Reserve(SpawnConfig{Container: "tmux", SameWindow: true, TargetPane: "block:01a27fb9-8a0b-7afc-9340-08e7336abbac"})
+	want := []string{"rex.reserve", "rex.launch", "tmux.reserve", "rex.reserve"}
+	if !slices.Equal(calls, want) {
+		t.Fatalf("calls %v, want %v", calls, want)
+	}
+	if r.Kind() != "rex" {
+		t.Fatal("a spawn's choice changed the daemon's default")
 	}
 }

@@ -272,7 +272,7 @@ func peerCommand(c *client, argv []string) int {
 		if pane := callerPlace().ID; pane != "" && circle == currentCircle {
 			body["source_pane"] = pane
 		}
-		for _, key := range []string{"profile", "command", "message"} {
+		for _, key := range []string{"profile", "command", "message", "container"} {
 			if value := a.string(key, ""); value != "" {
 				body[key] = value
 			}
@@ -281,6 +281,13 @@ func peerCommand(c *client, argv []string) int {
 		// value), which no agy conversation id is: refused, never adopted.
 		if given := a.flags["session"]; len(given) > 0 && (given[len(given)-1] == "" || given[len(given)-1] == "true") {
 			return usage("--session needs the id of the conversation to adopt")
+		}
+		if container, ok := body["container"].(string); ok {
+			// A daemon without the choice would ignore container and spawn
+			// in its default: ask it first.
+			if err := daemonContainers(c, container); err != nil {
+				return fatal(err)
+			}
 		}
 		if session := a.string("session", ""); session != "" {
 			// A daemon without adoption would ignore session_id and start a
@@ -1486,6 +1493,25 @@ func printWhyStage(w io.Writer, stage map[string]any) {
 // daemonAdopts reports whether the daemon adopts an existing conversation
 // (spawn session_id) for backend, as GET /spawn/config's session_adoption
 // says. A daemon that predates adoption omits it.
+// daemonContainers refuses a container the daemon does not offer a spawn,
+// or any when it predates the choice (#1557).
+func daemonContainers(c *client, container string) error {
+	cfg, err := c.request(http.MethodGet, "/spawn/config", nil)
+	if err != nil {
+		return err
+	}
+	offered, _ := cfg["containers"].([]any)
+	for _, k := range offered {
+		if k == container {
+			return nil
+		}
+	}
+	if offered == nil {
+		return fmt.Errorf("this daemon cannot choose a spawn's container (--container): update it (repowire daemon restart after upgrading)")
+	}
+	return fmt.Errorf("--container is one of %v, not %s", offered, container)
+}
+
 func daemonAdopts(c *client, backend string) error {
 	cfg, err := c.request(http.MethodGet, "/spawn/config", nil)
 	if err != nil {

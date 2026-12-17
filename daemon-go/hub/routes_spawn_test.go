@@ -52,6 +52,8 @@ func (r *fakeSpawnRegistry) AllocateAndRegister(_ context.Context, _ peer.Alloca
 	return r.allocID, r.allocName, nil
 }
 
+func (r *fakeSpawnRegistry) GetAllPeers() []*proto.Peer { return r.peers }
+
 func (r *fakeSpawnRegistry) GetPeer(id proto.PeerID) (*proto.Peer, bool) {
 	for _, p := range r.peers {
 		if p.PeerID == id {

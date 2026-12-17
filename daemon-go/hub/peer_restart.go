@@ -633,7 +633,14 @@ func (h *Hub) planRestart(ctx context.Context, p *proto.Peer, svc *service.Spawn
 	// The replacement goes beside the old place when it is visible, else
 	// where the configured plug puts it. In rex, refuse a relaunch that
 	// could not register there before touching the old runtime.
-	if inRex := svc.Container().Kind() == "rex"; (oldPane != nil && proto.IsRexBlock(plan.proof.PaneID)) || (oldPane == nil && inRex) {
+	// A relaunch with no old place to go beside goes to the plug the peer
+	// ran in, which a spawn may have chosen apart from daemon.container
+	// (#1557); the default only when the peer had no place.
+	container := ""
+	if p.PaneID != nil && *p.PaneID != "" {
+		container = service.PlugKind(*p.PaneID)
+	}
+	if inRex := firstNonEmptyString(container, svc.Container().Kind()) == "rex"; (oldPane != nil && proto.IsRexBlock(plan.proof.PaneID)) || (oldPane == nil && inRex) {
 		if refusal := service.RexRefusal(p.Backend, plan.command); refusal != nil {
 			return plan, &RestartFailure{Reason: "rex_unsupported", Hint: fmt.Sprint(refusal.Detail)}
 		}
@@ -644,7 +651,7 @@ func (h *Hub) planRestart(ctx context.Context, p *proto.Peer, svc *service.Spawn
 		TargetPane: plan.proof.PaneID, SameWindow: oldPane != nil, Message: req.Message, Profile: derefString(profile),
 	}
 	if oldPane == nil {
-		plan.spawn.TargetPane = ""
+		plan.spawn.TargetPane, plan.spawn.Container = "", container
 	}
 	if plan.exitMode != "none" {
 		if failure := h.executionIdentityGate(p); failure != nil {

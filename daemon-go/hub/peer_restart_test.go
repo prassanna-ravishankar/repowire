@@ -519,6 +519,11 @@ func TestRestartBestGuessesMissingFields(t *testing.T) {
 	if f.rt.created[0].SameWindow || len(f.rt.terminated) != 0 {
 		t.Fatalf("an offline peer with no pane has nothing to stop or split: %+v term=%v", f.rt.created[0], f.rt.terminated)
 	}
+	// With no old place to go beside, it relaunches in the plug it ran in
+	// (its pane %10: tmux), whatever daemon.container says (#1557 review).
+	if f.rt.created[0].Container != "tmux" {
+		t.Fatalf("relaunched in container %q, want the peer's own tmux", f.rt.created[0].Container)
+	}
 }
 
 func TestRestartCancelStopsTheWait(t *testing.T) {
