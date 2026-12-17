@@ -1270,7 +1270,8 @@ func TestACPInboxYieldsWhenItCannotRemoveItsHead(t *testing.T) {
 	id := rig.queueRow(t, p, "stuck")
 	_, done, _ := rig.plug.delivered.Begin(ctx, id)
 	done(true) // handed over already: a repeat to remove
-	db, err := sql.Open("sqlite", "file:"+rig.dbPath)
+	// A busy_timeout waits out the live store's writes (#1524).
+	db, err := sql.Open("sqlite", "file:"+rig.dbPath+"?_pragma=busy_timeout(5000)")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1312,7 +1313,8 @@ func TestACPInboxTakeoverIsRetried(t *testing.T) {
 	if d, err := rig.store.ClaimDelivery(ctx, string(p.id), "acp-dead", time.Time{}); err != nil || d == nil {
 		t.Fatalf("claim: %+v %v", d, err)
 	}
-	db, err := sql.Open("sqlite", "file:"+rig.dbPath)
+	// A busy_timeout waits out the live store's writes (#1524).
+	db, err := sql.Open("sqlite", "file:"+rig.dbPath+"?_pragma=busy_timeout(5000)")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1869,7 +1871,8 @@ func TestAStaleCloseNeverArchivesAReplacementsBinding(t *testing.T) {
 // peer without one would not come back after a daemon restart (#1197 review).
 func TestAStartThatCannotBindFails(t *testing.T) {
 	r := newACPRig(t)
-	db, err := sql.Open("sqlite", "file:"+r.dbPath)
+	// A busy_timeout waits out the live store's writes (#1524).
+	db, err := sql.Open("sqlite", "file:"+r.dbPath+"?_pragma=busy_timeout(5000)")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1959,7 +1962,8 @@ func TestAFailedRestartKeepsItsPeerRecoverable(t *testing.T) {
 	r := newACPRig(t)
 	ctx := context.Background()
 	spawned, _ := r.mustSpawn(t)
-	db, err := sql.Open("sqlite", "file:"+r.dbPath)
+	// A busy_timeout waits out the live store's writes (#1524).
+	db, err := sql.Open("sqlite", "file:"+r.dbPath+"?_pragma=busy_timeout(5000)")
 	if err != nil {
 		t.Fatal(err)
 	}
