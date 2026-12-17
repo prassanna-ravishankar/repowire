@@ -121,7 +121,10 @@ type mcpSpawnArgs struct {
 	Circle  string `json:"circle,omitempty"`
 	Message string `json:"message,omitempty"`
 	// SessionID adopts an existing conversation (antigravity only, #1197).
-	SessionID *string `json:"session_id,omitempty" jsonschema:"Adopt this existing conversation by id instead of starting a new one: antigravity only, and path must be the conversation's directory"`
+	// A plain string, so the published schema is a non-null string: the
+	// SDK refuses a null before the handler, and the handler tells a key
+	// given empty from one left out by the raw arguments (#1460).
+	SessionID string `json:"session_id,omitempty" jsonschema:"Adopt this existing conversation by id instead of starting a new one: antigravity only, and path must be the conversation's directory. Leave it out to start a new conversation."`
 }
 
 type mcpKillArgs struct {
@@ -139,7 +142,7 @@ func registerMCPParityTools(srv *mcp.Server, h *Hub, cfg config.MCPHTTPConfig) {
 	}
 	addMCPTool(srv, "describe", "Set the one line saying what you are working on, shown to the human and your peers.", describe)
 
-	spawn := func(ctx context.Context, caller string, a mcpSpawnArgs) (string, error) {
+	spawn := func(ctx context.Context, caller string, raw json.RawMessage, a mcpSpawnArgs) (string, error) {
 		if err := requireMCPAdmin(h, cfg, caller, "spawn"); err != nil {
 			return "", err
 		}
@@ -155,7 +158,11 @@ func registerMCPParityTools(srv *mcp.Server, h *Hub, cfg config.MCPHTTPConfig) {
 			value := proto.AgentType(a.Backend)
 			backend = &value
 		}
-		result, err := h.spawnPeer(ctx, SpawnRequest{Path: a.Path, Backend: backend, Profile: strPtr(a.Profile), Command: strPtr(a.Command), Circle: circle, Message: strPtr(a.Message), SourcePane: sourcePane, FromPeer: caller, SessionID: a.SessionID})
+		var session *string
+		if keys := map[string]json.RawMessage{}; json.Unmarshal(raw, &keys) == nil && keys["session_id"] != nil {
+			session = &a.SessionID // given, even empty: refused, never a fresh spawn
+		}
+		result, err := h.spawnPeer(ctx, SpawnRequest{Path: a.Path, Backend: backend, Profile: strPtr(a.Profile), Command: strPtr(a.Command), Circle: circle, Message: strPtr(a.Message), SourcePane: sourcePane, FromPeer: caller, SessionID: session})
 		if err != nil {
 			return "", err
 		}
@@ -168,7 +175,7 @@ func registerMCPParityTools(srv *mcp.Server, h *Hub, cfg config.MCPHTTPConfig) {
 		}
 		return out, nil
 	}
-	addMCPTool(srv, "spawn", "Start a new coding agent at path (backend claude-code, codex, opencode or pi in a tmux pane; antigravity as a daemon child, which may adopt an existing conversation by session_id), optionally with an opening message.", spawn)
+	addMCPToolRaw(srv, "spawn", "Start a new coding agent at path (backend claude-code, codex, opencode or pi in a tmux pane; antigravity as a daemon child, which may adopt an existing conversation by session_id), optionally with an opening message.", spawn)
 
 	stop := func(ctx context.Context, caller string, a mcpKillArgs) (string, error) {
 		if err := requireMCPAdmin(h, cfg, caller, "stop"); err != nil {
