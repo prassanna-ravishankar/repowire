@@ -337,6 +337,40 @@ func TestWireReadsTheStagesTheDaemonWrites(t *testing.T) {
 		t.Fatalf("busy holder: state %q, want deferred", got.State)
 	}
 
+	// An ask queued behind an ACP holder's turn is deferred until its
+	// prompt is written, then delivered (#1450).
+	acp := func() string {
+		cid, err := w.asks.Register(ctx, RegisterAskParams{FromPeerID: "repow-a", ToPeerID: "repow-b", SkipHistory: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ledger.add(cid, "ask", "created", "ok", "repow-b", "repow-a", time.Now(), nil)
+		ledger.add(cid, "ask", "acp_queued", "ok", "repow-b", "repow-a", time.Now(), map[string]any{"note": "queued in the agent's inbox"})
+		return cid
+	}
+	waiting, written := acp(), acp()
+	ledger.add(written, "ask", "thread_input_accepted", "ok", "repow-b", "repow-a", time.Now(), map[string]any{"transport": "acp"})
+	// Delegated to gamma before the former holder's queue stage was
+	// written: that stage says nothing of gamma's delivery.
+	movedACP, err := w.asks.Register(ctx, RegisterAskParams{FromPeerID: "repow-a", ToPeerID: "repow-b", SkipHistory: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = w.asks.Claim(movedACP); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = w.asks.Delegate(ctx, movedACP, DelegateParams{To: "repow-c", ToName: "gamma"}); err != nil {
+		t.Fatal(err)
+	}
+	ledger.add(movedACP, "ask", "created", "ok", "repow-b", "repow-a", time.Now(), nil)
+	ledger.add(movedACP, "ask", "delegated", "ok", "repow-c", "repow-b", time.Now(), nil)
+	ledger.add(movedACP, "ask", "acp_queued", "ok", "repow-b", "repow-a", time.Now(), nil)
+	for cid, want := range map[string]string{waiting: "deferred", written: "delivered", movedACP: "delegated"} {
+		if got, _, _ := w.Thread(ctx, cid); got.State != want || !got.Open {
+			t.Errorf("acp ask %s: state %q open %v, want open %q", cid, got.State, got.Open, want)
+		}
+	}
+
 	// The human's mail to another machine whose confirmation was lost: the
 	// inbox writes its doubt with the human as the stage's peer. The thread
 	// is closed, uncertain, and held by its recipient, or by no one on a row
