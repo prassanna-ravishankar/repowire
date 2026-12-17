@@ -382,11 +382,22 @@ func (h *Hub) spawnPeer(ctx context.Context, req SpawnRequest) (SpawnResponse, e
 	if acpBackend(backend) {
 		return h.spawnACP(ctx, req, backend, command)
 	}
-	result, err := svc.Spawn(service.SpawnConfig{
+	var result service.SpawnResult
+	// Only App Server Codex is claimed by the bridge's ambiguous scan;
+	// hooks-only Codex claims its hint by its own pane.
+	if backend == proto.AgentCodex && !svc.CodexOnHooks(nil) {
+		release, gerr := h.codexSpawns.enter(ctx, service.NormPath(req.Path), h.codexSpawnSettled)
+		if gerr != nil {
+			return SpawnResponse{}, gerr
+		}
+		defer func() { release(result.PaneID) }() // "" when the launch failed or panicked
+	}
+	result, err = svc.Spawn(service.SpawnConfig{
 		Path: req.Path, Circle: req.Circle, TargetPane: req.SourcePane,
 		Backend: backend, Command: command, Message: req.Message, Role: req.Role, Profile: derefString(req.Profile),
 	})
 	if err != nil {
+		result = service.SpawnResult{}
 		return SpawnResponse{}, err
 	}
 

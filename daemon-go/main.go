@@ -552,7 +552,12 @@ func runDaemon() {
 	// destructivePaneProof can't authorize kill/restart against a reused pane id.
 	// clearPaneRuntimeState is nil here because NewLifecycleHandler defaults
 	// it to hooks.ClearPaneRuntimeState.
-	lifecycle := hub.NewLifecycleHandler(reg, transport, hub.TmuxPaneLister{}, spawnService.Ownership().Forget, nil, cfg.Daemon.CircleBoundary).
+	// It also lets a Codex spawn waiting on the dead pane go on (#1560).
+	forgetSpawnedPane := func(pane proto.Pane) {
+		spawnService.Ownership().Forget(pane)
+		h.CodexSpawnPaneGone(pane)
+	}
+	lifecycle := hub.NewLifecycleHandler(reg, transport, hub.TmuxPaneLister{}, forgetSpawnedPane, nil, cfg.Daemon.CircleBoundary).
 		WithPlacementUpdater(spawnService.Ownership().UpdatePlacement).
 		WithExitWatch(exitWatch)
 	h.WithReadDeps(asks, store).
