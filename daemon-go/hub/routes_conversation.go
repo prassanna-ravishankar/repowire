@@ -559,6 +559,18 @@ func (h *Hub) allPage(ctx context.Context, ix convIndex, peer string, cursor *st
 	n := limit + 1
 	var all []conversation.Item
 	var pageMsgs []state.PeerMessage
+	// frontier is how far down every source has been read: a source that
+	// drops rows after reading a full batch (human copies, hidden events) or
+	// a trace scan cut by its budget may hold unread items just below its
+	// oldest row, some of them shown. The page ends at the newest such row,
+	// and the next page resumes there, so paging skips nothing (#1443).
+	// Direct rows are never dropped, so a full batch of them fills the page.
+	var frontier *state.PageCursor
+	readTo := func(at, id string) {
+		if c := (state.PageCursor{At: at, ID: id}); frontier == nil || c.At > frontier.At || c.At == frontier.At && c.ID > frontier.ID {
+			frontier = &c
+		}
+	}
 	if want("message") {
 		var rows []state.InboxIndexRow
 		for _, r := range ix.of(peer) {
@@ -578,6 +590,9 @@ func (h *Hub) allPage(ctx context.Context, ix convIndex, peer string, cursor *st
 		if err != nil {
 			return nil, nil, err
 		}
+		if len(msgs) == n {
+			readTo(msgs[n-1].CreatedAt, msgs[n-1].ID)
+		}
 		for i := range msgs {
 			if conversation.HumanCopy(&msgs[i], look) {
 				continue
@@ -587,9 +602,113 @@ func (h *Hub) allPage(ctx context.Context, ix convIndex, peer string, cursor *st
 		}
 	}
 	if want("ask_flow") || want("delivery") {
-		traces, err := h.store.TracesAbout(ctx, filter, cursor, n)
+		items, cut, err := h.tracePage(ctx, filter, cursor, n, want, look)
 		if err != nil {
 			return nil, nil, err
+		}
+		all = append(all, items...)
+		if cut != nil {
+			readTo(cut.At, cut.ID)
+		}
+	}
+	var eventTypes []string
+	for typ, class := range conversation.EventTypes {
+		if want(class) {
+			eventTypes = append(eventTypes, typ)
+		}
+	}
+	sort.Strings(eventTypes)
+	events, err := h.store.EventsAbout(ctx, filter, eventTypes, cursor, n)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(events) == n {
+		readTo(events[n-1].At, "ev-"+events[n-1].ID)
+	}
+	for _, e := range events {
+		if it, ok := conversation.EventItem(e, look); ok {
+			all = append(all, it)
+		}
+	}
+	all = conversation.FilterTypes(all, types)
+	var deferred []conversation.Item // older than the frontier: anchors only
+	if frontier != nil {
+		// What is older than the frontier is left to the next page.
+		var kept []conversation.Item
+		for _, it := range all {
+			if it.CreatedAt < frontier.At || it.CreatedAt == frontier.At && it.ID < frontier.ID {
+				deferred = append(deferred, it)
+			} else {
+				kept = append(kept, it)
+			}
+		}
+		all = kept
+		conversation.SortOldestFirst(deferred)
+	}
+	conversation.SortOldestFirst(all)
+	var older *string
+	if len(all) > limit {
+		all = all[len(all)-limit:]
+		c := encodeCursor(state.PageCursor{At: all[0].CreatedAt, ID: all[0].ID})
+		older = &c
+	} else if frontier != nil {
+		c := encodeCursor(*frontier)
+		older = &c
+	}
+	if peer != conversation.AllPeers {
+		name, _, _ := look.Peer(peer)
+		for i := range all {
+			if all[i].Source != "inbox" {
+				all[i].Peer, all[i].PeerName = peer, name
+			}
+		}
+	}
+	// Items left to the next page still anchor this one's activity: an
+	// activity row's Direct item may be older than the frontier.
+	anchored := append(deferred, all...)
+	var direct []conversation.Item
+	for _, it := range anchored {
+		if it.Source == "inbox" {
+			direct = append(direct, it)
+		}
+	}
+	copies, err := h.store.PeerMessagesByTrace(ctx, conversation.Deliveries(direct))
+	if err != nil {
+		return nil, nil, err
+	}
+	conversation.AnchorAll(anchored, pageMsgs, copies)
+	all = anchored[len(deferred):]
+	if around != "" && (len(all) == 0 || all[len(all)-1].ID != around) {
+		return nil, nil, routeErrCode(http.StatusNotFound, "not_in_zoom", "item "+around+" is not in this conversation at all")
+	}
+	return all, older, nil
+}
+
+// traceScanRows and traceScanBatches bound the trace rows one All page
+// examines: at most traceScanBatches batches of traceScanRows rows, newest
+// first, each its own short query on the time index, so the store's one
+// connection is held about a millisecond at a time (#1443).
+var traceScanRows, traceScanBatches = 256, 8
+
+// tracePage reads trace stages newest first, before cursor, in batches,
+// until n of them about peer ("" for every peer) show as a type the page
+// wants, the history ends, or the scan budget is spent. Most stages are
+// hidden, so a page that took only the first n rows could come back empty
+// with no cursor (#1443). A batch reads every peer's rows and keeps peer's
+// here, so it examines exactly the rows it reads, however sparse peer is.
+// When the budget is spent, cut is where the scan stopped: the page ends
+// there and the next resumes from it.
+func (h *Hub) tracePage(ctx context.Context, peer string, cursor *state.PageCursor, n int, want func(string) bool, look conversation.Lookup) (items []conversation.Item, cut *state.PageCursor, err error) {
+	for batch := 0; ; batch++ {
+		rows, err := h.store.TracesAbout(ctx, "", cursor, traceScanRows)
+		if err != nil {
+			return nil, nil, err
+		}
+		var traces []state.ActivityTrace
+		for _, t := range rows {
+			if peer == "" || t.PeerID == peer || t.FromPeerID == peer {
+				traces = append(traces, t)
+			}
 		}
 		// A queued row shows only while the delivery still waits.
 		var queued []string
@@ -606,58 +725,19 @@ func (h *Hub) allPage(ctx context.Context, ix convIndex, peer string, cursor *st
 			if conversation.Queued(t.Stage) && settled[t.TraceID] {
 				continue
 			}
-			if it, shown := conversation.TraceItem(t, look); shown {
-				all = append(all, it)
+			if it, shown := conversation.TraceItem(t, look); shown && want(it.Type) {
+				items = append(items, it)
 			}
 		}
-	}
-	var eventTypes []string
-	for typ, class := range conversation.EventTypes {
-		if want(class) {
-			eventTypes = append(eventTypes, typ)
+		if len(rows) < traceScanRows || len(items) >= n {
+			return items, nil, nil
+		}
+		last := rows[len(rows)-1]
+		cursor = &state.PageCursor{At: last.TS, ID: "tr-" + last.ID}
+		if batch+1 >= traceScanBatches {
+			return items, cursor, nil
 		}
 	}
-	sort.Strings(eventTypes)
-	events, err := h.store.EventsAbout(ctx, filter, eventTypes, cursor, n)
-	if err != nil {
-		return nil, nil, err
-	}
-	for _, e := range events {
-		if it, ok := conversation.EventItem(e, look); ok {
-			all = append(all, it)
-		}
-	}
-	all = conversation.FilterTypes(all, types)
-	conversation.SortOldestFirst(all)
-	var older *string
-	if len(all) > limit {
-		all = all[len(all)-limit:]
-		c := encodeCursor(state.PageCursor{At: all[0].CreatedAt, ID: all[0].ID})
-		older = &c
-	}
-	if peer != conversation.AllPeers {
-		name, _, _ := look.Peer(peer)
-		for i := range all {
-			if all[i].Source != "inbox" {
-				all[i].Peer, all[i].PeerName = peer, name
-			}
-		}
-	}
-	var direct []conversation.Item
-	for _, it := range all {
-		if it.Source == "inbox" {
-			direct = append(direct, it)
-		}
-	}
-	copies, err := h.store.PeerMessagesByTrace(ctx, conversation.Deliveries(direct))
-	if err != nil {
-		return nil, nil, err
-	}
-	conversation.AnchorAll(all, pageMsgs, copies)
-	if around != "" && (len(all) == 0 || all[len(all)-1].ID != around) {
-		return nil, nil, routeErrCode(http.StatusNotFound, "not_in_zoom", "item "+around+" is not in this conversation at all")
-	}
-	return all, older, nil
 }
 
 // itemTime is when an inbox item or peer message was made; 404 for anything

@@ -21,6 +21,7 @@ package hub
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"sort"
@@ -239,6 +240,31 @@ type SpawnRequest struct {
 	// A pointer, so a session_id given empty is told from one not given: an
 	// empty one is refused, never read as a fresh spawn.
 	SessionID *string `json:"session_id,omitempty"`
+}
+
+// UnmarshalJSON reads a session_id given as null as given empty, so the
+// spawn refuses it (invalid_session_id) rather than starting a fresh
+// conversation that would take the opening message (#1460).
+func (r *SpawnRequest) UnmarshalJSON(b []byte) error {
+	type plain SpawnRequest
+	if err := json.Unmarshal(b, (*plain)(r)); err != nil {
+		return err
+	}
+	r.SessionID = givenSessionID(b, r.SessionID)
+	return nil
+}
+
+// givenSessionID is id, or an empty id when body gives session_id as null:
+// a null is a value the caller sent, not a key left out.
+func givenSessionID(body []byte, id *string) *string {
+	var raw struct {
+		SessionID json.RawMessage `json:"session_id"`
+	}
+	if id != nil || json.Unmarshal(body, &raw) != nil || string(raw.SessionID) != "null" {
+		return id
+	}
+	empty := ""
+	return &empty
 }
 
 // SpawnResponse mirrors spawn.py SpawnResponse.

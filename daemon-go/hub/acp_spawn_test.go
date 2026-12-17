@@ -1124,6 +1124,23 @@ func TestAnEmptySessionIDIsRefused(t *testing.T) {
 	if err := json.Unmarshal([]byte(`{"session_id": ""}`), &req); err != nil || req.SessionID == nil {
 		t.Fatalf("an empty session_id on the wire decodes as %v %v, want present", req.SessionID, err)
 	}
+	// A null is given too: refused as an empty one, never read as left out
+	// (#1460). A key left out stays a fresh spawn.
+	for body, given := range map[string]bool{`{"session_id": null}`: true, `{"path": "/x"}`: false, `{"session_id": "abc"}`: true} {
+		var req SpawnRequest
+		if err := json.Unmarshal([]byte(body), &req); err != nil || (req.SessionID != nil) != given {
+			t.Fatalf("%s decodes as %v %v, want given %v", body, req.SessionID, err, given)
+		}
+	}
+	if err := json.Unmarshal([]byte(`{"path": "/x", "circle": "dev", "session_id": null}`), &req); err != nil || req.Path != "/x" || req.Circle != "dev" {
+		t.Fatalf("decoding lost another field: %+v %v", req, err)
+	}
+	rec := httptest.NewRecorder()
+	body := fmt.Sprintf(`{"path": %q, "backend": "antigravity", "circle": "dev", "session_id": null, "message": "hello"}`, s.root)
+	s.h.handleSpawn(rec, httptest.NewRequest(http.MethodPost, "/spawn", strings.NewReader(body)))
+	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "invalid_session_id") {
+		t.Fatalf("POST /spawn with a null session_id = %d %s, want 422 invalid_session_id", rec.Code, rec.Body.String())
+	}
 }
 
 // A pre-upgrade close whose retirement the registry no longer holds in
@@ -1228,5 +1245,56 @@ func TestAPreReleaseLostBindingAdoptsAsAFreshPeer(t *testing.T) {
 	}
 	if p, ok := s.reg.GetPeer(proto.PeerID(old)); ok && p != nil {
 		t.Fatalf("the old id is registered: %+v", p)
+	}
+}
+
+// Over MCP, session_id is published as a non-null string: the SDK refuses
+// a null before the handler, and a key given empty is refused as an empty
+// id, never a fresh spawn (#1460 review).
+func TestMCPSpawnRefusesANullOrEmptySessionID(t *testing.T) {
+	s := newACPStack(t)
+	s.h.WithMCP(config.MCPHTTPConfig{Enabled: true, AllowUnauthenticatedLocalhost: true, AllowDangerousTools: true}, service.NewPeerDelivery(s.reg, s.h.Router(), s.h.Transport(), service.NewAskTracker(0), nil))
+	mux := http.NewServeMux()
+	s.h.Routes(mux)
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	_, env := mcpRPC(t, srv.URL+"/mcp", map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": map[string]any{}}, nil)
+	var list struct {
+		Tools []struct {
+			Name        string
+			InputSchema struct {
+				Properties map[string]struct {
+					Type any `json:"type"`
+				} `json:"properties"`
+			}
+		}
+	}
+	if err := json.Unmarshal(env["result"], &list); err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range list.Tools {
+		if tool.Name == "spawn" && tool.InputSchema.Properties["session_id"].Type != "string" {
+			t.Fatalf("session_id is published as %v, want a non-null string", tool.InputSchema.Properties["session_id"].Type)
+		}
+	}
+	for _, sid := range []any{nil, ""} {
+		_, env := mcpRPC(t, srv.URL+"/mcp", map[string]any{"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+			"params": map[string]any{"name": "spawn", "arguments": map[string]any{"path": s.root, "backend": "antigravity", "circle": "dev", "message": "hello", "session_id": sid}}}, nil)
+		out := string(env["result"]) + string(env["error"])
+		if !strings.Contains(out, "error") && !strings.Contains(out, "isError\":true") {
+			t.Fatalf("session_id %#v was not refused: %s", sid, out)
+		}
+		if sid == "" && !strings.Contains(out, "session_id names the conversation to adopt") {
+			t.Fatalf("an empty session_id over MCP: %s, want the invalid_session_id refusal", out)
+		}
+		if sid == nil && !strings.Contains(out, `want \"string\"`) {
+			t.Fatalf("a null session_id over MCP: %s, want the schema's refusal", out)
+		}
+		if strings.Contains(out, "Spawned") {
+			t.Fatalf("session_id %#v started a spawn: %s", sid, out)
+		}
+	}
+	if peers := s.reg.GetAllPeers(); len(peers) != 0 {
+		t.Fatalf("a refused spawn registered %d peers", len(peers))
 	}
 }
