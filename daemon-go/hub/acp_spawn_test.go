@@ -133,6 +133,9 @@ func TestSpawningAgyRunsItOverACPAndDeliversTheOpeningMessage(t *testing.T) {
 	if !strings.HasPrefix(turns[0], "user: ") || !strings.Contains(turns[0], message) || !strings.Contains(turns[0], "orchestrator") {
 		t.Fatalf("first prompt %q, want the opening message from its sender", turns[0])
 	}
+	if !strings.Contains(turns[0], `type="brief"`) {
+		t.Fatalf("first prompt %q, want the opening message as the brief", turns[0])
+	}
 	if !strings.HasPrefix(turns[1], "assistant: ") || !strings.Contains(turns[1], message) {
 		t.Fatalf("reply %q", turns[1])
 	}
@@ -490,6 +493,9 @@ func TestAgyInboxKeepsOneOrderAcrossStopsAndRestarts(t *testing.T) {
 	turns = s.userTurns(t, id, 7)
 	if !strings.Contains(turns[5], "backlog") || !strings.Contains(turns[6], "opening") {
 		t.Fatalf("prompts %q: the backlog, then the opening message", turns)
+	}
+	if !strings.Contains(turns[6], `type="notify"`) {
+		t.Fatalf("a restart's message %q is not ordinary mail", turns[6])
 	}
 }
 

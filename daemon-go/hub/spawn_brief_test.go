@@ -113,9 +113,9 @@ func TestOnlyTheSpawnSeedSetsBrief(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The seed sets it; Notify carries it to its MessageRef; the Stop drain
+	// The seed (and an ACP spawn's opening message) sets it; Notify carries it to its MessageRef; the Stop drain
 	// copies it from the queued delivery the daemon wrote.
-	want := []string{"hub/routes_session.go", "hub/spawn_seed.go", "service/delivery.go"}
+	want := []string{"hub/acp_spawn.go", "hub/routes_session.go", "hub/spawn_seed.go", "service/delivery.go"}
 	if strings.Join(setters, ",") != strings.Join(want, ",") {
 		t.Fatalf("Brief is set in %v, want only %v", setters, want)
 	}
