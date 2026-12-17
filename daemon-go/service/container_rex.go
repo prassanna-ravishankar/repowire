@@ -162,7 +162,6 @@ func (c rexContainer) Launch(cfg SpawnConfig) (SpawnResult, error) {
 		return SpawnResult{}, fmt.Errorf("the rex server restarted since block %s was reserved; not launching into the restored block", placement.PaneID)
 	}
 
-	writeHint(cfg.Path, string(cfg.Backend), cfg.Circle, placement.PaneID, rolePtr, cfg.PeerID, cfg.Message != nil)
 	script, err := os.CreateTemp("", "repowire-rex-launch-*.sh")
 	if err != nil {
 		return SpawnResult{}, fmt.Errorf("rex launch script: %w", err)
@@ -172,6 +171,7 @@ func (c rexContainer) Launch(cfg SpawnConfig) (SpawnResult, error) {
 		err = closeErr
 	}
 	if err == nil {
+		writeHint(cfg.Path, string(cfg.Backend), cfg.Circle, placement.PaneID, rolePtr, cfg.PeerID, cfg.Message != nil)
 		input, _ := json.Marshal(map[string]string{"data": script.Name() + "\r"})
 		_, err = rexcmd.Output("", "block", "call", "-s", placement.PaneID, "-b", placement.PaneID, "write", string(input))
 	}

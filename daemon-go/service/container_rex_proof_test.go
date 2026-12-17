@@ -335,6 +335,12 @@ func TestAFailedRexLaunchLeavesNoHint(t *testing.T) {
 			t.Fatalf("reserved under %v: launch %v left hints %v, want only the other spawn's", epoch, err, hints)
 		}
 	}
+	// No launch script (its temp directory is gone): no hint either.
+	t.Setenv("TMPDIR", filepath.Join(path, "missing"))
+	_, err = NewRexContainer().Launch(SpawnConfig{Path: path, Circle: "c", Backend: proto.AgentCodex, Command: "codex", Reserved: &PanePlacement{PaneID: block, Epoch: now}})
+	if hints := queued(); err == nil || !strings.Contains(err.Error(), "rex launch script") || len(hints) != 1 {
+		t.Fatalf("no script: launch %v left hints %v, want only the other spawn's", err, hints)
+	}
 }
 
 // Claude in channel mode registers only through the channel server, which
