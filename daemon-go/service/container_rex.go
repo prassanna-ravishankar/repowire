@@ -496,3 +496,19 @@ func followRexEvents(ctx context.Context, f func(rexcmd.Event)) error {
 	}
 	return cmd.Wait()
 }
+
+// shells are the programs a rex block restored without its own runs: rex
+// starts the user's login shell there ("-zsh" as a login shell's name).
+var shells = map[string]bool{"sh": true, "bash": true, "zsh": true, "fish": true, "dash": true, "ksh": true, "tcsh": true, "csh": true, "nu": true}
+
+// RexBlockHoldsAShell reports whether rex block id's foreground process is a
+// shell: nothing else runs in it, not an agent rex is resuming there. Any
+// answer other than a readable shell (another program, an unread block) is
+// false.
+func RexBlockHoldsAShell(id string) bool {
+	b, found, err := rexcmd.Inspect("", id)
+	if err != nil || !found || b.Exited {
+		return false
+	}
+	return shells[filepath.Base(strings.TrimPrefix(b.Command, "-"))]
+}

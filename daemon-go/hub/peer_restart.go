@@ -678,12 +678,14 @@ func (h *Hub) executionIdentityGate(p *proto.Peer) *RestartFailure {
 // applyCommand builds plan.command from the base and resume id (any session
 // args in the template are replaced; a fresh launch carries none) and shows
 // it redacted in would_run.
-// restoredRexBlock reports whether p's place is a rex block that a later rex
-// server instance restored without p's runtime: the proof failed only
-// because what proved p (its spawn record, its pane metadata) is from before
-// that instance; p is offline, its recorded agent is not alive, and it was
-// last seen before the instance started. Each part is required: a block
-// whose agent might still run is never relaunched beside.
+// restoredRexBlock reports whether p's place is a rex block that holds p's
+// runtime no more, typically one a rex server restart restored without its
+// program: the proof failed only because what proved p (its spawn record,
+// its pane metadata) no longer matches the block; p is offline; its recorded
+// agent is not alive; and the block's foreground process is a shell, so no
+// agent runs or is being resumed there (rex resuming a Claude shows
+// "claude"). Each part is required: a block whose agent might still run is
+// never relaunched beside.
 func restoredRexBlock(p *proto.Peer, plan *restartPlan, ev *service.PlaceEvidence, proc service.ProcessControl) bool {
 	if ev == nil || ev.Kind != "rex" || ev.Epoch <= 0 || !proto.IsRexBlock(plan.proof.PaneID) || plan.proof.OK {
 		return false
@@ -694,8 +696,7 @@ func restoredRexBlock(p *proto.Peer, plan *restartPlan, ev *service.PlaceEvidenc
 	if p.Status != proto.StatusOffline || (plan.pid > 0 && proc.Alive(plan.pid)) {
 		return false
 	}
-	started := time.Unix(0, int64(ev.Epoch*1e9))
-	return p.LastSeen != nil && p.LastSeen.Before(started)
+	return service.RexBlockHoldsAShell(plan.proof.PaneID)
 }
 
 func applyCommand(r *RestartResult, plan *restartPlan) error {

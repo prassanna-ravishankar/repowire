@@ -1263,19 +1263,19 @@ func TestRestartRefusesARelaunchThatCannotRegisterInRex(t *testing.T) {
 // nothing; any sign the runtime may still run refuses as before (#1494).
 func TestRestartRelaunchesBesideARexBlockRestoredWithoutItsAgent(t *testing.T) {
 	const block, reserved = "block:01a27fb9-8a0b-7afc-9340-08e7336abbac", "block:02b38fc0-9b1c-7bfd-a451-19f8447bbcd0"
-	before := time.Date(2026, 12, 17, 1, 0, 0, 0, time.UTC)
-	after := time.Date(2026, 12, 17, 4, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
-		name     string
-		status   proto.PeerStatus
-		alive    bool
-		lastSeen time.Time
-		want     bool
+		name       string
+		status     proto.PeerStatus
+		alive      bool
+		foreground string
+		want       bool
 	}{
-		{"restored without its agent", proto.StatusOffline, false, before, true},
-		{"peer still online", proto.StatusOnline, false, before, false},
-		{"agent pid alive", proto.StatusOffline, true, before, false},
-		{"seen after the restart", proto.StatusOffline, false, after, false},
+		{"restored without its agent", proto.StatusOffline, false, "-zsh", true},
+		{"peer still online", proto.StatusOnline, false, "-zsh", false},
+		{"agent pid alive", proto.StatusOffline, true, "-zsh", false},
+		// rex is resuming the agent in the block; its hook has not
+		// registered yet (Codex review of #1553).
+		{"agent resuming in the block", proto.StatusOffline, false, "claude", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, callsLog, writeWho := rexRestartFixture(t, nil, proto.AgentClaudeCode)
@@ -1287,9 +1287,13 @@ func TestRestartRelaunchesBesideARexBlockRestoredWithoutItsAgent(t *testing.T) {
 			}
 			f.h.spawn.svc.Ownership().Record(service.OwnershipRecord{PaneID: block, Path: f.project, Backend: string(proto.AgentClaudeCode),
 				Circle: "mesh", Role: string(proto.RoleAgent), TmuxSession: "mesh:work", Machine: "test-host", ServerEpoch: old})
-			writeWho("2026-12-17T03:00:00Z") // rex restarted; the block came back with a shell
+			writeWho("2026-12-17T03:00:00Z") // rex restarted and restored the block
+			proc := `{"child":{"pid":44306,"name":"login"},"foreground":{"pid":24276,"name":"` + tc.foreground + `","cwd":"/work/project"}}`
+			if err := os.WriteFile(filepath.Join(filepath.Dir(callsLog), "proc.json"), []byte(proc), 0o600); err != nil {
+				t.Fatal(err)
+			}
 			pid := 101
-			f.peer.AgentPID, f.peer.Status, f.peer.LastSeen = &pid, tc.status, &tc.lastSeen
+			f.peer.AgentPID, f.peer.Status = &pid, tc.status
 			f.rt.mu.Lock()
 			f.rt.alive[101] = tc.alive
 			f.rt.mu.Unlock()
