@@ -35,6 +35,9 @@ func fakeRexBin(t *testing.T) fakeRex {
 	script := `#!/bin/sh
 d="` + dir + `"
 echo "$*" >> "$d/calls.log"
+# default-empty: the daemon's own (default) server has no blocks; a server
+# named with -S answers as configured.
+case "$*" in *" -S "*) ;; *) [ -e "$d/default-empty" ] && { case "$*" in *inspect*) echo "Error: block not found" >&2; exit 1;; esac; };; esac
 for a in "$@"; do
   case "$a" in
     ls) cat "$d/ls.json"; exit 0;;
@@ -222,7 +225,7 @@ func TestABlockRexSaysIsGoneIsGone(t *testing.T) {
 	rex := fakeRexBin(t)
 	rex.set(t, rex.who, `{"endpoint":"`+server+`","started_at":"2026-12-17T00:28:32.321815Z"}`)
 	rex.set(t, rex.view, "")
-	if ev, err := rexEvidence(block); ev != nil || err != nil {
+	if ev, err := rexEvidence("", block); ev != nil || err != nil {
 		t.Fatalf("a block rex says is not found: %+v %v, want gone", ev, err)
 	}
 	socket := server
@@ -430,7 +433,7 @@ func TestRexCirclesAreValidCircleIDs(t *testing.T) {
 	rex.set(t, rex.who, `{"endpoint":"unix:///run/rex/server.sock","started_at":"2026-12-17T00:28:32Z"}`)
 	view, _ := os.ReadFile("../rexcmd/testdata/session.json")
 	rex.set(t, rex.view, strings.Replace(string(view), `"label":"mesh"`, `"label":"Client Work"`, 1))
-	ev, err := rexEvidence("block:01a27fb9-8a0b-7afc-9340-08e7336abbac")
+	ev, err := rexEvidence("", "block:01a27fb9-8a0b-7afc-9340-08e7336abbac")
 	if err != nil || ev == nil {
 		t.Fatalf("evidence: %+v %v", ev, err)
 	}
@@ -722,4 +725,68 @@ func stored(o *fileOwnership, id string) *OwnershipRecord {
 		return &rec
 	}
 	return nil
+}
+
+// A rex place is read on its own server: the endpoint it was recorded with,
+// so a block on another rex server is not read as gone because the daemon's
+// own server lacks it. That server not answering is inconclusive (#1512).
+func TestARexProbeAsksThePlacesOwnServer(t *testing.T) {
+	const block, other = "block:01a27fb9-8a0b-7afc-9340-08e7336abbac", "unix:///run/rex/other.sock"
+	rex := fakeRexBin(t)
+	rex.set(t, rex.who, `{"endpoint":"`+other+`","started_at":"2026-12-17T00:28:32Z"}`)
+	rex.set(t, filepath.Join(rex.dir, "default-empty"), "1")
+	plug := NewRexContainer()
+	if ev, err := plug.Probe(proto.Pane{ID: block}); ev != nil || err != nil {
+		t.Fatalf("the default server lacks the block: %+v %v", ev, err)
+	}
+	ev, err := plug.Probe(proto.Pane{Socket: other, ID: block})
+	if err != nil || ev == nil || ev.Epoch == 0 {
+		t.Fatalf("its own server has it: %+v %v", ev, err)
+	}
+	// The block's reads and its server instance come from its own server
+	// (a bare whoami is the daemon finding its own address).
+	calls, _ := os.ReadFile(rex.calls)
+	asked := map[string]bool{}
+	for _, line := range strings.Split(strings.TrimSpace(string(calls)), "\n") {
+		if strings.Contains(line, "-S "+other) {
+			asked[strings.Fields(strings.SplitN(line, "-S "+other, 2)[1])[0]] = true
+		}
+	}
+	if !asked["block"] && !asked["session"] || !asked["whoami"] {
+		t.Fatalf("calls to its own server: %v\n%s", asked, calls)
+	}
+	rex.set(t, rex.who, "") // its server does not answer
+	if ev, err := plug.Probe(proto.Pane{Socket: other, ID: block}); ev != nil || err == nil {
+		t.Fatalf("an unanswered server read as %+v %v, want inconclusive", ev, err)
+	}
+}
+
+// Kill and restart act on the daemon's own rex server only: a peer whose
+// block is recorded on another one is refused before anything is read or
+// closed there (#1512).
+func TestAKillRefusesARexBlockOnAnotherServer(t *testing.T) {
+	pinRexServer(t)
+	t.Setenv("REPOWIRE_CONFIG_DIR", t.TempDir())
+	const block = "block:01a27fb9-8a0b-7afc-9340-08e7336abbac"
+	rex := fakeRexBin(t)
+	rex.set(t, rex.who, `{"endpoint":"unix:///run/rex/server.sock","started_at":"2026-12-17T00:28:32Z"}`)
+	plug := NewRexContainer()
+	svc := NewSpawnService(plug, NewFileOwnership("test-host", plug.Probe), nil, nil)
+	t.Setenv("HOME", t.TempDir())
+	socket, pid := "unix:///run/rex/other.sock", 4242
+	// The daemon's own server has a block under that id whose live
+	// metadata names the peer, with its agent inside: provable, were the
+	// peer's block on this server.
+	meta, _ := json.Marshal(map[string]any{"peer_id": "repow-x", "agent_pid": pid, "tmux_socket": RexServerAddress(), "pane_id": block})
+	if err := os.MkdirAll(filepath.Dir(hooks.WSHookMetaPath(LocalPane(block))), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(hooks.WSHookMetaPath(LocalPane(block)), meta, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	peer := &proto.Peer{PeerID: "repow-x", Backend: proto.AgentClaudeCode, PaneID: &[]string{block}[0], TmuxSocket: &socket, AgentPID: &pid}
+	stop := svc.StopProven(agentInTree{pid: pid, root: 44306}, peer, "")
+	if stop.Stopped || stop.Proof.OK || stop.Proof.ErrCode != "foreign_tmux_server" || rex.closed() {
+		t.Fatalf("a block on another rex server: %+v, closed %v", stop, rex.closed())
+	}
 }

@@ -277,7 +277,7 @@ func rexClose(id string, proven *PlaceEvidence) bool {
 	if !proto.IsRexBlock(id) || proven == nil || proven.Epoch == 0 {
 		return false
 	}
-	ev, err := rexEvidence(id)
+	ev, err := rexEvidence("", id)
 	if err != nil || ev == nil || ev.Epoch != proven.Epoch {
 		return false
 	}
@@ -291,35 +291,40 @@ func rexClose(id string, proven *PlaceEvidence) bool {
 // server instance: a restarted server restores the block under its id but not
 // its program (rex 1.0.1 opens a login shell there), so proof earned under
 // another instance proves nothing. Nil when the block is gone or rex did not
-// answer; rexEvidence tells the two apart.
+// answer; rexEvidence tells the two apart. The place's own server is asked:
+// its recorded endpoint when it has one, so a block on another rex server is
+// never read as gone because the default server does not have it (#1512).
 func (rexContainer) Probe(place proto.Pane) (*PlaceEvidence, error) {
-	return rexEvidence(place.ID)
+	return rexEvidence(place.Socket, place.ID)
 }
 
-// rexEvidence is the block's evidence, nil when rex says the block is gone, or
-// an error when rex did not answer conclusively (no server, unreadable output,
-// no server instance): that says nothing about the block, and destructive
-// proof waits for an answer rather than reading it as gone.
-func rexEvidence(id string) (*PlaceEvidence, error) {
-	block, err := rexcmd.BlockOf("", id)
+// rexEvidence is the block's evidence on rex server ("" the daemon's own),
+// nil when that server says the block is gone, or an error when it did not
+// answer conclusively (no server, unreadable output, no server instance):
+// that says nothing about the block, and destructive proof waits for an
+// answer rather than reading it as gone.
+func rexEvidence(server, id string) (*PlaceEvidence, error) {
+	block, err := rexcmd.BlockOf(server, id)
 	if errors.Is(err, rexcmd.ErrPlaceNotFound) {
 		return nil, nil // every session was read, and none has the window
 	}
 	if err != nil {
 		return nil, err
 	}
-	b, found, err := rexcmd.Inspect("", block)
+	b, found, err := rexcmd.Inspect(server, block)
 	if !found {
 		return nil, nil // rex says the block does not exist (with an error)
 	}
 	if err != nil {
 		return nil, err
 	}
-	epoch, err := rexcmd.Started("")
+	epoch, err := rexcmd.Started(server)
 	if err != nil {
 		return nil, err
 	}
-	ensureRexWatch()
+	if server == "" || server == RexServerAddress() {
+		ensureRexWatch() // the event stream is the daemon's own server's
+	}
 	return &PlaceEvidence{
 		Epoch:       epoch,
 		Kind:        "rex",
