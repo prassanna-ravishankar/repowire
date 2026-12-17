@@ -178,3 +178,30 @@ func (p Pane) LookupPath() string {
 	}
 	return path
 }
+
+// RexSessionCircle is the circle a rex session's label names under the
+// session boundary: the label itself when it is a valid circle id, else the
+// label with each run of other characters made one "-" (rex accepts labels
+// such as "Client Work"; a circle id matches ^[a-zA-Z0-9._-]+$ and is at most
+// 64 characters), trimmed of "-" at its ends and cut to 64. A label with no
+// valid character has no circle (""). Hook detection, the daemon's probe,
+// rename handling and spawn's session lookup all derive it here, so they
+// agree (#1493).
+func RexSessionCircle(label string) string {
+	var b strings.Builder
+	dash := false
+	for _, r := range label {
+		if r < 0x80 && (r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '.' || r == '_' || r == '-') {
+			b.WriteRune(r)
+			dash = false
+		} else if !dash {
+			b.WriteByte('-')
+			dash = true
+		}
+	}
+	circle := strings.Trim(b.String(), "-")
+	if len(circle) > 64 {
+		circle = strings.TrimRight(circle[:64], "-")
+	}
+	return circle
+}

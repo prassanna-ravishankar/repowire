@@ -35,6 +35,7 @@ d="` + dir + `"
 echo "$*" >> "$d/calls.log"
 for a in "$@"; do
   case "$a" in
+    ls) cat "$d/ls.json"; exit 0;;
     whoami) [ -s "$d/who.json" ] || { echo "Error: no Rex server is running" >&2; exit 1; }; cat "$d/who.json"; exit 0;;
     inspect) [ -s "$d/view.json" ] || { echo "Error: block not found" >&2; exit 1; }; cat "$d/view.json"; exit 0;;
     block.close) exit 0;;
@@ -416,4 +417,33 @@ func TestOnlyARexHintNamesItsServer(t *testing.T) {
 func rexProbe(plug Container, id string) *PlaceEvidence {
 	ev, _ := plug.Probe(proto.Pane{ID: id})
 	return ev
+}
+
+// A rex session's circle is its label made a valid circle id, in the daemon's
+// probe as in the hook, and spawn finds a circle's session by that id; an
+// exact label wins over one that only names the circle (#1493).
+func TestRexCirclesAreValidCircleIDs(t *testing.T) {
+	rex := fakeRexBin(t)
+	rex.set(t, rex.who, `{"endpoint":"unix:///run/rex/server.sock","started_at":"2026-12-17T00:28:32Z"}`)
+	view, _ := os.ReadFile("../rexcmd/testdata/session.json")
+	rex.set(t, rex.view, strings.Replace(string(view), `"label":"mesh"`, `"label":"Client Work"`, 1))
+	ev, err := rexEvidence("block:01a27fb9-8a0b-7afc-9340-08e7336abbac")
+	if err != nil || ev == nil {
+		t.Fatalf("evidence: %+v %v", ev, err)
+	}
+	if ev.SessionName != "Client-Work" || ev.Circle(proto.CircleBoundarySession) != "Client-Work" || ev.Label != "Client Work:project" {
+		t.Fatalf("evidence circle %q, label %q", ev.Circle(proto.CircleBoundarySession), ev.Label)
+	}
+
+	rex.set(t, filepath.Join(rex.dir, "ls.json"), `{"sessions":[{"session_id":"session:a","label":"Client Work"},{"session_id":"session:b","label":"Client-Work"}]}`)
+	if id, _, err := rexSession("Client-Work"); err != nil || id != "session:b" {
+		t.Fatalf("exact label: session %q, %v", id, err)
+	}
+	rex.set(t, filepath.Join(rex.dir, "ls.json"), `{"sessions":[{"session_id":"session:a","label":"Client Work"}]}`)
+	if id, _, err := rexSession("Client-Work"); err != nil || id != "session:a" {
+		t.Fatalf("named label: session %q, %v", id, err)
+	}
+	if id, _, err := rexSession("other"); err != nil || id != "" {
+		t.Fatalf("no session: %q, %v", id, err)
+	}
 }

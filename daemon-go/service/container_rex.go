@@ -319,7 +319,7 @@ func rexEvidence(id string) (*PlaceEvidence, error) {
 		Epoch:       epoch,
 		Kind:        "rex",
 		PlaceID:     block,
-		SessionName: b.SessionLabel,
+		SessionName: proto.RexSessionCircle(b.SessionLabel), // the circle, as the hook derives it
 		WindowID:    b.WindowID,
 		Label:       b.SessionLabel + ":" + b.WindowLabel,
 		CurrentPath: b.Cwd,
@@ -327,8 +327,10 @@ func rexEvidence(id string) (*PlaceEvidence, error) {
 	}, nil
 }
 
-// rexSession is the id of the session labelled circle ("" when there is
-// none) and the labels of its tabs.
+// rexSession is the id of the session whose circle is circle ("" when there
+// is none) and the labels of its tabs: the session labelled circle, else one
+// whose label names circle (proto.RexSessionCircle), as "Client Work" names
+// Client-Work.
 func rexSession(circle string) (string, map[string]struct{}, error) {
 	out, err := rexcmd.Output("", "ls", "--json")
 	if err != nil {
@@ -343,8 +345,18 @@ func rexSession(circle string) (string, map[string]struct{}, error) {
 	if err := json.Unmarshal(out, &list); err != nil {
 		return "", nil, fmt.Errorf("rex ls: %w", err)
 	}
-	for _, s := range list.Sessions {
-		if s.Label != circle {
+	match := -1
+	for i, s := range list.Sessions {
+		if s.Label == circle {
+			match = i
+			break
+		}
+		if match < 0 && proto.RexSessionCircle(s.Label) == circle {
+			match = i
+		}
+	}
+	for i, s := range list.Sessions {
+		if i != match {
 			continue
 		}
 		labels := map[string]struct{}{}

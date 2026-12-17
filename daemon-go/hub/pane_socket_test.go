@@ -163,4 +163,17 @@ func TestRexRenamesFollowTheSession(t *testing.T) {
 	if p, _ := h.reg.GetPeer(id); *p.TmuxSession != "mesh2:renamed" || p.Circle != "mesh2" || len(updates) != 2 || updates[1] != (placed{ours, "mesh2:renamed", "mesh2"}) {
 		t.Fatalf("session rename: %q circle %q %v", *p.TmuxSession, p.Circle, updates)
 	}
+	// A label that is no valid circle id moves its peers to the circle it
+	// names (#1493), and keeps the label as their locator.
+	session = "Client Work"
+	lh.HandleRexEvent(context.Background(), server, rexcmd.Event{Type: rexcmd.SessionLabelEvent, SessionID: "session:1", Label: session}, read)
+	if p, _ := h.reg.GetPeer(id); *p.TmuxSession != "Client Work:renamed" || p.Circle != "Client-Work" || updates[2] != (placed{ours, "Client Work:renamed", "Client-Work"}) {
+		t.Fatalf("label rename: %q circle %q %v", *p.TmuxSession, p.Circle, updates)
+	}
+	// A label with no valid character names no circle: the peers stay put.
+	session = "日本"
+	lh.HandleRexEvent(context.Background(), server, rexcmd.Event{Type: rexcmd.SessionLabelEvent, SessionID: "session:1", Label: session}, read)
+	if p, _ := h.reg.GetPeer(id); p.Circle != "Client-Work" {
+		t.Fatalf("unnamable label moved the circle to %q", p.Circle)
+	}
 }

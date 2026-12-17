@@ -176,3 +176,25 @@ func TestPaneLookupPathNamesTheServerByPlug(t *testing.T) {
 		t.Fatalf("tmux pane lookup named the rex server: %q", got)
 	}
 }
+
+// A rex session label becomes a valid circle id the same way everywhere:
+// valid labels unchanged, other runs one "-", trimmed and cut to 64 (#1493).
+func TestRexSessionCircle(t *testing.T) {
+	long := strings.Repeat("a", 63) + " b"
+	for label, want := range map[string]string{
+		"mesh":          "mesh",
+		"Client Work":   "Client-Work",
+		"  a / b  ":     "a-b",
+		"proj.v2_x-y":   "proj.v2_x-y",
+		"café":          "caf",
+		"日本":            "",
+		"":              "",
+		"-lead-":        "lead",
+		long:            strings.Repeat("a", 63),
+		"x" + long[:63]: "x" + strings.Repeat("a", 63),
+	} {
+		if got := RexSessionCircle(label); got != want {
+			t.Errorf("RexSessionCircle(%q) = %q, want %q", label, got, want)
+		}
+	}
+}

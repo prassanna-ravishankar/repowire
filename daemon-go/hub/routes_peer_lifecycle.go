@@ -2,6 +2,7 @@ package hub
 
 import (
 	"encoding/json"
+	"log"
 	"maps"
 	"net/http"
 	"time"
@@ -338,8 +339,13 @@ func (h *Hub) verifiedPaneIdentity(pane proto.Pane, backend proto.AgentType, pat
 	if service.NormPath(proof.Evidence.CurrentPath) != service.NormPath(path) {
 		return paneVerdict{status: http.StatusForbidden, detail: "pane-backed runtime path contradicts live tmux evidence"}
 	}
+	// The circle a pane-backed client sends is what it last knew: a session
+	// renamed since (or a rex label made a valid circle id) leaves it stale
+	// in a running ws-hook or Codex bridge. The daemon's own evidence decides,
+	// so a reconnect lands in the place's circle, never one it asked for
+	// (#1493).
 	if requestedCircle != "" && requestedCircle != circle {
-		return paneVerdict{status: http.StatusForbidden, detail: "pane-backed runtime registration circle contradicts pane evidence"}
+		log.Printf("pane %s: registering in circle %s from live evidence, not the client's %s", pane.ID, circle, requestedCircle)
 	}
 	if requestedRole != "" && requestedRole != role {
 		return paneVerdict{status: http.StatusForbidden, detail: "pane-backed runtime registration role contradicts pane evidence"}

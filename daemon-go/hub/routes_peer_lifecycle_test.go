@@ -462,10 +462,15 @@ func TestPaneRegistrationRejectsUnprovedOrContradictoryIdentity(t *testing.T) {
 	})
 	h.WithSpawn(service.NewSpawnService(nil, ownership, nil, nil), nil, nil, "test-host", proto.CircleBoundarySession)
 
-	if rec := postLifecycleJSON(t, mux, "/peers", RegisterPeerRequest{
+	// A stale circle (a session renamed since the client learned it) does
+	// not refuse: the pane's own evidence decides the circle (#1493).
+	rec := postLifecycleJSON(t, mux, "/peers", RegisterPeerRequest{
 		Name: "worker", Path: &path, PaneID: &pane, Circle: strptr("other"),
-	}); rec.Code != http.StatusForbidden {
-		t.Fatalf("contradictory pane circle: want 403, got %d (%s)", rec.Code, rec.Body.String())
+	})
+	var stale RegisterResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &stale)
+	if rec.Code != http.StatusOK || stale.Circle != "trusted" {
+		t.Fatalf("stale pane circle: want 200 in circle trusted, got %d (%s)", rec.Code, rec.Body.String())
 	}
 	if rec := postLifecycleJSON(t, mux, "/peers", RegisterPeerRequest{
 		Name: "worker", Path: &path, PaneID: &pane, Role: proto.RoleOrchestrator,
