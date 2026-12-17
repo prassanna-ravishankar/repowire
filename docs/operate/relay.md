@@ -6,8 +6,10 @@ The relay is the optional hosted or self-hosted bridge for remote dashboard and 
 
 ### Long responses through the hosted relay
 
-The hosted relay sits behind a Google load balancer, which ends any response
-still open after its backend timeout. The chart sets that to an hour
+The hosted relay runs on Cloudflare (below) since 2026-12-17. On GKE, the
+stage-1 rollback until the native relay switch, it sits behind a Google load
+balancer, which ends any response still open after its backend timeout. The
+chart sets that to an hour
 (`relay.backendTimeoutSec`, through a `GCPBackendPolicy`); the default would be
 30 seconds, which cut every event stream. A client reopens a closed stream with
 `?since=<last event id>` and receives only what it missed. The daemon tunnel is
@@ -16,12 +18,16 @@ a WebSocket, where the timeout is an idle limit that its pings keep from firing.
 ### Deploying the hosted relay
 
 A relay deploy restarts the relay, which briefly cuts every daemon's tunnel and
-every phone or dashboard session. The hosted relay (`.github/workflows/relay.yml`)
-therefore deploys on purpose:
+every phone or dashboard session, so it is done on purpose, with notice. Since
+the stage-1 cutover (2026-12-17) the hosted relay is the Go relay in a Cloudflare
+Container (`deploy/cloudflare/`, `wrangler deploy --env production`), described
+under "On Cloudflare" below. Its Worker also serves the dashboard's static files
+(built from `web/`), so a dashboard change ships with a Worker deploy.
 
-> **Paused for the Cloudflare cutover.** `relay.yml` runs only by hand, and it
-> refuses while the GKE deployment is scaled to 0. The triggers below return
-> only if a rollback brings GKE back.
+> **GKE is the rollback only.** `.github/workflows/relay.yml` deploys the GKE
+> relay. It runs only by hand, and it refuses while the GKE deployment is scaled
+> to 0. The rules below apply only if a rollback brings GKE back; GKE's relay is
+> retired after the native relay switch.
 
 - **A push to `main`** deploys at once when it changes the relay server
   (`daemon-go/relayserver/**`), the entry file and Go dependencies
@@ -63,8 +69,9 @@ deploys the shadow (`repowire-relay-shadow`); `wrangler deploy --env production`
 deploys the production relay (`repowire-relay`), with its own Durable Object
 namespace, relay container, replica bucket (`repowire-relay`) and OAuth issuer
 (`https://relay.repowire.io`). Secrets are set per Worker: add `--env production`
-to each `wrangler secret put`. The config has no route: the production Worker
-answers on workers.dev until `relay.repowire.io` is routed to it at cutover.
+to each `wrangler secret put`. The config has no route: `relay.repowire.io/*`
+is routed to the production Worker by a zone route in clusterkit's Terraform,
+applied at the stage-1 cutover.
 
 Two guards keep the production relay from starting without its data.
 `REPLICA_URL` is committed with an `ACCOUNT_ID` placeholder and set with
@@ -113,9 +120,10 @@ issued. A row stores the key's SHA-256 hash, its tenant, a public key id, and
 whether the relay issued the key (`minted`) or first met it in use (`seen`). It
 never stores the key itself. Any well-formed key can dial or be registered,
 so new rows are rate-limited per client (3, then one a minute) and overall (20,
-then one a second). Behind Google's load balancer the client address comes from
-the same settings as OAuth registration (`REPOWIRE_RELAY_OAUTH_PROXY_MODE`,
-`REPOWIRE_RELAY_OAUTH_GCLB_FORWARDING_IP`). A key over the limit is recorded on
+then one a second). The client address comes from the same settings as OAuth
+registration (`REPOWIRE_RELAY_OAUTH_PROXY_MODE`: `cloudflare-worker` on the
+hosted relay, `gclb` with `REPOWIRE_RELAY_OAUTH_GCLB_FORWARDING_IP` behind
+Google's load balancer). A key over the limit is recorded on
 a later dial, and a key already in the table costs nothing. A dial over the
 limit still connects, and a key whose row cannot be written is still accepted.
 
