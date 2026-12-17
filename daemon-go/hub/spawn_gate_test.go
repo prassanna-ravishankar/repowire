@@ -71,10 +71,10 @@ func TestASecondCodexSpawnIntoAPathWaitsForTheFirstToRegister(t *testing.T) {
 		t.Fatalf("another path waited: %v", err)
 	}
 	release("%5")
-	notYet(t, second)  // launched, not registered
-	g.registered("%6") // another pane's registration changes nothing
+	notYet(t, second)   // launched, not registered
+	g.paneSettled("%6") // another pane's registration changes nothing
 	notYet(t, second)
-	g.registered("%5")
+	g.paneSettled("%5")
 	if err := within(t, second); err != nil {
 		t.Fatal(err)
 	}
@@ -168,8 +168,105 @@ func TestCodexSpawnsIntoOnePathLaunchOneAtATime(t *testing.T) {
 	if err := within(t, spawn(&claude)); err != nil {
 		t.Fatalf("a Claude spawn waited: %v", err)
 	}
-	h.codexSpawns.registered("%5") // the first Codex runtime's POST /peers
+	h.codexSpawns.paneSettled("%5") // the first Codex runtime's POST /peers
 	if err := within(t, second); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A registration that lands before the first spawn's launch returns (the
+// bridge can be that quick) does not leave the next spawn waiting: the
+// launch reads the registry once its pane is published.
+func TestARegistrationBeforeTheLaunchReturnsStillFreesThePath(t *testing.T) {
+	withCodexSpawnWait(t, 5*time.Second)
+	var g codexSpawnGate
+	var onMesh atomic.Bool
+	settled := func(pane string) (bool, bool) { return pane == "%5" && onMesh.Load(), false }
+	release, _ := g.enter(context.Background(), "/work/b", settled)
+	second := enterAsync(&g, context.Background(), "/work/b", neverSettled)
+	notYet(t, second)
+	onMesh.Store(true)
+	g.paneSettled("%5") // POST /peers, before the pane is known: wakes nobody
+	notYet(t, second)
+	release("%5")
+	if err := within(t, second); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A closed pane wakes the spawn waiting on it, ahead of the deadline.
+func TestAClosedPaneWakesTheSpawnWaitingOnIt(t *testing.T) {
+	withCodexSpawnWait(t, 5*time.Second)
+	var g codexSpawnGate
+	release, _ := g.enter(context.Background(), "/work/b", neverSettled)
+	release("%5")
+	second := enterAsync(&g, context.Background(), "/work/b", neverSettled)
+	notYet(t, second)
+	g.paneSettled("%5") // the pane-died event
+	if err := within(t, second); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The deadline is the request's, not one timer event: a waiter that loses the
+// path to another, after its deadline passed, is refused rather than left
+// waiting behind the new holder with no timer left.
+func TestADeadlinePassedStaysPassedWhenAnotherWaiterWinsThePath(t *testing.T) {
+	withCodexSpawnWait(t, 200*time.Millisecond)
+	var g codexSpawnGate
+	release, _ := g.enter(context.Background(), "/work/b", neverSettled)
+	release("%5")
+	var gone atomic.Bool
+	takeover := make(chan struct{})
+	// At its deadline, the waiter finds %5 gone; meanwhile another spawn took
+	// the path and holds it on %7, which never registers.
+	settled := func(pane string) (bool, bool) {
+		if pane == "%5" && gone.Load() {
+			<-takeover
+			return false, true
+		}
+		return false, false
+	}
+	waiter := enterAsync(&g, context.Background(), "/work/b", settled)
+	notYet(t, waiter)
+	gone.Store(true)
+	go func() {
+		time.Sleep(250 * time.Millisecond) // after the waiter's deadline
+		g.mu.Lock()
+		first := g.pending["/work/b"]
+		g.mu.Unlock()
+		g.settle(first)
+		if r, err := g.enter(context.Background(), "/work/b", neverSettled); err == nil {
+			r("%7")
+		}
+		close(takeover)
+	}()
+	err := within(t, waiter)
+	var spawnErr *service.SpawnError
+	if !errors.As(err, &spawnErr) || spawnErr.Status != http.StatusConflict {
+		t.Fatalf("err = %v, want the 409 at once", err)
+	}
+}
+
+// A request cancelled while it waited launches nothing, even when the path
+// frees at the same moment.
+func TestACancelledWaiterDoesNotTakeTheFreedPath(t *testing.T) {
+	withCodexSpawnWait(t, 5*time.Second)
+	var g codexSpawnGate
+	release, _ := g.enter(context.Background(), "/work/b", neverSettled)
+	release("%5")
+	ctx, cancel := context.WithCancel(context.Background())
+	// The request is cancelled just as the first pane is found gone: the path
+	// is free, and the loop comes back to it with a cancelled context.
+	settled := func(pane string) (bool, bool) { cancel(); return false, true }
+	waiter := enterAsync(&g, ctx, "/work/b", settled)
+	if err := within(t, waiter); !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want cancelled", err)
+	}
+	g.mu.Lock()
+	held := g.pending["/work/b"]
+	g.mu.Unlock()
+	if held != nil {
+		t.Fatalf("the cancelled request holds the path (pane %q)", held.pane)
 	}
 }

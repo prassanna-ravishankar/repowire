@@ -549,7 +549,7 @@ func (h *Hub) handleRegisterPeer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.PaneID != nil {
-		h.codexSpawns.registered(*req.PaneID) // a Codex spawn into its path may go on (#1560)
+		h.codexSpawns.paneSettled(*req.PaneID) // a Codex spawn into its path may go on (#1560)
 	}
 	writeJSON(w, http.StatusOK, resp)
 }

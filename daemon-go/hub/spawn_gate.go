@@ -20,8 +20,10 @@ import (
 // live hint is always the starting runtime's own.
 
 // codexSpawnWait bounds the wait: a runtime stuck at a first-run prompt
-// would hold the next spawn forever.
-var codexSpawnWait = 60 * time.Second
+// would hold the next spawn forever. It stays under the relay's default 30 s
+// request budget, so a spawn from the hosted dashboard gets the 409 below
+// rather than the relay's 504.
+var codexSpawnWait = 25 * time.Second
 
 type codexSpawnGate struct {
 	mu      sync.Mutex
@@ -31,51 +33,53 @@ type codexSpawnGate struct {
 // pendingCodexSpawn is one Codex spawn whose runtime has not registered yet.
 // pane is "" while it launches.
 type pendingCodexSpawn struct {
+	path string
 	pane string
 	done chan struct{}
 	once sync.Once
 }
 
-func (p *pendingCodexSpawn) finish() { p.once.Do(func() { close(p.done) }) }
+// settledFunc reports whether the runtime spawned on pane registered, or the
+// pane is gone; either ends that spawn's hold on its path.
+type settledFunc func(pane string) (registered, gone bool)
 
 // enter waits until no earlier Codex spawn into path is pending, then holds
 // path for this one. release names the pane this spawn launched in, or ""
-// when the launch failed (path is then free at once). settled reports
-// whether pane's runtime registered (true, false) or the pane is gone
-// (false, true); it is asked only when a wait starts and when it times out.
-func (g *codexSpawnGate) enter(ctx context.Context, path string, settled func(pane string) (registered, gone bool)) (release func(pane string), err error) {
-	deadline := time.NewTimer(codexSpawnWait)
-	defer deadline.Stop()
+// when the launch failed (path is then free at once). settled is asked when
+// a wait starts, when a launch returns (a registration may have come first)
+// and at the deadline; registrations and pane deaths wake waiters between.
+func (g *codexSpawnGate) enter(ctx context.Context, path string, settled settledFunc) (release func(pane string), err error) {
+	wait, cancel := context.WithTimeout(ctx, codexSpawnWait)
+	defer cancel()
 	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err // a cancelled request launches nothing
+		}
 		g.mu.Lock()
 		if g.pending == nil {
 			g.pending = map[string]*pendingCodexSpawn{}
 		}
 		p := g.pending[path]
 		if p == nil {
-			mine := &pendingCodexSpawn{done: make(chan struct{})}
+			mine := &pendingCodexSpawn{path: path, done: make(chan struct{})}
 			g.pending[path] = mine
 			g.mu.Unlock()
-			return func(pane string) { g.launched(path, mine, pane) }, nil
+			return func(pane string) { g.launched(mine, pane, settled) }, nil
 		}
 		pane := p.pane
 		g.mu.Unlock()
-		if pane != "" {
-			if registered, gone := settled(pane); registered || gone {
-				g.settle(path, p)
-				continue
-			}
+		if g.check(p, pane, settled) {
+			continue
 		}
 		select {
 		case <-p.done:
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-deadline.C:
-			if pane = g.paneOf(path, p); pane != "" {
-				if registered, gone := settled(pane); registered || gone {
-					g.settle(path, p)
-					continue
-				}
+		case <-wait.Done():
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			pane = g.paneOf(p)
+			if g.check(p, pane, settled) {
+				continue
 			}
 			return nil, &service.SpawnError{Status: http.StatusConflict, Detail: map[string]any{
 				"error": "codex_spawn_pending", "path": path, "pane_id": pane,
@@ -85,49 +89,69 @@ func (g *codexSpawnGate) enter(ctx context.Context, path string, settled func(pa
 	}
 }
 
-func (g *codexSpawnGate) launched(path string, p *pendingCodexSpawn, pane string) {
+// check settles p when its pane's runtime registered or the pane is gone.
+func (g *codexSpawnGate) check(p *pendingCodexSpawn, pane string, settled settledFunc) bool {
 	if pane == "" {
-		g.settle(path, p)
+		return false
+	}
+	if registered, gone := settled(pane); registered || gone {
+		g.settle(p)
+		return true
+	}
+	return false
+}
+
+func (g *codexSpawnGate) launched(p *pendingCodexSpawn, pane string, settled settledFunc) {
+	if pane == "" {
+		g.settle(p)
 		return
 	}
 	g.mu.Lock()
 	p.pane = pane
 	g.mu.Unlock()
+	// A registration that came before the pane was published found nothing
+	// to wake; it is in the registry now.
+	g.check(p, pane, settled)
 }
 
-func (g *codexSpawnGate) paneOf(path string, p *pendingCodexSpawn) string {
+func (g *codexSpawnGate) paneOf(p *pendingCodexSpawn) string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return p.pane
 }
 
-// settle ends p's hold on path, waking its waiters.
-func (g *codexSpawnGate) settle(path string, p *pendingCodexSpawn) {
+// settle ends p's hold on its path, waking its waiters.
+func (g *codexSpawnGate) settle(p *pendingCodexSpawn) {
 	g.mu.Lock()
-	if g.pending[path] == p {
-		delete(g.pending, path)
+	if g.pending[p.path] == p {
+		delete(g.pending, p.path)
 	}
 	g.mu.Unlock()
-	p.finish()
+	p.once.Do(func() { close(p.done) })
 }
 
-// registered settles the pending spawn on pane: its runtime is on the mesh.
-func (g *codexSpawnGate) registered(pane string) {
+// paneSettled settles the pending spawn on pane: its runtime registered on
+// it, or the pane died.
+func (g *codexSpawnGate) paneSettled(pane string) {
 	if pane == "" {
 		return
 	}
 	g.mu.Lock()
-	found := map[*pendingCodexSpawn]string{}
-	for path, p := range g.pending {
+	var found []*pendingCodexSpawn
+	for _, p := range g.pending {
 		if p.pane == pane {
-			found[p] = path
+			found = append(found, p)
 		}
 	}
 	g.mu.Unlock()
-	for p, path := range found {
-		g.settle(path, p)
+	for _, p := range found {
+		g.settle(p)
 	}
 }
+
+// CodexSpawnPaneGone tells the spawn gate a local pane died (#1560): a Codex
+// spawn waiting on it goes on at once.
+func (h *Hub) CodexSpawnPaneGone(pane proto.Pane) { h.codexSpawns.paneSettled(pane.ID) }
 
 // codexSpawnSettled reads whether the runtime spawned on pane registered,
 // or its pane is gone on its plug's (tmux's or rex's) own word, asked of the
