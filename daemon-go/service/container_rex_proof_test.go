@@ -734,7 +734,10 @@ func TestABootstrapRexDoesNotAnswerForIsRetryable(t *testing.T) {
 	const block = "block:01a27fb9-8a0b-7afc-9340-08e7336abbac"
 	rex := fakeRexBin(t)
 	who := `{"endpoint":"unix:///run/rex/server.sock","started_at":"2026-12-17T00:28:32Z"}`
-	proc, _ := os.ReadFile("../rexcmd/testdata/process.json")
+	proc, err := os.ReadFile("../rexcmd/testdata/process.json")
+	if err != nil {
+		t.Fatal(err) // without it every case fails early, at the process read
+	}
 	plug := NewRexContainer()
 	own := NewFileOwnership("test-host", plug.Probe)
 	for _, c := range []struct{ name, who, proc string }{
