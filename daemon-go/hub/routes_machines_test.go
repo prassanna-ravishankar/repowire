@@ -23,6 +23,8 @@ type fakeMachinesRelay struct {
 	err  error
 }
 
+func (f fakeMachinesRelay) Install() string { return "" }
+
 func (f fakeMachinesRelay) MachineDescriptors(context.Context) ([]map[string]any, string, string, error) {
 	return f.rows, f.home, f.seen, f.err
 }
@@ -33,7 +35,7 @@ func TestMachinesRoute(t *testing.T) {
 	self := func() map[string]any {
 		return map[string]any{"id": "laptop", "kind": "daemon", "capabilities": map[string]bool{"inbox": true}}
 	}
-	get := func(relay machinesRelay) map[string]any {
+	get := func(relay machinesLink) map[string]any {
 		t.Helper()
 		h := newTestHub(t)
 		if relay == nil {

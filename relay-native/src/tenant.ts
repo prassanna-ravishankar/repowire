@@ -428,7 +428,11 @@ export class Tenant extends DurableObject<Env> {
 	// is held by its old install, takes its home back (#1582): home stays on
 	// the id and learns the new install, so the next dial is home coming back.
 	// A connected machine of another install under that id is refused, as
-	// its dial would be.
+	// its dial would be. The install is the caller's word: the boundary is
+	// the tenant's key, which could always move home, and the install only
+	// keeps two machines with one name apart. The rebind skips the inbox
+	// check, as there is no socket to ask; the machine's hello settles home
+	// on its next dial, and home is its id either way.
 	async setHome(id: string, install = ""): Promise<{ status: number; body: Record<string, string | boolean> }> {
 		this.refuseHeld();
 		const to = this.connected(id);

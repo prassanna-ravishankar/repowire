@@ -23,11 +23,19 @@ type machinesRelay interface {
 	MachineDescriptors(ctx context.Context) (rows []map[string]any, homeID, seenAt string, err error)
 }
 
+// machinesLink is the relay as GET and PUT /machines use it: the machines it
+// describes, and this machine's install, which PUT /machines/home sends when
+// it names this machine (#1582).
+type machinesLink interface {
+	machinesRelay
+	Install() string
+}
+
 // machinesDeps is GET /machines: this machine's own descriptor, and the
 // relay that knows the others (nil when the relay is off).
 type machinesDeps struct {
 	self  func() map[string]any
-	relay machinesRelay
+	relay machinesLink
 	// describe shares one relay round trip among concurrent machine reads
 	// (#865's burst): N GET /peers?machines=all at once cost one
 	// machine_list, never a cache; each caller gets its own copy.
@@ -36,7 +44,7 @@ type machinesDeps struct {
 
 // WithMachines wires GET /machines. self describes this machine; relay is
 // nil when the relay is off, and this machine is then its own home.
-func (h *Hub) WithMachines(self func() map[string]any, relay machinesRelay) *Hub {
+func (h *Hub) WithMachines(self func() map[string]any, relay machinesLink) *Hub {
 	h.machines = &machinesDeps{self: self, relay: relay}
 	return h
 }
@@ -98,16 +106,13 @@ func (h *Hub) handleSetHome(w http.ResponseWriter, r *http.Request) {
 // selfInstall is this machine's install id when id names this machine, else "".
 func (h *Hub) selfInstall(id string) string {
 	m := h.machines
-	if m == nil || m.self == nil {
+	if m == nil || m.self == nil || m.relay == nil {
 		return ""
 	}
 	if self, _ := m.self()["id"].(string); self != id {
 		return ""
 	}
-	if r, ok := m.relay.(interface{ Install() string }); ok {
-		return r.Install()
-	}
-	return ""
+	return m.relay.Install()
 }
 
 // handleMachines lists the owner's online machines: the relay's registry,
