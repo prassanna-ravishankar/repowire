@@ -73,21 +73,39 @@ jobs:
     outputs:
       run: ${{ steps.since.outputs.run }}
     steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: ios/scripts
       - id: since
         env:
           GH_TOKEN: ${{ github.token }}
           EVENT: ${{ github.event_name }}
         run: |
           set -euo pipefail
+          # The choice's own pin, on every event: a change that breaks it fails here.
+          ios/scripts/test-last-green-full.sh
           if [ "$EVENT" != schedule ]; then echo run=true >> "$GITHUB_OUTPUT"; exit 0; fi
-          last=$(gh run list -R "$GITHUB_REPOSITORY" --workflow ios.yml --branch main --limit 100 \
-            --json headSha,displayTitle,conclusion \
-            -q 'first(.[] | select(.displayTitle == "iOS full check" and (.conclusion == "success" or .conclusion == "failure"))) | .headSha')
-          if [ -z "$last" ]; then echo run=true >> "$GITHUB_OUTPUT"; exit 0; fi
+          # Against main's newest full run that tested the code and passed: a
+          # red night, a run no runner took, or a skipped night does not count,
+          # so the next night runs again.
+          # Its own failure (the API) fails this job, loudly, rather than reading as "none".
+          found=$(ios/scripts/last-green-full.sh)
+          read -r last id <<< "$found"
+          if [ -z "${last:-}" ]; then
+            echo "No full run on main that ran and passed in the last 100 runs: running"
+            echo run=true >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           changed=$(gh api "repos/$GITHUB_REPOSITORY/compare/$last...$GITHUB_SHA" \
             -q '[.files[]?.filename | select(startswith("ios/") or . == ".github/workflows/ios.yml")] | length')
-          echo "Files under ios/ changed since ${last:0:8}: $changed"
-          echo run=$([ "$changed" -gt 0 ] && echo true || echo false) >> "$GITHUB_OUTPUT"
+          url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$id"
+          if [ "$changed" -gt 0 ]; then
+            echo "Running: $changed files under ios/ changed since ${last:0:8}, main's last green full run ($url)"
+            echo run=true >> "$GITHUB_OUTPUT"
+          else
+            echo "Skipping: nothing under ios/ changed since ${last:0:8}, main's last green full run ($url)"
+            echo run=false >> "$GITHUB_OUTPUT"
+          fi
 
   pr:
     needs: changed
@@ -239,13 +257,16 @@ jobs:
 
   # A full run no runner took has tested nothing, and its steps never ran, so
   # the issue step above cannot speak for it. Said apart from a red run, so a
-  # capacity miss is never read as a test result (#1359): the next merge's
-  # full run covers the merge, or one started by hand does.
+  # capacity miss is never read as a test result (#1359): the next night's run
+  # covers the merges, since only a green full run stops the gate, or one
+  # started by hand does. It runs whenever the gate ran the tests, and the step
+  # reads the job's steps: GitHub reports a job no runner took as "cancelled"
+  # or as "failure", so its result cannot tell (2026-12-16).
   # A job's own `if` cannot read the workflow's env, so the flag gates the
   # step: on a run that does not report, the job starts and does nothing.
   not-acquired:
-    needs: pr
-    if: always() && needs.pr.result == 'cancelled'
+    needs: [changed, pr]
+    if: always() && needs.changed.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
