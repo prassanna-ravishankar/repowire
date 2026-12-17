@@ -645,10 +645,33 @@ func findExpectedAgentPID(pane proto.Pane, expectedCommand string) int {
 	return pid
 }
 
-// ConsumeSpawnHint claims the next queued spawn identity for a runtime path.
-func ConsumeSpawnHint(path, backend string) map[string]any {
-	return takeSpawnHint(path, backend, func(map[string]any) bool { return true })
+// ConsumeSpawnHint claims the spawn hint for a runtime that came up at path
+// (backend) in place. Hints for one path queue up when spawns follow each
+// other, so a runtime that knows its pane takes that pane's hint, or one that
+// names no pane, and leaves the others queued: never an older spawn's (#1531).
+// One whose pane is not known (place.ID "") takes the oldest hint whose pane
+// is still there, and drops those whose pane is gone as it reads them: their
+// runtimes can never come up.
+func ConsumeSpawnHint(path, backend string, place proto.Pane) map[string]any {
+	return takeSpawnHint(path, backend, func(hint map[string]any) hintVerdict {
+		pane := stringValue(hint, "pane_id")
+		switch {
+		case pane == "" || pane == place.ID:
+			return hintTake
+		case place.ID != "":
+			return hintKeep
+		case spawnHintPaneGone(proto.Pane{Socket: stringValue(hint, "tmux_socket"), ID: pane}):
+			return hintDrop
+		}
+		return hintTake
+	})
 }
+
+// spawnHintPaneGone is paneGone, a seam so tests need no tmux. A tmux hint
+// names no server, so it is read on the reader's own: for the one reader
+// that does not know its pane, the Codex bridge, that is the daemon's, which
+// the spawn used.
+var spawnHintPaneGone = paneGone
 
 // ConsumeSpawnHintFor claims the next queued spawn hint addressed to peerID
 // (a restart relaunching that peer), leaving hints for other spawns queued.
@@ -656,10 +679,24 @@ func ConsumeSpawnHintFor(path, backend, peerID string) map[string]any {
 	if peerID == "" {
 		return nil
 	}
-	return takeSpawnHint(path, backend, func(hint map[string]any) bool { return stringValue(hint, "peer_id") == peerID })
+	return takeSpawnHint(path, backend, func(hint map[string]any) hintVerdict {
+		if stringValue(hint, "peer_id") == peerID {
+			return hintTake
+		}
+		return hintKeep
+	})
 }
 
-func takeSpawnHint(path, backend string, match func(map[string]any) bool) map[string]any {
+// hintVerdict is what a reader does with one queued hint.
+type hintVerdict int
+
+const (
+	hintKeep hintVerdict = iota // leave it queued for another runtime
+	hintTake                    // claim it
+	hintDrop                    // remove it: its runtime can never come up
+)
+
+func takeSpawnHint(path, backend string, choose func(map[string]any) hintVerdict) map[string]any {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		abs = path
@@ -680,6 +717,7 @@ func takeSpawnHint(path, backend string, match func(map[string]any) bool) map[st
 	}
 	var selected map[string]any
 	var fresh []map[string]any
+	dropped := false
 	now := time.Now()
 	for _, item := range queue {
 		ts, ok := item["ts"].(float64)
@@ -687,13 +725,20 @@ func takeSpawnHint(path, backend string, match func(map[string]any) bool) map[st
 		if !ok || !valid || circle == "" || now.Sub(time.Unix(int64(ts), 0)) > hintTTL {
 			continue
 		}
-		if selected == nil && match(item) {
+		if selected != nil {
+			fresh = append(fresh, item)
+			continue
+		}
+		switch choose(item) {
+		case hintTake:
 			selected = item
-		} else {
+		case hintDrop:
+			dropped = true
+		default:
 			fresh = append(fresh, item)
 		}
 	}
-	if selected == nil {
+	if selected == nil && !dropped {
 		return nil // nothing matched: leave the queue as it was
 	}
 	if len(fresh) == 0 {
@@ -703,8 +748,6 @@ func takeSpawnHint(path, backend string, match func(map[string]any) bool) map[st
 	}
 	return selected
 }
-
-func consumeSpawnHint(path, backend string) map[string]any { return ConsumeSpawnHint(path, backend) }
 
 // markOffline retires peerID terminally on behalf of the execution in paneID
 // (agentPID when known); the daemon ignores it if a restart replaced that

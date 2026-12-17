@@ -587,13 +587,15 @@ func (b *Bridge) addThread(thread map[string]any, fresh bool) {
 	if !fresh {
 		cert = cachedBirthCertificate("codex", id)
 	}
+	// The thread's own pane, when one pane runs codex in its cwd, picks its
+	// spawn's hint out of those queued for the path (#1531).
+	tmux := threadTmuxPlacement(cwd, b.boundary)
 	if cert == nil && !fresh {
 		b.hintMu.Lock()
-		hint = hooks.ConsumeSpawnHint(cwd, "codex")
+		hint = hooks.ConsumeSpawnHint(cwd, "codex", proto.Pane{ID: tmux.paneID})
 		b.hintMu.Unlock()
 	}
 	circle, source := defaultCircle, "fallback"
-	tmux := threadTmuxPlacement(cwd, b.boundary)
 	if tmux.circle != "" {
 		circle, source = tmux.circle, tmux.source
 	}

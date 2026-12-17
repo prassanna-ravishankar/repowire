@@ -110,7 +110,7 @@ func handleSession(raw map[string]any, backend string, emitContext bool) int {
 		return 0
 	}
 
-	hint := consumeSpawnHint(cwd, backend)
+	hint := ConsumeSpawnHint(cwd, backend, info.Pane)
 	_, circle, circleSource, boundaryErr := placementCircle(info)
 	if boundaryErr != nil {
 		errf("session: load circle boundary: %v", boundaryErr)

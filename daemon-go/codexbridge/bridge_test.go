@@ -615,7 +615,7 @@ func TestRegisterMovesToTheRestartHintPane(t *testing.T) {
 	if evidence := registeredTmuxEvidence(bodies[0]); stringValue(evidence, "pane_id") != "%92" {
 		t.Fatalf("tmux_evidence = %#v, want the new pane's", evidence)
 	}
-	if left := hooks.ConsumeSpawnHint(cwd, "codex"); stringValue(left, "peer_id") != "repow-other" {
+	if left := hooks.ConsumeSpawnHintFor(cwd, "codex", "repow-other"); stringValue(left, "pane_id") != "%77" {
 		t.Fatalf("the hint addressed to another peer must stay queued, got %#v", left)
 	}
 }
@@ -1142,5 +1142,93 @@ func TestRegisterNamesTheHintedPlacesServer(t *testing.T) {
 	}
 	if len(bodies) != 1 || bodies[0]["pane_id"] != block || bodies[0]["tmux_socket"] != server {
 		t.Fatalf("registrations = %#v, want the block on its server", bodies)
+	}
+}
+
+// writeSpawnHint queues a fresh spawn's hint (no peer id) for pane.
+func writeSpawnHint(t *testing.T, cwd, pane, circle string) {
+	t.Helper()
+	abs, _ := filepath.Abs(cwd)
+	sum := sha256.Sum256([]byte(abs + "::codex"))
+	target := filepath.Join(os.Getenv("HOME"), ".cache", "repowire", "spawn-hints", hex.EncodeToString(sum[:])[:16]+".json")
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var queue []map[string]any
+	if raw, err := os.ReadFile(target); err == nil {
+		_ = json.Unmarshal(raw, &queue)
+	}
+	raw, _ := json.Marshal(append(queue, map[string]any{
+		"path": abs, "backend": "codex", "circle": circle, "pane_id": pane, "pending_first_turn": true, "ts": float64(time.Now().Unix()),
+	}))
+	if err := os.WriteFile(target, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// discoveredThread runs addThread on a bridge whose context is already over,
+// so the thread's mesh loop ends at once and only discovery is observed.
+func discoveredThread(t *testing.T, id, cwd string) *threadPeer {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	b := &Bridge{ctx: ctx, pending: map[int64]chan rpcReply{}, threads: map[string]*threadPeer{}}
+	b.addThread(map[string]any{"id": id, "cwd": cwd, "threadSource": "user"}, false)
+	p := b.thread(id)
+	if p == nil {
+		t.Fatalf("thread %s was not discovered", id)
+	}
+	return p
+}
+
+// #1531: two spawns into one path within the hints' lifetime. The first
+// spawn's pane is gone; the thread in the second spawn's pane takes that
+// pane's hint, so it registers from its pane and its opening message (held by
+// pane) reaches it. Before, it took the oldest hint, whose pane the daemon
+// refused, and registered with no pane at all.
+func TestADiscoveredThreadTakesItsOwnPanesSpawnHint(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	cwd := t.TempDir()
+	writeSpawnHint(t, cwd, "%22", "first")
+	writeSpawnHint(t, cwd, "%24", "second")
+	stubTmuxPlacement(t, tmuxPlacement{circle: "tmux-circle", source: "tmux", session: "1", windowID: "@9", paneID: "%24", panePID: 4242})
+
+	p := discoveredThread(t, "thread-rexmux", cwd)
+	p.mu.Lock()
+	pane, circle, source := p.hintedPane, p.circle, p.circleSrc
+	p.mu.Unlock()
+	if pane != "%24" || circle != "second" || source != "spawn_hint" {
+		t.Fatalf("pane %q circle %q (%s), want %%24 from its own spawn's hint", pane, circle, source)
+	}
+	if left := hooks.ConsumeSpawnHint(cwd, "codex", proto.Pane{ID: "%22"}); stringValue(left, "circle") != "first" {
+		t.Fatalf("the other spawn's hint must stay queued, got %#v", left)
+	}
+}
+
+// A thread already on the mesh without its pane (the incident's, whose
+// opening message was then resent by hand) is found again by its birth
+// certificate and never takes its pane's hint, so the held copy is not
+// delivered late on top of the hand-sent one: it expires and is dropped
+// loudly, as the spawner was told.
+func TestARegisteredThreadNeverTakesAHintLater(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	cwd := t.TempDir()
+	if err := hooks.WriteRuntimeIdentity("codex", "thread-resent", map[string]any{"birth_certificate": map[string]any{
+		"runtime_session_id": "thread-resent", "peer_id": "repow-0-9ffc5037", "expires_at": time.Now().Add(time.Hour).Format(time.RFC3339Nano),
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	writeSpawnHint(t, cwd, "%24", "second")
+	stubTmuxPlacement(t, tmuxPlacement{circle: "tmux-circle", source: "tmux", session: "1", windowID: "@9", paneID: "%24", panePID: 4242})
+
+	p := discoveredThread(t, "thread-resent", cwd)
+	p.mu.Lock()
+	pane := p.hintedPane
+	p.mu.Unlock()
+	if pane != "" {
+		t.Fatalf("a registered thread took pane %q from a hint", pane)
+	}
+	if left := hooks.ConsumeSpawnHint(cwd, "codex", proto.Pane{ID: "%24"}); stringValue(left, "circle") != "second" {
+		t.Fatalf("the hint must stay queued, got %#v", left)
 	}
 }
