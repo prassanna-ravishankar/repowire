@@ -585,6 +585,7 @@ func (h *Hub) handleAsk(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) {
 		return
 	}
+	req.ToPeer = h.localAddress(req.ToPeer) // read once, at the edge (#1468)
 	result, err := h.openAsk(r.Context(), req)
 	if err != nil {
 		writeRouteError(w, err)
@@ -593,9 +594,9 @@ func (h *Hub) handleAsk(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, result)
 }
 
-// openAsk is the typed ask operation shared by HTTP and MCP callers.
+// openAsk is the typed ask operation shared by HTTP and MCP callers. Its
+// ToPeer is an address its caller already read (localAddress, #1468).
 func (h *Hub) openAsk(ctx context.Context, req AskRequest) (AskResponse, error) {
-	req.ToPeer = h.localAddress(req.ToPeer)
 	if err := service.CheckMessage(req.Text, req.Question); err != nil {
 		return AskResponse{}, err
 	}

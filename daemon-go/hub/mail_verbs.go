@@ -452,7 +452,8 @@ type mailRef struct {
 	id     string // as given
 	thread string // its ask's correlation id, or ""
 	msg    *state.PeerMessage
-	// sender is how to address its sender: a peer id, or "human".
+	// sender is how to address its sender: a peer id, or "human", already
+	// read (senderAddress, #1468).
 	sender string
 }
 
@@ -496,7 +497,9 @@ func (h *Hub) senderAddress(peerID, name string) string {
 	if peerID != "" && !proto.IsRemotePeerID(proto.PeerID(peerID)) {
 		return peerID
 	}
-	return firstNonempty(name, peerID)
+	// A recorded name is what a client typed (a /notify from_peer may be
+	// "@name"): it is read here, the edge for a stored sender (#1468).
+	return h.localAddress(firstNonempty(name, peerID))
 }
 
 // inThread reports whether me took part in ask: its asker, or a recipient
@@ -604,6 +607,7 @@ func (h *Hub) forwardMail(ctx context.Context, delivery *service.PeerDelivery, r
 	if strings.TrimSpace(req.To) == "" {
 		return ForwardResult{}, routeErr(http.StatusUnprocessableEntity, "to is required")
 	}
+	req.To = h.localAddress(req.To) // read once, at the edge (#1468)
 	ref, me, err := h.resolveMail(ctx, req.FromPeer, req.MessageID)
 	if err != nil {
 		return ForwardResult{}, err
