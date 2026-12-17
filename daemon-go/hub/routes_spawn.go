@@ -1225,8 +1225,16 @@ func (h *Hub) spawnContainer(req SpawnRequest, backend proto.AgentType, boundary
 	if acpBackend(backend) {
 		return "", refuse("container_unsupported", string(backend)+" runs as a daemon child, in no container")
 	}
-	if boundary == proto.CircleBoundaryWindow && req.SourcePane != "" && service.PlugKind(req.SourcePane) != req.Container {
-		return "", refuse("container_mismatch", "under daemon.circle_boundary: window the spawn goes beside its source pane, which is in "+service.PlugKind(req.SourcePane))
+	if boundary == proto.CircleBoundaryWindow {
+		// The spawn goes into the window its source pane or circle names,
+		// in that window's own container.
+		target := req.SourcePane
+		if target == "" {
+			target = proto.RexWindowOfCircle(req.Circle) // "" for a tmux window circle
+		}
+		if kind := service.PlugKind(target); kind != req.Container {
+			return "", refuse("container_mismatch", "under daemon.circle_boundary: window the spawn goes into its source pane's or circle's window, which is in "+kind)
+		}
 	}
 	return req.Container, nil
 }
@@ -1234,7 +1242,7 @@ func (h *Hub) spawnContainer(req SpawnRequest, backend proto.AgentType, boundary
 // spawnerInRex reports whether block is a rex block on the daemon's rex
 // server that a live registered peer holds (its pane was proved from rex's
 // own evidence when it registered), that peer is the spawner when one is
-// named, and rex reads the block live now. The spawner's environment alone
+// named (by peer id), and rex reads the block live now. The spawner's environment alone
 // ($REX_BLOCK, sent as source_pane) is never enough.
 func (h *Hub) spawnerInRex(block, fromPeer string) bool {
 	if !proto.IsRexBlock(block) || h.spawn == nil || h.spawn.reg == nil || h.spawn.svc == nil {
@@ -1248,8 +1256,8 @@ func (h *Hub) spawnerInRex(block, fromPeer string) bool {
 	if !ok || p.Status == proto.StatusOffline {
 		return false
 	}
-	if fromPeer != "" && fromPeer != string(p.PeerID) && fromPeer != string(p.DisplayName) {
-		return false
+	if fromPeer != "" && fromPeer != string(p.PeerID) {
+		return false // a display name can be shared: only the holder's id counts
 	}
 	ev, err := h.spawn.svc.Container().Probe(pane)
 	return err == nil && ev != nil

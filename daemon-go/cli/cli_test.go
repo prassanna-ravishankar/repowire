@@ -1345,3 +1345,45 @@ func TestABareIncludeHiddenDropsTheListedFilter(t *testing.T) {
 		t.Fatalf("query = %v, want no listed filter", query)
 	}
 }
+
+// --container asks the daemon first: one that predates the choice would
+// ignore container and spawn in its default (#1557 review).
+func TestSpawnContainerNeedsADaemonThatOffersIt(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		config    map[string]any
+		container string
+		posted    bool
+	}{
+		{"old daemon", map[string]any{"enabled": true}, "rex", false},
+		{"offered", map[string]any{"enabled": true, "containers": []string{"tmux", "rex"}}, "rex", true},
+		{"not offered", map[string]any{"enabled": true, "containers": []string{"tmux", "rex"}}, "docker", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var body map[string]any
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.Method == http.MethodGet && r.URL.Path == "/spawn/config":
+					_ = json.NewEncoder(w).Encode(tc.config)
+				case r.Method == http.MethodPost && r.URL.Path == "/spawn":
+					_ = json.NewDecoder(r.Body).Decode(&body)
+					_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+				default:
+					_ = json.NewEncoder(w).Encode(map[string]any{})
+				}
+			}))
+			defer server.Close()
+			t.Setenv("TMUX_PANE", "")
+			t.Setenv("TMUX", "")
+			t.Setenv("REX_BLOCK", "")
+			c := &client{base: server.URL, http: server.Client()}
+			code := peerCommand(c, []string{"new", t.TempDir(), "--circle", "dev", "--container", tc.container})
+			if posted := body != nil; posted != tc.posted || (code == 0) != tc.posted {
+				t.Fatalf("posted = %v, exit = %d; want posted %v", posted, code, tc.posted)
+			}
+			if tc.posted && body["container"] != tc.container {
+				t.Fatalf("posted container %v", body["container"])
+			}
+		})
+	}
+}

@@ -46,10 +46,14 @@ func TestSpawnContainer(t *testing.T) {
 		{"unknown", SpawnRequest{Container: "docker"}, claude, proto.CircleBoundarySession, "", "invalid_container"},
 		{"daemon child", SpawnRequest{Container: "rex"}, agy, proto.CircleBoundarySession, "", "container_unsupported"},
 		{"window beside a tmux pane", SpawnRequest{Container: "rex", SourcePane: "%3"}, claude, proto.CircleBoundaryWindow, "", "container_mismatch"},
+		{"tmux window circle, no source pane", SpawnRequest{Container: "rex", Circle: "window-7"}, claude, proto.CircleBoundaryWindow, "", "container_mismatch"},
+		{"rex window circle, no source pane", SpawnRequest{Container: "tmux", Circle: "window-01a27fb9-8a2d-7ed8-9da4-aa8b12a6e85c"}, claude, proto.CircleBoundaryWindow, "", "container_mismatch"},
+		{"rex window circle, rex", SpawnRequest{Container: "rex", Circle: "window-01a27fb9-8a2d-7ed8-9da4-aa8b12a6e85c"}, claude, proto.CircleBoundaryWindow, "rex", ""},
 		{"from a proven rex block", SpawnRequest{SourcePane: block, FromPeer: "repow-mesh-lead"}, claude, proto.CircleBoundarySession, "rex", ""},
 		{"from a proven rex block, unnamed spawner", SpawnRequest{SourcePane: block}, claude, proto.CircleBoundarySession, "rex", ""},
 		{"block no peer holds (env only)", SpawnRequest{SourcePane: other}, claude, proto.CircleBoundarySession, "", ""},
 		{"spawner is another peer", SpawnRequest{SourcePane: block, FromPeer: "someone-else"}, claude, proto.CircleBoundarySession, "", ""},
+		{"spawner named by a display name", SpawnRequest{SourcePane: block, FromPeer: "lead"}, claude, proto.CircleBoundarySession, "", ""},
 		{"from a tmux pane", SpawnRequest{SourcePane: "%3"}, claude, proto.CircleBoundarySession, "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
