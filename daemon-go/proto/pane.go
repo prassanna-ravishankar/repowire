@@ -162,13 +162,19 @@ func EnvTmuxSocket() string { return SocketFromTMUX(os.Getenv("TMUX")) }
 // PaneLookupPath is the daemon path that resolves pane id, in this process's
 // tmux server (for a rex block, its $REX_SERVER), to its peer.
 func PaneLookupPath(id string) string {
-	path := "/peers/by-pane/" + url.PathEscape(id)
 	socket := EnvTmuxSocket()
 	if IsRexBlock(id) {
 		socket = os.Getenv("REX_SERVER")
 	}
-	if socket != "" {
-		path += "?tmux_socket=" + url.QueryEscape(socket)
+	return Pane{Socket: socket, ID: id}.LookupPath()
+}
+
+// LookupPath is the daemon path that resolves p, on its own server when p
+// names one, to its peer.
+func (p Pane) LookupPath() string {
+	path := "/peers/by-pane/" + url.PathEscape(p.ID)
+	if p.Socket != "" {
+		path += "?tmux_socket=" + url.QueryEscape(p.Socket)
 	}
 	return path
 }

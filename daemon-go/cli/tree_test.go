@@ -106,6 +106,18 @@ func TestMailOwnerFollowsContext(t *testing.T) {
 	}
 }
 
+// In a rex block the mailbox is the block's agent, looked up on its rex
+// server (#1491).
+func TestMailOwnerInARexBlockIsItsAgent(t *testing.T) {
+	asPerson(t)
+	block, _ := inRexBlock(t)
+	c, _ := fakeDaemon(t, http.StatusOK)
+	owner, _, err := mailOwner(c, nil)
+	if err != nil || owner.id != "repow-1-worker" {
+		t.Fatalf("mailOwner in %s = %+v, %v", block, owner, err)
+	}
+}
+
 // fakeDaemon answers the pane lookup with paneStatus (200 names an agent)
 // and records every other request with its body.
 func fakeDaemon(t *testing.T, paneStatus int) (*client, *[]string) {

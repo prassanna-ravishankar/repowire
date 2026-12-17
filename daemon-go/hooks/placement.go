@@ -91,3 +91,23 @@ func placementCircle(p placement) (proto.CircleBoundary, string, string, error) 
 	}
 	return boundary, p.circle(boundary), source, err
 }
+
+// OwnPane is the place the calling process runs in, a tmux pane or else a
+// rex block, on its own server, or the zero Pane outside both. The CLI names
+// its agent by it, as the hooks do (#1491).
+func OwnPane() proto.Pane { return ownPane() }
+
+// OwnCircle is the circle of the calling process's place under the
+// configured boundary, or "" outside any place or when the config is
+// unreadable.
+func OwnCircle() string {
+	info := detectPlacement()
+	if info.Kind == "" {
+		return ""
+	}
+	_, circle, _, err := placementCircle(info)
+	if err != nil {
+		return ""
+	}
+	return circle
+}

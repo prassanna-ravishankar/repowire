@@ -11,8 +11,8 @@ import (
 	"strings"
 
 	"github.com/repowire/repowire/daemon-go/config"
+	"github.com/repowire/repowire/daemon-go/hooks"
 	"github.com/repowire/repowire/daemon-go/logfile"
-	"github.com/repowire/repowire/daemon-go/proto"
 	"github.com/spf13/cobra"
 )
 
@@ -304,28 +304,29 @@ func mailOwner(c *client, argv []string) (mailbox, []string, error) {
 	refuse := func(why string) (mailbox, []string, error) {
 		return mailbox{}, nil, fmt.Errorf("%s, and this is an agent runtime (%s): pass --peer NAME, or --human to act as the human", why, agentMarker())
 	}
-	pane := os.Getenv("TMUX_PANE")
+	place := hooks.OwnPane()
+	pane := place.ID
 	if pane == "" {
 		if agentMarker() != "" {
-			return refuse("no tmux pane or REPOWIRE_PEER_ID names this agent")
+			return refuse("no tmux pane, rex block or REPOWIRE_PEER_ID names this agent")
 		}
 		return mailbox{}, rest, nil
 	}
-	peer, err := c.request(http.MethodGet, proto.PaneLookupPath(pane), nil)
+	peer, err := c.request(http.MethodGet, place.LookupPath(), nil)
 	var de *daemonError
 	if errors.As(err, &de) && de.status == http.StatusNotFound {
 		if agentMarker() != "" {
-			return refuse("no agent is registered to tmux pane " + pane)
+			return refuse("no agent is registered to place " + pane)
 		}
-		fmt.Fprintf(os.Stderr, "repowire: no agent is registered to tmux pane %s; acting as you (human)\n", pane)
+		fmt.Fprintf(os.Stderr, "repowire: no agent is registered to place %s; acting as you (human)\n", pane)
 		return mailbox{}, rest, nil
 	}
 	if err != nil {
-		return mailbox{}, nil, fmt.Errorf("could not tell which agent tmux pane %s is: %w (pass --peer NAME or --human)", pane, err)
+		return mailbox{}, nil, fmt.Errorf("could not tell which agent place %s is: %w (pass --peer NAME or --human)", pane, err)
 	}
 	id := first(stringValue(peer, "peer_id"), stringValue(peer, "display_name"), stringValue(peer, "name"))
 	if id == "" {
-		return mailbox{}, nil, fmt.Errorf("the daemon named no agent for tmux pane %s (pass --peer NAME or --human)", pane)
+		return mailbox{}, nil, fmt.Errorf("the daemon named no agent for place %s (pass --peer NAME or --human)", pane)
 	}
 	return mailbox{id: id, name: first(stringValue(peer, "display_name"), stringValue(peer, "name"), id)}, rest, nil
 }
