@@ -97,6 +97,7 @@ type fakeTmux struct {
 	spawnErr    error
 	spawnConfig service.SpawnConfig
 	killed      []string
+	stoppedOn   []proto.Pane // each Stop's place, with its server
 	killOK      bool
 	evidence    map[string]*service.PlaceEvidence
 	unanswered  error        // Probe's answer when set
@@ -112,8 +113,9 @@ func (f *fakeTmux) Launch(cfg service.SpawnConfig) (service.SpawnResult, error) 
 func (f *fakeTmux) Reserve(cfg service.SpawnConfig) (service.PanePlacement, error) {
 	return service.PanePlacement{PaneID: f.spawnResult.PaneID, TmuxSession: f.spawnResult.TmuxSession, DisplayName: f.spawnResult.DisplayName}, f.spawnErr
 }
-func (f *fakeTmux) Stop(paneID string) bool {
-	f.killed = append(f.killed, paneID)
+func (f *fakeTmux) Stop(place proto.Pane) bool {
+	f.killed = append(f.killed, place.ID)
+	f.stoppedOn = append(f.stoppedOn, place)
 	return f.killOK
 }
 

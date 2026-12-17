@@ -248,20 +248,20 @@ func TestARexBlockIsClosedOnlyUnderItsProvenInstance(t *testing.T) {
 		t.Fatal("no evidence for the block")
 	}
 	rex.set(t, rex.who, `{"endpoint":"unix:///run/rex/server.sock","started_at":"2026-12-17T03:00:00Z"}`)
-	if svc.StopPlace(block, proven) || rex.closed() {
+	if svc.StopPlace(proto.Pane{ID: block}, proven) || rex.closed() {
 		t.Fatal("closed a block a restarted server restored")
 	}
-	if svc.StopPlace(block, nil) || rex.closed() {
+	if svc.StopPlace(proto.Pane{ID: block}, nil) || rex.closed() {
 		t.Fatal("closed a rex block with no proven instance")
 	}
-	if plug.Stop(block) || svc.Container().Stop(block) || rex.closed() {
+	if plug.Stop(proto.Pane{ID: block}) || svc.Container().Stop(proto.Pane{ID: block}) || rex.closed() {
 		t.Fatal("rex closed a block by id alone")
 	}
 	rex.set(t, rex.who, `{"endpoint":"unix:///run/rex/server.sock","started_at":"2026-12-17T00:28:32Z"}`)
-	if plug.Stop(block) || rex.closed() {
+	if plug.Stop(proto.Pane{ID: block}) || rex.closed() {
 		t.Fatal("rex closed a block by id alone, under its proven instance")
 	}
-	if !svc.StopPlace(block, proven) || !rex.closed() {
+	if !svc.StopPlace(proto.Pane{ID: block}, proven) || !rex.closed() {
 		t.Fatal("did not close the block under the instance it was proven in")
 	}
 }

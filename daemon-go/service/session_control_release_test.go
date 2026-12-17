@@ -98,7 +98,10 @@ func (c *stopContainer) Launch(SpawnConfig) (SpawnResult, error)    { return Spa
 func (c *stopContainer) Probe(pane proto.Pane) (*PlaceEvidence, error) {
 	return c.evidence[pane.ID], nil
 }
-func (c *stopContainer) Stop(pane string) bool { c.stopped = append(c.stopped, pane); return true }
+func (c *stopContainer) Stop(pane proto.Pane) bool {
+	c.stopped = append(c.stopped, pane.ID)
+	return true
+}
 
 // StopProven pinned to a pane refuses a proof for any other pane.
 func TestStopProvenRefusesAProofForAnotherPane(t *testing.T) {

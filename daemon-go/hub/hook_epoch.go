@@ -230,8 +230,9 @@ func (h *Hub) epochLapse(id proto.PeerID, hold proto.Pane, deep bool) epochLapse
 	return lapseNone
 }
 
-// paneGone reports whether pane, on the daemon's own tmux server, no longer
-// exists. A pane on another or an unknown server is never judged gone.
+// paneGone reports whether pane no longer exists, by its own recorded tmux
+// server's word (read there, #1400). A pane on an unknown server is never
+// judged gone.
 //
 // It runs under hookEpochs.mu (judge), so the pane-backed connects behind it
 // wait for this tmux call, at most TmuxCommand's timeout each. It runs only
@@ -241,7 +242,7 @@ func (h *Hub) paneGone(pane proto.Pane) bool {
 	if h.paneGoneProbe != nil {
 		return h.paneGoneProbe(pane)
 	}
-	if pane.ID == "" || !pane.Same(service.LocalPane(pane.ID)) {
+	if pane.ID == "" || pane.Socket == "" {
 		return false
 	}
 	ev, err := service.ProbePlace(pane)

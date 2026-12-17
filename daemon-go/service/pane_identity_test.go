@@ -42,32 +42,90 @@ func writePaneMetaFor(t *testing.T, pane proto.Pane, meta map[string]any) {
 	writePaneMeta(t, hooks.WSHookMetaPath(pane), meta)
 }
 
-// A peer whose pane is on another tmux server is refused by name, however
-// well the daemon's own pane with that id is proven: the daemon kills on its
-// own server, where that id is someone else's (#1399). A peer that never
-// named its server is asked to rehook first.
-func TestDestructiveProofRefusesAPaneOffTheDaemonsServer(t *testing.T) {
+// twoServers is a tmux container over two servers whose panes share ids: a
+// read or a stop reaches exactly the server the place names.
+type twoServers struct {
+	stopContainer
+	panes   map[proto.Pane]*PlaceEvidence
+	stopped []proto.Pane
+}
+
+func (c *twoServers) Probe(place proto.Pane) (*PlaceEvidence, error) {
+	ev, ok := c.panes[proto.Pane{Socket: proto.CanonicalSocket(place.Socket), ID: place.ID}]
+	if !ok {
+		return nil, nil
+	}
+	read := *ev
+	if !place.Same(LocalPane(place.ID)) {
+		read.Server = place.Socket
+	}
+	return &read, nil
+}
+
+func (c *twoServers) Stop(place proto.Pane) bool {
+	c.stopped = append(c.stopped, place)
+	return true
+}
+
+// A peer on another tmux server is stopped there when that server's live
+// pane metadata names it: the stop reaches that server's pane, never the
+// daemon's own pane with the same id, however well that one is proven
+// (#1400). Without such metadata it is refused, and nothing stops. A peer
+// that never named its server is asked to rehook first.
+func TestAPeerOnAnotherServerIsStoppedThereOnlyOnItsOwnProof(t *testing.T) {
+	setup := func(t *testing.T, socket *string, metaThere bool) (*SpawnService, *twoServers, *proto.Peer) {
+		_, ct, p, own := foreignFixture(t, socket)
+		ev := *ct.evidence["%5"]
+		ev.RootPID = os.Getpid() // the agent (this process) is the pane's root
+		ts := &twoServers{panes: map[proto.Pane]*PlaceEvidence{
+			{Socket: proto.CanonicalSocket(*localSocket()), ID: "%5"}: &ev,
+			{Socket: proto.CanonicalSocket(otherServer), ID: "%5"}:    &ev,
+		}}
+		if metaThere {
+			// The other server's hook metadata, naming the pane it was written for.
+			there := proto.Pane{Socket: otherServer, ID: "%5"}
+			raw, _ := json.Marshal(map[string]any{"peer_id": string(p.PeerID), "agent_pid": os.Getpid(), "tmux_socket": there.Socket, "pane_id": there.ID})
+			if err := os.WriteFile(hooks.WSHookMetaPath(there), raw, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return NewSpawnService(ts, own, nil, nil), ts, p
+	}
 	other := otherServer
+	t.Run("its metadata there names it", func(t *testing.T) {
+		svc, ts, p := setup(t, &other, true)
+		out := svc.StopProven(NewProcessControl(), p, "")
+		if !out.Stopped || len(ts.stopped) != 1 || !ts.stopped[0].Same(proto.Pane{Socket: otherServer, ID: "%5"}) {
+			t.Fatalf("stop = %+v, stopped %v; want %%5 on %s only", out, ts.stopped, otherServer)
+		}
+		if out.Proof.Mode != "verified_pane_metadata" {
+			t.Fatalf("proven by %q: only the pane's own metadata proves another server's pane", out.Proof.Mode)
+		}
+	})
 	for _, tc := range []struct {
 		name   string
 		socket *string
 		want   string
 	}{
-		{"another server", &other, "foreign_tmux_server"},
+		{"no metadata there names it", &other, "missing_pane_metadata"},
 		{"no server named", nil, "rehook_first"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			svc, ct, p, _ := foreignFixture(t, tc.socket)
+			svc, ts, p := setup(t, tc.socket, false)
 			out := svc.StopProven(NewProcessControl(), p, "")
-			if out.Stopped || len(ct.stopped) != 0 || out.Proof.ErrCode != tc.want || out.Proof.Hint == "" {
-				t.Fatalf("stop = %+v, stopped %v; want %s with a hint and no stop", out, ct.stopped, tc.want)
+			if out.Stopped || len(ts.stopped) != 0 || out.Proof.ErrCode != tc.want || out.Proof.Hint == "" {
+				t.Fatalf("stop = %+v, stopped %v; want %s with a hint and no stop", out, ts.stopped, tc.want)
 			}
 		})
 	}
-	// The control: the same peer on the daemon's own server is proven.
-	svc, _, p, _ := foreignFixture(t, localSocket())
-	if proof := svc.DestructivePaneProof(NewProcessControl(), p); proof.ErrCode == "foreign_tmux_server" || proof.ErrCode == "rehook_first" {
-		t.Fatalf("own server's peer refused as foreign: %+v", proof)
+	// The control: the same peer on the daemon's own server is proven by its
+	// ownership, and stopped on the daemon's own server.
+	svc, ts, p := setup(t, nil, false)
+	local := localSocket()
+	p.TmuxSocket = local
+	out := svc.StopProven(NewProcessControl(), p, "")
+	if !out.Stopped || len(ts.stopped) != 1 || !ts.stopped[0].Same(LocalPane("%5")) {
+		t.Fatalf("own server's peer: %+v, stopped %v", out, ts.stopped)
 	}
 }
 

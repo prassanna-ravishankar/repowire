@@ -492,6 +492,16 @@ func (h *Hub) planRestart(ctx context.Context, p *proto.Peer, svc *service.Spawn
 	}
 
 	// Destructive authority is not guessed: a live runtime needs pane proof.
+	// Restart reserves the new pane beside the old one, on the daemon's own
+	// server: a peer on another known server is refused before anything is
+	// read, where the reservation would split another server's same-numbered
+	// pane. Kill reaches it there; start it again from its own server (#1400).
+	if pane := proto.PeerPane(p); pane.ID != "" && pane.Socket != "" && !proto.IsRexBlock(pane.ID) {
+		if local := service.LocalPane(pane.ID); local.Socket != "" && !pane.Same(local) {
+			return plan, &RestartFailure{Reason: "foreign_tmux_server",
+				Hint: "The peer's pane is on tmux server " + pane.Socket + ", and restart reserves its new pane on the daemon's own server (" + local.Socket + "). Kill it, and start it again from its own tmux session."}
+		}
+	}
 	plan.proof = svc.DestructivePaneProof(h.spawn.proc, p)
 	oldPane := plan.proof.Evidence
 	paneGone := plan.proof.ErrCode == "missing_pane" || plan.proof.ErrCode == "pane_not_live"
@@ -778,7 +788,7 @@ func (h *Hub) runRestart(ctx context.Context, run *restartRun, plan *restartPlan
 	// the reserved pane is the window's survivor and stays as a shell.
 	abandonReservation := func() {
 		if reserved != "" {
-			svc.StopPlace(reserved, &service.PlaceEvidence{Epoch: reservedEpoch})
+			svc.StopPlace(service.LocalPane(reserved), &service.PlaceEvidence{Epoch: reservedEpoch})
 		}
 	}
 	cleanup := context.WithoutCancel(ctx)
@@ -819,7 +829,7 @@ func (h *Hub) runRestart(ctx context.Context, run *restartRun, plan *restartPlan
 			return
 		}
 	case "kill_pane":
-		if !svc.StopPlace(plan.proof.PaneID, plan.proof.Evidence) {
+		if !svc.StopPlace(plan.proof.Place(), plan.proof.Evidence) {
 			unfence()
 			abandonReservation()
 			fail(restartStageExit, "kill_pane_failed", "tmux kill-pane failed for the verified pane "+plan.proof.PaneID, false)
@@ -867,7 +877,7 @@ func (h *Hub) runRestart(ctx context.Context, run *restartRun, plan *restartPlan
 			return
 		}
 		if plan.proof.PaneID != "" {
-			svc.StopPlace(plan.proof.PaneID, plan.proof.Evidence)        // the runtime is gone; clear its leftover shell
+			svc.StopPlace(plan.proof.Place(), plan.proof.Evidence)       // the runtime is gone; clear its leftover shell
 			svc.Ownership().Forget(service.LocalPane(plan.proof.PaneID)) // a proof is always the daemon's own server's
 			clienthooks.ClearPaneRuntimeState(service.LocalPane(plan.proof.PaneID))
 		}

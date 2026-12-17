@@ -105,6 +105,14 @@ func sameProcess(pid int, meta map[string]any) bool {
 	return ok && started == recorded
 }
 
+// Place is the place ev was read for, on the server that answered.
+func (ev *PlaceEvidence) Place() proto.Pane {
+	if ev.Server != "" {
+		return proto.Pane{Socket: ev.Server, ID: ev.PlaceID}
+	}
+	return LocalPane(ev.PlaceID)
+}
+
 // PaneRunsPeer reports whether the live pane runs p's agent now: one of
 // PeerAgentPIDs is alive inside the pane's process tree. Pane ids, ownership
 // records and pane metadata all outlive the agent that earned them; a running
@@ -118,7 +126,7 @@ func PaneRunsPeer(proc ProcessControl, ev *PlaceEvidence, p *proto.Peer) bool {
 	if p.AgentPID != nil && *p.AgentPID > 0 && proc.Alive(*p.AgentPID) {
 		return proc.InTree(*p.AgentPID, root)
 	}
-	pane := LocalPane(ev.PlaceID) // ev is the daemon's own server's evidence
+	pane := ev.Place()
 	meta := hooks.ReadPaneRuntimeMetadata(pane)
 	for _, pid := range PeerAgentPIDs(pane, p) {
 		if proc.Alive(pid) && proc.InTree(pid, root) && sameProcess(pid, meta) {
@@ -231,7 +239,7 @@ func foreignPane(pane proto.Pane, local proto.Pane) OwnershipValidation {
 			Hint: "The peer's tmux server is not known (it registered from an older hook or plugin); run `repowire peers rehook` for it, or restart the agent, then retry."}
 	}
 	return OwnershipValidation{Error: "foreign_tmux_server",
-		Hint: fmt.Sprintf("The peer's pane is on tmux server %s; the daemon controls panes only on its own server (%s). Stop or restart the agent from its own tmux session; see #1400.", pane.Socket, firstNonEmpty(local.Socket, "none running"))}
+		Hint: fmt.Sprintf("The peer's pane is on tmux server %s, not the daemon's own (%s), and this action reaches only the daemon's own server. Kill reaches it there on its live hook metadata; otherwise act from its own tmux session.", pane.Socket, firstNonEmpty(local.Socket, "none running"))}
 }
 
 // NewFileOwnership constructs the file-backed ownership store. selfMachine is the

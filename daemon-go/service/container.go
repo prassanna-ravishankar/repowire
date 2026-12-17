@@ -25,9 +25,9 @@ type Container interface {
 	Reserve(cfg SpawnConfig) (PanePlacement, error)
 	// Launch starts the agent, in cfg.Reserved when set, else in a new place.
 	Launch(cfg SpawnConfig) (SpawnResult, error)
-	// Stop removes the place and what runs in it; true on success. Callers
-	// prove ownership first.
-	Stop(placeID string) bool
+	// Stop removes the place and what runs in it, on its own server; true on
+	// success. Callers prove ownership first.
+	Stop(place proto.Pane) bool
 	// Probe reads a place once (#1496): its live evidence; nil, nil when the
 	// place's own server says it is gone; or an error when the plug could not
 	// tell, which says nothing about the place. A destructive caller refuses
@@ -83,7 +83,7 @@ func (r routedContainer) Launch(cfg SpawnConfig) (SpawnResult, error) {
 	}
 	return r.placeFor(cfg).Launch(cfg)
 }
-func (r routedContainer) Stop(id string) bool { return r.plugFor(id).Stop(id) }
+func (r routedContainer) Stop(place proto.Pane) bool { return r.plugFor(place.ID).Stop(place) }
 func (r routedContainer) Probe(place proto.Pane) (*PlaceEvidence, error) {
 	return r.plugFor(place.ID).Probe(place)
 }
@@ -103,6 +103,9 @@ type PlaceEvidence struct {
 	Kind string
 	// PlaceID is the plug-scoped id that was probed (a tmux pane id).
 	PlaceID string
+	// Server is the server that answered for it, when that is not the
+	// daemon's own (a tmux socket, #1400); "" for the daemon's own server.
+	Server string
 	// SessionName and WindowID place it for daemon.circle_boundary: the
 	// session is the circle under "session", the stable window id under
 	// "window". A plug without windows leaves WindowID empty, and

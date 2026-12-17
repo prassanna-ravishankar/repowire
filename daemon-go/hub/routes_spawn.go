@@ -978,7 +978,7 @@ func (h *Hub) rehookPeer(ctx context.Context, peerCopy *proto.Peer, apply bool) 
 	if !pane.Same(local) {
 		return resp, routeErr(http.StatusConflict, map[string]any{
 			"error":   "foreign_tmux_server",
-			"hint":    "The peer's pane is on tmux server " + pane.Socket + ", not the daemon's; rehook it from its own tmux session (restart the agent there). See #1400.",
+			"hint":    "The peer's pane is on tmux server " + pane.Socket + ", not the daemon's; rehook restarts the ws-hook only for the daemon's own server. Restart the agent from its own tmux session.",
 			"pane_id": pane.ID,
 		})
 	}

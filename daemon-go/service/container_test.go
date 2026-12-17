@@ -42,7 +42,7 @@ func (f fakePlug) Launch(SpawnConfig) (SpawnResult, error) {
 	*f.calls = append(*f.calls, f.kind+".launch")
 	return SpawnResult{}, nil
 }
-func (f fakePlug) Stop(string) bool {
+func (f fakePlug) Stop(proto.Pane) bool {
 	*f.calls = append(*f.calls, f.kind+".stop")
 	return true
 }
@@ -66,8 +66,8 @@ func TestRoutedContainerSendsEachPlaceToItsPlug(t *testing.T) {
 	_, _ = r.Launch(SpawnConfig{})
 	_, _ = r.Launch(SpawnConfig{Reserved: &PanePlacement{PaneID: "%3"}})
 	_, _ = r.Launch(SpawnConfig{CircleBoundary: proto.CircleBoundaryWindow, TargetPane: "@7"})
-	r.Stop("%3")
-	r.Stop(block)
+	r.Stop(proto.Pane{ID: "%3"})
+	r.Stop(proto.Pane{ID: block})
 	_, _ = r.Probe(proto.Pane{ID: "%3"})
 	_, _ = r.Probe(proto.Pane{ID: block})
 	_, _ = r.Probe(proto.Pane{ID: "window:01a27fb9-8a2d-7ed8-9da4-aa8b12a6e85c"})
@@ -91,7 +91,7 @@ func TestRexPlugRefusesWhatIsNotItsOwn(t *testing.T) {
 	if _, err := (rexContainer{}).Reserve(SpawnConfig{CircleBoundary: proto.CircleBoundaryWindow, TargetPane: "@7"}); err == nil {
 		t.Fatal("rex reserved a tmux window's circle")
 	}
-	if ev, _ := (rexContainer{}).Probe(proto.Pane{ID: "%3"}); (rexContainer{}).Stop("%3") || ev != nil {
+	if ev, _ := (rexContainer{}).Probe(proto.Pane{ID: "%3"}); (rexContainer{}).Stop(proto.Pane{ID: "%3"}) || ev != nil {
 		t.Fatal("rex acted on a tmux pane id")
 	}
 }

@@ -261,8 +261,8 @@ var shellWords = func() map[string]bool {
 // Stop refuses: a rex block id outlives a rex server restart, which restores
 // another process under it, so an id alone proves nothing. StopPlace closes
 // a block, with the evidence it was proven on (rexClose).
-func (rexContainer) Stop(id string) bool {
-	log.Printf("rex stop needs proven evidence: refusing to close %s by id alone", id)
+func (rexContainer) Stop(place proto.Pane) bool {
+	log.Printf("rex stop needs proven evidence: refusing to close %s by id alone", place.ID)
 	return false
 }
 

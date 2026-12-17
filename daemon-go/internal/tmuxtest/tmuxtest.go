@@ -32,6 +32,8 @@ type Server struct {
 	// refused are the sockets a bare client reached before New changed the
 	// environment; cleanup never stops one of them.
 	refused map[string]bool
+	// admitted are other sandboxes the shim lets a caller name with -S.
+	admitted []*Server
 }
 
 // Option adjusts New.
@@ -66,7 +68,7 @@ func New(t testing.TB, opts ...Option) *Server {
 	if os.Getenv(isolatedEnv) == "" {
 		t.Fatal("tmuxtest: this package has no isolating TestMain; add\n\tfunc TestMain(m *testing.M) { os.Exit(tmuxtest.Main(m)) }")
 	}
-	bin, err := exec.LookPath("tmux")
+	bin, err := realTmux()
 	if err != nil {
 		t.Skip("tmux is not installed")
 	}
@@ -87,19 +89,7 @@ func New(t testing.TB, opts ...Option) *Server {
 		if err := os.Mkdir(shimDir, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		// The shim refuses to run once the sandbox is gone rather than let
-		// tmux create a fresh server somewhere else.
-		// It also refuses a caller's own global options: a later -S or -L
-		// would name another server. -u (tmuxcmd's UTF-8 output) names none,
-		// so it passes through, and so does -S naming this sandbox's own
-		// socket (as written, or with symlinks resolved): it names no other.
-		canonical := s.Socket
-		if d, err := filepath.EvalSymlinks(filepath.Dir(s.Socket)); err == nil {
-			canonical = filepath.Join(d, filepath.Base(s.Socket))
-		}
-		shim := fmt.Sprintf("#!/bin/sh\n[ -d %s ] || { echo 'tmuxtest: sandbox %s is gone' >&2; exit 97; }\nu=\nwhile :; do case \"$1\" in -u) u=-u; shift;; -S) case \"$2\" in %s|%s) shift 2;; *) echo \"tmuxtest: refusing global option -S $2\" >&2; exit 97;; esac;; *) break;; esac; done\ncase \"$1\" in -*) echo \"tmuxtest: refusing global option $1\" >&2; exit 97;; esac\nexec %s $u -S %s -f /dev/null \"$@\"\n",
-			shellQuote(dir), dir, shellQuote(s.Socket), shellQuote(canonical), shellQuote(bin), shellQuote(s.Socket))
-		if err := os.WriteFile(filepath.Join(shimDir, "tmux"), []byte(shim), 0o700); err != nil {
+		if err := s.writeShim(); err != nil {
 			t.Fatal(err)
 		}
 		t.Setenv("PATH", shimDir+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -112,6 +102,59 @@ func New(t testing.TB, opts ...Option) *Server {
 	}
 	t.Cleanup(s.kill)
 	return s
+}
+
+// writeShim writes the PATH shim every bare `tmux` from the code under test
+// reaches. It refuses to run once the sandbox is gone rather than let tmux
+// create a fresh server somewhere else. It also refuses a caller's own global
+// options: a later -S or -L would name another server. -u (tmuxcmd's UTF-8
+// output) names none, so it passes through, and so does -S naming this
+// sandbox's own socket (as written, or with symlinks resolved), or an
+// admitted sandbox's (Admit), which then runs there.
+func (s *Server) writeShim() error {
+	cases := fmt.Sprintf("%s|%s) shift 2;;", shellQuote(s.Socket), shellQuote(canonicalSocket(s.Socket)))
+	for _, o := range s.admitted {
+		cases += fmt.Sprintf(" %s|%s) [ -d %s ] || { echo 'tmuxtest: sandbox %s is gone' >&2; exit 97; }; sock=%s; shift 2;;",
+			shellQuote(o.Socket), shellQuote(canonicalSocket(o.Socket)), shellQuote(o.Dir), o.Dir, shellQuote(o.Socket))
+	}
+	shim := fmt.Sprintf("#!/bin/sh\n[ -d %s ] || { echo 'tmuxtest: sandbox %s is gone' >&2; exit 97; }\nu=\nsock=%s\nwhile :; do case \"$1\" in -u) u=-u; shift;; -S) case \"$2\" in %s *) echo \"tmuxtest: refusing global option -S $2\" >&2; exit 97;; esac;; *) break;; esac; done\ncase \"$1\" in -*) echo \"tmuxtest: refusing global option $1\" >&2; exit 97;; esac\nexec %s $u -S \"$sock\" -f /dev/null \"$@\"\n",
+		shellQuote(s.Dir), s.Dir, shellQuote(s.Socket), cases, shellQuote(s.bin))
+	return os.WriteFile(filepath.Join(s.Dir, "bin", "tmux"), []byte(shim), 0o700)
+}
+
+// Admit lets code under test reach other with an explicit -S, as it would
+// reach a peer's pane on another tmux server; a bare call still reaches s.
+// Both are sandboxes, so nothing reaches the live server.
+func (s *Server) Admit(other *Server) {
+	s.t.Helper()
+	if s.refused[other.Socket] {
+		s.t.Fatalf("tmuxtest: refusing to admit %s: it is the live server's", other.Socket)
+	}
+	s.admitted = append(s.admitted, other)
+	if err := s.writeShim(); err != nil {
+		s.t.Fatal(err)
+	}
+}
+
+// realTmux is the tmux binary on PATH, past any earlier sandbox's shim: a
+// second sandbox in the same test runs the real tmux, not the first's shim.
+func realTmux() (string, error) {
+	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
+		if dir == "" || strings.HasPrefix(dir, sandboxPrefix) {
+			continue
+		}
+		if bin, err := exec.LookPath(filepath.Join(dir, "tmux")); err == nil {
+			return bin, nil
+		}
+	}
+	return "", exec.ErrNotFound
+}
+
+func canonicalSocket(socket string) string {
+	if d, err := filepath.EvalSymlinks(filepath.Dir(socket)); err == nil {
+		return filepath.Join(d, filepath.Base(socket))
+	}
+	return socket
 }
 
 // requireOwnTmpdir fails unless TMUX_TMPDIR is dir, which tmuxtest just

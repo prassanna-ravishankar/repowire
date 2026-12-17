@@ -35,6 +35,19 @@ func TestAHoldStandsWhileTmuxDoesNotAnswer(t *testing.T) {
 	if !h.paneGone(pane) {
 		t.Fatal("a pane whose own server is not running did not read gone")
 	}
+	// A pane on another server is read there (-S), and is gone only by that
+	// server's word: the daemon's own server being down says nothing of it.
+	other := proto.Pane{Socket: "/nonexistent-repowire-test/other/tmux-0/default", ID: "%7"}
+	if h.paneGone(other) {
+		t.Fatal("another server's pane read gone by the daemon's own server's word")
+	}
+	fakeTmuxOnPath(t, `[ "$2" = -S ] && [ "$3" = "`+other.Socket+`" ] && { echo "no server running on $3" >&2; exit 1; }; echo 'wrong server' >&2; exit 1`)
+	if !h.paneGone(other) {
+		t.Fatal("another server's pane did not read gone when its own server is not running")
+	}
+	if h.paneGone(proto.Pane{ID: "%7"}) {
+		t.Fatal("a pane on an unknown server read gone")
+	}
 }
 
 // A connect whose pane tmux did not answer for is not refused for it: the

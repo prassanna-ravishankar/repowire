@@ -185,24 +185,33 @@ func (h *Hub) getPeerDoctor(w http.ResponseWriter, r *http.Request) {
 		contradictions = append(contradictions, contradiction("CODEX_NOT_ON_APP_SERVER", "error", codexNotOnAppServerDetail))
 	}
 	if local && peer.PaneID != nil && *peer.PaneID != "" {
-		var exists any = false // true, false, or nil: tmux did not answer
+		var exists any // true, false, or nil: not read, or tmux did not answer
 		pane := proto.PeerPane(peer)
-		// The probe reaches the daemon's own tmux server only (#1399): a pane on
-		// another server is reported as such, not by its same-numbered pane here.
-		ownServer := pane.Same(service.LocalPane(pane.ID))
-		if !ownServer {
+		// The pane is read on its own recorded server (#1400). tmux_server is
+		// "other" only when the daemon's own server is known and is not it: an
+		// unidentified own server is an error, not another server (#1513).
+		local := service.LocalPane(pane.ID)
+		switch {
+		case pane.Socket == "":
+			report["tmux_error"] = "the peer's tmux server is not recorded"
+		case local.Socket == "":
+			why := "the daemon's own tmux server is not identified"
+			if err := service.LocalServerUnread(); err != nil {
+				why += ": " + err.Error()
+			}
+			report["tmux_error"] = why
+		case !pane.Same(local):
 			report["tmux_server"] = "other"
 		}
-		if ownServer && h.spawn != nil && h.spawn.svc != nil {
+		if pane.Socket != "" && h.spawn != nil && h.spawn.svc != nil {
 			if ev, err := h.spawn.svc.Container().Probe(pane); err != nil {
-				exists = nil
 				report["tmux_error"] = err.Error()
 			} else {
 				exists = ev != nil
 			}
 		}
 		report["tmux_pane_exists"] = exists
-		if ownServer && exists == false {
+		if exists == false {
 			contradictions = append(contradictions, contradiction("PANE_MISSING", "error", "registry pane "+*peer.PaneID+" is not present in tmux"))
 		}
 		meta := clienthooks.ReadPaneRuntimeMetadata(pane)

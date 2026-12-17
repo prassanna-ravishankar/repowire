@@ -133,7 +133,7 @@ func (t placementTmux) Launch(SpawnConfig) (SpawnResult, error) { return SpawnRe
 func (t placementTmux) Reserve(SpawnConfig) (PanePlacement, error) {
 	return PanePlacement{}, nil
 }
-func (t placementTmux) Stop(string) bool { return true }
+func (t placementTmux) Stop(proto.Pane) bool { return true }
 func (t placementTmux) Probe(target proto.Pane) (*PlaceEvidence, error) {
 	if t.unanswered != nil {
 		return nil, t.unanswered

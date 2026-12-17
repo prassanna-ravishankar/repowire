@@ -202,7 +202,7 @@ func TestRexPlugLive(t *testing.T) {
 		if ev, err := ProbePlace(LocalPane(id)); ev == nil || err != nil {
 			t.Fatalf("live block %s: evidence %+v err %v", id, ev, err)
 		}
-		if plug.Stop(id) {
+		if plug.Stop(proto.Pane{ID: id}) {
 			t.Fatalf("rex closed %s by id alone", id)
 		}
 		if !rexClose(id, rexProbe(plug, id)) {

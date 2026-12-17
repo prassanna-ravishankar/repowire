@@ -73,7 +73,8 @@ func (f *fakeRuntime) Reserve(cfg service.SpawnConfig) (service.PanePlacement, e
 	return service.PanePlacement{PaneID: f.nextPane, TmuxSession: "mesh:work", DisplayName: "proj"}, nil
 }
 
-func (f *fakeRuntime) Stop(paneID string) bool {
+func (f *fakeRuntime) Stop(place proto.Pane) bool {
+	paneID := place.ID
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.killed = append(f.killed, paneID)
