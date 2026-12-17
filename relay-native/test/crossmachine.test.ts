@@ -130,11 +130,41 @@ describe("the body budget", () => {
 		const remote = await waitFor(beta, proto.RelayRemoteRequest);
 		ask(alpha, "over", { body: btoa("x".repeat(600)) });
 		const a = await answered(alpha, "over");
-		expect([a.status, detail(a.body)]).toEqual([429, '{"detail":"overloaded, not processed"}']);
+		expect([a.status, detail(a.body)]).toEqual([429, '{"detail":"The relay is carrying too much for this account right now; try again shortly"}']);
 		const r = await o.stub.tunnelRequest(new Request("https://relay/peers?machine=beta", { method: "POST", body: "y".repeat(600) }));
 		expect(r.status).toBe(429);
 		beta.ws.send(JSON.stringify({ type: "http_response", request_id: remote.request_id, status: 200, body: "" }));
 		await answered(alpha, "fits");
+		await inside(o, (t) => expect(t.budget.inUse).toBe(0));
+	});
+
+	it("holds a waiting request's body from admission, refuses one that does not fit before it waits, and frees both when the source goes (#1507)", async () => {
+		const { o, alpha, beta } = await pair();
+		await inside(o, (t) => (t.budget = new Budget(1000)));
+		for (let i = 0; i < MACHINE_WORKERS; i++) ask(alpha, `r${i}`);
+		await until(() => remotes(beta).length === MACHINE_WORKERS);
+		const body = btoa("x".repeat(300)); // 400 bytes held
+		ask(alpha, "waits", { body });
+		await scheduler.wait(50);
+		await inside(o, (t) => expect(t.budget.inUse).toBe(byteLength(body)));
+		ask(alpha, "over", { body: btoa("x".repeat(600)) }); // the queue has room; the budget does not
+		const a = await answered(alpha, "over");
+		expect([a.status, detail(a.body)]).toEqual([429, '{"detail":"The relay is carrying too much for this account right now; try again shortly"}']);
+		alpha.ws.close(1000);
+		await alpha.closed;
+		await scheduler.wait(50);
+		await inside(o, (t) => expect(t.budget.inUse).toBe(0));
+	});
+
+	it("holds a running request's body until its answer is passed on, then nothing", async () => {
+		const { o, alpha, beta } = await pair();
+		const body = btoa("y".repeat(3000));
+		ask(alpha, "runs", { body });
+		const remote = await waitFor(beta, proto.RelayRemoteRequest);
+		expect(remote.body).toBe(body);
+		await inside(o, (t) => expect(t.budget.inUse).toBe(byteLength(body)));
+		beta.ws.send(JSON.stringify({ type: "http_response", request_id: remote.request_id, status: 200, body }));
+		expect(await answered(alpha, "runs")).toEqual({ status: 200, body });
 		await inside(o, (t) => expect(t.budget.inUse).toBe(0));
 	});
 

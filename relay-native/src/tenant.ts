@@ -12,7 +12,7 @@ import type { Env } from "./env";
 import * as proto from "./proto.gen";
 import { type Conn, RELAY_KEY_ENDS, RELAY_KEY_HASH, RELAY_KEY_RECORDED, goFrame, keyTag, sameMachine } from "./tunnel/conn";
 import { DIAL_OP, type KeyUse } from "./tunnel/ops";
-import { handlePush, observeRegistration } from "./push";
+import { handlePush, observeRegistration, observesBody } from "./push";
 import { seedHome } from "./homes-seed";
 import { HomeStore, type HomeView, byString, descriptor, homeOfflineDetail, homeView, ownerOf, parseHello } from "./tunnel/machines";
 import { type Answer, MACHINE_DEADLINE_MS, MACHINE_QUEUE, MACHINE_WORKERS, answer, machineResponse, passBody, remotePath, remoteRequest, stringValue } from "./tunnel/crossmachine";
@@ -83,10 +83,15 @@ const REQUEST_METHODS = new Set(["GET", "POST", "PUT", "PATCH", "DELETE"]);
 
 // One request for a daemon, as data (relayserver tunnel's request and path).
 type Outbound = { method: string; path: string; query: string; headers: Record<string, string>; body: Uint8Array; deadline: number };
+const EMPTY_BODY = new Uint8Array(0);
+// A request refused for the body budget (tunnel/budget.ts), tunnel or crossing.
+const BUDGET_REFUSAL = "The relay is carrying too much for this account right now; try again shortly";
 // One source connection's machine_requests (relayserver machineWork): ids
 // admitted (running or waiting), the waiting frames, and for each running one
 // the relay's id it went out under, so the source's disconnect can end it.
-type Work = { ws: WebSocket; ids: Set<string>; queue: Frame[]; running: Map<string, string> };
+// A waiting machine_request keeps its frame, and the bytes it holds of the
+// body budget (held), until it runs.
+type Work = { ws: WebSocket; ids: Set<string>; queue: { frame: Frame; held: number }[]; running: Map<string, string> };
 
 export class Tenant extends DurableObject<Env> {
 	// In memory only: a request in flight keeps the object awake, so nothing
@@ -605,8 +610,12 @@ export class Tenant extends DurableObject<Env> {
 		// give up together.
 		const frame: Frame = { type: proto.RelayHTTPRequest, request_id: id, method: out.method, path: out.path, headers: out.headers, query_string: out.query, timeout_ms: deadline };
 		if (out.body.length) frame.body = encodeBody(out.body);
-		const text = goFrame(frame);
-		delete frame.body; // the frame's text is the one copy kept while it waits
+		let text = goFrame(frame);
+		delete frame.body;
+		// Once encoded, the body is kept only if the push observer reads it on
+		// the way back (lane D); after the send the object keeps no copy at all,
+		// only the budget hold, which stands for the answer.
+		if (!observesBody(out.method, out.path)) out.body = EMPTY_BODY;
 		const size = byteLength(text);
 		if (size > proto.RelayFrameLimit) {
 			// Base64 grows a body by a third: about 12 MiB is the most a request carries.
@@ -615,15 +624,17 @@ export class Tenant extends DurableObject<Env> {
 		// The body was read with the object open to other events: the socket
 		// may have been replaced meanwhile (relayserver addPending refuses then).
 		if (!this.current(to)) return goError(502, "Daemon disconnected");
-		if (!this.budget.reserve(size)) return goError(429, "The relay is carrying too much for this account right now; try again shortly");
+		if (!this.budget.reserve(size)) return goError(429, BUDGET_REFUSAL);
 		let response: Frame;
 		try {
-			const reply = new Promise<Frame>((resolve) => this.pending.set(id, { conn: to.conn.id, resolve }));
-			if (!send(to.ws, frame, text)) {
+			const reply = replyBy(deadline, (resolve) => this.pending.set(id, { conn: to.conn.id, resolve }));
+			const sent = send(to.ws, frame, text);
+			text = "";
+			if (!sent) {
 				this.pending.delete(id);
 				return goError(502, "Failed to reach daemon");
 			}
-			response = await Promise.race([reply, scheduler.wait(deadline).then((): Frame => ({ type: "timeout" }))]);
+			response = await reply;
 			this.pending.delete(id);
 		} finally {
 			this.budget.release(size);
@@ -697,7 +708,9 @@ export class Tenant extends DurableObject<Env> {
 	// onMachineRequest admits a source's request (relayserver machineWork
 	// admit): a duplicate id in flight is 409. It runs at once if fewer than
 	// 16 of the connection's are running, else waits among at most 64; past
-	// that it is 429.
+	// that it is 429. Admitted, its body holds its bytes of the body budget
+	// until its answer is passed on (tunnel/budget.ts), waiting or running; a
+	// body that does not fit is 429 at once.
 	private async onMachineRequest(ws: WebSocket, conn: Conn, frame: Frame): Promise<void> {
 		const id = stringValue(frame.id);
 		if (!id) return;
@@ -711,31 +724,47 @@ export class Tenant extends DurableObject<Env> {
 			send(ws, {}, machineResponse(id, answer(429, "overloaded, not processed")));
 			return;
 		}
+		const held = byteLength(stringValue(frame.body));
+		if (!this.budget.reserve(held)) {
+			// The tunnel's words for the same refusal: the caller sees why, and to retry.
+			send(ws, {}, machineResponse(id, answer(429, BUDGET_REFUSAL)));
+			return;
+		}
 		work.ids.add(id);
 		if (work.running.size >= MACHINE_WORKERS) {
-			work.queue.push(frame);
+			work.queue.push({ frame, held });
 			return;
 		}
 		// Awaited, with the waiting requests this one's end lets run, so the
 		// object stays awake for them.
-		for (let next: Frame | undefined = frame; next; next = this.work.get(conn.id) === work ? work.queue.shift() : undefined) {
-			const nextId = stringValue(next.id);
-			let result: Answer;
+		for (let next: { frame: Frame; held: number } | undefined = { frame, held }; next; next = this.work.get(conn.id) === work ? work.queue.shift() : undefined) {
+			const nextId = stringValue(next.frame.id);
 			try {
-				result = await this.cross(work, conn, nextId, next);
+				let result: Answer;
+				try {
+					result = await this.cross(work, conn, nextId, next.frame);
+				} finally {
+					work.running.delete(nextId);
+					work.ids.delete(nextId);
+				}
+				send(ws, {}, machineResponse(nextId, result));
 			} finally {
-				work.running.delete(nextId);
-				work.ids.delete(nextId);
+				this.budget.release(next.held);
 			}
-			send(ws, {}, machineResponse(nextId, result));
 		}
 		if (this.work.get(conn.id) === work && !work.ids.size) this.work.delete(conn.id);
 	}
 
 	// cross re-issues a machine_request to the machine it names and waits for
 	// its answer, under one deadline that starts now (relayserver forward).
+	// The source's body is dropped once the machine has it: from then on the
+	// object keeps no copy of it, only its budget hold, which stands for the
+	// answer on its way back.
 	private async cross(work: Work, src: Conn, sourceId: string, frame: Frame): Promise<Answer> {
 		work.running.set(sourceId, "");
+		// Taken off the frame first, so no answer below leaves it reachable.
+		let body = stringValue(frame.body);
+		delete frame.body;
 		const machine = stringValue(frame.machine);
 		const route = stringValue(frame.path);
 		if (!machine || machine === src.daemon) return answer(400, "machine must name another machine");
@@ -745,26 +774,23 @@ export class Tenant extends DurableObject<Env> {
 		const deadline = Date.now() + this.machineDeadlineMs;
 		const id = "mreq_" + crypto.randomUUID().replaceAll("-", "");
 		// The body passes through as the source sent it: never decoded here.
-		const text = remoteRequest(id, src.daemon, stringValue(frame.method), route, stringValue(frame.body), deadline);
-		const size = byteLength(text);
-		if (size > proto.RelayFrameLimit) return answer(413, "request is larger than the tunnel carries");
-		if (!this.budget.reserve(size)) return answer(429, "overloaded, not processed");
-		try {
-			const reply = new Promise<Frame>((resolve) => this.pending.set(id, { conn: to.conn.id, resolve }));
-			work.running.set(sourceId, id);
-			if (!send(to.ws, {}, text)) {
-				this.pending.delete(id);
-				return answer(502, "machine disconnected");
-			}
-			const response = await Promise.race([reply, scheduler.wait(deadline - Date.now()).then((): Frame => ({ type: "timeout" }))]);
+		let text = remoteRequest(id, src.daemon, stringValue(frame.method), route, body, deadline);
+		body = "";
+		if (byteLength(text) > proto.RelayFrameLimit) return answer(413, "request is larger than the tunnel carries");
+		const reply = replyBy(deadline - Date.now(), (resolve) => this.pending.set(id, { conn: to.conn.id, resolve }));
+		work.running.set(sourceId, id);
+		const sent = send(to.ws, {}, text);
+		text = "";
+		if (!sent) {
 			this.pending.delete(id);
-			if (response.type === "timeout") return answer(504, "machine did not respond in time");
-			if (response.type === SOURCE_GONE) return answer(502, "source disconnected");
-			if (response.type !== proto.RelayHTTPResponse) return answer(502, "machine disconnected");
-			return { status: typeof response.status === "number" ? Math.trunc(response.status) : 200, body: passBody(stringValue(response.body)) };
-		} finally {
-			this.budget.release(size);
+			return answer(502, "machine disconnected");
 		}
+		const response = await reply;
+		this.pending.delete(id);
+		if (response.type === "timeout") return answer(504, "machine did not respond in time");
+		if (response.type === SOURCE_GONE) return answer(502, "source disconnected");
+		if (response.type !== proto.RelayHTTPResponse) return answer(502, "machine disconnected");
+		return { status: typeof response.status === "number" ? Math.trunc(response.status) : 200, body: passBody(stringValue(response.body)) };
 	}
 
 	async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
@@ -867,6 +893,7 @@ export class Tenant extends DurableObject<Env> {
 		const work = this.work.get(connId);
 		if (!work) return;
 		this.work.delete(connId);
+		for (const waiting of work.queue) this.budget.release(waiting.held);
 		work.queue.length = 0;
 		for (const id of work.running.values()) {
 			const entry = this.pending.get(id);
@@ -884,6 +911,21 @@ export class Tenant extends DurableObject<Env> {
 			entry.stream?.close();
 		}
 	}
+}
+
+// replyBy is a request's answer, or a timeout frame once ms pass, whichever
+// comes first: wait registers the resolver an answer arrives through. An
+// answer stops the timer. A Promise.race against scheduler.wait would leave
+// the losing timer holding the settled answer, body and all, until the
+// deadline (#1507).
+function replyBy(ms: number, wait: (resolve: (frame: Frame) => void) => void): Promise<Frame> {
+	return new Promise<Frame>((resolve) => {
+		const timer = setTimeout(() => resolve({ type: "timeout" }), Math.max(0, ms));
+		wait((frame) => {
+			clearTimeout(timer);
+			resolve(frame);
+		});
+	});
 }
 
 // send writes a frame to a daemon's socket, reporting whether it went: a

@@ -353,7 +353,7 @@ async def mcp_bearer(http: httpx.AsyncClient, base: str, key: str) -> str:
     return g["access_token"]
 
 
-async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: str | None = None, mcp_test_auth: bool = False, only: set[str] | None = None) -> None:
+async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: str | None = None, mcp_test_auth: bool = False, only: set[str] | None = None, crossing_runs: int = 1) -> None:
     async with httpx.AsyncClient(base_url=base, timeout=60, follow_redirects=False) as http:
         key = desk = cookie = again = None
 
@@ -939,7 +939,7 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
             # once while they wait on the machine.
             big = 10 << 20
             payload = base64.b64encode(b"m" * big).decode()
-            for i in range(4):
+            for i in range(2):  # two fit the Tenant's 32 MiB body budget (tunnel/budget.ts)
                 await alpha.ws.send(json.dumps({"type": "machine_request", "id": f"blob-{i}", "machine": "beta", "method": "POST", "path": "/remote/blob", "body": payload}))
 
             async def remotes(route: str, n: int) -> list:
@@ -950,7 +950,7 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
                     await asyncio.sleep(0.1)
                 raise RuntimeError(f"{len([m for m in beta.seen if m.get('path') == route])} of {n} {route} reached the machine")
 
-            blobs = await remotes("/remote/blob", 4)
+            blobs = await remotes("/remote/blob", 2)
             t0 = time.monotonic()
             await alpha.ws.send(json.dumps({"type": "machine_request", "id": "small", "machine": "beta", "method": "GET", "path": "/remote/small"}))
             (small,) = await remotes("/remote/small", 1)
@@ -959,8 +959,8 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
             took = time.monotonic() - t0
             for m in blobs:
                 await beta.ws.send(json.dumps({"type": "http_response", "request_id": m["request_id"], "status": 200, "body": payload}))
-            answers = [await answer(f"blob-{i}") for i in range(4)]
-            check("4 concurrent 10 MiB cross-machine requests, both ways",
+            answers = [await answer(f"blob-{i}") for i in range(2)]
+            check("2 concurrent 10 MiB cross-machine requests, both ways",
                   all(len(base64.b64decode(m.get("body", ""))) == big for m in blobs) and all(st == 200 and len(b) == big for st, b in answers),
                   str([(st, len(b)) for st, b in answers]))
             check("a small cross-machine request is answered at once while they wait", quick == (200, b"s") and took < 2.0, f"{quick[0]} in {took:.2f}s")
@@ -996,9 +996,9 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
                 return r.status_code == 200 and len(r.content) == big
 
             async def small():
-                # Once all eight are in flight, waiting on the daemon.
+                # Once all six are in flight, waiting on the daemon.
                 for _ in range(600):
-                    if sum(1 for m in d.seen if m.get("path", "").startswith("/attachments/")) == 8:
+                    if sum(1 for m in d.seen if m.get("path", "").startswith("/attachments/")) == 6:
                         break
                     await asyncio.sleep(0.1)
                 t0 = time.monotonic()
@@ -1008,25 +1008,27 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
                 return r.status_code == 200 and r.content == b"0", took
 
             async def downs_after_ups():
-                # The daemon parks every transfer until all eight are in, and
+                # The daemon parks every transfer until all six are in, and
                 # each waits at most the relay's 30 s for its answer. Over a
                 # real uplink the uploads take longer than that, so the
                 # downloads start only once the uploads have reached the daemon.
                 for _ in range(1200):
-                    if sum(1 for m in d.seen if m.get("path") == "/attachments/up") == 4:
+                    if sum(1 for m in d.seen if m.get("path") == "/attachments/up") == 2:
                         break
                     await asyncio.sleep(0.1)
                 return await asyncio.gather(*[down() for _ in range(4)])
 
-            *ups, downs, (quick, took) = await asyncio.gather(*[up() for _ in range(4)], downs_after_ups(), small())
+            # Two uploads fill the 32 MiB body budget; downloads hold only
+            # their small requests, so four run beside them.
+            *ups, downs, (quick, took) = await asyncio.gather(*[up() for _ in range(2)], downs_after_ups(), small())
             ok = [*ups, *downs]
-            check("8 concurrent 10 MiB transfers in one tenant", all(ok), f"{sum(ok)}/8")
+            check("2 uploads and 4 downloads of 10 MiB at once in one tenant", all(ok), f"{sum(ok)}/6")
             check("a small request is answered at once while they are in flight", quick and took < 2.0, f"{took:.2f}s")
             await d.close()
 
         @section("budget edge")
         async def budget_edge():
-            # The Tenant's body budget (64 MiB of waiting frames) filled to just
+            # The Tenant's body budget (32 MiB in flight) filled to just
             # under its edge with tunnel and cross-machine traffic at once, all
             # held at the daemons: every request is answered and no daemon's
             # socket drops, so the object did not reset. Frames are base64:
@@ -1046,8 +1048,8 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
                 await reply(ws, msg, str(len(body)).encode())
 
             alpha.handler = hold
-            sizes = {"up-1": 10 << 20, "up-2": 10 << 20, "up-3": 7 << 20}  # 13.3 + 13.3 + 9.3 MiB of frames
-            crossing = 2 * (10 << 20)  # two cross-machine requests: 26.7 MiB of frames; 62.7 MiB in all
+            sizes = {"up-1": 10 << 20, "up-2": 3 << 20}  # 13.3 + 4 MiB of frames
+            crossing = 10 << 20  # one cross-machine request: 13.3 MiB of body; 30.7 MiB in all
 
             async def upload(name: str):
                 r = await http.post(f"/attachments/{name}?machine=edge-alpha", cookies=jar, content=b"u" * sizes[name], timeout=120)
@@ -1056,15 +1058,15 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
             uploads = [asyncio.create_task(upload(n)) for n in sizes]
             for _ in range(1200):
                 ups = sum(1 for m in alpha.seen if m.get("path", "").startswith("/attachments/up-"))
-                if ups == 3:
+                if ups == 2:
                     break
                 await asyncio.sleep(0.1)
-            payload = base64.b64encode(b"m" * (crossing // 2)).decode()
-            for i in range(2):
+            payload = base64.b64encode(b"m" * crossing).decode()
+            for i in range(1):
                 await alpha.ws.send(json.dumps({"type": "machine_request", "id": f"edge-{i}", "machine": "edge-beta", "method": "POST", "path": "/remote/blob", "body": payload}))
             for _ in range(600):
                 blobs = [m for m in beta.seen if m.get("type") == "remote_request"]
-                if len(blobs) == 2:
+                if len(blobs) == 1:
                     break
                 await asyncio.sleep(0.1)
             in_flight = (ups, len(blobs))
@@ -1074,7 +1076,7 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
                 await beta.ws.send(json.dumps({"type": "http_response", "request_id": m["request_id"], "status": 200, "body": base64.b64encode(str(got).encode()).decode()}))
             done = await asyncio.gather(*uploads)
             answers = []
-            for i in range(2):
+            for i in range(1):
                 for _ in range(300):
                     got = [m for m in alpha.seen if m.get("type") == "machine_response" and m.get("id") == f"edge-{i}"]
                     if got:
@@ -1082,11 +1084,94 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
                         break
                     await asyncio.sleep(0.1)
             alive = not alpha.task.done() and not beta.task.done()
-            check("the body budget's edge (62.7 MiB of tunnel and cross-machine frames) never resets the Tenant",
-                  in_flight == (3, 2) and alive and done == [(200, str(n).encode()) for n in sizes.values()] and answers == [(200, str(crossing // 2).encode())] * 2,
+            check("the body budget's edge (30.7 MiB of tunnel and cross-machine bodies) never resets the Tenant",
+                  in_flight == (2, 1) and alive and done == [(200, str(n).encode()) for n in sizes.values()] and answers == [(200, str(crossing).encode())],
                   f"in flight {in_flight}, sockets {'open' if alive else 'dropped'}, uploads {[c for c, _ in done]}, crossed {answers}")
             await alpha.close()
             await beta.close()
+
+        @section("crossing memory")
+        async def crossing_memory():
+            # #1507: a Tenant's isolate (128 MB) was killed when 3 or more 10 MiB
+            # crossings ran at once both ways, because every waiting crossing
+            # kept copies of its body the budget never counted. N concurrent
+            # 10 MiB machine_requests, each answered with 10 MiB, each round
+            # in its own tenant: two fit the 32 MiB body budget and are
+            # answered 200, a third is 429 at once, and neither daemon's
+            # socket drops. A kill shows
+            # as both sockets closing 1006 with crossings unanswered. Only a
+            # deployed relay enforces the limit: run it there with
+            # --crossing-runs 10 (wrangler dev proves the shape, not the edge).
+            big = 10 << 20
+            payload = base64.b64encode(b"m" * big).decode()
+
+            async def crossing_round(n: int, i: int) -> tuple[list[int], bool]:
+                owner = new_key()
+                alpha = await Daemon(base, owner, f"mem-alpha-{n}-{i}", f"install-mem-alpha-{n}-{i}").connect()
+                beta = await Daemon(base, owner, f"mem-beta-{n}-{i}", f"install-mem-beta-{n}-{i}").connect()
+                try:
+                    for b in range(n):
+                        await alpha.ws.send(json.dumps({"type": "machine_request", "id": f"mem-{b}", "machine": f"mem-beta-{n}-{i}", "method": "POST", "path": "/remote/blob", "body": payload}))
+
+                    def answers() -> dict:
+                        return {m.get("id"): m for m in alpha.seen if m.get("type") == "machine_response"}
+
+                    remotes: list = []
+                    for _ in range(600):  # admitted ones reach beta; the rest are refused at once
+                        remotes = [m for m in beta.seen if m.get("type") == "remote_request"]
+                        if len(remotes) + len(answers()) >= n or alpha.task.done() or beta.task.done():
+                            break
+                        await asyncio.sleep(0.1)
+                    try:
+                        for m in remotes:
+                            await beta.ws.send(json.dumps({"type": "http_response", "request_id": m["request_id"], "status": 200, "body": payload}))
+                    except websockets.ConnectionClosed:
+                        pass  # a reset mid-round: counted below, and the next round still runs
+                    for _ in range(600):
+                        if len(answers()) >= n or alpha.task.done() or beta.task.done():
+                            break
+                        await asyncio.sleep(0.1)
+                    await asyncio.sleep(2)  # a reset as the last answer lands still shows
+                    got = answers()
+                    statuses = []
+                    for b in range(n):
+                        m = got.get(f"mem-{b}")
+                        if m is None:
+                            statuses.append(0)  # unanswered
+                        elif m.get("status") == 200 and len(base64.b64decode(m.get("body", ""))) == big:
+                            statuses.append(200)
+                        else:
+                            statuses.append(m.get("status") or -1)
+                    alive = not alpha.task.done() and not beta.task.done()
+                    return statuses, alive
+                finally:
+                    for d in (alpha, beta):
+                        try:
+                            await d.close()
+                        except websockets.ConnectionClosed:
+                            pass
+
+            # Two never reset. Three: the third is 429, but its 10 MiB frame
+            # still arrives and is parsed before the refusal, so a burst can
+            # still reset the isolate now and then (about 1 round in 10 on
+            # the shadow, a known residual: only the sender can bound what
+            # arrives). A round that resets is retried once, as a caller
+            # would; a second reset in a row fails.
+            for n in (2, 3):
+                rounds, kills = [], 0
+                for i in range(crossing_runs):
+                    st, alive = await crossing_round(n, i)
+                    if n == 3 and (not alive or 0 in st):
+                        kills += 1
+                        st, alive = await crossing_round(n, crossing_runs + i)
+                    kills += not alive or 0 in st
+                    rounds.append((st, alive))
+                if n == 2:
+                    ok = all(alive and st == [200, 200] for st, alive in rounds)
+                    check("2 concurrent 10 MiB crossings both ways never reset the Tenant", ok, f"{crossing_runs} runs, {kills} reset: {[st for st, _ in rounds]}")
+                else:
+                    ok = all(alive and st == [200, 200, 429] for st, alive in rounds)
+                    check("3 concurrent 10 MiB crossings: the third is 429; a round that resets is retried once", ok, f"{crossing_runs} runs, {kills} reset: {[st for st, _ in rounds]}")
 
         # ---- lane B (keys, pairing, shares): new sections below this line ----
         @section("limits")
@@ -1662,6 +1747,7 @@ def main() -> None:
     p.add_argument("--apns-stub", type=int, metavar="PORT", help="run a stub APNs on this port (the relay's APNS_ENDPOINT must point at it) for the push checks")
     p.add_argument("--apns-key", metavar="PEM", help="the relay's throwaway APNs key, to verify its ES256 signature (needs --with cryptography)")
     p.add_argument("--mcp-test-auth", action="store_true", help="this run started the relay with MCP test auth (conformance/dev-vars.sh): skip the check that a relay key is refused as the MCP bearer")
+    p.add_argument("--crossing-runs", type=int, default=1, metavar="N", help="rounds of the crossing memory section (#1507): 10 against the native shadow")
     p.add_argument("--only", help="comma-separated section names: run just those (a drill, never a parity run)")
     p.add_argument("--access-dump", metavar="JSON", help="write the access matrix this relay answered (to read ACCESS_GO from a Go relay)")
     a = p.parse_args()
@@ -1672,7 +1758,7 @@ def main() -> None:
     if (a.issuer or a.relay) and not a.smoke:
         sys.exit("--issuer and --relay go with --smoke")
     url = a.url.rstrip("/")
-    asyncio.run(run_smoke(url, a.issuer or url, a.relay) if a.smoke else run_held(url) if a.held else run(url, a.idle, a.apns_stub, Path(a.apns_key).read_text() if a.apns_key else None, a.mcp_test_auth, set(a.only.split(",")) if a.only else None))
+    asyncio.run(run_smoke(url, a.issuer or url, a.relay) if a.smoke else run_held(url) if a.held else run(url, a.idle, a.apns_stub, Path(a.apns_key).read_text() if a.apns_key else None, a.mcp_test_auth, set(a.only.split(",")) if a.only else None, a.crossing_runs))
     failed = [n for n, ok, _ in RESULTS if not ok]
     print(f"\n{len(RESULTS) - len(failed)}/{len(RESULTS)} passed")
     if not a.expect:

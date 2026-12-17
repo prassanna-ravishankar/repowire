@@ -21,8 +21,10 @@ a dial without Upgrade is 426 and leaves the daemon connected
 machine_list names the other machines
 machine_request reaches the machine as remote_request and its answer comes back
 machine_request refuses itself, non-/remote/ paths and offline machines
-8 concurrent 10 MiB transfers in one tenant
+2 uploads and 4 downloads of 10 MiB at once in one tenant
 a small request is answered at once while they are in flight
-4 concurrent 10 MiB cross-machine requests, both ways
+2 concurrent 10 MiB cross-machine requests, both ways
 a small cross-machine request is answered at once while they wait
-the body budget's edge (62.7 MiB of tunnel and cross-machine frames) never resets the Tenant
+the body budget's edge (30.7 MiB of tunnel and cross-machine bodies) never resets the Tenant
+2 concurrent 10 MiB crossings both ways never reset the Tenant
+3 concurrent 10 MiB crossings: the third is 429; a round that resets is retried once
