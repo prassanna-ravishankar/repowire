@@ -14,7 +14,7 @@ import { type Conn, RELAY_KEY_ENDS, RELAY_KEY_HASH, RELAY_KEY_RECORDED, goFrame,
 import { DIAL_OP, type KeyUse } from "./tunnel/ops";
 import { handlePush, observeRegistration, observesBody } from "./push";
 import { seedHome } from "./homes-seed";
-import { HomeStore, type HomeView, byString, descriptor, homeOfflineDetail, homeView, ownerOf, parseHello } from "./tunnel/machines";
+import { HomeStore, type HomeView, byString, descriptor, homeOfflineDetail, homeTakenDetail, homeView, ownerOf, parseHello } from "./tunnel/machines";
 import { type Answer, MACHINE_DEADLINE_MS, MACHINE_QUEUE, MACHINE_WORKERS, answer, machineResponse, passBody, remotePath, remoteRequest, stringValue } from "./tunnel/crossmachine";
 import { Budget } from "./tunnel/budget";
 import { type KeyState, RegistryUnavailable, keyStates } from "./keys";
@@ -237,6 +237,11 @@ export class Tenant extends DurableObject<Env> {
 				machine: daemon,
 			});
 		}
+		// Home under another install, offline: refused too (#1582), or the
+		// newcomer would be the target of every request for home.
+		if (!existing && this.homes.takenFrom(daemon, install)) {
+			return goJSON(409, { detail: homeTakenDetail(daemon), error: proto.RelayMachineTaken, home_id: daemon, machine: daemon });
+		}
 		const [client, server] = Object.values(new WebSocketPair());
 		const conn: Conn = { id: crypto.randomUUID(), daemon, install, connectedAt: Date.now(), keyHash, recorded };
 		// The attachment first: one over its 16 KiB limit (a daemon_id or
@@ -417,9 +422,26 @@ export class Tenant extends DurableObject<Env> {
 	// setHome is PUT /api/v1/machines/home: the human moves home on purpose,
 	// to an online machine with an inbox (one too old to say hello may still
 	// be home: capabilities are advice). Answers status and body.
-	async setHome(id: string): Promise<{ status: number; body: Record<string, string | boolean> }> {
+	//
+	// install is sent only by the machine naming itself (its daemon adds it).
+	// That is how a reinstalled machine, refused at the dial because home's id
+	// is held by its old install, takes its home back (#1582): home stays on
+	// the id and learns the new install, so the next dial is home coming back.
+	// A connected machine of another install under that id is refused, as
+	// its dial would be.
+	async setHome(id: string, install = ""): Promise<{ status: number; body: Record<string, string | boolean> }> {
 		this.refuseHeld();
 		const to = this.connected(id);
+		if (to && !sameMachine(to.conn.install, install)) {
+			return {
+				status: 409,
+				body: { detail: `Another machine is connected as ${id}; give this machine another name (its hostname)`, error: proto.RelayMachineTaken, machine: id },
+			};
+		}
+		if (!to && install && this.homes.takenFrom(id, install)) {
+			this.homes.put({ ...this.homes.get(), install });
+			return { status: 200, body: { home_id: id, ok: true } };
+		}
 		if (!to) {
 			return { status: 404, body: { detail: `Machine ${id} is not connected`, error: "machine_offline", machine: id } };
 		}

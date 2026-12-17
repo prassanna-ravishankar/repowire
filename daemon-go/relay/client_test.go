@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -556,5 +557,70 @@ func TestARefusedClientNeverDials(t *testing.T) {
 	}
 	if got := s.HealthMap()["status"]; got != "down" {
 		t.Fatalf("health status %v, want down", got)
+	}
+}
+
+// A dial refused because this id is home under another install (#1582)
+// reports the relay's own detail, which names the command that takes home
+// back, and keeps redialling: once that command has run, the next dial is
+// home coming back, with nothing else for the human to do.
+func TestClient_HomeTakenDialShowsTheRelayDetailAndRetries(t *testing.T) {
+	const detail = "desk is home for another install of repowire. If this is that machine reinstalled, make it home again: repowire machines home desk."
+	var dials atomic.Int32
+	relay := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if dials.Add(1) == 1 {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusConflict)
+			_ = json.NewEncoder(w).Encode(map[string]string{"detail": detail, "error": "machine_id_taken", "home_id": "desk", "machine": "desk"})
+			return
+		}
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.CloseNow()
+		<-r.Context().Done()
+	}))
+	t.Cleanup(relay.Close)
+	c := NewClient(wsURL(relay.URL), "rw_home-taken-key", "desk", "http://127.0.0.1:1").WithMachine("install-new", nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	c.Start(ctx)
+	defer c.Stop()
+	deadline := time.Now().Add(5 * time.Second)
+	for c.Status().LastError == "" && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got := c.Status().LastError; got != "machine_id_taken: "+detail {
+		t.Fatalf("LastError = %q, want the relay's detail", got)
+	}
+	for !c.Status().Connected && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !c.Status().Connected {
+		t.Fatal("the client did not redial after the refusal")
+	}
+}
+
+// A 409 that is another install connected under the id (no home_id) keeps the
+// daemon's own advice, which names the config setting.
+func TestClient_ConnectedTakenDialKeepsItsOwnAdvice(t *testing.T) {
+	relay := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusConflict)
+		_, _ = w.Write([]byte(`{"detail":"Another machine is connected as desk; give this machine another name (its hostname)","error":"machine_id_taken","machine":"desk"}` + "\n"))
+	}))
+	t.Cleanup(relay.Close)
+	c := NewClient(wsURL(relay.URL), "rw_conn-taken-key", "desk", "http://127.0.0.1:1")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	c.Start(ctx)
+	defer c.Stop()
+	deadline := time.Now().Add(5 * time.Second)
+	for c.Status().LastError == "" && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got := c.Status().LastError; !strings.Contains(got, "daemon.machine_name") {
+		t.Fatalf("LastError = %q, want the machine_name advice", got)
 	}
 }

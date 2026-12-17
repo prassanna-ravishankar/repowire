@@ -113,6 +113,46 @@ func TestSetHomeForwardsToTheRelay(t *testing.T) {
 	}
 }
 
+// installRelay is a machines relay that knows this machine's install.
+type installRelay struct {
+	fakeMachinesRelay
+	install string
+}
+
+func (r installRelay) Install() string { return r.install }
+
+// PUT /machines/home naming this machine sends its install, so a reinstalled
+// machine whose dial is refused takes home back over HTTP (#1582); naming
+// another machine sends none.
+func TestSetHomeSendsThisMachinesInstallOnlyForItself(t *testing.T) {
+	var bodies []map[string]any
+	relaySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var b map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&b)
+		bodies = append(bodies, b)
+		_, _ = w.Write([]byte(`{"ok":true,"home_id":"desk"}`))
+	}))
+	t.Cleanup(relaySrv.Close)
+	h := newTestHub(t)
+	h.WithShares(&RelayConfig{Enabled: true, URL: "ws" + strings.TrimPrefix(relaySrv.URL, "http"), APIKey: "rw_test-key"})
+	h.WithMachines(func() map[string]any { return map[string]any{"id": "desk"} }, installRelay{install: "install-new"})
+	mux := http.NewServeMux()
+	h.registerMachineRoutes(mux)
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	for _, id := range []string{"desk", "laptop"} {
+		req, _ := http.NewRequest(http.MethodPut, srv.URL+"/machines/home", strings.NewReader(`{"id":"`+id+`"}`))
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil || resp.StatusCode != 200 {
+			t.Fatalf("PUT %s = %v %v", id, resp, err)
+		}
+		resp.Body.Close()
+	}
+	if len(bodies) != 2 || bodies[0]["install"] != "install-new" || bodies[0]["id"] != "desk" || bodies[1]["install"] != nil || bodies[1]["id"] != "laptop" {
+		t.Fatalf("relay saw %+v", bodies)
+	}
+}
+
 // list_peers says why a reserved circle has no other machine's agents, only
 // while circles span machines, after the rows.
 func TestReservedCircleNote(t *testing.T) {
