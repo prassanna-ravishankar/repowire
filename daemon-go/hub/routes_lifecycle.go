@@ -293,14 +293,23 @@ func (h *LifecycleHandler) HandleSessionClosed(ctx context.Context, sessionName 
 // HandleSessionRenamed refreshes peer tmux locators; session-boundary circles
 // follow the renamed session while window-boundary circles remain stable.
 func (h *LifecycleHandler) HandleSessionRenamed(ctx context.Context, socket, newName string, paneIDs []string) int {
+	return h.sessionRenamed(ctx, socket, newName, newName, paneIDs, nil)
+}
+
+// sessionRenamed is HandleSessionRenamed with the session's circle given
+// apart from its new name: a rex session's label is its name, and its circle
+// is that label made a valid circle id (proto.RexSessionCircle). windowOf,
+// when given, is each pane's live window label: a rex label may hold ":", so
+// the old locator cannot be split to find it.
+func (h *LifecycleHandler) sessionRenamed(ctx context.Context, socket, newName, newCircle string, paneIDs []string, windowOf map[string]string) int {
 	count := 0
 	for _, paneID := range paneIDs {
 		p, ok := h.reg.GetPeerByPane(proto.PaneOf(socket, paneID))
 		if !ok {
 			continue
 		}
-		window := ""
-		if p.TmuxSession != nil {
+		window, live := windowOf[paneID]
+		if !live && p.TmuxSession != nil {
 			_, window, _ = strings.Cut(*p.TmuxSession, ":")
 		}
 		tmuxSession := newName
@@ -308,12 +317,12 @@ func (h *LifecycleHandler) HandleSessionRenamed(ctx context.Context, socket, new
 			tmuxSession += ":" + window
 		}
 		h.reg.UpdateTmuxSession(ctx, p.PeerID, tmuxSession)
-		if h.boundary == proto.CircleBoundarySession && p.Circle != newName {
-			h.reg.SetCircle(ctx, p.PeerID, newName)
+		if h.boundary == proto.CircleBoundarySession && newCircle != "" && p.Circle != newCircle {
+			h.reg.SetCircle(ctx, p.PeerID, newCircle)
 		}
 		circle := p.Circle
-		if h.boundary == proto.CircleBoundarySession {
-			circle = newName
+		if h.boundary == proto.CircleBoundarySession && newCircle != "" {
+			circle = newCircle
 		}
 		if h.updatePlacement != nil {
 			h.updatePlacement(proto.PaneOf(socket, paneID), tmuxSession, circle)
@@ -356,14 +365,18 @@ func (h *LifecycleHandler) HandleRexEvent(ctx context.Context, socket string, ev
 		return
 	}
 	var blocks []string
+	windowOf := map[string]string{}
 	for _, w := range windows {
 		if ev.Type == rexcmd.WindowLabelEvent && w.ID == ev.WindowID {
 			h.HandleWindowRenamed(ctx, socket, session, w.Label, w.Blocks)
 		}
 		blocks = append(blocks, w.Blocks...)
+		for _, b := range w.Blocks {
+			windowOf[b] = w.Label
+		}
 	}
 	if ev.Type == rexcmd.SessionLabelEvent {
-		h.HandleSessionRenamed(ctx, socket, session, blocks)
+		h.sessionRenamed(ctx, socket, session, proto.RexSessionCircle(session), blocks, windowOf)
 	}
 }
 

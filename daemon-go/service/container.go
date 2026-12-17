@@ -140,6 +140,9 @@ func (e *PlaceEvidence) Circle(boundary proto.CircleBoundary) string {
 	if session == "" {
 		session, _, _ = strings.Cut(e.Label, ":")
 	}
+	if e.Kind == "rex" && boundary == proto.CircleBoundarySession {
+		session = proto.RexSessionCircle(session) // a rex label made a valid circle id (#1493)
+	}
 	return proto.TmuxCircle(boundary, session, e.WindowID)
 }
 

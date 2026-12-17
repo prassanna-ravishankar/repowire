@@ -3,6 +3,7 @@ package hooks
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/repowire/repowire/daemon-go/internal/tmuxtest"
@@ -65,5 +66,35 @@ func TestDetectTmuxKeepsTheCircleWhenTheTitleHasATab(t *testing.T) {
 	}
 	if got := p.circle(proto.CircleBoundaryWindow); got != "window-9" {
 		t.Fatalf("window circle = %q", got)
+	}
+}
+
+// A hook in a rex session whose label is no valid circle id (rex accepts
+// "Client Work") derives the circle the daemon does, Client-Work, so its
+// registration is not refused (#1493). The label stays its locator.
+func TestDetectRexMakesTheSessionLabelAValidCircle(t *testing.T) {
+	dir := t.TempDir()
+	view, err := os.ReadFile("../rexcmd/testdata/session.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixtures := map[string]string{
+		"view.json": strings.Replace(string(view), `"label":"mesh"`, `"label":"Client Work"`, 1),
+	}
+	proc, _ := os.ReadFile("../rexcmd/testdata/process.json")
+	fixtures["proc.json"] = string(proc)
+	for name, body := range fixtures {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	script := "#!/bin/sh\nfor a in \"$@\"; do case \"$a\" in inspect) cat '" + dir + "/view.json'; exit 0;; process) cat '" + dir + "/proc.json'; exit 0;; esac; done\nexit 2\n"
+	if err := os.WriteFile(filepath.Join(dir, "rex"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("REX_BIN_DIR", dir)
+	p := detectRex(proto.Pane{Socket: "unix:///no/such/rex.sock", ID: "block:01a27fb9-8a0b-7afc-9340-08e7336abbac"})
+	if got := p.circle(proto.CircleBoundarySession); got != "Client-Work" || p.Label != "Client Work:project" {
+		t.Fatalf("circle %q, label %q", got, p.Label)
 	}
 }

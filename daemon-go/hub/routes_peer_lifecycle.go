@@ -2,6 +2,7 @@ package hub
 
 import (
 	"encoding/json"
+	"log"
 	"maps"
 	"net/http"
 	"time"
@@ -160,6 +161,10 @@ func (h *Hub) registerPeerImpl(r *http.Request, req RegisterPeerRequest, persist
 		return RegisterResponse{}, http.StatusUnprocessableEntity,
 			"name must match ^[a-zA-Z0-9._-]+$ and be <= 64 chars"
 	}
+	paneBacked := req.PaneID != nil && *req.PaneID != ""
+	if paneBacked && req.Circle != nil && !isValidIdentifier(*req.Circle) {
+		req.Circle = nil // the pane's live evidence decides its circle (#1493)
+	}
 	if req.Circle != nil && *req.Circle != "" && !isValidIdentifier(*req.Circle) {
 		return RegisterResponse{}, http.StatusUnprocessableEntity,
 			"Circle must match ^[a-zA-Z0-9._-]+$ and be <= 64 chars"
@@ -179,6 +184,9 @@ func (h *Hub) registerPeerImpl(r *http.Request, req RegisterPeerRequest, persist
 			return RegisterResponse{}, v.status, v.detail
 		}
 		circle, role = v.circle, v.role
+		if v.locator != "" {
+			req.TmuxSession = &v.locator
+		}
 		circleSource = "tmux"
 		if h.spawn.boundary == proto.CircleBoundaryWindow {
 			circleSource = "tmux_window"
@@ -303,10 +311,13 @@ func validCircleSource(source string) bool {
 // with its detail and, for a proof refusal, the proof's code.
 type paneVerdict struct {
 	circle string
-	role   proto.PeerRole
-	status int
-	detail string
-	code   string
+	// locator is the place's live label ("session:window"), which replaces
+	// the one a client cached: a rename since leaves that stale (#1493).
+	locator string
+	role    proto.PeerRole
+	status  int
+	detail  string
+	code    string
 }
 
 func (h *Hub) verifiedPaneIdentity(pane proto.Pane, backend proto.AgentType, path, requestedCircle string, requestedRole proto.PeerRole) paneVerdict {
@@ -338,13 +349,18 @@ func (h *Hub) verifiedPaneIdentity(pane proto.Pane, backend proto.AgentType, pat
 	if service.NormPath(proof.Evidence.CurrentPath) != service.NormPath(path) {
 		return paneVerdict{status: http.StatusForbidden, detail: "pane-backed runtime path contradicts live tmux evidence"}
 	}
+	// The circle a pane-backed client sends is what it last knew: a session
+	// renamed since (or a rex label made a valid circle id) leaves it stale
+	// in a running ws-hook or Codex bridge. The daemon's own evidence decides,
+	// so a reconnect lands in the place's circle, never one it asked for
+	// (#1493).
 	if requestedCircle != "" && requestedCircle != circle {
-		return paneVerdict{status: http.StatusForbidden, detail: "pane-backed runtime registration circle contradicts pane evidence"}
+		log.Printf("pane %s: registering in circle %s from live evidence, not the client's %s", pane.ID, circle, requestedCircle)
 	}
 	if requestedRole != "" && requestedRole != role {
 		return paneVerdict{status: http.StatusForbidden, detail: "pane-backed runtime registration role contradicts pane evidence"}
 	}
-	return paneVerdict{circle: circle, role: role, status: http.StatusOK}
+	return paneVerdict{circle: circle, locator: proof.Evidence.Label, role: role, status: http.StatusOK}
 }
 
 // persistBinding records the session-binding observation and mints a birth

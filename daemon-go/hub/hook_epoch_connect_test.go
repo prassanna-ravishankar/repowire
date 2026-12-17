@@ -285,3 +285,27 @@ func TestRegistrationFromAnotherServerSaysWhatToDo(t *testing.T) {
 		t.Fatalf("registration from another server = %d %s", rec.Code, body)
 	}
 }
+
+// A pane-backed hook reconnecting with the circle it last knew, stale after
+// a rename or no valid circle id (a rex label such as "Client Work" from an
+// older hook), lands in its pane's circle from live evidence instead of
+// being refused (#1493).
+func TestAPaneHookReconnectsIntoItsPanesCircle(t *testing.T) {
+	s := newPaneConnectHub(t, paneProcs{alive: map[int]bool{901: true}, root: map[int]int{901: 900}})
+	mux := http.NewServeMux()
+	s.h.Routes(mux)
+	id, epoch := s.registerOnPane(t, mux, "")
+	for _, remembered := range []string{"old-name", "Client Work"} {
+		fields := hookFields(&epoch)
+		fields["circle"] = remembered
+		fields["tmux_session"] = remembered + ":old-tab" // the locator it cached
+		resp, conn := s.connect(t, "%40", 901, string(id), fields)
+		if resp["type"] != "connected" {
+			t.Fatalf("reconnect remembering %q = %v", remembered, resp)
+		}
+		if p, _ := s.h.reg.GetPeer(id); p.Circle != "1" || p.TmuxSession == nil || *p.TmuxSession != "1:work" {
+			t.Fatalf("reconnect remembering %q: circle %q, locator %v; want the pane's live ones", remembered, p.Circle, p.TmuxSession)
+		}
+		_ = conn.Close(websocket.StatusNormalClosure, "")
+	}
+}

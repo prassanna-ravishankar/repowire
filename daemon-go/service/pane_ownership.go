@@ -398,7 +398,7 @@ func (o *fileOwnership) ValidateBootstrap(pane proto.Pane) OwnershipValidation {
 	// live server is stale by construction; so is one naming a different tmux
 	// session. A window rename within the same session on the same server
 	// remains a fail-loud mismatch until UpdatePlacement has reconciled the proof.
-	if recordPredatesServer(rec, ev) || (tmuxSessionName(rec.TmuxSession) != "" && ev.SessionName != "" && tmuxSessionName(rec.TmuxSession) != ev.SessionName) {
+	if recordPredatesServer(rec, ev) || (tmuxSessionName(rec.TmuxSession) != "" && ev.SessionName != "" && !inSession(rec.TmuxSession, ev.SessionName)) {
 		o.Forget(o.local(paneID))
 		return OwnershipValidation{OK: true, Evidence: ev}
 	}
@@ -406,6 +406,14 @@ func (o *fileOwnership) ValidateBootstrap(pane proto.Pane) OwnershipValidation {
 		return OwnershipValidation{Record: &rec, Evidence: ev, Error: "pane_identity_mismatch", Hint: "Live tmux pane evidence does not match the ownership proof."}
 	}
 	return OwnershipValidation{OK: true, Record: &rec, Evidence: ev}
+}
+
+// inSession reports whether locator ("session:window") is in session. A
+// prefix, not a split at the first ":": a rex session label may hold ":"
+// (#1493 review); a tmux session name never does, so for tmux it is the
+// same as comparing the part before the first ":".
+func inSession(locator, session string) bool {
+	return locator == session || strings.HasPrefix(locator, session+":")
 }
 
 func tmuxSessionName(target string) string {

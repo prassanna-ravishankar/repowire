@@ -113,14 +113,21 @@ func (h *Hub) HandleWS(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Validate circle.
+	// Validate circle. A pane-backed client's circle is decided by the
+	// pane's live evidence (verifiedPaneIdentity), so a stale or unusable one
+	// it remembered (a rex label such as "Client Work" from an older hook) is
+	// not refused here (#1493).
 	circle := cf.Circle
-	if circle == "" {
+	paneBacked := cf.PaneID != nil && *cf.PaneID != ""
+	if paneBacked && !isValidIdentifier(circle) {
+		circle = ""
+	}
+	if circle == "" && !paneBacked {
 		_ = wsjson.Write(ctx, conn, proto.ErrorFrame{Type: proto.FrameError, Error: "Circle is required; start in a named tmux session or use a spawn hint"})
 		_ = conn.Close(4002, "Missing circle")
 		return
 	}
-	if !isValidIdentifier(circle) {
+	if !paneBacked && !isValidIdentifier(circle) {
 		_ = wsjson.Write(ctx, conn, proto.ErrorFrame{Type: proto.FrameError, Error: "Invalid circle format"})
 		_ = conn.Close(4002, "Invalid circle")
 		return
@@ -200,6 +207,9 @@ func (h *Hub) HandleWS(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		circle, role = v.circle, v.role
+		if v.locator != "" {
+			cf.TmuxSession = &v.locator
+		}
 		circleSource = "tmux"
 		if h.spawn.boundary == proto.CircleBoundaryWindow {
 			circleSource = "tmux_window"

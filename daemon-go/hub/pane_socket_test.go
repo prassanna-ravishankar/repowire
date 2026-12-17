@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/repowire/repowire/daemon-go/internal/tmuxtest"
@@ -162,5 +163,27 @@ func TestRexRenamesFollowTheSession(t *testing.T) {
 	lh.HandleRexEvent(context.Background(), server, rexcmd.Event{Type: rexcmd.SessionLabelEvent, SessionID: "session:1", Label: "mesh2"}, read)
 	if p, _ := h.reg.GetPeer(id); *p.TmuxSession != "mesh2:renamed" || p.Circle != "mesh2" || len(updates) != 2 || updates[1] != (placed{ours, "mesh2:renamed", "mesh2"}) {
 		t.Fatalf("session rename: %q circle %q %v", *p.TmuxSession, p.Circle, updates)
+	}
+	// A label that is no valid circle id moves its peers to the circle it
+	// names (#1493), and keeps the label as their locator.
+	session = "Client Work"
+	lh.HandleRexEvent(context.Background(), server, rexcmd.Event{Type: rexcmd.SessionLabelEvent, SessionID: "session:1", Label: session}, read)
+	if p, _ := h.reg.GetPeer(id); *p.TmuxSession != "Client Work:renamed" || p.Circle != "Client-Work" || updates[2] != (placed{ours, "Client Work:renamed", "Client-Work"}) {
+		t.Fatalf("label rename: %q circle %q %v", *p.TmuxSession, p.Circle, updates)
+	}
+	// A label with no valid character names its hash's circle, as a
+	// reconnect derives it; a label holding ":" keeps the tab from the live
+	// session, not a split of the old locator.
+	session = "日本"
+	lh.HandleRexEvent(context.Background(), server, rexcmd.Event{Type: rexcmd.SessionLabelEvent, SessionID: "session:1", Label: session}, read)
+	if p, _ := h.reg.GetPeer(id); p.Circle != proto.RexSessionCircle("日本") || !strings.HasPrefix(p.Circle, "rex-") {
+		t.Fatalf("unicode label: circle %q", p.Circle)
+	}
+	session = "Client:Work"
+	lh.HandleRexEvent(context.Background(), server, rexcmd.Event{Type: rexcmd.SessionLabelEvent, SessionID: "session:1", Label: session}, read)
+	session = "Next"
+	lh.HandleRexEvent(context.Background(), server, rexcmd.Event{Type: rexcmd.SessionLabelEvent, SessionID: "session:1", Label: session}, read)
+	if p, _ := h.reg.GetPeer(id); *p.TmuxSession != "Next:renamed" {
+		t.Fatalf("after a label with a colon the locator is %q, want Next:renamed", *p.TmuxSession)
 	}
 }

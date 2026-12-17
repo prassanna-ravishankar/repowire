@@ -178,3 +178,53 @@ func (p Pane) LookupPath() string {
 	}
 	return path
 }
+
+// validCircleID reports whether s matches ^[a-zA-Z0-9._-]+$ within 64
+// characters, the daemon's rule for a circle id.
+func validCircleID(s string) bool {
+	if s == "" || len(s) > 64 {
+		return false
+	}
+	for _, r := range s {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '.' || r == '_' || r == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+// RexSessionCircle is the circle a rex session's label names under the
+// session boundary: the label itself when it is a valid circle id, else the
+// label with each run of other characters made one "-" (rex accepts labels
+// such as "Client Work"; a circle id matches ^[a-zA-Z0-9._-]+$ and is at most
+// 64 characters), trimmed of "-" at its ends and cut to 64. A label with no
+// valid character is "rex-" and 8 hex digits of its hash. Hook detection, the daemon's probe,
+// rename handling and spawn's session lookup all derive it here, so they
+// agree (#1493).
+func RexSessionCircle(label string) string {
+	if validCircleID(label) {
+		return label // a valid id is its own circle, even with "-" at an end
+	}
+	var b strings.Builder
+	dash := false
+	for _, r := range label {
+		if r < 0x80 && (r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '.' || r == '_' || r == '-') {
+			b.WriteRune(r)
+			dash = false
+		} else if !dash {
+			b.WriteByte('-')
+			dash = true
+		}
+	}
+	circle := strings.Trim(b.String(), "-")
+	if len(circle) > 64 {
+		circle = strings.TrimRight(circle[:64], "-")
+	}
+	if circle == "" && label != "" {
+		// No valid character (a label such as "日本"): a stable id from the
+		// label itself, so every site derives the same circle.
+		sum := sha256.Sum256([]byte(label))
+		circle = "rex-" + hex.EncodeToString(sum[:4])
+	}
+	return circle
+}

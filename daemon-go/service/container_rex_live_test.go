@@ -225,7 +225,7 @@ func TestRexPlugLive(t *testing.T) {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	session, _, err := rexSession(circle)
+	session, _, _, err := rexSession(circle)
 	if err != nil || session == "" {
 		t.Fatalf("the emptied session went away: %q %v", session, err)
 	}
@@ -236,7 +236,7 @@ func TestRexPlugLive(t *testing.T) {
 	if !rexClose(again.PaneID, rexProbe(plug, again.PaneID)) {
 		t.Fatal("close after reuse failed")
 	}
-	if s2, _, _ := rexSession(circle); s2 != session {
+	if s2, _, _, _ := rexSession(circle); s2 != session {
 		t.Fatalf("the circle got session %q, want the reused %q", s2, session)
 	}
 }
