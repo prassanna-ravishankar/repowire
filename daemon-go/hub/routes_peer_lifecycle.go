@@ -354,6 +354,13 @@ func (h *Hub) continuesRexPeer(claim runtimeClaim) service.Continuation {
 			id = *rec.PeerID
 		}
 		if id == "" {
+			// The usual resume: the spawn hint is used up, so the hook claims
+			// no peer, and a spawn's record names none until a kill or
+			// restart proved it. The peer is then the one registered from
+			// this block in this conversation, when exactly one is.
+			id = h.blockSessionPeer(rec.PaneID, rec.Backend, claim.session)
+		}
+		if id == "" {
 			return false
 		}
 		p, ok := h.reg.GetPeer(proto.PeerID(id))
@@ -363,6 +370,24 @@ func (h *Hub) continuesRexPeer(claim runtimeClaim) service.Continuation {
 		}
 		return h.spawn.proc != nil && service.PaneRunsPeer(h.spawn.proc, ev, &proto.Peer{AgentPID: claim.agentPID})
 	}
+}
+
+// blockSessionPeer is the one peer of backend registered from place id
+// (any server: the record names the block, the store's own server) whose
+// runtime session is session, or "" when none or several are.
+func (h *Hub) blockSessionPeer(place, backend, session string) string {
+	found := ""
+	for _, p := range h.reg.GetAllPeers() {
+		if p.PaneID == nil || *p.PaneID != place || string(p.Backend) != backend ||
+			derefString(runtimeSessionIDFromMetadata(p.Metadata)) != session {
+			continue
+		}
+		if found != "" {
+			return ""
+		}
+		found = string(p.PeerID)
+	}
+	return found
 }
 
 func (h *Hub) verifiedPaneIdentity(pane proto.Pane, backend proto.AgentType, path, requestedCircle string, requestedRole proto.PeerRole, claim runtimeClaim) paneVerdict {

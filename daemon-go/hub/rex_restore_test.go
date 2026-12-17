@@ -78,7 +78,8 @@ func TestAResumedRexAgentKeepsItsPeerAndRole(t *testing.T) {
 			*ev = service.PlaceEvidence{Kind: "rex", PlaceID: block, SessionName: "work", Label: "work:proj", CurrentPath: path, RootPID: 2900, Epoch: 2}
 			procs.alive[901] = false
 			procs.alive[2901], procs.root[2901] = true, 2900
-			after := register(2901, tc.session, first.PeerID)
+			// The resumed hook claims no peer: its spawn hint was used up.
+			after := register(2901, tc.session, "")
 			if tc.kept && (after.Role != proto.RoleOrchestrator || after.PeerID != first.PeerID) {
 				t.Fatalf("after the restart: %s %q, want %s orchestrator", after.PeerID, after.Role, first.PeerID)
 			}

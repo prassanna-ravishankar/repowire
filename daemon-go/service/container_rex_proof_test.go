@@ -534,3 +534,23 @@ func TestARexRecordMovesToTheRestoredBlockOnlyForItsContinuation(t *testing.T) {
 		})
 	}
 }
+
+// The carry changes only the epoch of the record as stored: a role change
+// that landed after the record was read is kept (#1494 review).
+func TestCarryingARexRecordKeepsARoleChangedMeanwhile(t *testing.T) {
+	t.Setenv("REPOWIRE_CONFIG_DIR", t.TempDir())
+	const block = "block:01a27fb9-8a0b-7afc-9340-08e7336abbac"
+	own := NewFileOwnership("test-host", func(proto.Pane) (*PlaceEvidence, error) { return nil, nil })
+	read := OwnershipRecord{PaneID: block, Path: "/p", Backend: string(proto.AgentClaudeCode), Role: string(proto.RoleOrchestrator), Machine: "test-host", ServerEpoch: 1}
+	own.Record(read)
+	changed := read
+	changed.Role = string(proto.RoleAgent)
+	own.Record(changed)
+	if got := own.carryRexRecord(block, read, 2); got.Role != string(proto.RoleAgent) || got.ServerEpoch != 2 {
+		t.Fatalf("carried = %+v", got)
+	}
+	// A record already moved (or replaced) under another instance is left.
+	if got := own.carryRexRecord(block, read, 3); got.ServerEpoch != 2 {
+		t.Fatalf("a stale carry moved the record: %+v", got)
+	}
+}

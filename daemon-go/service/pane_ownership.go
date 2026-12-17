@@ -421,8 +421,10 @@ func (o *fileOwnership) ValidateBootstrapContinuing(pane proto.Pane, continues C
 	// remains a fail-loud mismatch until UpdatePlacement has reconciled the proof.
 	if recordPredatesServer(rec, ev) && continues != nil && proto.IsRexBlock(paneID) && rec.ServerEpoch != 0 &&
 		ev.Epoch > rec.ServerEpoch && ev.Label == rec.TmuxSession && NormPath(ev.CurrentPath) == NormPath(rec.Path) && continues(rec, ev) {
-		moved := o.carryRexRecord(paneID, rec, ev.Epoch)
-		return OwnershipValidation{OK: true, Record: &moved, Evidence: ev}
+		if moved := o.carryRexRecord(paneID, rec, ev.Epoch); moved.ServerEpoch == ev.Epoch {
+			return OwnershipValidation{OK: true, Record: &moved, Evidence: ev}
+		}
+		return OwnershipValidation{OK: true, Evidence: ev}
 	}
 	if recordPredatesServer(rec, ev) || (tmuxSessionName(rec.TmuxSession) != "" && ev.SessionName != "" && !inSession(rec.TmuxSession, ev.SessionName)) {
 		o.Forget(o.local(paneID))
@@ -847,11 +849,22 @@ func writtenSinceStart(path string, pid int) bool {
 	return ok && !info.ModTime().Before(started)
 }
 
-// carryRexRecord moves rec, for rex block id, to server instance epoch and
-// returns it as stored. The spawned mark is not carried: rex, not Repowire,
-// launched the resumed process, and the durable record is the proof.
+// carryRexRecord moves the record for rex block id from rec's server
+// instance to epoch and returns it as stored. Only the epoch changes, and
+// only while the stored record is still under rec's instance: a role change
+// that landed meanwhile is kept. The spawned mark is not carried: rex, not
+// Repowire, launched the resumed process, and the durable record is the
+// proof.
 func (o *fileOwnership) carryRexRecord(id string, rec OwnershipRecord, epoch float64) OwnershipRecord {
-	rec.PaneID, rec.ServerEpoch = id, epoch
-	o.Record(rec)
-	return rec
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	records := o.loadLocked()
+	current, ok := records[id]
+	if !ok || current.ServerEpoch != rec.ServerEpoch {
+		return current
+	}
+	current.ServerEpoch = epoch
+	records[id] = current
+	o.saveLocked(records)
+	return current
 }
