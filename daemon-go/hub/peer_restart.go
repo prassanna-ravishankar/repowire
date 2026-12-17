@@ -533,6 +533,13 @@ func (h *Hub) planRestart(ctx context.Context, p *proto.Peer, req RestartPeerReq
 			return plan, &RestartFailure{Reason: "runtime_alive_pane_unseen", Hint: "the peer is not offline (or its pid is alive) but its pane is not visible in tmux; refusing to launch a second runtime"}
 		}
 		plan.exitMode, plan.pid = "none", 0
+	case restoredRexBlock(p, plan, oldPane, proc):
+		// rex restored the block under a later server instance without the
+		// agent (#1494): its runtime ended with the old instance, and the
+		// block now holds something else, typically a shell. Nothing is
+		// stopped, closed or typed into; the agent relaunches in a new tab
+		// beside it.
+		plan.exitMode, plan.pid = "none", 0
 	default:
 		detail := h.paneControlErrorDetail(p, plan.proof)
 		return plan, &RestartFailure{Reason: fmt.Sprint(detail["error"]), Hint: fmt.Sprint(detail["hint"])}
@@ -671,6 +678,27 @@ func (h *Hub) executionIdentityGate(p *proto.Peer) *RestartFailure {
 // applyCommand builds plan.command from the base and resume id (any session
 // args in the template are replaced; a fresh launch carries none) and shows
 // it redacted in would_run.
+// restoredRexBlock reports whether p's place is a rex block that holds p's
+// runtime no more, typically one a rex server restart restored without its
+// program: the proof failed only because what proved p (its spawn record,
+// its pane metadata) no longer matches the block; p is offline; its recorded
+// agent is not alive; and the block's foreground process is a shell, so no
+// agent runs or is being resumed there (rex resuming a Claude shows
+// "claude"). Each part is required: a block whose agent might still run is
+// never relaunched beside.
+func restoredRexBlock(p *proto.Peer, plan *restartPlan, ev *service.PlaceEvidence, proc service.ProcessControl) bool {
+	if ev == nil || ev.Kind != "rex" || ev.Epoch <= 0 || !proto.IsRexBlock(plan.proof.PaneID) || plan.proof.OK {
+		return false
+	}
+	if plan.proof.ErrCode != "pane_not_live" && plan.proof.ErrCode != "pane_metadata_stale" {
+		return false
+	}
+	if p.Status != proto.StatusOffline || (plan.pid > 0 && proc.Alive(plan.pid)) {
+		return false
+	}
+	return service.RexBlockHoldsAShell(plan.proof.PaneID)
+}
+
 func applyCommand(r *RestartResult, plan *restartPlan) error {
 	var err error
 	r.WouldRun.ResumeID = ""

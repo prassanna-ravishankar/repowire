@@ -1255,3 +1255,73 @@ func TestRestartRefusesARelaunchThatCannotRegisterInRex(t *testing.T) {
 		t.Fatalf("restart = %+v failed %+v (reserved %d, killed %d), want rex_unsupported before anything", out, out.Failed, created, killed)
 	}
 }
+
+// After a rex server restart rex restores a block under its id without the
+// agent (a Codex, or a Claude without rex's hook): the block holds a shell,
+// and the peer's proof is from the old instance. Restart relaunches the
+// agent in a new tab beside the block, stopping, closing and typing into
+// nothing; any sign the runtime may still run refuses as before (#1494).
+func TestRestartRelaunchesBesideARexBlockRestoredWithoutItsAgent(t *testing.T) {
+	const block, reserved = "block:01a27fb9-8a0b-7afc-9340-08e7336abbac", "block:02b38fc0-9b1c-7bfd-a451-19f8447bbcd0"
+	for _, tc := range []struct {
+		name       string
+		status     proto.PeerStatus
+		alive      bool
+		foreground string
+		want       bool
+	}{
+		{"restored without its agent", proto.StatusOffline, false, "-zsh", true},
+		{"peer still online", proto.StatusOnline, false, "-zsh", false},
+		{"agent pid alive", proto.StatusOffline, true, "-zsh", false},
+		// rex is resuming the agent in the block; its hook has not
+		// registered yet (Codex review of #1553).
+		{"agent resuming in the block", proto.StatusOffline, false, "claude", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, callsLog, writeWho := rexRestartFixture(t, nil, proto.AgentClaudeCode)
+			f.writeClaudeSession(t, "5e1f0c2a-0000-4000-8000-000000000001")
+			f.rt.nextPane = reserved
+			old, err := rexcmd.Started("")
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.h.spawn.svc.Ownership().Record(service.OwnershipRecord{PaneID: block, Path: f.project, Backend: string(proto.AgentClaudeCode),
+				Circle: "mesh", Role: string(proto.RoleAgent), TmuxSession: "mesh:work", Machine: "test-host", ServerEpoch: old})
+			writeWho("2026-12-17T03:00:00Z") // rex restarted and restored the block
+			proc := `{"child":{"pid":44306,"name":"login"},"foreground":{"pid":24276,"name":"` + tc.foreground + `","cwd":"/work/project"}}`
+			if err := os.WriteFile(filepath.Join(filepath.Dir(callsLog), "proc.json"), []byte(proc), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			pid := 101
+			f.peer.AgentPID, f.peer.Status = &pid, tc.status
+			f.rt.mu.Lock()
+			f.rt.alive[101] = tc.alive
+			f.rt.mu.Unlock()
+			f.h.spawn.transportPane = func(proto.PeerID) (string, bool) { return reserved, true }
+			// The relaunched agent's hook registers from its block on the rex server.
+			register := f.rt.onLaunch
+			f.rt.onLaunch = func(cfg service.SpawnConfig) {
+				register(cfg)
+				if p, ok := f.reg.GetPeer(*cfg.PeerID); ok {
+					socket := service.RexServerAddress()
+					p.TmuxSocket = &socket
+				}
+			}
+
+			out := f.restart(t, RestartPeerRequest{})
+			calls, _ := os.ReadFile(callsLog)
+			f.rt.mu.Lock()
+			killed, terminated := append([]string(nil), f.rt.killed...), len(f.rt.terminated)
+			f.rt.mu.Unlock()
+			if strings.Contains(string(calls), "block.close") || slices.Contains(killed, block) || terminated != 0 {
+				t.Fatalf("restart touched the restored block: killed %v, terminated %d", killed, terminated)
+			}
+			if got := out.Outcome == restartOutcomeRestarted; got != tc.want {
+				t.Fatalf("outcome %q failed %+v, want restarted=%v", out.Outcome, out.Failed, tc.want)
+			}
+			if tc.want && out.NewPaneID != reserved {
+				t.Fatalf("relaunched in %q, want a new tab %q", out.NewPaneID, reserved)
+			}
+		})
+	}
+}
