@@ -197,3 +197,69 @@ func TestTheStaleDispatchSweepSkipsWorkThatMovedOn(t *testing.T) {
 		t.Fatalf("state = %s, want delivered", got.State)
 	}
 }
+
+// A cancel that finds the work dispatched since its read flags the work it
+// replaces: in flight, cancel requested, for its caller to release (#1523).
+func TestACancelRacedByADispatchFlagsTheDispatchedWork(t *testing.T) {
+	s := newWorkStore(t)
+	ctx := context.Background()
+	w, err := s.CreateWork(ctx, WorkCreate{Title: "fire"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raceOnce(t, func() {
+		beforeConditionalWrite = func(string) {}
+		acquired, err := s.AcquireForDispatch(ctx, w.WorkID, AcquireOptions{RunnerOwnerID: "r", LeaseUntil: "2099-01-01T00:00:00+00:00"})
+		if err != nil || acquired == nil {
+			t.Fatalf("acquire: %v %v", acquired, err)
+		}
+		delivered := "delivered"
+		if _, err := s.UpdateAttempt(ctx, w.WorkID, runnerCurrentAttempt(acquired), AttemptUpdate{Status: &delivered}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	got, err := s.CancelWork(ctx, w.WorkID, nil, "")
+	if err != nil || got == nil || got.State != "delivered" || !got.CancelRequested || got.Terminal() {
+		t.Fatalf("cancel = %+v, %v; want delivered, cancel requested", got, err)
+	}
+}
+
+// A current_attempt_id that is not a string reads as none on both sides, so
+// such a row stays writable.
+func TestARowWithANonStringAttemptIDStaysWritable(t *testing.T) {
+	s := newWorkStore(t)
+	ctx := context.Background()
+	w, err := s.CreateWork(ctx, WorkCreate{Title: "odd", Provenance: map[string]any{"runner": map[string]any{"current_attempt_id": 5}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.UpdateWorkState(ctx, w.WorkID, WorkUpdate{State: "running"}); err != nil || got == nil || got.State != "running" {
+		t.Fatalf("update = %+v, %v", got, err)
+	}
+}
+
+// A checked retry that is no longer eligible (cancelled, or in a state a
+// retry does not take) answers ErrWorkMoved; an unchecked one, nothing.
+func TestACheckedRetryThatIsNoLongerEligibleMoved(t *testing.T) {
+	s := newWorkStore(t)
+	ctx := context.Background()
+	w, a := dispatched(t, s, "delivered")
+	retry := func(from *string) (*TrackedWork, error) {
+		return s.AcquireForDispatch(ctx, w.WorkID, AcquireOptions{RunnerOwnerID: "r", LeaseUntil: "2099-01-01T00:00:00+00:00", Retry: true, FromAttempt: from})
+	}
+	if _, err := s.UpdateWorkState(ctx, w.WorkID, WorkUpdate{State: "running", AttemptID: &a}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := retry(&a); got != nil || !errors.Is(err, ErrWorkMoved) {
+		t.Fatalf("checked retry of running work = %v, %v; want ErrWorkMoved", got, err)
+	}
+	if got, err := retry(nil); got != nil || err != nil {
+		t.Fatalf("unchecked retry of running work = %v, %v; want nothing", got, err)
+	}
+	if _, err := s.CancelWork(ctx, w.WorkID, nil, ""); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := retry(&a); got != nil || !errors.Is(err, ErrWorkMoved) {
+		t.Fatalf("checked retry of cancel-requested work = %v, %v; want ErrWorkMoved", got, err)
+	}
+}

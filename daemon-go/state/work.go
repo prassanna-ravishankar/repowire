@@ -730,7 +730,9 @@ const casTries = 8
 // errWorkChanged.
 func (s *Store) casExec(ctx context.Context, q string, read *TrackedWork, args ...any) error {
 	beforeConditionalWrite(read.WorkID)
-	q += ` AND state = ? AND IFNULL(json_extract(provenance_json, '$.runner.current_attempt_id'), '') = ?`
+	// A current_attempt_id that is not a string reads as none, as
+	// runnerCurrentAttempt reads it.
+	q += ` AND state = ? AND (CASE WHEN json_type(provenance_json, '$.runner.current_attempt_id') = 'text' THEN json_extract(provenance_json, '$.runner.current_attempt_id') ELSE '' END) = ?`
 	res, err := s.db.ExecContext(ctx, q, append(args, read.State, runnerCurrentAttempt(read))...)
 	if err != nil {
 		return err
@@ -752,6 +754,15 @@ func moving(write func() (*TrackedWork, error)) (*TrackedWork, error) {
 		}
 	}
 	return nil, ErrWorkMoved
+}
+
+// movedIf is ErrWorkMoved for a caller that checked the work first, and
+// nothing for one that did not.
+func movedIf(checked bool) error {
+	if checked {
+		return ErrWorkMoved
+	}
+	return nil
 }
 
 // wrapWorkErr names a failed write, leaving errWorkChanged for moving.
@@ -797,13 +808,18 @@ func (s *Store) acquireOnce(ctx context.Context, workID string, opt AcquireOptio
 	if err != nil {
 		return nil, err
 	}
-	if existing == nil || existing.CancelRequested {
+	if existing == nil {
 		return nil, nil
 	}
-	// A retry is of the attempt its caller checked: another retry that got
-	// there first moved the work on (#1523).
-	if opt.FromAttempt != nil && runnerCurrentAttempt(existing) != *opt.FromAttempt {
+	// A retry is of the attempt its caller checked: if another retry, a
+	// cancel or the deadline moved the work on from it, the caller hears so
+	// rather than a run that dispatched nothing (#1523).
+	checked := opt.FromAttempt != nil
+	if checked && runnerCurrentAttempt(existing) != *opt.FromAttempt {
 		return nil, ErrWorkMoved
+	}
+	if existing.CancelRequested {
+		return nil, movedIf(checked)
 	}
 	allowed := map[string]struct{}{"queued": {}, "failed": {}, "unavailable": {}}
 	if opt.Retry {
@@ -812,7 +828,7 @@ func (s *Store) acquireOnce(ctx context.Context, workID string, opt AcquireOptio
 		allowed = map[string]struct{}{"failed": {}, "unavailable": {}, "delivered": {}, "deferred": {}}
 	}
 	if _, ok := allowed[existing.State]; !ok {
-		return nil, nil
+		return nil, movedIf(checked)
 	}
 	if dueAt := requestDueAt(existing); dueAt != "" && !opt.IgnoreDueAt {
 		due, perr := workParseISO(dueAt)

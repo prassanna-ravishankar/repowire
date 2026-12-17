@@ -710,10 +710,6 @@ func (h *Hub) jobCancel(ctx context.Context, workID string, req workCancelReques
 		h.wakeRunner()
 		return map[string]any{"status": entry.Status()}, nil
 	}
-	existing, err := h.work.store.GetWork(ctx, workID)
-	if err != nil {
-		return nil, routeErr(http.StatusInternalServerError, err.Error())
-	}
 	work, err := h.work.store.CancelWork(ctx, workID, req.RequestedByPeerID, req.Reason)
 	if err != nil {
 		return nil, routeErr(http.StatusInternalServerError, err.Error())
@@ -726,7 +722,11 @@ func (h *Hub) jobCancel(ctx context.Context, workID string, req workCancelReques
 	// daemon-owned live session handle exists for WS/hook peers, so cancel goes
 	// straight to the terminal release path the release_handle (per-fire spawn)
 	// drives.
-	if existing != nil && !existing.Terminal() && existing.State != "queued" {
+	//
+	// Decided on the work CancelWork wrote, not an earlier read: queued or
+	// never-dispatched work it ended outright is terminal; anything else,
+	// dispatched even a moment before, is in flight (#1523).
+	if !work.Terminal() {
 		current := h.currentAttemptID(work)
 		if current != "" || hasReleaseHandle(work) {
 			if hasReleaseHandle(work) && h.work.control != nil {
