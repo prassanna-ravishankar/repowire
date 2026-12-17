@@ -84,6 +84,8 @@ const REQUEST_METHODS = new Set(["GET", "POST", "PUT", "PATCH", "DELETE"]);
 // One request for a daemon, as data (relayserver tunnel's request and path).
 type Outbound = { method: string; path: string; query: string; headers: Record<string, string>; body: Uint8Array; deadline: number };
 const EMPTY_BODY = new Uint8Array(0);
+// A request refused for the body budget (tunnel/budget.ts), tunnel or crossing.
+const BUDGET_REFUSAL = "The relay is carrying too much for this account right now; try again shortly";
 // One source connection's machine_requests (relayserver machineWork): ids
 // admitted (running or waiting), the waiting frames, and for each running one
 // the relay's id it went out under, so the source's disconnect can end it.
@@ -622,7 +624,7 @@ export class Tenant extends DurableObject<Env> {
 		// The body was read with the object open to other events: the socket
 		// may have been replaced meanwhile (relayserver addPending refuses then).
 		if (!this.current(to)) return goError(502, "Daemon disconnected");
-		if (!this.budget.reserve(size)) return goError(429, "The relay is carrying too much for this account right now; try again shortly");
+		if (!this.budget.reserve(size)) return goError(429, BUDGET_REFUSAL);
 		let response: Frame;
 		try {
 			const reply = replyBy(deadline, (resolve) => this.pending.set(id, { conn: to.conn.id, resolve }));
@@ -718,9 +720,14 @@ export class Tenant extends DurableObject<Env> {
 			send(ws, {}, machineResponse(id, answer(409, "request id already in flight")));
 			return;
 		}
-		const held = byteLength(stringValue(frame.body));
-		if ((work.running.size >= MACHINE_WORKERS && work.queue.length >= MACHINE_QUEUE) || !this.budget.reserve(held)) {
+		if (work.running.size >= MACHINE_WORKERS && work.queue.length >= MACHINE_QUEUE) {
 			send(ws, {}, machineResponse(id, answer(429, "overloaded, not processed")));
+			return;
+		}
+		const held = byteLength(stringValue(frame.body));
+		if (!this.budget.reserve(held)) {
+			// The tunnel's words for the same refusal: the caller sees why, and to retry.
+			send(ws, {}, machineResponse(id, answer(429, BUDGET_REFUSAL)));
 			return;
 		}
 		work.ids.add(id);

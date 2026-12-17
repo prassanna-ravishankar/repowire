@@ -130,7 +130,7 @@ describe("the body budget", () => {
 		const remote = await waitFor(beta, proto.RelayRemoteRequest);
 		ask(alpha, "over", { body: btoa("x".repeat(600)) });
 		const a = await answered(alpha, "over");
-		expect([a.status, detail(a.body)]).toEqual([429, '{"detail":"overloaded, not processed"}']);
+		expect([a.status, detail(a.body)]).toEqual([429, '{"detail":"The relay is carrying too much for this account right now; try again shortly"}']);
 		const r = await o.stub.tunnelRequest(new Request("https://relay/peers?machine=beta", { method: "POST", body: "y".repeat(600) }));
 		expect(r.status).toBe(429);
 		beta.ws.send(JSON.stringify({ type: "http_response", request_id: remote.request_id, status: 200, body: "" }));
@@ -149,7 +149,7 @@ describe("the body budget", () => {
 		await inside(o, (t) => expect(t.budget.inUse).toBe(byteLength(body)));
 		ask(alpha, "over", { body: btoa("x".repeat(600)) }); // the queue has room; the budget does not
 		const a = await answered(alpha, "over");
-		expect([a.status, detail(a.body)]).toEqual([429, '{"detail":"overloaded, not processed"}']);
+		expect([a.status, detail(a.body)]).toEqual([429, '{"detail":"The relay is carrying too much for this account right now; try again shortly"}']);
 		alpha.ws.close(1000);
 		await alpha.closed;
 		await scheduler.wait(50);

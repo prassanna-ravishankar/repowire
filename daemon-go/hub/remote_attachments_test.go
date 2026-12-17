@@ -167,6 +167,38 @@ func TestAnOldMachineIsRefusedAttachmentsAndHearsNothing(t *testing.T) {
 	}
 }
 
+// A relay that refuses an attachment for its body budget (429, native
+// #1507) is answered at once: the caller gets 429 with the relay's words,
+// the daemon does not retry, and nothing is recorded or delivered.
+func TestARelayBusyRefusalOfAnAttachmentReachesTheCaller(t *testing.T) {
+	_, alpha, beta := twoMachines(t)
+	withStore(t, alpha)
+	betaStore := withStore(t, beta)
+	asker := alpha.agent(t, "asker", "proj", nil)
+	bob := beta.agent(t, "bob", "proj", nil)
+	var tries atomic.Int32
+	alpha.h.remote.link.(*meshLink).refuse = func(path string) int {
+		if path == "/remote/attachments" {
+			tries.Add(1)
+			return http.StatusTooManyRequests
+		}
+		return 0
+	}
+	file := alpha.upload(t, "big.bin", "large")
+
+	status, out := alpha.post(t, "/ask", map[string]any{"from_peer": string(asker.id), "to_peer": bob.name + "@beta", "text": "with file", "attachments": []map[string]any{file}})
+	if status != http.StatusTooManyRequests || !strings.Contains(fmt.Sprint(out), "HTTP 429") || !strings.Contains(fmt.Sprint(out), "refused") || !strings.Contains(strings.ToLower(fmt.Sprint(out)), "nothing was sent") {
+		t.Fatalf("ask past the relay's budget = %d %v", status, out)
+	}
+	if n := tries.Load(); n != 1 {
+		t.Fatalf("the attachment was tried %d times, want 1 (no retry)", n)
+	}
+	bob.quiet(t, 200*time.Millisecond)
+	if n := storedFiles(t, betaStore); n != 0 {
+		t.Fatalf("beta stored %d files", n)
+	}
+}
+
 // An attachment that is not in the sender's own store is refused before
 // anything is recorded or sent: a source ships only files it holds, never
 // an arbitrary path.
