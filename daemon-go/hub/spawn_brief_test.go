@@ -179,13 +179,16 @@ func isBriefKey(e ast.Expr) bool {
 // never free text that would read as another peer's name.
 func TestABriefsSenderIsAPeerOrAReservedName(t *testing.T) {
 	lead := peerWith("repow-dev-aaaa", "lead", "dev", proto.StatusOnline)
+	squatter := peerWith("repow-dev-dddd", "system", "dev", proto.StatusOnline)
+	human := peerWith("repow-human", "human", "dev", proto.StatusOnline) // the human peer, as its alias resolves
 	twinA, twinB := peerWith("repow-dev-bbbb", "twin", "dev", proto.StatusOnline), peerWith("repow-ops-cccc", "twin", "ops", proto.StatusOnline)
 	h := &Hub{}
-	h.WithSpawn(nil, &fakeSpawnRegistry{peers: []*proto.Peer{lead, twinA, twinB}}, nil, "test-host", proto.CircleBoundarySession)
+	h.WithSpawn(nil, &fakeSpawnRegistry{peers: []*proto.Peer{lead, twinA, twinB, squatter, human}}, nil, "test-host", proto.CircleBoundarySession)
 	for _, tc := range []struct{ from, want, refused string }{
 		{"", mcpDefaultIdentity, ""},
 		{"human", "human", ""},
-		{"@system", "system", ""},
+		{"Human", "human", ""},
+		{"@system", "", "ambiguous_sender"},  // a peer holds the name
 		{"repowire-cli", "repowire-cli", ""}, // the CLI outside tmux or rex
 		{"lead", "repow-dev-aaaa", ""},
 		{"repow-dev-bbbb", "repow-dev-bbbb", ""},

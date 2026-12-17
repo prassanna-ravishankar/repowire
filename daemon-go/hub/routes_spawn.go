@@ -1354,6 +1354,10 @@ func (h *Hub) spawnerInRex(block, fromPeer string) bool {
 // unidentified MCP or CLI caller (the CLI outside tmux or rex).
 var briefSenders = map[string]bool{"human": true, "dashboard": true, "telegram": true, "slack": true, "system": true, mcpDefaultIdentity: true, "repowire-cli": true}
 
+// humanSenders are the brief senders that speak for the human: the registry
+// reserves them, so they resolve to the human peer, never a squatter.
+var humanSenders = map[string]bool{"human": true, "dashboard": true, "telegram": true, "slack": true}
+
 // briefSender is the sender a spawn's opening message is delivered from: a
 // reserved name, or the one peer from names, as its peer_id. The brief is the
 // worker's task, so it never carries free text that would read as another
@@ -1363,10 +1367,20 @@ func (h *Hub) briefSender(from string) (string, error) {
 	if from == "" {
 		return mcpDefaultIdentity, nil
 	}
-	if briefSenders[strings.ToLower(from)] {
-		return from, nil
+	peers := h.spawn.reg.ResolvePeerStrict(from, nil)
+	if name := strings.ToLower(from); briefSenders[name] {
+		// The registry reserves the human's names (they resolve to the human
+		// peer); a peer may hold the others, and Notify would then deliver
+		// from it unchecked.
+		if len(peers) > 0 && !humanSenders[name] {
+			return "", &service.SpawnError{Status: http.StatusUnprocessableEntity, Detail: map[string]any{
+				"error": "ambiguous_sender", "from_peer": from,
+				"hint": "A peer holds that reserved name; give the sender's peer_id.",
+			}}
+		}
+		return name, nil
 	}
-	switch peers := h.spawn.reg.ResolvePeerStrict(from, nil); len(peers) {
+	switch len(peers) {
 	case 1:
 		return string(peers[0].PeerID), nil
 	case 0:
