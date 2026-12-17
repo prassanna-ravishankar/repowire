@@ -492,6 +492,12 @@ func (h *Hub) planRestart(ctx context.Context, p *proto.Peer, req RestartPeerReq
 
 	// Destructive authority is not guessed: a live runtime needs pane proof.
 	plan.proof = h.spawn.svc.DestructivePaneProof(h.spawn.proc, p)
+	if plan.proof.Retryable {
+		// The place did not answer: a second probe of it cannot change that,
+		// and may stall as long again.
+		detail := h.paneControlErrorDetail(p, plan.proof)
+		return plan, &RestartFailure{Reason: fmt.Sprint(detail["error"]), Hint: fmt.Sprint(detail["hint"])}
+	}
 	oldPane := plan.proof.Evidence
 	if oldPane == nil && plan.proof.PaneID != "" {
 		oldPane = svc.Container().Probe(plan.proof.PaneID)
@@ -1003,7 +1009,9 @@ func (h *Hub) restartEvidence(plan *restartPlan, r *RestartResult) RestartLastKn
 	}
 	lk.BindingStatus = plan.bindingStatus
 	container := h.spawn.svc.Container()
-	if r.OldPaneID != "" {
+	// A place that did not answer the proof is not asked again: it can only
+	// stall as long once more (old_pane_exists stays false: unknown).
+	if r.OldPaneID != "" && !plan.proof.Retryable {
 		lk.OldPaneExists = container.Probe(r.OldPaneID) != nil
 	}
 	if r.NewPaneID != "" {

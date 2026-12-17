@@ -156,11 +156,17 @@ func TestUnregisterClosesAPeerKillCouldNotProve(t *testing.T) {
 func TestRestartRefusesAPaneTmuxDidNotAnswerFor(t *testing.T) {
 	f := newRestartFixture(t, map[proto.AgentType]string{proto.AgentClaudeCode: "claude"})
 	f.rt.unreadable = errors.New("tmux did not answer for %10: signal: killed")
+	f.rt.mu.Lock()
+	f.rt.probes = 0
+	f.rt.mu.Unlock()
 	out := f.restart(t, RestartPeerRequest{})
 	if out.Failed == nil || out.Failed.Reason != "tmux_unavailable" {
 		t.Fatalf("failed = %+v", out.Failed)
 	}
 	if len(f.rt.created) != 0 || len(f.launchedCommands()) != 0 || len(f.rt.killed) != 0 {
 		t.Fatal("nothing may be reserved, launched or stopped")
+	}
+	if f.rt.probes != 0 {
+		t.Fatalf("restart probed the unanswering place again %d times", f.rt.probes)
 	}
 }

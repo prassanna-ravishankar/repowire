@@ -29,6 +29,7 @@ type fakeRuntime struct {
 	mu         sync.Mutex
 	evidence   map[string]*service.PlaceEvidence
 	unreadable error // set: its place gave no conclusive answer
+	probes     int   // Probe calls
 	nextPane   string
 	created    []service.SpawnConfig
 	launched   []service.SpawnConfig
@@ -80,6 +81,7 @@ func (f *fakeRuntime) Stop(paneID string) bool {
 func (f *fakeRuntime) Probe(paneID string) *service.PlaceEvidence {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.probes++
 	return f.evidence[paneID]
 }
 
