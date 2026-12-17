@@ -456,7 +456,13 @@ func (s *SpawnService) PrepareSpawn(cfg SpawnConfig) (SpawnConfig, error) {
 			cfg.TargetPane = "@" + id
 		}
 	}
-	evidence, err := s.container.Probe(LocalPane(cfg.TargetPane))
+	target := LocalPane(cfg.TargetPane)
+	if target.Socket == "" && !proto.IsRexBlock(target.ID) && !strings.HasPrefix(target.ID, "window:") {
+		if err := LocalServerUnread(); err == nil {
+			return SpawnConfig{}, &SpawnError{Status: 409, Detail: "window-boundary spawn target is not live (no tmux server is running)"}
+		}
+	}
+	evidence, err := s.container.Probe(target)
 	if err != nil {
 		return SpawnConfig{}, &SpawnError{Status: 503, Detail: "the window-boundary spawn target's server did not answer (" + err.Error() + "); retry once it answers"}
 	}

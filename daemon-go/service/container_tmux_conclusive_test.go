@@ -76,6 +76,10 @@ func TestTmuxProbeConclusiveOnASandboxServer(t *testing.T) {
 	if sel, err := c.Probe(proto.PaneOf(srv.Socket, "work:0.0")); err != nil || sel == nil || sel.WindowID != ev.WindowID {
 		t.Fatalf("selector work:0.0: %+v %v", sel, err)
 	}
+	// A pane selector within a window id is a selector too.
+	if sel, err := c.Probe(proto.PaneOf(srv.Socket, ev.WindowID+".0")); err != nil || sel == nil || sel.WindowID != ev.WindowID {
+		t.Fatalf("selector %s.0: %+v %v", ev.WindowID, sel, err)
+	}
 	// A window is read by its own id.
 	if win, err := c.Probe(proto.PaneOf(srv.Socket, ev.WindowID)); err != nil || win == nil || win.WindowID != ev.WindowID {
 		t.Fatalf("live window %s: %+v %v", ev.WindowID, win, err)

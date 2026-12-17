@@ -127,6 +127,17 @@ func TestANonAnswerDecidesNothingInTheServiceLayer(t *testing.T) {
 			if _, err := svc.PrepareSpawn(SpawnConfig{Circle: "window-7"}); !errors.As(err, &spawnErr) || spawnErr.Status != 503 {
 				t.Fatalf("PrepareSpawn = %v, want a 503", err)
 			}
+			// With the daemon's server unknown: 409 only when tmux said
+			// none runs, 503 when it did not answer.
+			socket, unread := LocalServerSocket, LocalServerUnread
+			t.Cleanup(func() { LocalServerSocket, LocalServerUnread = socket, unread })
+			LocalServerSocket = func() string { return "" }
+			for read, want := range map[error]int{nil: 409, silent: 503} {
+				LocalServerUnread = func() error { return read }
+				if _, err := svc.PrepareSpawn(SpawnConfig{Circle: "window-7"}); !errors.As(err, &spawnErr) || spawnErr.Status != want {
+					t.Fatalf("discovery %v: PrepareSpawn = %v, want a %d", read, err, want)
+				}
+			}
 		},
 		"a proof by ownership is a retryable refusal naming the escape": func(t *testing.T) {
 			own, _ := setup(t)
@@ -239,37 +250,5 @@ echo "` + dir + `/default\t%3\t" ; exit 0
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	if ev, err := (tmuxContainer{}).Probe(proto.Pane{Socket: recorded, ID: "%3"}); ev != nil || err != nil {
 		t.Fatalf("a pane whose own server is not running = %+v %v, want gone", ev, err)
-	}
-}
-
-// A kill names the daemon's own server, the one every proof reads: a bare
-// tmux that now reaches another server is never what kills (#1496 review).
-// The fake tmux contacts no server; it succeeds only for that socket.
-func TestAKillNamesTheServerItsProofRead(t *testing.T) {
-	dir := t.TempDir()
-	own := dir + "/own/tmux-0/default"
-	script := `#!/bin/sh
-echo "$*" >> "` + dir + `/calls"
-while [ "$1" = -u ]; do shift; done
-[ "$1" = -S ] && [ "$2" = "` + own + `" ] && [ "$3" = kill-pane ] && exit 0
-exit 1
-`
-	if err := os.WriteFile(dir+"/tmux", []byte(script), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	socket := LocalServerSocket
-	t.Cleanup(func() { LocalServerSocket = socket })
-	LocalServerSocket = func() string { return own }
-	if !(tmuxContainer{}).Stop("%3") {
-		t.Fatal("a kill on the daemon's own server did not name it")
-	}
-	_ = os.Remove(dir + "/calls")
-	LocalServerSocket = func() string { return "" }
-	if (tmuxContainer{}).Stop("%3") {
-		t.Fatal("a kill ran with the daemon's server not identified")
-	}
-	if calls, _ := os.ReadFile(dir + "/calls"); len(calls) != 0 {
-		t.Fatalf("tmux was run with the daemon's server not identified: %s", calls)
 	}
 }

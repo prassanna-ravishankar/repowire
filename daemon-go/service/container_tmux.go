@@ -119,18 +119,15 @@ func windowSplitArgs(targetPane, path string) []string {
 	return []string{"split-window", "-P", "-F", "#{pane_id}", "-t", targetPane, "-c", path}
 }
 
-// Stop wraps `tmux kill-pane -t <pane>` on the daemon's own server; true on
-// success. Pane ids survive renames, so this is the preferred kill handle for
-// daemon-spawned peers. It names that server's socket, the one every proof
-// reads, so a bare tmux that now reaches another server (a retargeted $TMUX
-// link) never kills that server's pane of the same id; with the server not
-// identified nothing is stopped.
+// Stop wraps `tmux kill-pane -t <pane>`; true on success. Pane ids survive
+// renames, so this is the preferred kill handle for daemon-spawned peers. Like
+// every daemon tmux action it runs bare: the proof before it read the pane
+// the same way and checked that the answering server is the recorded one.
 func (tmuxContainer) Stop(paneID string) bool {
-	socket := LocalServerSocket()
-	if paneID == "" || socket == "" {
+	if paneID == "" {
 		return false
 	}
-	cmd, cancel := TmuxCommand("-S", socket, "kill-pane", "-t", paneID)
+	cmd, cancel := TmuxCommand("kill-pane", "-t", paneID)
 	defer cancel()
 	return cmd.Run() == nil
 }
@@ -237,9 +234,7 @@ func (tmuxContainer) Probe(pane proto.Pane) (*PlaceEvidence, error) {
 		return nil, fmt.Errorf("the tmux server of %s is not recorded", pane.ID)
 	}
 	format := "#{socket_path}\t#{pane_id}\t" + tmuxEvidenceFormat
-	// Asked of the pane's own recorded server: reading is safe on any local
-	// server; what may be done to a pane is decided by the caller.
-	cmd, cancel := TmuxCommand("-S", pane.Socket, "display-message", "-t", pane.ID, "-p", format)
+	cmd, cancel := TmuxCommand(append(tmuxReadServer(pane), "display-message", "-t", pane.ID, "-p", format)...)
 	defer cancel()
 	out, err := cmd.Output()
 	if err != nil {
@@ -277,7 +272,7 @@ func (tmuxContainer) Probe(pane proto.Pane) (*PlaceEvidence, error) {
 	if strings.HasPrefix(pane.ID, "@") {
 		named = ev.WindowID
 	}
-	if exact := strings.HasPrefix(pane.ID, "%") || strings.HasPrefix(pane.ID, "@"); exact && named != pane.ID {
+	if exact := tmuxExactID(pane.ID); exact && named != pane.ID {
 		return nil, fmt.Errorf("tmux gave an unreadable answer for %s: %q", pane.ID, answer)
 	}
 	return ev, nil
@@ -299,7 +294,7 @@ func tmuxCannotFind(err error) bool {
 // the server that gave it names itself the pane's own socket, an
 // *OtherTmuxServerError when it names another, else an error.
 func tmuxOwnServerLacks(pane proto.Pane) error {
-	cmd, cancel := TmuxCommand("-S", pane.Socket, "display-message", "-p", "#{socket_path}")
+	cmd, cancel := TmuxCommand(append(tmuxReadServer(pane), "display-message", "-p", "#{socket_path}")...)
 	defer cancel()
 	out, err := cmd.Output()
 	socket := strings.TrimSuffix(string(out), "\n")
@@ -310,6 +305,24 @@ func tmuxOwnServerLacks(pane proto.Pane) error {
 		return &OtherTmuxServerError{Pane: pane.ID, Socket: socket}
 	}
 	return nil
+}
+
+// tmuxReadServer is the global option a read of pane takes. A pane on the
+// daemon's own server is read as every daemon tmux action runs, bare, so a
+// read and the action it licenses reach the same server; the answer names
+// its socket, which Probe checks. A pane recorded on another local server is
+// read there (-S), for reconciliation only: nothing is done to it.
+func tmuxReadServer(pane proto.Pane) []string {
+	if local := LocalServerSocket(); local != "" && proto.CanonicalSocket(local) == proto.CanonicalSocket(pane.Socket) {
+		return nil
+	}
+	return []string{"-S", pane.Socket}
+}
+
+// tmuxExactID is whether id is a bare pane (%N) or window (@N) id, which tmux
+// must answer for exactly; anything else is a selector for tmux to resolve.
+func tmuxExactID(id string) bool {
+	return len(id) > 1 && (id[0] == '%' || id[0] == '@') && strings.Trim(id[1:], "0123456789") == ""
 }
 
 // tmuxSaysGone reports whether tmux's failure says the pane is gone: no

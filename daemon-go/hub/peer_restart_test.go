@@ -521,22 +521,6 @@ func TestRestartBestGuessesMissingFields(t *testing.T) {
 	}
 }
 
-// A pane the proof found gone is not read again: tmux going quiet after that
-// cannot refuse the restart of an offline peer (#1496 review).
-func TestRestartTrustsAProofThatThePaneIsGone(t *testing.T) {
-	f := newRestartFixture(t, map[proto.AgentType]string{proto.AgentCodex: "codex"})
-	f.peer.Status, f.peer.AgentPID, f.peer.Metadata = proto.StatusOffline, nil, nil
-	delete(f.rt.evidence, restartOldPane)
-	f.h.spawn.svc.Ownership().Forget(service.LocalPane(restartOldPane)) // proven by reading the pane, not by the spawned set
-	f.rt.mu.Lock()
-	f.rt.answers, f.rt.probes = 1, 0 // the proof's read is the last tmux answers
-	f.rt.mu.Unlock()
-	out := f.restart(t, RestartPeerRequest{})
-	if out.Outcome != restartOutcomeRestarted {
-		t.Fatalf("outcome = %s failed=%+v", out.Outcome, out.Failed)
-	}
-}
-
 func TestRestartCancelStopsTheWait(t *testing.T) {
 	f := newRestartFixture(t, map[proto.AgentType]string{proto.AgentClaudeCode: "claude"})
 	setRestartTimings(t, time.Second, time.Minute)

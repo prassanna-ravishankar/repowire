@@ -495,8 +495,10 @@ func (h *Hub) planRestart(ctx context.Context, p *proto.Peer, req RestartPeerReq
 	oldPane := plan.proof.Evidence
 	paneGone := plan.proof.ErrCode == "missing_pane" || plan.proof.ErrCode == "pane_not_live"
 	// The pane is read again only where its state decides the plan; any
-	// other refusal (rehook first, a foreign server) stands as it is.
-	if oldPane == nil && plan.proof.PaneID != "" && plan.proof.OK {
+	// other refusal (rehook first, a foreign server) stands as it is. A
+	// pane_not_live proof can be stale ownership of a live pane (a reused id
+	// after a tmux restart), so absence is read, not assumed.
+	if oldPane == nil && plan.proof.PaneID != "" && (plan.proof.OK || paneGone) {
 		ev, err := svc.Container().Probe(service.LocalPane(plan.proof.PaneID))
 		if err != nil {
 			detail := h.paneControlErrorDetail(p, service.UnansweredProof(p, plan.proof.PaneID, err))
