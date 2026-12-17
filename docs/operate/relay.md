@@ -19,6 +19,10 @@ A relay deploy restarts the relay, which briefly cuts every daemon's tunnel and
 every phone or dashboard session. The hosted relay (`.github/workflows/relay.yml`)
 therefore deploys on purpose:
 
+> **Paused for the Cloudflare cutover.** `relay.yml` runs only by hand, and it
+> refuses while the GKE deployment is scaled to 0. The triggers below return
+> only if a rollback brings GKE back.
+
 - **A push to `main`** deploys at once when it changes the relay server
   (`daemon-go/relayserver/**`), the entry file and Go dependencies
   (`daemon-go/main.go`, `go.mod`, `go.sum`), the hosted dashboard (`web/**`),

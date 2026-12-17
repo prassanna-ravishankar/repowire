@@ -13,22 +13,11 @@ name: Deploy Relay
 # push paths below only decide when to run that comparison. The hosted
 # dashboard is repowire-web's (web.yml) and never restarts the relay (#768).
 # The pull-request image build is the "image" job in ci.yml (no credentials).
+# PAUSED for the stage-1 cutover (relay.repowire.io moves to the Cloudflare
+# relay): no push, tag or daily run deploys GKE, whose database goes stale the
+# moment Cloudflare serves. Revert this commit only if a rollback brings GKE
+# back; otherwise GKE retires after the 7-day warm period.
 on:
-  push:
-    branches: [main]
-    tags: ["v*"]
-    paths:
-      - "daemon-go/relayserver/**"
-      - "daemon-go/proto/**"
-      - "daemon-go/main.go"
-      - "daemon-go/go.mod"
-      - "daemon-go/go.sum"
-      - "Dockerfile"
-      - ".dockerignore"
-      - "charts/repowire-relay/**"
-      - ".github/workflows/relay.yml"
-  schedule:
-    - cron: "0 4 * * *"
   workflow_dispatch:
     inputs:
       force:
@@ -84,6 +73,14 @@ jobs:
           EVENT: ${{ github.event_name }}
           FORCE: ${{ github.event.inputs.force || 'false' }}
         run: |
+          # Scaled to 0 means paused for the cutover: helm would set
+          # replicas back to 1 and start a second writer on a stale database.
+          # A rollback scales it to 1 by hand first (the runbook), never here.
+          replicas="$(kubectl get deployment repowire-relay -n repowire -o jsonpath='{.spec.replicas}')"
+          if [ "$replicas" = "0" ]; then
+            echo "::error::the relay is scaled to 0 (paused for the Cloudflare cutover); refusing to deploy"
+            exit 1
+          fi
           live_image="$(kubectl get deployment repowire-relay -n repowire -o jsonpath='{.spec.template.spec.containers[0].image}')"
           live="${live_image##*:}"
           echo "live=$live candidate=$CANDIDATE event=$EVENT"
