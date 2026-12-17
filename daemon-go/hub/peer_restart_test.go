@@ -28,6 +28,7 @@ import (
 type fakeRuntime struct {
 	mu         sync.Mutex
 	evidence   map[string]*service.PlaceEvidence
+	unreadable error // set: its place gave no conclusive answer
 	nextPane   string
 	created    []service.SpawnConfig
 	launched   []service.SpawnConfig
@@ -80,6 +81,16 @@ func (f *fakeRuntime) Probe(paneID string) *service.PlaceEvidence {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.evidence[paneID]
+}
+
+// ProbeConclusive is Probe, or unreadable when set: tmux gave no answer.
+func (f *fakeRuntime) ProbeConclusive(pane proto.Pane) (*service.PlaceEvidence, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.unreadable != nil {
+		return nil, f.unreadable
+	}
+	return f.evidence[pane.ID], nil
 }
 
 func (f *fakeRuntime) Args(pid int) ([]string, bool) {

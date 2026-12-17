@@ -85,6 +85,26 @@ func (r routedContainer) Launch(cfg SpawnConfig) (SpawnResult, error) {
 func (r routedContainer) Stop(id string) bool            { return r.plugFor(id).Stop(id) }
 func (r routedContainer) Probe(id string) *PlaceEvidence { return r.plugFor(id).Probe(id) }
 
+// ConclusiveProber is a plug whose probe tells a place it says is gone
+// (nil, nil) from one it could not read (an error), for destructive proof.
+type ConclusiveProber interface {
+	ProbeConclusive(pane proto.Pane) (*PlaceEvidence, error)
+}
+
+// ProbeConclusive asks pane's own plug; a plug without a conclusive probe
+// answers as Probe does.
+func (r routedContainer) ProbeConclusive(pane proto.Pane) (*PlaceEvidence, error) {
+	return probeConclusive(r.plugFor(pane.ID), pane)
+}
+
+// probeConclusive is c's conclusive probe of pane, or its Probe.
+func probeConclusive(c Container, pane proto.Pane) (*PlaceEvidence, error) {
+	if cp, ok := c.(ConclusiveProber); ok {
+		return cp.ProbeConclusive(pane)
+	}
+	return c.Probe(pane.ID), nil
+}
+
 // PlaceGone asks the daemon's own server, tmux or rex by the id, whether
 // place id is gone; sure only on that server's own answer.
 func PlaceGone(id string) (gone, sure bool, err error) {

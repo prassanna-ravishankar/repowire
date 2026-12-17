@@ -57,12 +57,39 @@ func (s *SpawnService) DestructivePaneProof(proc ProcessControl, p *proto.Peer) 
 func (s *SpawnService) paneProof(proc ProcessControl, p *proto.Peer) DestructiveProof {
 	pane := proto.PeerPane(p)
 	if !proto.IsRexBlock(pane.ID) {
-		return s.placeProof(proc, p, s.Ownership(), s.Container().Probe)
+		return s.tmuxProof(proc, p, pane)
 	}
 	ev, err := rexEvidence(pane.ID)
 	if err != nil {
 		return DestructiveProof{PaneID: pane.ID, TmuxSession: derefStr(p.TmuxSession), ErrCode: "rex_unavailable", Retryable: true,
 			Hint: "rex did not answer for this block (" + err.Error() + "), so Repowire cannot tell whether it still holds the agent it spawned or a block a restarted rex server restored. Nothing was stopped and the peer stays registered; retry once rex answers."}
+	}
+	probe := func(id string) *PlaceEvidence {
+		if id == pane.ID {
+			return ev
+		}
+		return s.Container().Probe(id)
+	}
+	proof := s.placeProof(proc, p, s.Ownership().Seeing(pane.ID, ev), probe)
+	if proof.PaneID == pane.ID {
+		proof.Evidence = ev
+	}
+	return proof
+}
+
+// tmuxProof is paneProof for a tmux pane on the daemon's own server: the pane
+// is read once, conclusively, and judged by that reading. A pane tmux did not
+// answer for is a retryable refusal: kill keeps the peer, as for rex (#1496).
+// A peer with no pane, or one on another server, is refused or judged as
+// before.
+func (s *SpawnService) tmuxProof(proc ProcessControl, p *proto.Peer, pane proto.Pane) DestructiveProof {
+	if pane.ID == "" || !pane.Same(LocalPane(pane.ID)) {
+		return s.placeProof(proc, p, s.Ownership(), s.Container().Probe)
+	}
+	ev, err := probeConclusive(s.Container(), pane)
+	if err != nil {
+		return DestructiveProof{PaneID: pane.ID, TmuxSession: derefStr(p.TmuxSession), ErrCode: "tmux_unavailable", Retryable: true,
+			Hint: "tmux did not answer for this pane (" + err.Error() + "), so Repowire cannot tell whether the agent still runs there. Nothing was stopped and the peer stays registered; retry once tmux answers."}
 	}
 	probe := func(id string) *PlaceEvidence {
 		if id == pane.ID {

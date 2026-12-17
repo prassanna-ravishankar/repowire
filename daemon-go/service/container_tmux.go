@@ -186,14 +186,22 @@ func realProbeTmuxPane(paneID string) *PlaceEvidence {
 	if paneID == "" {
 		return nil
 	}
-	cmd, cancel := TmuxCommand("display-message", "-t", paneID, "-p",
-		"#{session_name}\t#{window_id}\t#{window_name}\t#{pane_current_path}\t#{pane_pid}\t#{window_panes}\t#{start_time}")
+	cmd, cancel := TmuxCommand("display-message", "-t", paneID, "-p", tmuxEvidenceFormat)
 	defer cancel()
 	out, err := cmd.Output()
 	if err != nil {
 		return nil
 	}
-	parts := strings.Split(strings.TrimRight(string(out), "\n"), "\t")
+	return tmuxEvidenceFrom(paneID, strings.TrimRight(string(out), "\n"))
+}
+
+// tmuxEvidenceFormat is the pane evidence display-message prints.
+const tmuxEvidenceFormat = "#{session_name}\t#{window_id}\t#{window_name}\t#{pane_current_path}\t#{pane_pid}\t#{window_panes}\t#{start_time}"
+
+// tmuxEvidenceFrom parses tmuxEvidenceFormat's line for paneID, or nil when
+// its fields are incomplete.
+func tmuxEvidenceFrom(paneID, line string) *PlaceEvidence {
+	parts := strings.Split(line, "\t")
 	if len(parts) < 6 || parts[0] == "" || parts[1] == "" || parts[2] == "" || parts[4] == "" {
 		return nil
 	}
@@ -217,6 +225,80 @@ func realProbeTmuxPane(paneID string) *PlaceEvidence {
 		RootPID:     rootPID,
 		Epoch:       serverStart,
 	}
+}
+
+// ProbeConclusive is Probe for a destructive proof (#1496): it tells a pane
+// tmux says is gone (nil, nil) from one tmux did not answer for (an error),
+// which Probe reads alike as nil. Gone is only what tmux positively reports:
+// no such pane on the server that answered, or no server at the pane's own
+// recorded socket. No server at any other path, or at a pane whose socket
+// was never recorded, is not evidence: a wrong path must not read as gone.
+func (tmuxContainer) ProbeConclusive(pane proto.Pane) (*PlaceEvidence, error) {
+	cmd, cancel := TmuxCommand("display-message", "-t", pane.ID, "-p", "#{pane_id}\t"+tmuxEvidenceFormat)
+	defer cancel()
+	out, err := cmd.Output()
+	if err != nil {
+		if tmuxSaysGone(err, pane.Socket) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("tmux did not answer for %s: %w%s", pane.ID, err, tmuxStderr(err))
+	}
+	id, line, _ := strings.Cut(strings.TrimRight(string(out), "\n"), "\t")
+	if id != pane.ID {
+		return nil, nil // the server answered without that pane (tmux prints empty fields)
+	}
+	if ev := tmuxEvidenceFrom(pane.ID, line); ev != nil {
+		return ev, nil
+	}
+	return nil, fmt.Errorf("tmux gave unreadable evidence for %s: %q", pane.ID, line)
+}
+
+// tmuxSaysGone reports whether tmux's failure says the pane is gone: the
+// server has no such pane, or no server listens at socket, the pane's own
+// recorded socket ("" never matches).
+func tmuxSaysGone(err error, socket string) bool {
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) {
+		return false
+	}
+	stderr := strings.TrimSpace(string(exit.Stderr))
+	if strings.Contains(stderr, "can't find pane") || strings.Contains(stderr, "can't find window") {
+		return true
+	}
+	path, ok := tmuxNoServerAt(stderr)
+	return ok && socket != "" && proto.CanonicalSocket(path) == proto.CanonicalSocket(socket)
+}
+
+// tmuxNoServerAt is the socket path tmux found no server at, from its
+// diagnostic: "no server running on <path>" (Linux), or "error connecting
+// to <path> (No such file or directory)" or "(Connection refused)" (a socket
+// with no server). Any other connect error (a path that is not a socket, no
+// permission) is not one.
+func tmuxNoServerAt(stderr string) (string, bool) {
+	for _, line := range strings.Split(stderr, "\n") {
+		if path, ok := strings.CutPrefix(line, "no server running on "); ok {
+			return strings.TrimSpace(path), true
+		}
+		rest, ok := strings.CutPrefix(line, "error connecting to ")
+		if !ok {
+			continue
+		}
+		for _, why := range []string{" (No such file or directory)", " (Connection refused)"} {
+			if path, ok := strings.CutSuffix(strings.TrimSpace(rest), why); ok {
+				return path, true
+			}
+		}
+	}
+	return "", false
+}
+
+// tmuxStderr is tmux's diagnostic in err, for an error message.
+func tmuxStderr(err error) string {
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && len(exit.Stderr) > 0 {
+		return ": " + strings.TrimSpace(string(exit.Stderr))
+	}
+	return ""
 }
 
 // tmuxQuery returns trimmed stdout, preserving stderr diagnostics on failure.
