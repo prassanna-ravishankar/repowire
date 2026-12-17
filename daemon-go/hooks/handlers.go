@@ -1,6 +1,7 @@
 package hooks
 
 import (
+	"encoding/json"
 	"flag"
 	"fmt"
 	"net/http"
@@ -25,7 +26,7 @@ var (
 
 func Run(args []string) int {
 	if len(args) == 0 {
-		errf("usage: repowire hook <session|stop|prompt|notification|pretooluse>")
+		errf("usage: repowire hook <session|stop|prompt|notification|pretooluse|spawn-hint>")
 		return 2
 	}
 	name := args[0]
@@ -35,6 +36,7 @@ func Run(args []string) int {
 	flags := flag.NewFlagSet("hook "+name, flag.ContinueOnError)
 	backend := flags.String("backend", "claude-code", "agent backend")
 	remindersOnly := flags.Bool("reminders-only", false, "only block on unacked asks")
+	project := flags.String("path", "", "spawn-hint: the runtime's project path (default: the working directory)")
 	if flags.Parse(args[1:]) != nil {
 		return 2
 	}
@@ -49,10 +51,29 @@ func Run(args []string) int {
 		return runNotification()
 	case "pretooluse":
 		return runPreToolUse(*backend)
+	case "spawn-hint":
+		return runSpawnHint(*project, *backend)
 	default:
 		errf("unknown hook %q", name)
 		return 2
 	}
+}
+
+// runSpawnHint claims this runtime's spawn hint, by ConsumeSpawnHint from its
+// own place, and prints it as JSON ("null" for none). It is how a runtime
+// whose integration is not written in Go (Pi) claims one, so the claim rule
+// lives only here (#1542).
+func runSpawnHint(project, backend string) int {
+	if project == "" {
+		project = mustGetwd()
+	}
+	raw, err := json.Marshal(ConsumeSpawnHint(project, backend, ownPane()))
+	if err != nil {
+		errf("spawn-hint: %v", err)
+		return 1
+	}
+	fmt.Println(string(raw))
+	return 0
 }
 
 func runSession(backend string) int {

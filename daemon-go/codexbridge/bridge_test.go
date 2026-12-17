@@ -550,7 +550,7 @@ func TestBridgeWaitsForSharedAppServerAndReconnects(t *testing.T) {
 // writeRestartHint queues the spawn hint a peer restart leaves for peerID.
 func writeRestartHint(t *testing.T, cwd, peerID, pane string, server ...string) {
 	t.Helper()
-	abs, _ := filepath.Abs(cwd)
+	abs, _ := filepath.EvalSymlinks(cwd) // the daemon keys hints by the resolved path
 	sum := sha256.Sum256([]byte(abs + "::codex"))
 	dir := filepath.Join(os.Getenv("HOME"), ".cache", "repowire", "spawn-hints")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -1148,7 +1148,7 @@ func TestRegisterNamesTheHintedPlacesServer(t *testing.T) {
 // writeSpawnHint queues a fresh spawn's hint (no peer id) for pane on server.
 func writeSpawnHint(t *testing.T, cwd, pane, circle string, server ...string) {
 	t.Helper()
-	abs, _ := filepath.Abs(cwd)
+	abs, _ := filepath.EvalSymlinks(cwd) // the daemon keys hints by the resolved path
 	sum := sha256.Sum256([]byte(abs + "::codex"))
 	target := filepath.Join(os.Getenv("HOME"), ".cache", "repowire", "spawn-hints", hex.EncodeToString(sum[:])[:16]+".json")
 	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {

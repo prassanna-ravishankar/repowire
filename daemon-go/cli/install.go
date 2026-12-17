@@ -685,8 +685,18 @@ func pluginAsset(name string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return strings.Replace(source, toolManifestMarker, string(manifest), 1), nil
+	source = strings.Replace(source, toolManifestMarker, string(manifest), 1)
+	if strings.Count(source, binaryMarker) > 1 {
+		return "", fmt.Errorf("%s plugin asset has more than one binary marker", name)
+	}
+	binary, _ := json.Marshal(executable())
+	return strings.Replace(source, binaryMarker, string(binary), 1), nil
 }
+
+// binaryMarker is where a plugin takes the repowire binary setup records,
+// so it runs the same build as the hooks (Pi claims its spawn hint with
+// `repowire hook spawn-hint`, #1542).
+const binaryMarker = `/*REPOWIRE_BINARY*/"repowire"`
 
 func removeIfExists(path string) error {
 	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {

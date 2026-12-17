@@ -66,7 +66,8 @@ const DAEMON_URL = process.env.REPOWIRE_DAEMON_URL || "http://127.0.0.1:8377";
 const DAEMON_WS_URL = process.env.REPOWIRE_DAEMON_WS_URL || "ws://127.0.0.1:8377/ws";
 const AUTH_TOKEN = repowireAuthToken();
 const MAX_RECONNECT_ATTEMPTS = 50;
-const SPAWN_HINT_TTL_MS = 300_000;
+// The repowire binary setup recorded (baked in by setup).
+const REPOWIRE_BINARY: string = /*REPOWIRE_BINARY*/"repowire";
 
 // Module state (process-wide, not per-session).
 let projectPath: string = process.cwd();
@@ -81,34 +82,23 @@ function tmuxSocket(): string {
   return (process.env.TMUX ?? "").split(",")[0];
 }
 
-// Spawn hint consumer. Matches repowire/spawn_hints.py: hash key is
-// sha256(`${resolved_path}::${backend}`).slice(0,16), file is JSON with
-// {path, backend, circle, role?, ts}. Read once at startup; delete on use.
-// Uses fs.realpathSync to canonicalize symlinks the same way Python's
-// Path.resolve() does — Node's path.resolve() is purely lexical and would
-// produce a different hash key for symlinked workspace paths.
+// Spawn hint consumer. The recorded repowire binary claims it with the same
+// rule as every other runtime (this pane's hint, or with no pane the oldest
+// whose pane is still there; the rest stay queued for their runtimes), so
+// the rule lives only in Go (#1542).
 function consumeSpawnHint(projectPath: string, backend: string): { circle?: string; role?: string } | null {
   try {
-    let resolved: string;
-    try {
-      resolved = fs.realpathSync(projectPath);
-    } catch {
-      resolved = path.resolve(projectPath);
-    }
-    const raw = `${resolved}::${backend}`;
-    const key = crypto.createHash("sha256").update(raw).digest("hex").slice(0, 16);
-    const hintPath = path.join(os.homedir(), ".cache", "repowire", "spawn-hints", `${key}.json`);
-    if (!fs.existsSync(hintPath)) return null;
-    const data = JSON.parse(fs.readFileSync(hintPath, "utf-8")) as {
-      circle?: unknown; role?: unknown; ts?: unknown;
-    };
-    try { fs.unlinkSync(hintPath); } catch { /* best-effort */ }
-    if (typeof data.ts !== "number") return null;
-    if (Date.now() - data.ts * 1000 > SPAWN_HINT_TTL_MS) return null;
-    const out: { circle?: string; role?: string } = {};
-    if (typeof data.circle === "string" && data.circle) out.circle = data.circle;
-    if (typeof data.role === "string" && data.role) out.role = data.role;
-    return out;
+    const { execFileSync } = require("child_process");
+    const out = execFileSync(REPOWIRE_BINARY, ["hook", "spawn-hint", "--backend", backend, "--path", projectPath], {
+      encoding: "utf-8",
+      timeout: 15_000,
+    });
+    const data = JSON.parse(out) as { circle?: unknown; role?: unknown } | null;
+    if (!data) return null;
+    const hint: { circle?: string; role?: string } = {};
+    if (typeof data.circle === "string" && data.circle) hint.circle = data.circle;
+    if (typeof data.role === "string" && data.role) hint.role = data.role;
+    return hint;
   } catch (e) {
     console.debug("[repowire] consumeSpawnHint failed:", e);
     return null;
@@ -731,7 +721,6 @@ export default async function repowireExtension(pi: ExtensionAPI) {
 
   // Consume spawn hint: recovers `role` (and `circle` as fallback when tmux
   // derivation failed) for peers spawned via `spawn_peer` (e.g. orchestrator).
-  // Hint file is one-shot (deleted on read) and TTL-bounded.
   const hint = consumeSpawnHint(projectPath, "pi");
   if (hint) {
     if (hint.role) role = hint.role;

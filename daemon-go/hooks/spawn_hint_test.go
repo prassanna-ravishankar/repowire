@@ -5,8 +5,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -18,7 +20,7 @@ const testHintServer = "/nonexistent-repowire-test/tmux-0/default"
 // queueHints writes hints for (cwd, codex), oldest first, each naming a pane.
 func queueHints(t *testing.T, cwd string, panes ...string) string {
 	t.Helper()
-	sum := sha256.Sum256([]byte(cwd + "::codex"))
+	sum := sha256.Sum256([]byte(resolvedPath(t, cwd) + "::codex"))
 	target := cachePath("spawn-hints", hex.EncodeToString(sum[:])[:16]+".json")
 	if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
 		t.Fatal(err)
@@ -212,4 +214,90 @@ func TestAHintQueuedDuringAClaimSurvivesIt(t *testing.T) {
 	if got := fmt.Sprint(queuedPanes(t, target)); got != "[%30]" {
 		t.Fatalf("queue = %s, want the hint queued during the claim kept", got)
 	}
+}
+
+// `repowire hook spawn-hint` is how Pi claims its hint (#1542): it prints the
+// hint for the caller's own pane and leaves the rest queued, by the same rule
+// as every Go reader, where Pi's own reader used to take the whole queue.
+func TestTheSpawnHintCommandClaimsTheCallersPane(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("TMUX", testSocket+",1,0")
+	t.Setenv("TMUX_PANE", "%24")
+	cwd := t.TempDir()
+	sum := sha256.Sum256([]byte(resolvedPath(t, cwd) + "::pi"))
+	target := cachePath("spawn-hints", hex.EncodeToString(sum[:])[:16]+".json")
+	if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	now := float64(time.Now().Unix())
+	raw, _ := json.Marshal([]map[string]any{
+		{"circle": "first", "pane_id": "%22", "ts": now},
+		{"circle": "second", "role": "orchestrator", "pane_id": "%24", "ts": now},
+	})
+	if err := os.WriteFile(target, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stubGone(t)
+
+	out := captureStdout(t, func() {
+		if code := Run([]string{"spawn-hint", "--backend", "pi", "--path", cwd}); code != 0 {
+			t.Fatalf("exit %d", code)
+		}
+	})
+	var hint map[string]any
+	if err := json.Unmarshal([]byte(out), &hint); err != nil || hint["role"] != "orchestrator" || hint["pane_id"] != "%24" {
+		t.Fatalf("printed %q (%v), want pane %%24's hint", out, err)
+	}
+	queue, _ := os.ReadFile(target)
+	if !strings.Contains(string(queue), `"first"`) || strings.Contains(string(queue), `"second"`) {
+		t.Fatalf("queue = %s, want only the other spawn's hint left", queue)
+	}
+	if out := captureStdout(t, func() { Run([]string{"spawn-hint", "--backend", "pi", "--path", cwd}) }); strings.TrimSpace(out) != "null" {
+		t.Fatalf("with no hint for its pane it printed %q, want null", out)
+	}
+}
+
+// The daemon keys a hint by its path with symlinks resolved; a runtime that
+// reaches the project through a symlink (/tmp on macOS) still finds it.
+func TestAHintIsFoundThroughASymlinkedPath(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	real := t.TempDir()
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	resolved, err := filepath.EvalSymlinks(real)
+	if err != nil {
+		t.Fatal(err)
+	}
+	queueHints(t, resolved, "%24")
+	stubGone(t)
+	if hint := ConsumeSpawnHint(link, "codex", proto.Pane{ID: "%24"}); hint == nil {
+		t.Fatal("the hint was not found through the symlink")
+	}
+}
+
+// resolvedPath is path as the daemon keys its hints (service.NormPath).
+func resolvedPath(t *testing.T, path string) string {
+	t.Helper()
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resolved
+}
+
+func captureStdout(t *testing.T, fn func()) string {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous := os.Stdout
+	os.Stdout = w
+	defer func() { os.Stdout = previous }()
+	fn()
+	w.Close()
+	out, _ := io.ReadAll(r)
+	return string(out)
 }

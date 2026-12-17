@@ -723,7 +723,13 @@ const (
 )
 
 func takeSpawnHint(path, backend string, choose func(map[string]any) hintVerdict) map[string]any {
-	abs, err := filepath.Abs(path)
+	// The daemon keys a hint by the path with its symlinks resolved
+	// (service.NormPath); a runtime's working directory may name it through
+	// a symlink (/tmp on macOS).
+	abs, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		abs, err = filepath.Abs(path)
+	}
 	if err != nil {
 		abs = path
 	}
