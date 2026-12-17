@@ -230,11 +230,9 @@ func TestOAuthRegistrationRateFairnessAndProxyTrust(t *testing.T) {
 		t.Fatal("attacker exhausted another client's budget")
 	}
 	limit = newOAuthRegistrationLimit()
-	limit.proxy = mustProxy(t, "gclb", "192.0.2.10", "")
+	limit.proxy = mustProxy(t, proxyWorker, testEdgeSecret)
 	trustedRequest := func(ip string) *http.Request {
-		r := request("35.191.1.2:1000", ip)
-		r.Header.Set("X-Forwarded-For", "172.64.1.2, 192.0.2.10")
-		return r
+		return limit.proxy.atDoor(edgeRequest("10.0.0.2:1000", testEdgeSecret, ip))
 	}
 	for i := 0; i < 5; i++ {
 		if !limit.allow(trustedRequest("198.51.100.1")) {

@@ -172,10 +172,8 @@ new client authorization. Omit the issuer to leave relay MCP disabled.
 Persist `/data` across container replacement and restrict database access. The
 hosted relay runs in a Cloudflare Container, whose disk is wiped on each restart,
 so Litestream streams its database to R2 and restores it at start
-(`deploy/cloudflare/`). The GKE Helm chart, the hosted relay's rollback until the
-native relay switch, provisions a retained PVC and uses one replica with a Recreate strategy.
-It rejects multiple replicas with OAuth enabled: live tunnel ownership and the
-SQLite store are not a distributed service. Back up the database as sensitive
+(`deploy/cloudflare/`). Run one relay process per database: live tunnel ownership
+and the SQLite store are not a distributed service. Back up the database as sensitive
 state. Losing it invalidates app registrations, grants, and refresh tokens.
 
 The relay must be reachable by the MCP client, and the agent machine must maintain
@@ -195,17 +193,6 @@ Registration is rate-limited per IPv4 address or IPv6 /64 (five initial requests
 replenishing one per minute), with a separate global ceiling. The default
 `REPOWIRE_RELAY_OAUTH_PROXY_MODE=direct` ignores forwarding headers.
 
-For a Google global external Application Load Balancer with direct instance-group
-or zonal NEG backends, set `REPOWIRE_RELAY_OAUTH_PROXY_MODE=gclb` and
-`REPOWIRE_RELAY_OAUTH_GCLB_FORWARDING_IP` to its forwarding-rule IP (Helm:
-`oauth.proxyMode` and `oauth.gclbForwardingIP`). The relay checks the socket against
-Google's published GFE ranges, then reads only the two entries Google appends to
-`X-Forwarded-For`, verifying the final entry matches that configured IP. The
-connecting source determines the bucket. Only when that source is in Cloudflare's
-published ranges may `CF-Connecting-IP` supply the visitor address. Thus callers
-bypassing Cloudflare cannot forge their rate-limit identity with that header.
-Missing or malformed headers fall back to the last verified source address.
-
 For a relay run in a Cloudflare Container behind its own Worker, set
 `REPOWIRE_RELAY_OAUTH_PROXY_MODE=cloudflare-worker` and
 `REPOWIRE_RELAY_EDGE_SECRET` to a secret of at least 32 bytes that the Worker
@@ -220,20 +207,16 @@ names a caller's address (`X-Forwarded-For`, `X-Forwarded-Proto`,
 daemon check reads an address the caller's side chose.
 
 A proxy mode that is set but unusable stops the relay from starting, with or
-without OAuth: an unknown mode, `gclb` without a valid forwarding IP, or
-`cloudflare-worker` without a secret of at least 32 printable ASCII characters
+without OAuth: an unknown mode (including `gclb`, the Google load balancer mode
+removed on 2026-12-17), or `cloudflare-worker` without a secret of at least 32 printable ASCII characters
 and no spaces. Falling back to socket addresses behind a proxy would put every
 caller in one rate-limit bucket. With no mode set the relay uses `direct`.
 
 The same setting decides the address for the new-key limit, pairing claims and
 the network shown in refused-key logs.
 
-The hosted relay runs in `cloudflare-worker` mode. Its GKE deployment (the
-rollback until the native relay switch) uses `gclb`, with the gateway IP read
-from Kubernetes by `relay.yml`.
-Self-hosted defaults and local daemon MCP remain unchanged. A sidecar proxy or
-regional load balancer needs a different trust configuration; do not enable this
-mode for either. Provider CIDRs are embedded from published lists checked on
-2026-10-07; update them when the providers change their ranges. There is no runtime
-network dependency or background polling. These addresses affect rate limiting
+The hosted relay runs in `cloudflare-worker` mode.
+Self-hosted defaults and local daemon MCP remain unchanged. Behind any other
+proxy or load balancer, use `direct`: the relay then limits by the proxy's
+address, since it believes no forwarding header it cannot verify. These addresses affect rate limiting
 only, never authentication or mesh identity.

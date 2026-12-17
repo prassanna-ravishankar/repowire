@@ -6,14 +6,10 @@ The relay is the optional hosted or self-hosted bridge for remote dashboard and 
 
 ### Long responses through the hosted relay
 
-The hosted relay runs on Cloudflare (below) since 2026-12-17. On GKE, the
-stage-1 rollback until the native relay switch, it sits behind a Google load
-balancer, which ends any response still open after its backend timeout. The
-chart sets that to an hour
-(`relay.backendTimeoutSec`, through a `GCPBackendPolicy`); the default would be
-30 seconds, which cut every event stream. A client reopens a closed stream with
-`?since=<last event id>` and receives only what it missed. The daemon tunnel is
-a WebSocket, where the timeout is an idle limit that its pings keep from firing.
+A proxy in front of the relay may end a response that stays open too long. A
+client reopens a closed event stream with `?since=<last event id>` and receives
+only what it missed. The daemon tunnel is a WebSocket, whose pings keep an idle
+limit from firing.
 
 ### Deploying the hosted relay
 
@@ -24,37 +20,9 @@ Container (`deploy/cloudflare/`, `wrangler deploy --env production`), described
 under "On Cloudflare" below. Its Worker also serves the dashboard's static files
 (built from `web/`), so a dashboard change ships with a Worker deploy.
 
-> **GKE is the rollback only.** `.github/workflows/relay.yml` deploys the GKE
-> relay. It runs only by hand, and it refuses while the GKE deployment is scaled
-> to 0. The rules below apply only if a rollback brings GKE back; GKE's relay is
-> retired after the native relay switch.
-
-- **A push to `main`** deploys at once when it changes the relay server
-  (`daemon-go/relayserver/**`), the entry file and Go dependencies
-  (`daemon-go/main.go`, `go.mod`, `go.sum`), the hosted dashboard (`web/**`),
-  the `Dockerfile` and `.dockerignore`, the chart, or the workflow.
-- **The hosted dashboard is the relay's.** `repowire.io/dashboard` hands off to
-  the relay, which serves the dashboard built into its image. `web.yml` deploys
-  the landing site (`repowire-web`), not the dashboard you sign in to. A merge
-  that touches `web/` therefore deploys the relay.
-- **Everything else in the image** (the CLI, config and daemon packages) waits
-  for the next deploy, which is one of:
-  - a release tag (`v*`);
-  - a manual run (`gh workflow run relay.yml`);
-  - the daily run, scheduled for 04:00 UTC, which deploys only if the image's
-    inputs changed since the commit that is live. GitHub may run a schedule
-    hours late or skip it under load (on 2026-12-01 it ran at 22:11 UTC; on
-    2026-12-02 it did not run), so treat it as a backstop, not a deadline.
-- **Check what is served, not the run.** After a deploy, open the hosted
-  dashboard and look for something only the new build has; a green run or a 200
-  does not show which build is serving.
-- **Every deploy:**
-  - builds and deploys one commit;
-  - runs one at a time;
-  - refuses a commit older than the live one;
-  - does nothing for the live commit, unless forced (`force` on a manual run).
-
-Pull requests build the image in CI without deploying.
+Check what is served, not the run: after a deploy, look for something only the
+new build has; a 200 does not show which build is serving. The GKE relay's
+workflow and Helm chart were removed on 2026-12-17 and remain in git history.
 
 **On Cloudflare (`deploy/cloudflare/`), every Worker deploy cuts the tunnels.**
 Durable Objects defer a code update for up to 300 seconds, then reset, which
@@ -122,8 +90,7 @@ never stores the key itself. Any well-formed key can dial or be registered,
 so new rows are rate-limited per client (3, then one a minute) and overall (20,
 then one a second). The client address comes from the same settings as OAuth
 registration (`REPOWIRE_RELAY_OAUTH_PROXY_MODE`: `cloudflare-worker` on the
-hosted relay, `gclb` with `REPOWIRE_RELAY_OAUTH_GCLB_FORWARDING_IP` behind
-Google's load balancer). A key over the limit is recorded on
+hosted relay, `direct` otherwise). A key over the limit is recorded on
 a later dial, and a key already in the table costs nothing. A dial over the
 limit still connects, and a key whose row cannot be written is still accepted.
 
@@ -319,22 +286,14 @@ Each push names an environment per device (`sandbox` for development builds, `pr
 
 See [Relay MCP](../reference/relay-mcp.md) for the OAuth connection flow, remote tools, token refresh and revocation, and portable/Claude plugin installation. The remote surface is a scoped companion to the local daemon MCP tools.
 
-OAuth-enabled relay deployments use one replica and a retained RWO volume. The
-Recreate rollout briefly disconnects clients while the relay pod restarts; durable
-grants survive, and daemons reconnect through their existing relay transport.
+OAuth-enabled relay deployments run one relay process on a persistent database.
+A restart briefly disconnects clients; durable grants survive, and daemons
+reconnect through their existing relay transport.
 
-The hosted deploy workflow selects `oauth.proxyMode=gclb` and reads the gateway's
-forwarding IP into `oauth.gclbForwardingIP`. Registration limits verify the GFE
-socket source and Google's appended `X-Forwarded-For` suffix. Cloudflare's visitor
-header is trusted only when the load balancer's recorded source is Cloudflare;
-direct-origin requests are limited by the IP Google recorded instead. No
-Cloudflare-only firewall or Cloud Armor policy is required for this selection.
-
-The chart defaults to `direct` for self-hosters. Startup logs state the configured
-mode. After rollout, verify registration budgets through Cloudflare and directly
-through the gateway; the pod-level header path has not been measured on the live
-service yet. Adding a sidecar or changing the gateway type requires revisiting
-this trust chain. Health checks, local daemon endpoints, and established MCP
+Registration limits follow `REPOWIRE_RELAY_OAUTH_PROXY_MODE`: `direct` (the
+default) uses the socket address and ignores forwarding headers;
+`cloudflare-worker` believes the `CF-Connecting-IP` its Worker vouches for. Startup
+logs state the configured mode. Health checks, local daemon endpoints, and established MCP
 connections do not pass through the registration limiter. See the
 [relay MCP reference](../reference/relay-mcp.md) for header fallbacks and CIDR
 maintenance.

@@ -113,6 +113,20 @@ jobs:
       - run: npm run check
       - run: npm test
 
+  # The hosted Go relay's container image (native's rollback): it builds from
+  # the repository root, so the root .dockerignore applies.
+  relay-image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/cloudflare/Dockerfile
+          push: false
+          tags: repowire-relay-cloudflare:test
+
   # The experimental channel's client (embedded in the binary by cli/install.go):
   # its tests and a strict typecheck of the shipped sources.
   channel:
@@ -150,13 +164,3 @@ jobs:
         working-directory: daemon-go/cli/assets/plugin-types
         run: bun install --frozen-lockfile && bunx tsc -p .
 
-  image:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/build-push-action@v6
-        with:
-          context: .
-          push: false
-          tags: repowire-relay:test
