@@ -445,7 +445,7 @@ func TestRestartWaitTimeoutLeavesOldRuntimeAndRelaunchesNothing(t *testing.T) {
 	if !slices.Equal(f.rt.killed, []string{"%11"}) {
 		t.Fatalf("killed = %v, want only the reserved pane", f.rt.killed)
 	}
-	if lk := out.Failed.LastKnown; lk.PIDAlive == nil || !*lk.PIDAlive || !lk.OldPaneExists || lk.NewPaneExists {
+	if lk := out.Failed.LastKnown; lk.PIDAlive == nil || !*lk.PIDAlive || lk.OldPaneExists == nil || !*lk.OldPaneExists || lk.NewPaneExists {
 		t.Fatalf("last_known = %+v", lk)
 	}
 }
@@ -1040,10 +1040,10 @@ func TestRestartCancelAfterSignalKeepsTheWindowAndReportsTheEndState(t *testing.
 		t.Fatalf("the reserved pane must survive as the window's shell; killed=%v", f.rt.killed)
 	}
 	lk := out.Failed.LastKnown
-	if lk.PIDAlive == nil || *lk.PIDAlive != f.rt.Alive(101) || lk.OldPaneExists != (f.rt.Probe(restartOldPane) != nil) || !lk.NewPaneExists {
+	if lk.PIDAlive == nil || *lk.PIDAlive != f.rt.Alive(101) || lk.OldPaneExists == nil || *lk.OldPaneExists != (f.rt.Probe(restartOldPane) != nil) || !lk.NewPaneExists {
 		t.Fatalf("last_known %+v does not match the end state (pid alive=%v)", lk, f.rt.Alive(101))
 	}
-	if *lk.PIDAlive || lk.OldPaneExists {
+	if *lk.PIDAlive || *lk.OldPaneExists {
 		t.Fatalf("the old runtime had exited: %+v", lk)
 	}
 	if _, fenced := f.h.restartFencedOffline(f.peer.PeerID, restartOldPane, 101); !fenced {

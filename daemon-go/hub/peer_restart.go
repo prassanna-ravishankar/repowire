@@ -99,7 +99,7 @@ type ResumeCheck struct {
 // RestartLastKnown is the evidence captured when a stage fails.
 type RestartLastKnown struct {
 	PIDAlive      *bool  `json:"pid_alive"`
-	OldPaneExists bool   `json:"old_pane_exists"`
+	OldPaneExists *bool  `json:"old_pane_exists"` // null: the place did not answer
 	NewPaneExists bool   `json:"new_pane_exists"`
 	PeerStatus    string `json:"peer_status,omitempty"`
 	BindingStatus string `json:"binding_status,omitempty"`
@@ -1010,9 +1010,12 @@ func (h *Hub) restartEvidence(plan *restartPlan, r *RestartResult) RestartLastKn
 	lk.BindingStatus = plan.bindingStatus
 	container := h.spawn.svc.Container()
 	// A place that did not answer the proof is not asked again: it can only
-	// stall as long once more (old_pane_exists stays false: unknown).
+	// stall as long once more, and its existence stays unknown (null).
 	if r.OldPaneID != "" && !plan.proof.Retryable {
-		lk.OldPaneExists = container.Probe(r.OldPaneID) != nil
+		exists := container.Probe(r.OldPaneID) != nil
+		lk.OldPaneExists = &exists
+	} else if r.OldPaneID == "" {
+		lk.OldPaneExists = new(bool)
 	}
 	if r.NewPaneID != "" {
 		lk.NewPaneExists = container.Probe(r.NewPaneID) != nil

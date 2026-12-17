@@ -169,4 +169,7 @@ func TestRestartRefusesAPaneTmuxDidNotAnswerFor(t *testing.T) {
 	if f.rt.probes != 0 {
 		t.Fatalf("restart probed the unanswering place again %d times", f.rt.probes)
 	}
+	if lk := out.Failed.LastKnown; lk.OldPaneExists != nil {
+		t.Fatalf("old_pane_exists = %v, want unknown (null)", *lk.OldPaneExists)
+	}
 }

@@ -107,13 +107,14 @@ func TestTmuxProbeConclusiveRefusesAnUnclearAnswer(t *testing.T) {
 		return "printf '" + socket + "\\t" + strings.ReplaceAll(id, "%", "%%") + "\\tw\\t@1\\twin\\t/tmp\\t42\\t1\\t1797516164\\n'"
 	}
 	cases := map[string]string{
-		"busy server":              "echo 'server busy' >&2; exit 1",
-		"not a socket":             "echo \"error connecting to /tmp/rw-own/sock (Socket operation on non-socket)\" >&2; exit 1",
-		"no pane, no server named": "echo \"can't find pane: %7\" >&2; exit 1",
-		"no output":                "exit 0",
-		"truncated, no pane id":    "printf '/tmp/rw-own/sock\\t\\t\\n'",
-		"another pane's id":        full("/tmp/rw-own/sock", "%8"),
-		"unreadable evidence":      "printf '/tmp/rw-own/sock\\t%%7\\tw\\t@1\\twin\\t/tmp\\tnotapid\\t1\\t1797516164\\n'",
+		"busy server":             "echo 'server busy' >&2; exit 1",
+		"not a socket":            "echo \"error connecting to /tmp/rw-own/sock (Socket operation on non-socket)\" >&2; exit 1",
+		"no pane, server unnamed": "case \"$*\" in *-t*) echo \"can't find pane: %7\" >&2; exit 1;; *) exit 1;; esac",
+		"no pane, another server": "case \"$*\" in *-t*) echo \"can't find pane: %7\" >&2; exit 1;; *) echo /tmp/rw-other/sock;; esac",
+		"no output":               "exit 0",
+		"truncated, no pane id":   "printf '/tmp/rw-own/sock\\t\\t\\n'",
+		"another pane's id":       full("/tmp/rw-own/sock", "%8"),
+		"unreadable evidence":     "printf '/tmp/rw-own/sock\\t%%7\\tw\\t@1\\twin\\t/tmp\\tnotapid\\t1\\t1797516164\\n'",
 	}
 	if !testing.Short() {
 		cases["timeout"] = "sleep 30"
@@ -190,5 +191,48 @@ func TestTmuxProbeConclusiveReadsANewlineInAPath(t *testing.T) {
 	ev, err := tmuxContainer{}.ProbeConclusive(proto.Pane{Socket: "/tmp/rw-own/sock", ID: "%7"})
 	if err != nil || ev == nil || ev.CurrentPath != "/tmp/a\nb" || ev.RootPID != 42 {
 		t.Fatalf("ProbeConclusive = %+v %v, want the pane with its two-line path", ev, err)
+	}
+}
+
+// An older tmux (3.1c) answers a missing pane "can't find pane", naming no
+// server: the server is then asked which socket it is, and the pane reads
+// gone only when it names the pane's own (Codex review of #1503).
+func TestTmuxProbeConclusiveAsksAnOlderTmuxWhichServerItIs(t *testing.T) {
+	dir := t.TempDir()
+	body := "case \"$*\" in *-t*) echo \"can't find pane: %7\" >&2; exit 1;; *) echo /tmp/rw-own/sock;; esac"
+	if err := os.WriteFile(filepath.Join(dir, "tmux"), []byte("#!/bin/sh\n"+body+"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if ev, err := (tmuxContainer{}).ProbeConclusive(proto.Pane{Socket: "/tmp/rw-own/sock", ID: "%7"}); ev != nil || err != nil {
+		t.Fatalf("ProbeConclusive = %+v %v, want gone", ev, err)
+	}
+	if _, err := (tmuxContainer{}).ProbeConclusive(proto.Pane{Socket: "/tmp/rw-else/sock", ID: "%7"}); !errors.Is(err, ErrOtherTmuxServer) {
+		t.Fatalf("another server's can't-find: %v, want ErrOtherTmuxServer", err)
+	}
+}
+
+// A tab in a field (a socket path or a window name may hold one) cannot be
+// framed: tmux's own length modifier counts display width, not bytes. The
+// answer then reads unclear, a retryable refusal, and never gone or another
+// server (Codex review of #1503).
+func TestATabInAFieldReadsUnclearNeverGoneOrForeign(t *testing.T) {
+	cases := map[string]struct{ socket, body string }{
+		"a tab in the socket":      {"/tmp/rw\town/sock", "printf '/tmp/rw\\town/sock\\t%%7\\tw\\t@1\\twin\\t/tmp\\t42\\t1\\t1797516164\\n'"},
+		"a tab in the window name": {"/tmp/rw-own/sock", "printf '/tmp/rw-own/sock\\t%%7\\tw\\t@1\\twi\\tn\\t/tmp\\t42\\t1\\t1797516164\\n'"},
+		"a tab, pane gone":         {"/tmp/rw\town/sock", "printf '/tmp/rw\\town/sock\\t\\t\\t\\t\\t\\t\\t\\t1797516164\\n'"},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "tmux"), []byte("#!/bin/sh\n"+c.body+"\n"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+			ev, err := tmuxContainer{}.ProbeConclusive(proto.Pane{Socket: c.socket, ID: "%7"})
+			if err == nil || errors.Is(err, ErrOtherTmuxServer) {
+				t.Fatalf("read as %+v, %v: want an unclear answer", ev, err)
+			}
+		})
 	}
 }

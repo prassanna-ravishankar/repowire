@@ -261,6 +261,11 @@ func (tmuxContainer) ProbeConclusive(pane proto.Pane) (*PlaceEvidence, error) {
 		if tmuxSaysGone(err, pane.Socket) {
 			return nil, nil
 		}
+		if tmuxCannotFind(err) {
+			// An older tmux (3.1c) fails a missing pane without naming its
+			// server: ask that server which socket it is.
+			return nil, tmuxOwnServerLacks(pane)
+		}
 		return nil, fmt.Errorf("tmux did not answer for %s: %w%s", pane.ID, err, tmuxStderr(err))
 	}
 	answer := strings.TrimSuffix(string(out), "\n")
@@ -283,6 +288,35 @@ func (tmuxContainer) ProbeConclusive(pane proto.Pane) (*PlaceEvidence, error) {
 		return ev, nil
 	}
 	return nil, fmt.Errorf("tmux gave unreadable evidence for %s: %q", pane.ID, line)
+}
+
+// tmuxCannotFind reports whether tmux's failure is its diagnostic for a pane
+// or window its server does not have ("can't find pane: %9"), which names
+// no server.
+func tmuxCannotFind(err error) bool {
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) {
+		return false
+	}
+	stderr := strings.TrimSpace(string(exit.Stderr))
+	return strings.HasPrefix(stderr, "can't find pane") || strings.HasPrefix(stderr, "can't find window")
+}
+
+// tmuxOwnServerLacks is the reading of a "can't find" answer: nil (gone) when
+// the server that gave it names itself the pane's own socket, an
+// *OtherTmuxServerError when it names another, else an error.
+func tmuxOwnServerLacks(pane proto.Pane) error {
+	cmd, cancel := TmuxCommand("display-message", "-p", "#{socket_path}")
+	defer cancel()
+	out, err := cmd.Output()
+	socket := strings.TrimSuffix(string(out), "\n")
+	switch {
+	case err != nil || socket == "":
+		return fmt.Errorf("tmux could not find %s and did not say which server it is: %v%s", pane.ID, err, tmuxStderr(err))
+	case proto.CanonicalSocket(socket) != proto.CanonicalSocket(pane.Socket):
+		return &OtherTmuxServerError{Pane: pane.ID, Socket: socket}
+	}
+	return nil
 }
 
 // tmuxSaysGone reports whether tmux's failure says the pane is gone: no
