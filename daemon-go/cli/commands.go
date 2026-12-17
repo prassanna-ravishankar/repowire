@@ -3,6 +3,7 @@ package cli
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -491,7 +492,14 @@ func peerCommand(c *client, argv []string) int {
 			printJSON(result)
 			return 0
 		}
-		id := first(a.string("peer-id", ""), a.string("name", ""), codexThreadPeer(c))
+		id := first(a.string("peer-id", ""), a.string("name", ""))
+		if id == "" {
+			thread, err := codexThreadPeer(c)
+			if err != nil {
+				return fatal(err)
+			}
+			id = thread
+		}
 		lookup := ""
 		if pane := hooks.OwnPane(); pane.ID != "" && id == "" {
 			lookup = pane.LookupPath()
@@ -613,22 +621,30 @@ func peerPoll(c *client, a args, path, key string) int {
 }
 
 // codexThreadPeer is the peer of the Codex thread this shell runs in, when
-// the daemon knows it: a Codex App Server thread has no pane, and a pane it
-// inherited may be another agent's, so the thread comes first.
-func codexThreadPeer(c *client) string {
+// the daemon knows it: a Codex App Server thread has no pane, and a pane or
+// rex block it inherited may be another agent's, so the thread comes first.
+// "" when the thread has no recorded peer or the daemon answers 404 for it;
+// any other failure is an error, so a caller never falls back to an
+// inherited place's agent while the thread's own peer may exist.
+func codexThreadPeer(c *client) (string, error) {
 	id := hooks.CodexThreadPeerID(os.Getenv("CODEX_THREAD_ID"))
 	if id == "" {
-		return ""
+		return "", nil
 	}
-	if _, err := c.request(http.MethodGet, "/peers/"+url.PathEscape(id), nil); err != nil {
-		return ""
+	_, err := c.request(http.MethodGet, "/peers/"+url.PathEscape(id), nil)
+	var de *daemonError
+	if errors.As(err, &de) && de.status == http.StatusNotFound {
+		return "", nil
 	}
-	return id
+	if err != nil {
+		return "", fmt.Errorf("could not look up this Codex thread's peer %s: %w (pass --peer NAME)", id, err)
+	}
+	return id, nil
 }
 
 func cliPeerIdentity(c *client) (string, error) {
-	if id := codexThreadPeer(c); id != "" {
-		return id, nil
+	if id, err := codexThreadPeer(c); id != "" || err != nil {
+		return id, err
 	}
 	place := hooks.OwnPane()
 	pane := place.ID

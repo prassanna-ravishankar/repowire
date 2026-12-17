@@ -137,6 +137,31 @@ func TestMailOwnerIsTheCodexThreadBeforeTheRexBlock(t *testing.T) {
 	}
 }
 
+// A failed lookup of the thread's known peer stops the command: falling back
+// to the inherited block would act as another agent (#1491 review).
+func TestMailOwnerStopsWhenTheCodexThreadLookupFails(t *testing.T) {
+	asPerson(t)
+	inRexBlock(t)
+	t.Setenv("HOME", t.TempDir())
+	if err := hooks.WriteRuntimeIdentity("codex", "thread-a", map[string]any{"birth_certificate": map[string]any{"peer_id": "repow-1-thread", "nonce": "n"}}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CODEX_THREAD_ID", "thread-a")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/peers/repow-1-thread" {
+			w.WriteHeader(http.StatusInternalServerError)
+			_ = json.NewEncoder(w).Encode(map[string]any{"detail": "boom"})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"peer_id": "repow-1-block"})
+	}))
+	defer server.Close()
+	owner, _, err := mailOwner(&client{base: server.URL, http: server.Client()}, nil)
+	if err == nil {
+		t.Fatalf("mailOwner = %+v, want an error, not the block's agent", owner)
+	}
+}
+
 // fakeDaemon answers the pane lookup with paneStatus (200 names an agent)
 // and records every other request with its body.
 func fakeDaemon(t *testing.T, paneStatus int) (*client, *[]string) {

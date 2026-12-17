@@ -303,7 +303,9 @@ func mailOwner(c *client, argv []string) (mailbox, []string, error) {
 	}
 	// A Codex thread comes before the place, as for the sender identity: a
 	// pane or rex block it inherited may be another agent's (#1491 review).
-	if id := codexThreadPeer(c); id != "" {
+	if id, err := codexThreadPeer(c); err != nil {
+		return mailbox{}, nil, err
+	} else if id != "" {
 		return mailbox{id: id, name: id}, rest, nil
 	}
 	refuse := func(why string) (mailbox, []string, error) {
