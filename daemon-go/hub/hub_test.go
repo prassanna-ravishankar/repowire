@@ -342,7 +342,7 @@ func TestHandleWSNormalizesPath(t *testing.T) {
 
 func TestHandleWSRejectsFreshPanelessOrchestrator(t *testing.T) {
 	h := newTestHub(t)
-	ownership := service.NewFileOwnership("test-host", func(string) *service.PlaceEvidence { return nil })
+	ownership := service.NewFileOwnership("test-host", func(proto.Pane) (*service.PlaceEvidence, error) { return nil, nil })
 	h.WithSpawn(service.NewSpawnService(nil, ownership, nil, nil), nil, nil, "test-host", proto.CircleBoundarySession)
 	srv := httptest.NewServer(http.HandlerFunc(h.HandleWS))
 	defer srv.Close()

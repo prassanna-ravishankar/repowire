@@ -2,11 +2,9 @@ package service
 
 import (
 	"context"
-	"strconv"
 	"strings"
 
 	"github.com/repowire/repowire/daemon-go/proto"
-	"github.com/repowire/repowire/daemon-go/rexcmd"
 )
 
 // Container is the socket that owns a spawned agent's execution: where it
@@ -30,9 +28,12 @@ type Container interface {
 	// Stop removes the place and what runs in it; true on success. Callers
 	// prove ownership first.
 	Stop(placeID string) bool
-	// Probe returns live evidence for a place, or nil when it is gone or the
-	// plug cannot tell.
-	Probe(placeID string) *PlaceEvidence
+	// Probe reads a place once (#1496): its live evidence; nil, nil when the
+	// place's own server says it is gone; or an error when the plug could not
+	// tell, which says nothing about the place. A destructive caller refuses
+	// on an error (retryable), and any other keeps what it knew: an error is
+	// never read as gone.
+	Probe(place proto.Pane) (*PlaceEvidence, error)
 }
 
 // NewContainer is the daemon's Container: new places go to the plug kind
@@ -82,29 +83,17 @@ func (r routedContainer) Launch(cfg SpawnConfig) (SpawnResult, error) {
 	}
 	return r.placeFor(cfg).Launch(cfg)
 }
-func (r routedContainer) Stop(id string) bool            { return r.plugFor(id).Stop(id) }
-func (r routedContainer) Probe(id string) *PlaceEvidence { return r.plugFor(id).Probe(id) }
-
-// PlaceGone asks the daemon's own server, tmux or rex by the id, whether
-// place id is gone; sure only on that server's own answer.
-func PlaceGone(id string) (gone, sure bool, err error) {
-	if proto.IsRexBlock(id) {
-		return rexcmd.Gone("", id)
-	}
-	return TmuxPaneGone(id)
+func (r routedContainer) Stop(id string) bool { return r.plugFor(id).Stop(id) }
+func (r routedContainer) Probe(place proto.Pane) (*PlaceEvidence, error) {
+	return r.plugFor(place.ID).Probe(place)
 }
 
-// PlacePID is the root pid of place id on the daemon's own server, tmux or
-// rex by the id, or 0 when its plug does not answer.
-func PlacePID(id string) int {
-	if proto.IsRexBlock(id) {
-		if ev := (rexContainer{}).Probe(id); ev != nil {
-			return ev.RootPID
-		}
-		return 0
+// ProbePlace is Probe by the plug place's id names, without a Container.
+func ProbePlace(place proto.Pane) (*PlaceEvidence, error) {
+	if proto.IsRexPlace(place.ID) {
+		return rexContainer{}.Probe(place)
 	}
-	pid, _ := strconv.Atoi(TmuxPanePID(id))
-	return pid
+	return tmuxContainer{}.Probe(place)
 }
 
 // PlaceEvidence is what a plug can prove, live, about one place. Destructive
@@ -134,6 +123,10 @@ type PlaceEvidence struct {
 	// when unknown.
 	Epoch float64
 }
+
+// Running is whether e shows a running program: a rex block outlives its
+// program (root pid 0 then); a tmux pane always has one.
+func (e *PlaceEvidence) Running() bool { return e != nil && e.RootPID > 0 }
 
 // Circle is the circle this place is in under boundary (session when unset).
 func (e *PlaceEvidence) Circle(boundary proto.CircleBoundary) string {

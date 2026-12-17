@@ -352,11 +352,11 @@ func TestPaneRegistrationDerivesCircleAndRoleFromSpawnOwnership(t *testing.T) {
 	t.Setenv("REPOWIRE_CONFIG_DIR", t.TempDir())
 	path, pane := t.TempDir(), "%77"
 	evidence := &service.PlaceEvidence{PlaceID: pane, Label: "trusted:worker", CurrentPath: path}
-	ownership := service.NewFileOwnership("test-host", func(id string) *service.PlaceEvidence {
-		if id == pane {
-			return evidence
+	ownership := service.NewFileOwnership("test-host", func(place proto.Pane) (*service.PlaceEvidence, error) {
+		if place.ID == pane {
+			return evidence, nil
 		}
-		return nil
+		return nil, nil
 	})
 	ownership.Record(service.OwnershipRecord{
 		PaneID: pane, Path: path, Backend: string(proto.AgentCodex), Circle: "trusted",
@@ -388,11 +388,11 @@ func TestPaneRegistrationDerivesCircleAndRoleFromSpawnOwnership(t *testing.T) {
 func TestManualPaneRegistrationUsesLiveTmuxCircleAndAgentRole(t *testing.T) {
 	t.Setenv("REPOWIRE_CONFIG_DIR", t.TempDir())
 	path, pane := t.TempDir(), "%79"
-	ownership := service.NewFileOwnership("test-host", func(id string) *service.PlaceEvidence {
-		if id == pane {
-			return &service.PlaceEvidence{PlaceID: pane, Label: "manual:window", CurrentPath: path}
+	ownership := service.NewFileOwnership("test-host", func(place proto.Pane) (*service.PlaceEvidence, error) {
+		if place.ID == pane {
+			return &service.PlaceEvidence{PlaceID: pane, Label: "manual:window", CurrentPath: path}, nil
 		}
-		return nil
+		return nil, nil
 	})
 	h := newTestHub(t)
 	h.WithSpawn(service.NewSpawnService(nil, ownership, nil, nil), nil, nil, "test-host", proto.CircleBoundarySession)
@@ -414,11 +414,11 @@ func TestManualPaneRegistrationUsesLiveTmuxCircleAndAgentRole(t *testing.T) {
 func TestWindowBoundaryRegistrationUsesStableWindowCircle(t *testing.T) {
 	t.Setenv("REPOWIRE_CONFIG_DIR", t.TempDir())
 	path, pane := t.TempDir(), "%80"
-	ownership := service.NewFileOwnership("test-host", func(id string) *service.PlaceEvidence {
-		if id == pane {
-			return &service.PlaceEvidence{PlaceID: pane, SessionName: "mesh", WindowID: "@19", Label: "mesh:renamable", CurrentPath: path}
+	ownership := service.NewFileOwnership("test-host", func(place proto.Pane) (*service.PlaceEvidence, error) {
+		if place.ID == pane {
+			return &service.PlaceEvidence{PlaceID: pane, SessionName: "mesh", WindowID: "@19", Label: "mesh:renamable", CurrentPath: path}, nil
 		}
-		return nil
+		return nil, nil
 	})
 	h := newTestHub(t)
 	h.WithSpawn(service.NewSpawnService(nil, ownership, nil, nil), nil, nil, "test-host", proto.CircleBoundaryWindow)
@@ -450,11 +450,11 @@ func TestPaneRegistrationRejectsUnprovedOrContradictoryIdentity(t *testing.T) {
 
 	t.Setenv("REPOWIRE_CONFIG_DIR", t.TempDir())
 	evidence := &service.PlaceEvidence{PlaceID: pane, Label: "trusted:worker", CurrentPath: path}
-	ownership := service.NewFileOwnership("test-host", func(id string) *service.PlaceEvidence {
-		if id == pane {
-			return evidence
+	ownership := service.NewFileOwnership("test-host", func(place proto.Pane) (*service.PlaceEvidence, error) {
+		if place.ID == pane {
+			return evidence, nil
 		}
-		return nil
+		return nil, nil
 	})
 	ownership.Record(service.OwnershipRecord{
 		PaneID: pane, Path: path, Backend: string(proto.AgentClaudeCode), Circle: "trusted",

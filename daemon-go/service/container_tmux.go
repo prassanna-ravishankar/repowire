@@ -120,7 +120,9 @@ func windowSplitArgs(targetPane, path string) []string {
 }
 
 // Stop wraps `tmux kill-pane -t <pane>`; true on success. Pane ids survive
-// renames, so this is the preferred kill handle for daemon-spawned peers.
+// renames, so this is the preferred kill handle for daemon-spawned peers. Like
+// every daemon tmux action it runs bare: the proof before it read the pane
+// the same way and checked that the answering server is the recorded one.
 func (tmuxContainer) Stop(paneID string) bool {
 	if paneID == "" {
 		return false
@@ -128,11 +130,6 @@ func (tmuxContainer) Stop(paneID string) bool {
 	cmd, cancel := TmuxCommand("kill-pane", "-t", paneID)
 	defer cancel()
 	return cmd.Run() == nil
-}
-
-// Probe wraps `tmux display-message` (delegates to realProbeTmuxPane).
-func (tmuxContainer) Probe(paneID string) *PlaceEvidence {
-	return realProbeTmuxPane(paneID)
 }
 
 // ensureSession returns the first pane of a new session, or an empty string
@@ -178,22 +175,13 @@ func uniqueLabel(base string, taken map[string]struct{}) string {
 	}
 }
 
-// realProbeTmuxPane ports probe_tmux_pane: `tmux display-message` for one pane,
-// returning nil when tmux is unavailable, the pane is gone, or the fields are
-// incomplete. This is the default probe seam for NewFileOwnership and the tmux plug's
-// Probe.
-func realProbeTmuxPane(paneID string) *PlaceEvidence {
-	if paneID == "" {
-		return nil
-	}
-	cmd, cancel := TmuxCommand("display-message", "-t", paneID, "-p",
-		"#{session_name}\t#{window_id}\t#{window_name}\t#{pane_current_path}\t#{pane_pid}\t#{window_panes}\t#{start_time}")
-	defer cancel()
-	out, err := cmd.Output()
-	if err != nil {
-		return nil
-	}
-	parts := strings.Split(strings.TrimRight(string(out), "\n"), "\t")
+// tmuxEvidenceFormat is the pane evidence display-message prints.
+const tmuxEvidenceFormat = "#{session_name}\t#{window_id}\t#{window_name}\t#{pane_current_path}\t#{pane_pid}\t#{window_panes}\t#{start_time}"
+
+// tmuxEvidenceFrom parses tmuxEvidenceFormat's line for paneID, or nil when
+// its fields are incomplete.
+func tmuxEvidenceFrom(paneID, line string) *PlaceEvidence {
+	parts := strings.Split(line, "\t")
 	if len(parts) < 6 || parts[0] == "" || parts[1] == "" || parts[2] == "" || parts[4] == "" {
 		return nil
 	}
@@ -219,6 +207,170 @@ func realProbeTmuxPane(paneID string) *PlaceEvidence {
 	}
 }
 
+// ErrOtherTmuxServer is Probe's answer when the tmux server that
+// answered is not the pane's own: the pane is on another server. The error
+// is an *OtherTmuxServerError naming the server that answered.
+var ErrOtherTmuxServer = errors.New("another tmux server answered")
+
+// OtherTmuxServerError is ErrOtherTmuxServer with the socket that answered.
+type OtherTmuxServerError struct{ Pane, Socket string }
+
+func (e *OtherTmuxServerError) Error() string {
+	return fmt.Sprintf("%v for %s: %s", ErrOtherTmuxServer, e.Pane, e.Socket)
+}
+
+func (e *OtherTmuxServerError) Unwrap() error { return ErrOtherTmuxServer }
+
+// Probe reads a pane, or a window (@id), once (#1496): it tells a place tmux
+// says is gone (nil, nil) from one tmux did not answer for (an error). The
+// answering server names its socket, so
+// gone is only what the pane's own recorded server says: it has no such pane
+// (tmux prints the socket and an empty pane id), or no server listens at that
+// socket. A server at another socket is ErrOtherTmuxServer. No server at any
+// other path, an unrecorded socket, or any other answer is an error: a wrong
+// path or an unclear answer never reads as gone.
+func (tmuxContainer) Probe(pane proto.Pane) (*PlaceEvidence, error) {
+	if pane.Socket == "" {
+		return nil, fmt.Errorf("the tmux server of %s is not recorded", pane.ID)
+	}
+	format := "#{socket_path}\t#{pane_id}\t" + tmuxEvidenceFormat
+	cmd, cancel := TmuxCommand(append(tmuxReadServer(pane), "display-message", "-t", pane.ID, "-p", format)...)
+	defer cancel()
+	out, err := cmd.Output()
+	if err != nil {
+		if tmuxSaysGone(err, pane.Socket) {
+			return nil, nil
+		}
+		if tmuxCannotFind(err) {
+			// An older tmux (3.1c) fails a missing pane without naming its
+			// server: ask that server which socket it is.
+			return nil, tmuxOwnServerLacks(pane)
+		}
+		return nil, fmt.Errorf("tmux did not answer for %s: %w%s", pane.ID, err, tmuxStderr(err))
+	}
+	answer := strings.TrimSuffix(string(out), "\n")
+	socket, rest, ok := strings.Cut(answer, "\t")
+	id, line, ok2 := strings.Cut(rest, "\t")
+	switch {
+	// A newline is field data (a path may hold one); a tab is not, so the
+	// answer has exactly the format's fields.
+	case !ok || !ok2 || socket == "" || strings.Count(answer, "\t") != strings.Count(format, "\t"):
+		return nil, fmt.Errorf("tmux gave an unreadable answer for %s: %q", pane.ID, answer)
+	case proto.CanonicalSocket(socket) != proto.CanonicalSocket(pane.Socket):
+		return nil, &OtherTmuxServerError{Pane: pane.ID, Socket: socket}
+	case id == "":
+		return nil, nil // the pane's own server has no such pane: tmux prints no pane id
+	}
+	ev := tmuxEvidenceFrom(pane.ID, line)
+	if ev == nil || ev.RootPID <= 0 {
+		return nil, fmt.Errorf("tmux gave unreadable evidence for %s: %q", pane.ID, line)
+	}
+	// A window is named by its window id, a pane by its pane id: another
+	// means tmux answered for something else. A selector (session:window.pane,
+	// as a spawn may name its target) is tmux's to resolve.
+	named := id
+	if strings.HasPrefix(pane.ID, "@") {
+		named = ev.WindowID
+	}
+	if exact := tmuxExactID(pane.ID); exact && named != pane.ID {
+		return nil, fmt.Errorf("tmux gave an unreadable answer for %s: %q", pane.ID, answer)
+	}
+	return ev, nil
+}
+
+// tmuxCannotFind reports whether tmux's failure is its diagnostic for a pane
+// or window its server does not have ("can't find pane: %9"), which names
+// no server.
+func tmuxCannotFind(err error) bool {
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) {
+		return false
+	}
+	stderr := strings.TrimSpace(string(exit.Stderr))
+	return strings.HasPrefix(stderr, "can't find pane") || strings.HasPrefix(stderr, "can't find window")
+}
+
+// tmuxOwnServerLacks is the reading of a "can't find" answer: nil (gone) when
+// the server that gave it names itself the pane's own socket, an
+// *OtherTmuxServerError when it names another, else an error.
+func tmuxOwnServerLacks(pane proto.Pane) error {
+	cmd, cancel := TmuxCommand(append(tmuxReadServer(pane), "display-message", "-p", "#{socket_path}")...)
+	defer cancel()
+	out, err := cmd.Output()
+	socket := strings.TrimSuffix(string(out), "\n")
+	switch {
+	case err != nil || socket == "":
+		return fmt.Errorf("tmux could not find %s and did not say which server it is: %v%s", pane.ID, err, tmuxStderr(err))
+	case proto.CanonicalSocket(socket) != proto.CanonicalSocket(pane.Socket):
+		return &OtherTmuxServerError{Pane: pane.ID, Socket: socket}
+	}
+	return nil
+}
+
+// tmuxReadServer is the global option a read of pane takes. A pane on the
+// daemon's own server is read as every daemon tmux action runs, bare, so a
+// read and the action it licenses reach the same server; the answer names
+// its socket, which Probe checks. A pane recorded on another local server is
+// read there (-S), for reconciliation only: nothing is done to it.
+func tmuxReadServer(pane proto.Pane) []string {
+	if local := LocalServerSocket(); local != "" && proto.CanonicalSocket(local) == proto.CanonicalSocket(pane.Socket) {
+		return nil
+	}
+	return []string{"-S", pane.Socket}
+}
+
+// tmuxExactID is whether id is a bare pane (%N) or window (@N) id, which tmux
+// must answer for exactly; anything else is a selector for tmux to resolve.
+func tmuxExactID(id string) bool {
+	return len(id) > 1 && (id[0] == '%' || id[0] == '@') && strings.Trim(id[1:], "0123456789") == ""
+}
+
+// tmuxSaysGone reports whether tmux's failure says the pane is gone: no
+// server listens at socket, the pane's own recorded socket ("" never
+// matches), which tmux names in its diagnostic. A failure that does not
+// name the server (such as "can't find pane" from an older tmux) is not
+// evidence: which server said it is unknown.
+func tmuxSaysGone(err error, socket string) bool {
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) {
+		return false
+	}
+	path, ok := tmuxNoServerAt(strings.TrimSpace(string(exit.Stderr)))
+	return ok && socket != "" && proto.CanonicalSocket(path) == proto.CanonicalSocket(socket)
+}
+
+// tmuxNoServerAt is the socket path tmux found no server at, from its
+// diagnostic: "no server running on <path>" (Linux), or "error connecting
+// to <path> (No such file or directory)" or "(Connection refused)" (a socket
+// with no server). Any other connect error (a path that is not a socket, no
+// permission) is not one.
+func tmuxNoServerAt(stderr string) (string, bool) {
+	for _, line := range strings.Split(stderr, "\n") {
+		if path, ok := strings.CutPrefix(line, "no server running on "); ok {
+			return strings.TrimSpace(path), true
+		}
+		rest, ok := strings.CutPrefix(line, "error connecting to ")
+		if !ok {
+			continue
+		}
+		for _, why := range []string{" (No such file or directory)", " (Connection refused)"} {
+			if path, ok := strings.CutSuffix(strings.TrimSpace(rest), why); ok {
+				return path, true
+			}
+		}
+	}
+	return "", false
+}
+
+// tmuxStderr is tmux's diagnostic in err, for an error message.
+func tmuxStderr(err error) string {
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && len(exit.Stderr) > 0 {
+		return ": " + strings.TrimSpace(string(exit.Stderr))
+	}
+	return ""
+}
+
 // tmuxQuery returns trimmed stdout, preserving stderr diagnostics on failure.
 func tmuxQuery(args ...string) (string, error) {
 	cmd, cancel := TmuxCommand(args...)
@@ -232,50 +384,6 @@ func tmuxQuery(args ...string) (string, error) {
 		return "", err
 	}
 	return strings.TrimSpace(string(out)), nil
-}
-
-// TmuxPaneGone asks the daemon's tmux server whether paneID is gone. Only
-// tmux's own answer counts (tmuxPaneGoneFrom); sure is false otherwise, with
-// the error that left it unsure.
-func TmuxPaneGone(paneID string) (gone, sure bool, err error) {
-	// One field, so no separator a locale could rewrite (#1402).
-	cmd, cancel := TmuxCommand("display-message", "-t", paneID, "-p", "#{pane_id}")
-	defer cancel()
-	out, err := cmd.Output()
-	gone, sure = tmuxPaneGoneFrom(paneID, out, err)
-	return gone, sure, err
-}
-
-// tmuxPaneGoneFrom reads tmux's answer for paneID. Only what tmux positively
-// reports is gone: no such pane, or no server on the socket. Any other
-// failure (a timeout, a busy server, an exec error) is not evidence, and
-// sure is false.
-func tmuxPaneGoneFrom(paneID string, out []byte, err error) (gone, sure bool) {
-	if err == nil {
-		return strings.TrimSpace(string(out)) != paneID, true
-	}
-	var exit *exec.ExitError
-	if errors.As(err, &exit) {
-		stderr := string(exit.Stderr)
-		for _, said := range []string{"can't find pane", "no server running", "error connecting to"} {
-			if strings.Contains(stderr, said) {
-				return true, true
-			}
-		}
-	}
-	return false, false
-}
-
-// TmuxPanePID is #{pane_pid} for paneID on the daemon's tmux server, or ""
-// when tmux does not answer (the pane is gone, or no server runs).
-func TmuxPanePID(paneID string) string {
-	cmd, cancel := TmuxCommand("display-message", "-t", paneID, "-p", "#{pane_pid}")
-	defer cancel()
-	out, err := cmd.Output()
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(string(out))
 }
 
 // TmuxPane is one pane of the daemon's tmux server, as list-panes shows it.

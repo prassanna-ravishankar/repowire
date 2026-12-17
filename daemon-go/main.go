@@ -65,18 +65,37 @@ func (realLiveness) PIDAlive(pid int) bool {
 // realPaneProbe implements peer.PaneProbe: runtime evidence for an OFFLINE peer
 // is a live agent_pid OR a tmux pane that still exists. agent_pid is the strong
 // signal (syscall.Kill(pid,0)); a leftover pane must not keep a dead pid alive.
-type realPaneProbe struct{}
+type realPaneProbe struct {
+	probe func(proto.Pane) (*service.PlaceEvidence, error) // nil: service.ProbePlace
+}
 
-func (realPaneProbe) HasRuntimeEvidence(p *proto.Peer) bool {
+func (r realPaneProbe) HasRuntimeEvidence(p *proto.Peer) (bool, error) {
 	if p.AgentPID != nil && *p.AgentPID > 0 {
-		return syscall.Kill(*p.AgentPID, 0) == nil
+		return syscall.Kill(*p.AgentPID, 0) == nil, nil
 	}
 	if p.PaneID == nil || *p.PaneID == "" {
-		return false
+		return false, nil
 	}
-	// The place's plug answers no root pid once it is gone. Best-effort: any
-	// error means "no evidence".
-	return service.PlacePID(*p.PaneID) > 0
+	// The pane is read on its own recorded server. A peer that never named
+	// its server (an older hook) is taken to be on the daemon's: when tmux
+	// says no daemon server runs, its pane is gone; when tmux gave no answer,
+	// nothing is known.
+	pane := proto.PeerPane(p)
+	if pane.Socket == "" {
+		if pane = service.LocalPane(pane.ID); pane.Socket == "" && !proto.IsRexBlock(pane.ID) {
+			return false, service.LocalServerUnread()
+		}
+	}
+	probe := r.probe
+	if probe == nil {
+		probe = service.ProbePlace
+	}
+	ev, err := probe(pane)
+	if err != nil {
+		return false, err
+	}
+	// A rex block outlives its program: only a running one is evidence.
+	return ev.Running(), nil
 }
 
 // realProcessProbe implements peer.ProcessProbe for the destructive pane-claim
@@ -121,8 +140,11 @@ func (realProcessProbe) Ancestors(pid int) (map[int]struct{}, bool) {
 }
 
 func (realProcessProbe) PaneRootPID(paneID string) (int, bool) {
-	pid := service.PlacePID(paneID)
-	return pid, pid > 0
+	ev, err := service.ProbePlace(service.LocalPane(paneID))
+	if err != nil || ev == nil {
+		return 0, false
+	}
+	return ev.RootPID, ev.RootPID > 0
 }
 
 // ----------------------------------------------------------------------------

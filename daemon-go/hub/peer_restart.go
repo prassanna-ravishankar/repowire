@@ -99,8 +99,8 @@ type ResumeCheck struct {
 // RestartLastKnown is the evidence captured when a stage fails.
 type RestartLastKnown struct {
 	PIDAlive      *bool  `json:"pid_alive"`
-	OldPaneExists bool   `json:"old_pane_exists"`
-	NewPaneExists bool   `json:"new_pane_exists"`
+	OldPaneExists *bool  `json:"old_pane_exists"` // null: unknown, its server did not answer
+	NewPaneExists *bool  `json:"new_pane_exists"` // null: unknown, its server did not answer
 	PeerStatus    string `json:"peer_status,omitempty"`
 	BindingStatus string `json:"binding_status,omitempty"`
 }
@@ -493,8 +493,18 @@ func (h *Hub) planRestart(ctx context.Context, p *proto.Peer, req RestartPeerReq
 	// Destructive authority is not guessed: a live runtime needs pane proof.
 	plan.proof = h.spawn.svc.DestructivePaneProof(h.spawn.proc, p)
 	oldPane := plan.proof.Evidence
-	if oldPane == nil && plan.proof.PaneID != "" {
-		oldPane = svc.Container().Probe(plan.proof.PaneID)
+	paneGone := plan.proof.ErrCode == "missing_pane" || plan.proof.ErrCode == "pane_not_live"
+	// The pane is read again only where its state decides the plan; any
+	// other refusal (rehook first, a foreign server) stands as it is. A
+	// pane_not_live proof can be stale ownership of a live pane (a reused id
+	// after a tmux restart), so absence is read, not assumed.
+	if oldPane == nil && plan.proof.PaneID != "" && (plan.proof.OK || paneGone) {
+		ev, err := svc.Container().Probe(service.LocalPane(plan.proof.PaneID))
+		if err != nil {
+			detail := h.paneControlErrorDetail(p, service.UnansweredProof(p, plan.proof.PaneID, err))
+			return plan, &RestartFailure{Reason: fmt.Sprint(detail["error"]), Hint: fmt.Sprint(detail["hint"])}
+		}
+		oldPane = ev
 	}
 	if p.AgentPID != nil {
 		plan.pid = *p.AgentPID
@@ -511,7 +521,6 @@ func (h *Hub) planRestart(ctx context.Context, p *proto.Peer, req RestartPeerReq
 	}
 	pidVerified := plan.proof.OK && oldPane != nil && plan.pid > 0 && proc.Alive(plan.pid) &&
 		proc.InTree(plan.pid, oldPane.RootPID)
-	paneGone := plan.proof.ErrCode == "missing_pane" || plan.proof.ErrCode == "pane_not_live"
 	switch {
 	case pidVerified:
 		plan.exitMode = "sigterm"
@@ -783,11 +792,16 @@ func (h *Hub) runRestart(ctx context.Context, run *restartRun, plan *restartPlan
 	// wait: the pid first (SIGTERM lets the runtime flush its session file), then the pane.
 	stage(restartStageWait)
 	if plan.exitMode != "none" {
+		var unread error // the last pane read that got no answer
 		gone := func() bool {
 			if plan.pid > 0 {
 				return !h.spawn.proc.Alive(plan.pid)
 			}
-			return svc.Container().Probe(plan.proof.PaneID) == nil
+			// Only the pane's own server saying it is gone counts: a
+			// non-answer waits on, to the bound, and never launches.
+			ev, err := svc.Container().Probe(service.LocalPane(plan.proof.PaneID))
+			unread = err
+			return err == nil && ev == nil
 		}
 		started := time.Now()
 		err := pollUntil(ctx, restartExitTimeout, gone)
@@ -802,10 +816,16 @@ func (h *Hub) runRestart(ctx context.Context, run *restartRun, plan *restartPlan
 			unfence()
 			abandonReservation()
 			reason := waitReason(err, "runtime_still_alive")
+			detail := fmt.Sprintf("%s was signalled but had not exited when the wait ended (bound %s); it may still exit. Nothing was relaunched: once it is gone, run would_run.manual", exitTarget(plan), restartExitTimeout)
+			if unread != nil {
+				// Not seen alive: tmux stopped answering, so the exit is unknown.
+				reason = "exit_unconfirmed"
+				detail = fmt.Sprintf("%s was signalled, but tmux stopped answering for its pane (%v), so whether it exited is unknown (bound %s). Nothing was relaunched: once it is gone, run would_run.manual", exitTarget(plan), unread, restartExitTimeout)
+			}
 			if cancelled {
 				reason = "cancelled"
 			}
-			fail(restartStageWait, reason, fmt.Sprintf("%s was signalled but had not exited when the wait ended (bound %s); it may still exit. Nothing was relaunched: once it is gone, run would_run.manual", exitTarget(plan), restartExitTimeout), false)
+			fail(restartStageWait, reason, detail, false)
 			return
 		}
 		if plan.proof.PaneID != "" {
@@ -1003,12 +1023,27 @@ func (h *Hub) restartEvidence(plan *restartPlan, r *RestartResult) RestartLastKn
 	}
 	lk.BindingStatus = plan.bindingStatus
 	container := h.spawn.svc.Container()
-	if r.OldPaneID != "" {
-		lk.OldPaneExists = container.Probe(r.OldPaneID) != nil
+	// exists reads place once; nil (unknown) when its server did not answer,
+	// or answered as another server.
+	exists := func(place proto.Pane) *bool {
+		if place.ID == "" {
+			return new(bool)
+		}
+		ev, err := container.Probe(place)
+		if err != nil {
+			return nil
+		}
+		there := ev != nil
+		return &there
 	}
-	if r.NewPaneID != "" {
-		lk.NewPaneExists = container.Probe(r.NewPaneID) != nil
+	// A place that did not answer the proof is not asked again: it can only
+	// stall as long once more. The old pane is read on the peer's own
+	// server, so one on another server reads unknown, not a same-numbered
+	// pane here.
+	if !plan.proof.Retryable {
+		lk.OldPaneExists = exists(proto.Pane{Socket: proto.PeerPane(plan.peer).Socket, ID: r.OldPaneID})
 	}
+	lk.NewPaneExists = exists(service.LocalPane(r.NewPaneID))
 	if plan.peer.AgentPID != nil && *plan.peer.AgentPID > 0 {
 		alive := h.spawn.proc.Alive(*plan.peer.AgentPID)
 		lk.PIDAlive = &alive

@@ -98,6 +98,7 @@ type fakeTmux struct {
 	killed      []string
 	killOK      bool
 	evidence    map[string]*service.PlaceEvidence
+	unanswered  error // Probe's answer when set
 }
 
 func (f *fakeTmux) Kind() string { return "tmux" }
@@ -113,9 +114,16 @@ func (f *fakeTmux) Stop(paneID string) bool {
 	f.killed = append(f.killed, paneID)
 	return f.killOK
 }
-func (f *fakeTmux) Probe(paneID string) *service.PlaceEvidence { return f.evidence[paneID] }
 
-func newHermeticSpawnService(t *testing.T, tmux *fakeTmux, own service.PaneOwnership, commands map[proto.AgentType]string, allowedPaths []string) *service.SpawnService {
+// Probe is the evidence for place, or unanswered when set: tmux gave no answer.
+func (f *fakeTmux) Probe(place proto.Pane) (*service.PlaceEvidence, error) {
+	if f.unanswered != nil {
+		return nil, f.unanswered
+	}
+	return f.evidence[place.ID], nil
+}
+
+func newHermeticSpawnService(t *testing.T, tmux service.Container, own service.PaneOwnership, commands map[proto.AgentType]string, allowedPaths []string) *service.SpawnService {
 	t.Helper()
 	bin := t.TempDir()
 	for _, name := range []string{"claude", "codex"} {
@@ -130,6 +138,12 @@ func newHermeticSpawnService(t *testing.T, tmux *fakeTmux, own service.PaneOwner
 // service.SpawnService uses an in-memory PaneOwnership (REPOWIRE_CONFIG_DIR sandboxed to a
 // temp dir so the on-disk JSON never touches the real ~/.repowire).
 func newSpawnTestHub(t *testing.T, reg *fakeSpawnRegistry, tmux *fakeTmux) (*httptest.Server, *service.SpawnService) {
+	t.Helper()
+	return newSpawnTestHubOn(t, reg, tmux)
+}
+
+// newSpawnTestHubOn is newSpawnTestHub over any container.
+func newSpawnTestHubOn(t *testing.T, reg *fakeSpawnRegistry, tmux service.Container) (*httptest.Server, *service.SpawnService) {
 	t.Helper()
 	t.Setenv("REPOWIRE_CONFIG_DIR", t.TempDir())
 	t.Setenv("REPOWIRE_CACHE_DIR", t.TempDir())

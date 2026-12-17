@@ -185,7 +185,7 @@ func (h *Hub) getPeerDoctor(w http.ResponseWriter, r *http.Request) {
 		contradictions = append(contradictions, contradiction("CODEX_NOT_ON_APP_SERVER", "error", codexNotOnAppServerDetail))
 	}
 	if local && peer.PaneID != nil && *peer.PaneID != "" {
-		exists := false
+		var exists any = false // true, false, or nil: tmux did not answer
 		pane := proto.PeerPane(peer)
 		// The probe reaches the daemon's own tmux server only (#1399): a pane on
 		// another server is reported as such, not by its same-numbered pane here.
@@ -194,10 +194,15 @@ func (h *Hub) getPeerDoctor(w http.ResponseWriter, r *http.Request) {
 			report["tmux_server"] = "other"
 		}
 		if ownServer && h.spawn != nil && h.spawn.svc != nil {
-			exists = h.spawn.svc.Container().Probe(*peer.PaneID) != nil
+			if ev, err := h.spawn.svc.Container().Probe(pane); err != nil {
+				exists = nil
+				report["tmux_error"] = err.Error()
+			} else {
+				exists = ev != nil
+			}
 		}
 		report["tmux_pane_exists"] = exists
-		if ownServer && !exists {
+		if ownServer && exists == false {
 			contradictions = append(contradictions, contradiction("PANE_MISSING", "error", "registry pane "+*peer.PaneID+" is not present in tmux"))
 		}
 		meta := clienthooks.ReadPaneRuntimeMetadata(pane)

@@ -1,6 +1,7 @@
 package service
 
 import (
+	"github.com/repowire/repowire/daemon-go/proto"
 	"os"
 	"path/filepath"
 	"testing"
@@ -48,7 +49,7 @@ func TestThePaneProbeParsesUnderANonUTF8Locale(t *testing.T) {
 			deadline := time.Now().Add(5 * time.Second)
 			for {
 				// pane_current_path can lag the pane's start (Linux CI).
-				got = realProbeTmuxPane(pane)
+				got, _ = tmuxContainer{}.Probe(proto.Pane{Socket: srv.Socket, ID: pane})
 				if got != nil {
 					if p, _ := filepath.EvalSymlinks(got.CurrentPath); p == want {
 						break

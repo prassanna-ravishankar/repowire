@@ -1,6 +1,7 @@
 package service
 
 import (
+	"errors"
 	"github.com/repowire/repowire/daemon-go/hooks"
 	"github.com/repowire/repowire/daemon-go/proto"
 )
@@ -41,7 +42,10 @@ func (s *SpawnService) DestructivePaneProof(proc ProcessControl, p *proto.Peer) 
 	// the caller, which cannot kill it either.
 	ev := proof.Evidence
 	if ev == nil {
-		ev = s.Container().Probe(proof.PaneID)
+		var err error
+		if ev, err = s.Container().Probe(LocalPane(proof.PaneID)); err != nil {
+			return UnansweredProof(p, proof.PaneID, err) // the veto cannot be read
+		}
 	}
 	if ev != nil && !PaneRunsPeer(proc, ev, p) {
 		return DestructiveProof{PaneID: proof.PaneID, TmuxSession: proof.TmuxSession, ErrCode: "agent_not_in_pane",
@@ -57,18 +61,23 @@ func (s *SpawnService) DestructivePaneProof(proc ProcessControl, p *proto.Peer) 
 func (s *SpawnService) paneProof(proc ProcessControl, p *proto.Peer) DestructiveProof {
 	pane := proto.PeerPane(p)
 	if !proto.IsRexBlock(pane.ID) {
-		return s.placeProof(proc, p, s.Ownership(), s.Container().Probe)
+		return s.tmuxProof(proc, p, pane)
 	}
 	ev, err := rexEvidence(pane.ID)
 	if err != nil {
-		return DestructiveProof{PaneID: pane.ID, TmuxSession: derefStr(p.TmuxSession), ErrCode: "rex_unavailable", Retryable: true,
-			Hint: "rex did not answer for this block (" + err.Error() + "), so Repowire cannot tell whether it still holds the agent it spawned or a block a restarted rex server restored. Nothing was stopped and the peer stays registered; retry once rex answers."}
+		return UnansweredProof(p, pane.ID, err)
 	}
-	probe := func(id string) *PlaceEvidence {
-		if id == pane.ID {
-			return ev
+	return s.provenBy(proc, p, pane, ev)
+}
+
+// provenBy is placeProof with pane read once, as ev: no part of the proof
+// asks its server again.
+func (s *SpawnService) provenBy(proc ProcessControl, p *proto.Peer, pane proto.Pane, ev *PlaceEvidence) DestructiveProof {
+	probe := func(place proto.Pane) (*PlaceEvidence, error) {
+		if place.ID == pane.ID {
+			return ev, nil
 		}
-		return s.Container().Probe(id)
+		return s.Container().Probe(place)
 	}
 	proof := s.placeProof(proc, p, s.Ownership().Seeing(pane.ID, ev), probe)
 	if proof.PaneID == pane.ID {
@@ -77,13 +86,63 @@ func (s *SpawnService) paneProof(proc ProcessControl, p *proto.Peer) Destructive
 	return proof
 }
 
+// UnansweredProof is the retryable refusal for p's place id when its server
+// did not answer: nothing is decided about the place, nothing is stopped,
+// and the hint names the way out that touches no place (#1496).
+func UnansweredProof(p *proto.Peer, id string, err error) DestructiveProof {
+	escape := " If you know the agent is gone, `repowire peers unregister " + string(p.PeerID) + "` closes the peer without touching any pane."
+	if proto.IsRexBlock(id) {
+		return DestructiveProof{PaneID: id, TmuxSession: derefStr(p.TmuxSession), ErrCode: "rex_unavailable", Retryable: true,
+			Hint: "rex did not answer for this block (" + err.Error() + "), so Repowire cannot tell whether it still holds the agent it spawned or a block a restarted rex server restored. Nothing was stopped and the peer stays registered; retry once rex answers." + escape}
+	}
+	return DestructiveProof{PaneID: id, TmuxSession: derefStr(p.TmuxSession), ErrCode: "tmux_unavailable", Retryable: true,
+		Hint: "tmux did not answer for this pane (" + err.Error() + "), so Repowire cannot tell whether the agent still runs there. Nothing was stopped and the peer stays registered; retry once tmux answers." + escape}
+}
+
+// tmuxProof is paneProof for a tmux pane: the pane is read once,
+// conclusively, by the server that names itself the pane's own, and judged
+// by that reading. A pane tmux did not answer for is a retryable refusal:
+// kill keeps the peer, as for rex (#1496). A peer with no pane or no
+// recorded server, or one a known or answering server shows is on another
+// server, is refused or judged as before.
+func (s *SpawnService) tmuxProof(proc ProcessControl, p *proto.Peer, pane proto.Pane) DestructiveProof {
+	local := LocalPane(pane.ID)
+	if pane.ID == "" || pane.Socket == "" || (local.Socket != "" && !pane.Same(local)) {
+		return s.placeProof(proc, p, s.Ownership(), s.Container().Probe)
+	}
+	ev, err := s.Container().Probe(pane)
+	// The server the daemon's tmux reaches says it is another: refused
+	// outright, never judged by a proof that would act on that server.
+	if other := (*OtherTmuxServerError)(nil); errors.As(err, &other) {
+		refusal := foreignPane(pane, proto.Pane{Socket: other.Socket, ID: pane.ID})
+		return DestructiveProof{PaneID: pane.ID, TmuxSession: derefStr(p.TmuxSession), ErrCode: refusal.Error, Hint: refusal.Hint}
+	}
+	if err == nil && ev != nil && local.Socket == "" {
+		// The pane's own server answered, live, but the daemon's own server
+		// is not identified yet (its discovery is re-asked within seconds):
+		// nothing it would kill can be pinned to this pane yet.
+		err = errors.New("the daemon's own tmux server is not identified yet")
+	}
+	if err != nil {
+		return UnansweredProof(p, pane.ID, err)
+	}
+	return s.provenBy(proc, p, pane, ev)
+}
+
 // placeProof is paneProof's judgement, with the ownership store and probe it
 // reads the place through.
-func (s *SpawnService) placeProof(proc ProcessControl, p *proto.Peer, own PaneOwnership, probe func(string) *PlaceEvidence) DestructiveProof {
+func (s *SpawnService) placeProof(proc ProcessControl, p *proto.Peer, own PaneOwnership, probe func(proto.Pane) (*PlaceEvidence, error)) DestructiveProof {
 	// Every proof below probes and kills on the daemon's own tmux server, so a
 	// peer pane on another server, or on one not known, is refused first
 	// (#1399). The ownership store refuses it again by its own keying.
 	pane := proto.PeerPane(p)
+	if local := LocalPane(pane.ID); pane.ID != "" && pane.Socket != "" && local.Socket == "" && !proto.IsRexBlock(pane.ID) {
+		// The daemon's own server is unknown: when tmux did not answer, the
+		// pane is not known to be another server's.
+		if err := LocalServerUnread(); err != nil {
+			return UnansweredProof(p, pane.ID, err)
+		}
+	}
 	if local := LocalPane(pane.ID); pane.ID != "" && !pane.Same(local) {
 		refusal := foreignPane(pane, local)
 		return DestructiveProof{PaneID: pane.ID, TmuxSession: derefStr(p.TmuxSession), ErrCode: refusal.Error, Hint: refusal.Hint}
@@ -97,6 +156,13 @@ func (s *SpawnService) placeProof(proc ProcessControl, p *proto.Peer, own PaneOw
 	if ownership.OK && ownership.Record != nil {
 		return DestructiveProof{OK: true, PaneID: ownership.Record.PaneID,
 			TmuxSession: ownership.Record.TmuxSession, Mode: "durable_spawn_ownership"}
+	}
+	if ownership.Unanswered != nil {
+		id := derefStr(p.PaneID)
+		if ownership.Record != nil {
+			id = ownership.Record.PaneID
+		}
+		return UnansweredProof(p, id, ownership.Unanswered)
 	}
 	if ownership.Error != "" && ownership.Error != "missing_ownership" {
 		pane := derefStr(p.PaneID)
@@ -117,7 +183,10 @@ func (s *SpawnService) placeProof(proc ProcessControl, p *proto.Peer, own PaneOw
 			Hint: "Peer has no pane id, so Repowire has no pane to kill."}
 	}
 
-	ev := probe(*p.PaneID)
+	ev, err := probe(pane)
+	if err != nil {
+		return UnansweredProof(p, pane.ID, err)
+	}
 	if ev == nil {
 		return DestructiveProof{PaneID: *p.PaneID, ErrCode: "pane_not_live",
 			Hint: "The peer's recorded pane is not visible in tmux."}

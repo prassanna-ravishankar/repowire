@@ -273,37 +273,71 @@ func BlockOf(server, id string) (string, error) {
 		return "", err
 	}
 	var list struct {
-		Sessions []struct {
+		Sessions *[]struct {
 			SessionID string `json:"session_id"`
 		} `json:"sessions"`
 	}
 	if err := json.Unmarshal(out, &list); err != nil {
 		return "", err
 	}
-	for _, session := range list.Sessions {
+	if list.Sessions == nil {
+		return "", fmt.Errorf("rex listed no sessions array: %q", out)
+	}
+	var unread error
+	for _, session := range *list.Sessions {
 		view, err := Output(server, "session", "inspect", session.SessionID, "--json")
 		if err != nil {
+			unread = err
 			continue
 		}
-		if block := focusedBlock(view, id); block != "" {
+		block, err := focusedBlock(view, id)
+		if err != nil {
+			unread = err
+			continue
+		}
+		if block != "" {
 			return block, nil
 		}
 	}
-	return "", fmt.Errorf("rex window %s: not found", id)
+	if unread != nil {
+		// A session went unread: the window may be in it.
+		return "", fmt.Errorf("rex window %s: not in the sessions read: %w", id, unread)
+	}
+	return "", fmt.Errorf("rex window %s: %w", id, ErrPlaceNotFound)
 }
 
-// focusedBlock is window's focused block in a session view, or "".
-func focusedBlock(view []byte, window string) string {
-	var s sessionView
-	if json.Unmarshal(view, &s) != nil {
-		return ""
+// ErrPlaceNotFound is BlockOf's answer when rex listed every session and
+// none has the window: the window is gone, not unread.
+var ErrPlaceNotFound = errors.New("not found")
+
+// focusedBlock is window's focused block in a session view, or "" when the
+// view has no such window. A view that does not decode, or names the window
+// with no block, is an error: the window is not known to be absent.
+func focusedBlock(view []byte, window string) (string, error) {
+	var s struct {
+		Windows *[]struct {
+			WindowID       string `json:"window_id"`
+			FocusedBlockID string `json:"focused_block_id"`
+		} `json:"windows"`
 	}
-	for _, w := range s.Windows {
+	if err := json.Unmarshal(view, &s); err != nil {
+		return "", fmt.Errorf("unreadable rex session view: %w", err)
+	}
+	if s.Windows == nil {
+		return "", fmt.Errorf("rex session view lists no windows array: %q", view)
+	}
+	for _, w := range *s.Windows {
+		if w.WindowID == "" {
+			return "", errors.New("rex session view lists a window with no id")
+		}
 		if w.WindowID == window {
-			return w.FocusedBlockID
+			if w.FocusedBlockID == "" {
+				return "", fmt.Errorf("rex window %s names no focused block", window)
+			}
+			return w.FocusedBlockID, nil
 		}
 	}
-	return ""
+	return "", nil
 }
 
 type sessionView struct {

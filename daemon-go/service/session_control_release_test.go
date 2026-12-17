@@ -95,8 +95,10 @@ type stopContainer struct {
 func (c *stopContainer) Kind() string                               { return "tmux" }
 func (c *stopContainer) Reserve(SpawnConfig) (PanePlacement, error) { return PanePlacement{}, nil }
 func (c *stopContainer) Launch(SpawnConfig) (SpawnResult, error)    { return SpawnResult{}, nil }
-func (c *stopContainer) Probe(pane string) *PlaceEvidence           { return c.evidence[pane] }
-func (c *stopContainer) Stop(pane string) bool                      { c.stopped = append(c.stopped, pane); return true }
+func (c *stopContainer) Probe(pane proto.Pane) (*PlaceEvidence, error) {
+	return c.evidence[pane.ID], nil
+}
+func (c *stopContainer) Stop(pane string) bool { c.stopped = append(c.stopped, pane); return true }
 
 // StopProven pinned to a pane refuses a proof for any other pane.
 func TestStopProvenRefusesAProofForAnotherPane(t *testing.T) {

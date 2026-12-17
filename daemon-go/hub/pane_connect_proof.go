@@ -72,7 +72,13 @@ func (h *Hub) paneConnectRefusal(ctx context.Context, paneID string, agentPID *i
 		}
 		return ""
 	}
-	ev := h.spawn.svc.Container().Probe(paneID)
+	ev, err := h.spawn.svc.Container().Probe(service.LocalPane(paneID))
+	if err != nil {
+		// Admission is not judged on a non-answer: the connect stands as it
+		// would without this check (#1496).
+		h.paneProofLog(paneID, *agentPID, fmt.Sprintf("ws: tmux did not answer for pane %s (%v): its agent pid was not checked", paneID, err))
+		return ""
+	}
 	if ev == nil {
 		return "" // ValidateBootstrap has just seen the pane; nothing to judge
 	}

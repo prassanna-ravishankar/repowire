@@ -3,6 +3,7 @@ package hub
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -33,7 +34,7 @@ func TestDoctorDoesNotHoldTheHumanToASocket(t *testing.T) {
 		t.Fatal(err)
 	}
 	circle := "mesh"
-	rec := postLifecycleJSON(t, mux, "/peers", RegisterPeerRequest{Name: "worker", Path: &path, PaneID: &pane, Backend: proto.AgentClaudeCode, Circle: &circle})
+	rec := postLifecycleJSON(t, mux, "/peers", RegisterPeerRequest{Name: "worker", Path: &path, PaneID: &pane, TmuxSocket: daemonSocket(), Backend: proto.AgentClaudeCode, Circle: &circle})
 	var registered RegisterResponse
 	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &registered) != nil {
 		t.Fatalf("register: %d %s", rec.Code, rec.Body.String())
@@ -64,9 +65,31 @@ func TestDoctorDoesNotHoldTheHumanToASocket(t *testing.T) {
 	if got := codes(agent); !got["ONLINE_BUT_NO_WS"] {
 		t.Fatalf("an agent online with no socket = %v, want ONLINE_BUT_NO_WS", got)
 	}
+
+	// A pane tmux did not answer for reads unknown: neither present nor
+	// PANE_MISSING (#1496). Its own server's word that it is gone is missing.
+	paneReport := func() map[string]any {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/peers/"+string(agent)+"/doctor", nil))
+		var report map[string]any
+		_ = json.Unmarshal(rec.Body.Bytes(), &report)
+		return report
+	}
+	tmux.unanswered = errors.New("tmux did not answer: signal: killed")
+	if report := paneReport(); report["tmux_server"] != nil || report["tmux_pane_exists"] != nil || report["tmux_error"] == nil {
+		t.Fatalf("unanswered pane: %+v", report)
+	}
+	if got := codes(agent); got["PANE_MISSING"] {
+		t.Fatalf("a pane tmux did not answer for reads missing: %v", got)
+	}
+	tmux.unanswered = nil
+	delete(tmux.evidence, pane)
+	if got := codes(agent); !got["PANE_MISSING"] {
+		t.Fatalf("a pane its server says is gone = %v, want PANE_MISSING", got)
+	}
 }
 
 // paneAlive is lazy repair's runtime evidence: every pane is alive.
 type paneAlive struct{}
 
-func (paneAlive) HasRuntimeEvidence(*proto.Peer) bool { return true }
+func (paneAlive) HasRuntimeEvidence(*proto.Peer) (bool, error) { return true, nil }
