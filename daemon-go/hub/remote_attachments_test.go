@@ -168,8 +168,9 @@ func TestAnOldMachineIsRefusedAttachmentsAndHearsNothing(t *testing.T) {
 }
 
 // A relay that refuses an attachment for its body budget (429, native
-// #1507) is answered at once: the caller gets 429 with the relay's words,
-// the daemon does not retry, and nothing is recorded or delivered.
+// #1507) is answered at once: the caller gets 429 carrying the relay's
+// detail (the fake link's "refused"), the daemon does not retry, and
+// nothing is delivered.
 func TestARelayBusyRefusalOfAnAttachmentReachesTheCaller(t *testing.T) {
 	_, alpha, beta := twoMachines(t)
 	withStore(t, alpha)
