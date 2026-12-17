@@ -164,7 +164,12 @@ func (s *SpawnService) placeProof(proc ProcessControl, p *proto.Peer, own PaneOw
 		}
 		return UnansweredProof(p, id, ownership.Unanswered)
 	}
-	if ownership.Error != "" && ownership.Error != "missing_ownership" {
+	// A rex record from an earlier server instance, kept pending for the
+	// resumed agent's SessionStart (#1546), proves nothing: the block's live
+	// metadata below decides, as it would with no record.
+	pending := ownership.Error == "pane_not_live" && ownership.Record != nil &&
+		proto.IsRexBlock(ownership.Record.PaneID) && ownership.Record.ServerEpoch != 0
+	if ownership.Error != "" && ownership.Error != "missing_ownership" && !pending {
 		pane := derefStr(p.PaneID)
 		if ownership.Record != nil {
 			pane = ownership.Record.PaneID

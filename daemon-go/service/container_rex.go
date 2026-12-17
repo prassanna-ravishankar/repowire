@@ -434,6 +434,14 @@ func RexServerAddress() string {
 	return rexServer.address
 }
 
+// ResetRexServerAddress forgets the rex server RexServerAddress found, so
+// its next call asks rex again (a test that faked one restores it).
+func ResetRexServerAddress() {
+	rexServer.Lock()
+	rexServer.address = ""
+	rexServer.Unlock()
+}
+
 // rexWatch follows `rex events` while the daemon has rex places: a closed
 // block is its pane-died, as tmux's pane-exited hook reports a pane's, and a
 // renamed tab or session is tmux's window or session rename. It

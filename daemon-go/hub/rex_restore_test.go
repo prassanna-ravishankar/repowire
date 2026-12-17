@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/repowire/repowire/daemon-go/peer"
@@ -29,6 +31,18 @@ func TestAResumedRexAgentKeepsItsPeerAndRole(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("HOME", t.TempDir())
 			t.Setenv("REPOWIRE_CONFIG_DIR", t.TempDir())
+			// A rex server the daemon knows, so the block is its own and a
+			// forgotten record is really gone.
+			rexDir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(rexDir, "rex"), []byte("#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = whoami ] && echo '{\"endpoint\":\"unix:///run/rex/test-restart.sock\"}' && exit 0; done\nexit 2\n"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("REX_BIN_DIR", rexDir)
+			service.ResetRexServerAddress()
+			t.Cleanup(service.ResetRexServerAddress)
+			if got := service.RexServerAddress(); got != "unix:///run/rex/test-restart.sock" {
+				t.Fatalf("rex server %q", got)
+			}
 			procs := paneProcs{alive: map[int]bool{901: true}, root: map[int]int{901: 900}}
 			transport := service.NewWebSocketTransport()
 			reg, err := peer.NewRegistry(context.Background(), memStore{}, procs, transport)
@@ -78,6 +92,11 @@ func TestAResumedRexAgentKeepsItsPeerAndRole(t *testing.T) {
 			*ev = service.PlaceEvidence{Kind: "rex", PlaceID: block, SessionName: "work", Label: "work:proj", CurrentPath: path, RootPID: 2900, Epoch: 2}
 			procs.alive[901] = false
 			procs.alive[2901], procs.root[2901] = true, 2900
+			// A session-less registration (a ws connect) reaches the block
+			// first; it must leave the record for SessionStart (#1546).
+			if v := h.verifiedPaneIdentity(proto.Pane{ID: block}, proto.AgentClaudeCode, path, "", "", runtimeClaim{}); v.status != 0 && v.status != http.StatusOK {
+				t.Fatalf("session-less verification: %d %s", v.status, v.detail)
+			}
 			// The resumed hook claims no peer: its spawn hint was used up.
 			after := register(2901, tc.session, "")
 			if tc.kept && (after.Role != proto.RoleOrchestrator || after.PeerID != first.PeerID) {
