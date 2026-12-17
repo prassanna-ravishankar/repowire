@@ -92,7 +92,7 @@ var LocalServerUnread = func() error {
 // the rex server the rex plug reaches. Tests replace LocalServerSocket to
 // stand in for a tmux server.
 func LocalPane(id string) proto.Pane {
-	if proto.IsRexBlock(id) {
+	if proto.IsRexPlace(id) { // a block or a window
 		return proto.Pane{Socket: RexServerAddress(), ID: id}
 	}
 	return proto.Pane{Socket: LocalServerSocket(), ID: id}

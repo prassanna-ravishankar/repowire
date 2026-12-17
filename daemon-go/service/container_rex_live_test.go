@@ -30,9 +30,7 @@ func TestRexPlugLive(t *testing.T) {
 	t.Setenv("REX_SERVER", "unix://"+filepath.Join(dir, "server.sock"))
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("REPOWIRE_CACHE_DIR", t.TempDir())
-	rexServer.Lock()
-	rexServer.address = ""
-	rexServer.Unlock()
+	ResetRexServerAddress()
 	if got := RexServerAddress(); got != "unix://"+filepath.Join(dir, "server.sock") {
 		t.Fatalf("rex answers from %q, not the throwaway server in %s: refusing", got, dir)
 	}
@@ -279,9 +277,7 @@ func TestRexPlugLiveRestart(t *testing.T) {
 	t.Setenv("REX_SERVER", "unix://"+filepath.Join(dir, "server.sock"))
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("REPOWIRE_CACHE_DIR", t.TempDir())
-	rexServer.Lock()
-	rexServer.address = ""
-	rexServer.Unlock()
+	ResetRexServerAddress()
 	if got := RexServerAddress(); got != "unix://"+filepath.Join(dir, "server.sock") {
 		t.Fatalf("rex answers from %q, not the throwaway server in %s: refusing", got, dir)
 	}
