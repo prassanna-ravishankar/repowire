@@ -35,6 +35,8 @@ func TestLostCopyReadsOnlyTheHoldersOwnLoss(t *testing.T) {
 		"dequeued, then expired":      {[]state.TraceRow{created, row("dequeued", "b", nil), row("expired", "b", nil)}, service.AskTaken},
 		"live send":                   {[]state.TraceRow{created, row("websocket_sent", "b", map[string]any{"transport": "ws"}), row("expired", "b", nil)}, service.AskTaken},
 		"dropped, cannot take input":  {[]state.TraceRow{created, row("dropped", "b", map[string]any{"reason": "peer_not_addressable"})}, "dropped"},
+		"dequeued, then dropped late": {[]state.TraceRow{created, {Stage: "dequeued", PeerID: "b", DeliveryID: "d1"}, {Stage: "dropped", PeerID: "b", DeliveryID: "d1", Detail: map[string]any{"reason": "peer_not_addressable"}}}, "dropped"},
+		"another copy still dequeued": {[]state.TraceRow{created, {Stage: "dequeued", PeerID: "b", DeliveryID: "d1"}, {Stage: "dequeued", PeerID: "b", DeliveryID: "d2"}, {Stage: "dropped", PeerID: "b", DeliveryID: "d1", Detail: map[string]any{"reason": "peer_not_addressable"}}}, service.AskTaken},
 		"dropped as its ask settled":  {[]state.TraceRow{created, row("dropped", "b", map[string]any{"reason": "ask_settled"})}, ""},
 		"dropped as delegated":        {[]state.TraceRow{created, row("dropped", "b", map[string]any{"reason": "delegated"})}, ""},
 		"dropped as reassigned":       {[]state.TraceRow{created, row("dropped", "b", map[string]any{"reason": "reassigned"})}, ""},

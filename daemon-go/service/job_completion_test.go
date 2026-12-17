@@ -293,7 +293,7 @@ func TestAReminderOfADispatchPromptDoesNotArmItsFire(t *testing.T) {
 	}
 	prompt := "job_id: " + work.WorkID + "\nattempt_id: " + attemptID + "\n\nSummarise the release notes."
 	preview := AskPreview(prompt)
-	if workMarker.MatchString(preview) || attemptMarker.MatchString(preview) || preview != "job_id: attempt_id: Summarise the release notes." {
+	if preview != "Summarise the release notes." {
 		t.Fatalf("preview = %q", preview)
 	}
 	completion := NewJobCompletion(store, nil, nil, nil, nil)
@@ -304,6 +304,14 @@ func TestAReminderOfADispatchPromptDoesNotArmItsFire(t *testing.T) {
 	completion.OnChatTurn(ctx, proto.PeerID(assigned), "user", prompt)
 	if got, _ := store.GetWork(ctx, work.WorkID); got.State != "running" {
 		t.Fatalf("after its prompt: %s, want running", got.State)
+	}
+}
+
+// An ask that names a job in its prose is quoted with the ID.
+func TestAskPreviewKeepsIDsInProse(t *testing.T) {
+	q := "Is work-0123456789ab safe to retry after attempt-0123456789ab?"
+	if got := AskPreview(q); got != q {
+		t.Fatalf("preview = %q", got)
 	}
 }
 
