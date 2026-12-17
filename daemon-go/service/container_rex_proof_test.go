@@ -490,6 +490,7 @@ func TestARexRecordSurvivesALabelWithAColon(t *testing.T) {
 // the registration continues its peer and the block's locator and path still
 // match; anything else forgets it, as before (#1494).
 func TestARexRecordMovesToTheRestoredBlockOnlyForItsContinuation(t *testing.T) {
+	pinRexServer(t)
 	const block = "block:01a27fb9-8a0b-7afc-9340-08e7336abbac"
 	peerID := "peer-1"
 	for _, tc := range []struct {
@@ -554,4 +555,36 @@ func TestCarryingARexRecordKeepsARoleChangedMeanwhile(t *testing.T) {
 	if got := own.carryRexRecord(block, read, 3); got.ServerEpoch != 2 {
 		t.Fatalf("a stale carry moved the record: %+v", got)
 	}
+}
+
+// A registration with no runtime session (a ws connect, an MCP lazy
+// registration) that reaches a restored block first keeps its old-instance
+// record pending, granting it nothing, so the resumed agent's SessionStart
+// can still carry it (#1546).
+func TestASessionlessRegistrationLeavesARestoredRexRecordPending(t *testing.T) {
+	pinRexServer(t)
+	t.Setenv("REPOWIRE_CONFIG_DIR", t.TempDir())
+	const block = "block:01a27fb9-8a0b-7afc-9340-08e7336abbac"
+	path := t.TempDir()
+	ev := &PlaceEvidence{Kind: "rex", PlaceID: block, SessionName: "work", Label: "work:proj", CurrentPath: path, RootPID: 900, Epoch: 2}
+	own := NewFileOwnership("test-host", func(proto.Pane) (*PlaceEvidence, error) { return ev, nil })
+	own.Record(OwnershipRecord{PaneID: block, Path: path, Backend: string(proto.AgentClaudeCode), Circle: "work",
+		Role: string(proto.RoleOrchestrator), TmuxSession: "work:proj", Machine: "test-host", ServerEpoch: 1})
+	if v := own.ValidateBootstrap(proto.Pane{ID: block}); !v.OK || v.Record != nil {
+		t.Fatalf("session-less bootstrap = %+v, want OK with no record", v)
+	}
+	v := own.ValidateBootstrapContinuing(proto.Pane{ID: block}, func(OwnershipRecord, *PlaceEvidence) bool { return true })
+	if v.Record == nil || v.Record.ServerEpoch != 2 || v.Record.Role != string(proto.RoleOrchestrator) {
+		t.Fatalf("SessionStart after it = %+v, want the record carried", v.Record)
+	}
+}
+
+// pinRexServer makes the daemon's rex server known, so a rex block is the
+// store's own (its records can be forgotten) as in production.
+func pinRexServer(t *testing.T) {
+	t.Helper()
+	rexServer.Lock()
+	rexServer.address = "unix:///run/rex/server.sock"
+	rexServer.Unlock()
+	t.Cleanup(func() { rexServer.Lock(); rexServer.address = ""; rexServer.Unlock() })
 }

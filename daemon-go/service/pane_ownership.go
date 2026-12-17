@@ -426,6 +426,14 @@ func (o *fileOwnership) ValidateBootstrapContinuing(pane proto.Pane, continues C
 		}
 		return OwnershipValidation{OK: true, Evidence: ev}
 	}
+	if continues == nil && proto.IsRexBlock(paneID) && rec.ServerEpoch != 0 && ev.Epoch > rec.ServerEpoch {
+		// No runtime session to judge by (a ws connect, an MCP lazy
+		// registration, before the resumed agent's SessionStart): the
+		// record stays for a registration that can judge it, and grants
+		// this one nothing. Every other proof refuses it while it is from
+		// the old instance (#1546).
+		return OwnershipValidation{OK: true, Evidence: ev}
+	}
 	if recordPredatesServer(rec, ev) || (tmuxSessionName(rec.TmuxSession) != "" && ev.SessionName != "" && !inSession(rec.TmuxSession, ev.SessionName)) {
 		o.Forget(o.local(paneID))
 		return OwnershipValidation{OK: true, Evidence: ev}
