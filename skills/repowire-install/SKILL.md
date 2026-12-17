@@ -25,13 +25,14 @@ this skill never replaces it.
 
 ## 2. Install / update the skill pack
 
-The skills live in the repowire repo under `skills/`. Install the set into your
-agent's skills directory with the skills CLI (works for any agent, not just
-Claude):
+The skills live in the repowire repo under `daemon-go/skills/`, and
+`repowire mcp` serves them to clients that support MCP skills. Otherwise
+install the set into your agent's skills directory with the skills CLI (works
+for any agent, not just Claude):
 ```bash
-npx skills add prassanna-ravishankar/repowire        # scans skills/, installs the pack
+npx skills add https://github.com/prassanna-ravishankar/repowire/tree/main/daemon-go/skills
 # or a single skill:
-npx skills add https://github.com/prassanna-ravishankar/repowire/tree/main/skills/cross-agent-review
+npx skills add https://github.com/prassanna-ravishankar/repowire/tree/main/daemon-go/skills/cross-agent-review
 ```
 Claude Code users can instead add the plugin marketplace:
 ```text

@@ -33,6 +33,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/repowire/repowire/daemon-go/mcpstdio"
 	"github.com/repowire/repowire/daemon-go/state"
 )
 
@@ -185,10 +186,15 @@ type mcpToolsHealth struct {
 var toolListChanged = []byte(`{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}`)
 
 // fromStdioProxy says a request came from the `repowire mcp` stdio proxy,
-// which writes a response body's lines to the runtime one message each. A
-// spec HTTP client sends MCP-Protocol-Version after initialize; the proxy
-// (every release so far) sends neither it nor a User-Agent of its own.
+// which writes a response body's lines to the runtime one message each. The
+// proxy says so (mcpstdio.ProxyHeader); it also adds MCP-Protocol-Version for
+// a 2026-07-28 client, so that header alone tells nothing. A proxy from an
+// earlier release, still running in a session, sends neither header nor a
+// User-Agent of its own.
 func fromStdioProxy(r *http.Request) bool {
+	if r.Header.Get(mcpstdio.ProxyHeader) != "" {
+		return true
+	}
 	return strings.HasPrefix(r.Header.Get("User-Agent"), "Go-http-client/") && r.Header.Get("Mcp-Protocol-Version") == ""
 }
 
@@ -236,10 +242,15 @@ func (h *Hub) answerStaleToolCall(w http.ResponseWriter, r *http.Request) bool {
 		caller = "an unidentified caller"
 	}
 	log.Printf("mcp: stale tool list: %s called %q (%s); told %s", caller, call.Params.Name, runtime, told)
-	answer, _ := json.Marshal(map[string]any{
-		"jsonrpc": "2.0", "id": call.ID,
-		"result": mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: text}}},
-	})
+	result := map[string]any{}
+	raw, _ := json.Marshal(mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: text}}})
+	_ = json.Unmarshal(raw, &result)
+	// A 2026-07-28 caller (its version in _meta) requires the result's type;
+	// this answer bypasses the SDK, which would add it.
+	if _, modern := call.Params.Meta[mcp.MetaKeyProtocolVersion]; modern {
+		result["resultType"] = "complete"
+	}
+	answer, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": call.ID, "result": result})
 	if proxy {
 		answer = append(append(answer, '\n'), toolListChanged...)
 	}

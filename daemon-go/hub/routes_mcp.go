@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/repowire/repowire/daemon-go/config"
@@ -90,13 +91,30 @@ func (h *Hub) WithMCP(cfg config.MCPHTTPConfig, delivery *service.PeerDelivery) 
 }
 
 // newMCPServer is the one MCP server the daemon serves: every tool, the
-// identity-proof gate and the legacy-name middleware. The agent tool manifest
+// skills (mcp_skills.go), the identity-proof gate and the legacy-name middleware. The agent tool manifest
 // is listed from it too, so what plugins bake is what /mcp serves.
 func (h *Hub) newMCPServer(cfg config.MCPHTTPConfig, delivery *service.PeerDelivery) *mcp.Server {
-	srv := mcp.NewServer(&mcp.Implementation{Name: "repowire", Version: "0.1"}, nil)
+	srv := mcp.NewServer(&mcp.Implementation{Name: "repowire", Version: "0.1"}, mcpServerOptions())
 	registerMCPTools(srv, h, delivery, cfg)
+	serveMCPSkills(srv)
 	srv.AddReceivingMiddleware(h.rejectUnprovenToolCalls)
+	srv.AddReceivingMiddleware(refuseSubscriptions)
 	return srv
+}
+
+// refuseSubscriptions answers subscriptions/listen with method-not-found,
+// as the relay does. The server is stateless: a listen stream would carry
+// nothing but its acknowledgment (a tool change comes with a daemon restart,
+// answered by the stale-tool reply), yet stay open, holding the daemon's
+// shutdown and its client's proxy. Decided on the decoded method, so a
+// listen without the Mcp-Method header is refused too.
+func refuseSubscriptions(next mcp.MethodHandler) mcp.MethodHandler {
+	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+		if method == "subscriptions/listen" {
+			return nil, &jsonrpc.Error{Code: jsonrpc.CodeMethodNotFound, Message: "subscriptions are not served"}
+		}
+		return next(ctx, method, req)
+	}
 }
 
 // registerMCPRoutes wires POST /mcp when the endpoint is configured+enabled.

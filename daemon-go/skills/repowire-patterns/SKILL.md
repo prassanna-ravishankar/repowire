@@ -1,6 +1,6 @@
 ---
 name: repowire-patterns
-description: Reference for how to use the repowire mesh: the ten tools (send, reply, forward, wait, inbox, read, peers, spawn, stop, describe) and cross-agent workflows. Use when you need to coordinate with other AI agents over repowire and want the right primitive for the job.
+description: Reference for how to use the repowire mesh, covering the ten tools (send, reply, forward, wait, inbox, read, peers, spawn, stop, describe) and cross-agent workflows. Use when you need to coordinate with other AI agents over repowire and want the right primitive for the job.
 ---
 
 # Repowire usage patterns
