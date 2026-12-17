@@ -30,10 +30,23 @@ const (
 // database's only writer) and removes it.
 func AdoptPath(dbPath string) string { return dbPath + ".host-adopt" }
 
-// WriteAdopt leaves mode for the daemon of dbPath, sealed to this machine:
-// a request copied to another machine with the state directory is not that
-// machine's to apply.
-func WriteAdopt(dbPath, mode string) error {
+// Request is what setup leaves for a database's daemon. It is bound twice:
+// to the machine that made it (a request copied to another machine with the
+// state directory is not that machine's to apply) and to the install it was
+// made for (a different database restored to the path before the daemon
+// starts is not the one the operator chose).
+type Request struct {
+	Mode    string // NewMachine or ReplaceMachine
+	Machine string // the requesting machine, sealed (Seal)
+	Install string // the database's install id (its store epoch)
+}
+
+// WriteAdopt leaves mode for the daemon of dbPath, bound to this machine and
+// to install, the install id dbPath holds now.
+func WriteAdopt(dbPath, mode, install string) error {
+	if install == "" {
+		return errors.New("hostid: a request needs the database's install id")
+	}
 	id, err := Raw()
 	if err != nil {
 		return err
@@ -42,18 +55,18 @@ func WriteAdopt(dbPath, mode string) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(AdoptPath(dbPath), []byte(mode+" "+sealed+"\n"), 0o600)
+	return os.WriteFile(AdoptPath(dbPath), []byte(mode+" "+sealed+" "+install+"\n"), 0o600)
 }
 
-// ReadAdopt is the request left for dbPath: its mode, and the seal of the
-// machine that asked.
-func ReadAdopt(dbPath string) (mode, sealed string, err error) {
+// ReadAdopt is the request left for dbPath. A request from before it was
+// bound to an install reads with Install "", which matches none.
+func ReadAdopt(dbPath string) (Request, error) {
 	b, err := os.ReadFile(AdoptPath(dbPath))
 	if err != nil {
-		return "", "", err
+		return Request{}, err
 	}
-	mode, sealed, _ = strings.Cut(strings.TrimSpace(string(b)), " ")
-	return mode, sealed, nil
+	f := append(strings.Fields(string(b)), "", "", "")
+	return Request{Mode: f[0], Machine: f[1], Install: f[2]}, nil
 }
 
 // ErrUnavailable is a machine whose id cannot be read: the guard stands down.

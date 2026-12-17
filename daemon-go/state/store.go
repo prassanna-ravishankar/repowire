@@ -138,9 +138,13 @@ func NewStoreKeeping(dbPath string, keepCopies int) (*Store, error) {
 
 // DefaultPath resolves the state DB path: $REPOWIRE_STATE_DB wins, else
 // ~/.repowire/state.db, matching the Python daemon's layout.
-func DefaultPath() string {
-	if p := os.Getenv("REPOWIRE_STATE_DB"); p != "" {
-		return p
+func DefaultPath() string { return PathFor(os.Getenv("REPOWIRE_STATE_DB")) }
+
+// PathFor is the state DB path for a process whose $REPOWIRE_STATE_DB is
+// env, such as a service with an environment of its own.
+func PathFor(env string) string {
+	if env != "" {
+		return env
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
