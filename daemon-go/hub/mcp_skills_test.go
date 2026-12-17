@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -151,6 +152,38 @@ func TestMCPServesTheSkillsCatalog(t *testing.T) {
 	want := catalog.Files["skill://delegate/SKILL.md"]
 	if len(read.Contents) != 1 || read.Contents[0].URI != want.URI || read.Contents[0].MIMEType != "text/markdown" || read.Contents[0].Text != string(want.Data) {
 		t.Fatalf("resources/read = %+v", read.Contents)
+	}
+}
+
+// A request with no params is answered, not crashed on: skills/list is the
+// one page, skills/get names no skill (-32602).
+func TestSkillsRequestsWithoutParamsAreAnswered(t *testing.T) {
+	h, _ := newMCPTestHub(t, config.MCPHTTPConfig{Enabled: true, AllowUnauthenticatedLocalhost: true})
+	mux := http.NewServeMux()
+	h.Routes(mux)
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	for _, params := range []any{nil, "omit"} {
+		for method, want := range map[string]string{"skills/list": `"skills"`, "skills/get": "-32602"} {
+			body := map[string]any{"jsonrpc": "2.0", "id": 1, "method": method}
+			if params != "omit" {
+				body["params"] = params
+			}
+			raw, _ := json.Marshal(body)
+			req, _ := http.NewRequest(http.MethodPost, srv.URL+"/mcp", bytes.NewReader(raw))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Accept", "application/json, text/event-stream")
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var env map[string]json.RawMessage
+			_ = json.NewDecoder(resp.Body).Decode(&env)
+			resp.Body.Close()
+			if got := string(env["result"]) + string(env["error"]); !strings.Contains(got, want) {
+				t.Errorf("%s with params %v = %d %v, want %s", method, params, resp.StatusCode, env, want)
+			}
+		}
 	}
 }
 

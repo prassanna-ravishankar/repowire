@@ -12,11 +12,12 @@ import (
 )
 
 func TestRunRefreshesIdentityForEveryRequest(t *testing.T) {
-	var proofs, peers, problems []string
+	var proofs, peers, problems, marks []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		proofs = append(proofs, r.Header.Get("X-Repowire-Identity-Proof"))
 		peers = append(peers, r.Header.Get("X-Repowire-Peer"))
 		problems = append(problems, r.Header.Get("X-Repowire-Identity-Problem"))
+		marks = append(marks, r.Header.Get(ProxyHeader))
 		fmt.Fprintln(w, `{"jsonrpc":"2.0","id":1,"result":{}}`)
 	}))
 	defer server.Close()
@@ -57,6 +58,11 @@ func TestRunRefreshesIdentityForEveryRequest(t *testing.T) {
 	// explicitly anonymous rather than an unproven claim the daemon drops.
 	if got := strings.Join(peers, ","); got != "repow-test,repow-test,,repow-test" {
 		t.Fatalf("peer headers = %q", got)
+	}
+	// Every request says it is the proxy's (the daemon's stale-tool answer
+	// relies on it).
+	if got := strings.Join(marks, ","); got != "1,1,1,1" {
+		t.Fatalf("proxy marks = %q", got)
 	}
 	if got := strings.Join(threadIDs, ","); got != ",thread-live,," {
 		t.Fatalf("thread ids = %q", got)

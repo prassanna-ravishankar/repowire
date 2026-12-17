@@ -15,6 +15,11 @@ import (
 
 var resolveIdentity = hooks.MCPIdentityProofForThread
 
+// ProxyHeader marks a request as the stdio proxy's: the daemon then knows
+// each line of its answer reaches the runtime as one message (a stale tool's
+// list_changed notification among them).
+const ProxyHeader = "X-Repowire-Stdio-Proxy"
+
 // maxResponse is the largest answer the proxy passes on: room for a 16 MiB
 // skill (SEP-2640's limit) read as base64, with its JSON around it. A larger
 // one is refused, never cut short.
@@ -53,6 +58,7 @@ func run(in io.Reader, out io.Writer) int {
 		}
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Accept", "application/json, text/event-stream")
+		req.Header.Set(ProxyHeader, "1")
 		for k, v := range env.httpHeaders() {
 			req.Header.Set(k, v)
 		}

@@ -70,7 +70,7 @@ func registerMCPSkills(srv *mcp.Server) error {
 			})
 	}
 	if err := mcp.AddReceivingCustomMethod(srv, "skills/list", func(_ context.Context, _ *mcp.ServerSession, p *skillsListParams) (*skillsListResult, error) {
-		if p.Cursor != "" { // one page: no cursor was ever issued
+		if p != nil && p.Cursor != "" { // one page: no cursor was ever issued
 			return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "invalid cursor"}
 		}
 		return &skillsListResult{Cacheable: skillsCacheable(), ResultType: "complete", Skills: catalog.Skills}, nil
@@ -78,6 +78,9 @@ func registerMCPSkills(srv *mcp.Server) error {
 		return err
 	}
 	return mcp.AddReceivingCustomMethod(srv, "skills/get", func(_ context.Context, _ *mcp.ServerSession, p *skillsGetParams) (*skillsGetResult, error) {
+		if p == nil { // a request with no params names no skill
+			return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "skills/get needs a uri"}
+		}
 		skill, ok := catalog.Skill(p.URI)
 		if !ok {
 			return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "unknown skill: " + p.URI}
