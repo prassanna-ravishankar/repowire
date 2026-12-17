@@ -315,7 +315,7 @@ func (h *Hub) HandleWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if cf.PaneID != nil && *cf.PaneID != "" {
-		h.commitPlace(proto.PaneOf(derefString(cf.TmuxSocket), *cf.PaneID), verdict, derefString(cf.RuntimeSession))
+		h.commitPlace(peerID, proto.PaneOf(derefString(cf.TmuxSocket), *cf.PaneID), verdict, derefString(cf.RuntimeSession), false)
 	}
 	sessionID = peerID
 	registered = true

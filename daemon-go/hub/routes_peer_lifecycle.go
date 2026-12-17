@@ -248,7 +248,7 @@ func (h *Hub) registerPeerImpl(r *http.Request, req RegisterPeerRequest, persist
 		return RegisterResponse{}, http.StatusConflict, err.Error()
 	}
 	if req.PaneID != nil && *req.PaneID != "" {
-		h.commitPlace(proto.PaneOf(derefString(req.TmuxSocket), *req.PaneID), verdict, derefString(runtimeSessionID))
+		h.commitPlace(peerID, proto.PaneOf(derefString(req.TmuxSocket), *req.PaneID), verdict, derefString(runtimeSessionID), true)
 	}
 	if req.NativeName != nil {
 		h.reg.ApplyNativeName(ctx, peerID, *req.NativeName)
@@ -330,17 +330,26 @@ type paneVerdict struct {
 	bind  bool
 }
 
-// commitPlace records what an accepted pane-backed registration proved: the
-// rex record's move to the live server instance its verdict staged, then the
-// runtime session the record's agent registered with, which is what a later
-// rex restore is judged by (#1550). Only after the registry accepted the
-// registration, so a refused one moves nothing.
-func (h *Hub) commitPlace(pane proto.Pane, v paneVerdict, session string) {
+// commitPlace records what an accepted pane-backed registration of peer
+// proved: the rex record's move its verdict staged, then the runtime session
+// the record's agent registered with, which is what a later rex restore is
+// judged by (#1550). Only after the registry accepted the registration and
+// gave peer the pane, so a refused registration, or one left pane-less beside
+// the pane's incumbent, changes nothing (#1570 review).
+//
+// The runtime's SessionStart (authoritative) commits everything. A WebSocket
+// connect only carries a record to its live instance: its session comes from
+// pane metadata an older hook may still hold across a /clear, so it neither
+// rebinds the session nor forgets a record.
+func (h *Hub) commitPlace(peerID proto.PeerID, pane proto.Pane, v paneVerdict, session string, authoritative bool) {
+	if p, ok := h.reg.GetPeer(peerID); !ok || p.PaneID == nil || *p.PaneID != pane.ID {
+		return
+	}
 	own := h.spawn.svc.Ownership()
-	if v.carry != nil {
+	if v.carry != nil && (authoritative || v.carry.To != 0) {
 		own.CommitCarry(*v.carry)
 	}
-	if v.bind {
+	if v.bind && authoritative {
 		own.BindRuntimeSession(pane, session)
 	}
 }

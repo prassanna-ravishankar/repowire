@@ -402,9 +402,9 @@ type RuntimeClaim struct {
 	AgentPID int
 }
 
-// RexCarry is a rex record's move from server instance From to To, staged by
-// a bootstrap validation and committed once the registry has accepted the
-// registration it was judged for.
+// RexCarry is a rex record's move from server instance From to To (0: the
+// record is forgotten), staged by a bootstrap validation and committed once
+// the registry has accepted the registration it was judged for.
 type RexCarry struct {
 	PaneID   string
 	From, To float64
@@ -421,7 +421,8 @@ type RexCarry struct {
 //     tree, and the block's locator and path the record's: the record is
 //     returned under the new instance with OwnershipValidation.Carry, for the
 //     caller to commit once the registration is accepted;
-//   - anything else, including a record with no session: forgotten.
+//   - anything else, including a record with no session: forgetting it is
+//     staged the same way.
 func (o *fileOwnership) ValidateBootstrapClaiming(pane proto.Pane, claim RuntimeClaim) OwnershipValidation {
 	if pane.ID == "" {
 		return OwnershipValidation{Error: "missing_ownership", Hint: "Pane-backed registration requires a pane id."}
@@ -471,6 +472,10 @@ func (o *fileOwnership) ValidateBootstrapClaiming(pane proto.Pane, claim Runtime
 			moved.ServerEpoch = ev.Epoch
 			return OwnershipValidation{OK: true, Record: &moved, Evidence: ev, Carry: &RexCarry{PaneID: paneID, From: rec.ServerEpoch, To: ev.Epoch}}
 		}
+		// Another runtime in the block: the record goes, but only once
+		// this registration is accepted, so a refused one deletes nothing
+		// (#1570 review). Staged like a move, to no instance.
+		return OwnershipValidation{OK: true, Evidence: ev, Carry: &RexCarry{PaneID: paneID, From: rec.ServerEpoch}}
 	}
 	if recordPredatesServer(rec, ev) || (tmuxSessionName(rec.TmuxSession) != "" && ev.SessionName != "" && !inSession(rec.TmuxSession, ev.SessionName)) {
 		o.Forget(o.local(paneID))
@@ -908,7 +913,8 @@ func writtenSinceStart(path string, pid int) bool {
 	return ok && !info.ModTime().Before(started)
 }
 
-// CommitCarry implements PaneOwnership. Only the epoch changes, and only
+// CommitCarry implements PaneOwnership. A carry to no instance forgets the
+// record. Otherwise only the epoch changes, and only
 // while the stored record is still under c.From: a role change that landed
 // meanwhile is kept, and a record moved or replaced since is left. The
 // spawned mark is not carried: rex, not Repowire, launched the resumed
@@ -920,6 +926,11 @@ func (o *fileOwnership) CommitCarry(c RexCarry) bool {
 	current, ok := records[c.PaneID]
 	if !ok || current.ServerEpoch != c.From {
 		return false
+	}
+	if c.To == 0 {
+		delete(records, c.PaneID)
+		o.saveLocked(records)
+		return true
 	}
 	current.ServerEpoch = c.To
 	records[c.PaneID] = current

@@ -530,14 +530,24 @@ func TestARestoredRexRecordIsJudgedByItsOwnSession(t *testing.T) {
 			if !proof.OK {
 				t.Fatalf("proof = %+v", proof)
 			}
-			got := "forgotten"
+			got := "?"
 			switch {
-			case proof.Record != nil && proof.Carry != nil:
+			case proof.Record != nil && proof.Carry != nil && proof.Carry.To == ev.Epoch:
 				got = "carried"
-			case proof.Record == nil && stored(own, block) != nil:
+			case proof.Record == nil && proof.Carry == nil:
 				got = "pending"
-			case proof.Record != nil:
-				t.Fatalf("a record granted without a carry: %+v", proof)
+			case proof.Record == nil && proof.Carry != nil && proof.Carry.To == 0:
+				// Staged: the record stays until the registration is
+				// accepted, then goes.
+				if stored(own, block) == nil {
+					t.Fatal("forgotten before the registration was accepted")
+				}
+				if !own.CommitCarry(*proof.Carry) || stored(own, block) != nil {
+					t.Fatal("the staged forget did not forget")
+				}
+				got = "forgotten"
+			default:
+				t.Fatalf("unexpected validation: %+v", proof)
 			}
 			if got != tc.want {
 				t.Fatalf("got %s, want %s (%+v)", got, tc.want, proof)

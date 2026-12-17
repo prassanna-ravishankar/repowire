@@ -118,7 +118,10 @@ func TestAResumedRexAgentKeepsItsPeerAndRole(t *testing.T) {
 				if v.status != http.StatusOK || v.carry == nil {
 					t.Fatalf("ws verification: %+v", v)
 				}
-				h.commitPlace(proto.Pane{ID: block}, v, tc.session)
+				// What ws.go does once the connect is accepted for the peer
+				// holding the block (its peer id, after a restart, is the
+				// registry's; here the daemon stayed up).
+				h.commitPlace(proto.PeerID(first.PeerID), proto.Pane{ID: block}, v, tc.session, false)
 			}
 			after := register(2901, tc.session)
 			// The peer id across a daemon restart is the registry's state
@@ -132,5 +135,65 @@ func TestAResumedRexAgentKeepsItsPeerAndRole(t *testing.T) {
 				t.Fatalf("record after = %+v", v.Record)
 			}
 		})
+	}
+}
+
+// commitPlace changes the record only for the peer the registry gave the
+// pane, and from a WebSocket connect it neither rebinds the session nor
+// forgets the record: that connect's session may be an older hook's, across
+// a /clear (#1570 review).
+func TestCommitPlaceGuardsTheRecord(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("REPOWIRE_CONFIG_DIR", t.TempDir())
+	procs := paneProcs{alive: map[int]bool{901: true}, root: map[int]int{901: 900}}
+	transport := service.NewWebSocketTransport()
+	reg, err := peer.NewRegistry(context.Background(), memStore{}, procs, transport)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := NewHubWithTransport(reg, transport, "")
+	mux := http.NewServeMux()
+	h.Routes(mux)
+	const pane = "%31"
+	path := t.TempDir()
+	ev := &service.PlaceEvidence{PlaceID: pane, SessionName: "work", Label: "work:proj", CurrentPath: path, RootPID: 900, Epoch: 1}
+	own := service.NewFileOwnership("test-host", func(proto.Pane) (*service.PlaceEvidence, error) { return ev, nil }).WithProcessControl(procs)
+	own.Record(service.OwnershipRecord{PaneID: pane, Path: path, Backend: string(proto.AgentClaudeCode), Circle: "work",
+		Role: string(proto.RoleAgent), TmuxSession: "work:proj", Machine: "test-host"})
+	h.WithSpawn(service.NewSpawnService(nil, own, nil, nil), reg, nil, "test-host", proto.CircleBoundarySession)
+	pid, p := 901, pane
+	rec := postLifecycleJSON(t, mux, "/peers", RegisterPeerRequest{Name: "proj", Path: &path, PaneID: &p, Backend: proto.AgentClaudeCode,
+		AgentPID: &pid, Metadata: map[string]any{"hook_session_id": "conv-1"}})
+	var holder RegisterResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &holder)
+	session := func() string {
+		t.Helper()
+		v := own.ValidateBootstrap(proto.Pane{ID: pane})
+		if v.Record == nil {
+			return "<gone>"
+		}
+		return v.Record.RuntimeSession
+	}
+	if got := session(); got != "conv-1" {
+		t.Fatalf("SessionStart bound %q", got)
+	}
+	// A registered peer the registry left pane-less (as beside an incumbent).
+	circle, otherPath := "work", t.TempDir()
+	rec = postLifecycleJSON(t, mux, "/peers", RegisterPeerRequest{Name: "other", Path: &otherPath, Circle: &circle, Backend: proto.AgentClaudeCode})
+	var other RegisterResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &other)
+	if other.PeerID == "" {
+		t.Fatalf("pane-less register: %d %s", rec.Code, rec.Body.String())
+	}
+	bind := paneVerdict{bind: true}
+	h.commitPlace(proto.PeerID(other.PeerID), proto.Pane{ID: pane}, bind, "conv-x", true)
+	h.commitPlace(proto.PeerID(holder.PeerID), proto.Pane{ID: pane}, bind, "conv-old", false)
+	h.commitPlace(proto.PeerID(holder.PeerID), proto.Pane{ID: pane}, paneVerdict{carry: &service.RexCarry{PaneID: pane}}, "", false)
+	if got := session(); got != "conv-1" {
+		t.Fatalf("after guarded commits the record holds %q, want conv-1", got)
+	}
+	h.commitPlace(proto.PeerID(holder.PeerID), proto.Pane{ID: pane}, bind, "conv-2", true)
+	if got := session(); got != "conv-2" {
+		t.Fatalf("SessionStart after /clear bound %q", got)
 	}
 }
