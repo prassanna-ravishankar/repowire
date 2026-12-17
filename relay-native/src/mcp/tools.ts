@@ -3,7 +3,8 @@
 // TestRelayMCPGolden), and each tool's result is framed as the Go SDK frames
 // it: the value as structuredContent and as its JSON text, or an error as
 // isError text.
-import { ProtocolError, ProtocolErrorCode, Server } from "@modelcontextprotocol/server";
+import { McpServer, ProtocolError, ProtocolErrorCode, Server } from "@modelcontextprotocol/server";
+import type { SkillCatalog } from "@modelcontextprotocol/server/ext/skills";
 import type { Env } from "../env";
 import type { HomeView } from "../tunnel/machines";
 import { goMarshal } from "../wire";
@@ -31,7 +32,22 @@ const TOOLS: Record<string, { scope: McpScope; run: Tool }> = {
 // relay's is), bound to that request's auth.
 export function mcpServer(env: Env, auth: McpAuth): Server {
 	const init = golden.initialize;
-	const server = new Server(init.serverInfo, { capabilities: init.capabilities, instructions: init.instructions });
+	return withTools(new Server(init.serverInfo, { capabilities: init.capabilities, instructions: init.instructions }), env, auth);
+}
+
+// modernServer serves the 2026-07-28 revision (createMcpHandler, routes.ts):
+// the same tools on the same low-level handlers, plus the relay's skills,
+// which need that revision. An McpServer only because the Skills extension
+// attaches to one; no tool is registered through it.
+export function modernServer(env: Env, auth: McpAuth, skills: SkillCatalog): McpServer {
+	const init = golden.initialize;
+	const mcp = new McpServer(init.serverInfo, { capabilities: init.capabilities, instructions: init.instructions });
+	withTools(mcp.server, env, auth);
+	skills.attach(mcp);
+	return mcp;
+}
+
+function withTools(server: Server, env: Env, auth: McpAuth): Server {
 	server.setRequestHandler("tools/list", async () => ({ tools: golden.tools }) as never);
 	server.setRequestHandler("tools/call", async (request) => {
 		const { name, arguments: args = {} } = request.params;

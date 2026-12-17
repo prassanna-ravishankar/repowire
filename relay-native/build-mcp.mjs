@@ -23,5 +23,7 @@ await build({
 	conditions: ["workerd", "worker", "browser"],
 	mainFields: ["module", "main"],
 	external: ["cloudflare:*"],
+	// The skills' SKILL.md files, as text (src/mcp/skills.ts).
+	loader: { ".md": "text" },
 	logLevel: "warning",
 });

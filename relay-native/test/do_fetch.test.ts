@@ -110,18 +110,20 @@ describe("Durable Object fetches", () => {
 });
 
 // The source guard: the test above drives some entries; this covers every
-// one. Each .fetch( in src must be one of these: the OAuth provider (an
-// in-Worker handler), static assets, and the dial. A new one fails here,
+// one. Each .fetch( in src must be one of these: the OAuth provider and the
+// MCP SDK's 2026-07-28 handler (both in-Worker handlers), static assets, and
+// the dial. A new one fails here,
 // for a look at whether its receiver is a Durable Object and its URL the
 // client's.
 const ALLOWED_FETCHES = [
 	["oauth/routes.ts", "module.authorizationServer(issuer).fetch(request, env, context())"],
+	["mcp/routes.ts", "{ legacy: \"reject\" }).fetch(request, { parsedBody })"],
 	["dashboard/routes.ts", "env.ASSETS.fetch(new Request(url, request))"],
 	["tunnel/ops.ts", "env.TENANT.getByName(valid.tenant).fetch(new Request(op, { method: request.method, headers }))"],
 ];
 
 describe("the source", () => {
-	it("calls .fetch( only on the OAuth provider, the assets and the dial", () => {
+	it("calls .fetch( only on the OAuth provider, the MCP handler, the assets and the dial", () => {
 		const sources = import.meta.glob("../src/**/*.ts", { query: "?raw", import: "default", eager: true }) as Record<string, string>;
 		expect(Object.keys(sources).length).toBeGreaterThan(20); // the control: the glob found the tree
 		const found: string[][] = [];
