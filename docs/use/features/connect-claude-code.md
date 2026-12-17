@@ -46,7 +46,7 @@ endpoint.
 
 ## Plugins and skills
 
-Claude Code has its own plugin and skill distribution surfaces. Repowire ships its skill pack as a Claude Code marketplace plugin (`repowire@repowire`, see [Skills](skills.md#the-claude-code-plugin)); the plugin carries skills only, and `repowire setup` still owns the hooks, the MCP entry and the services. `repowire setup` does not install third-party skills.
+Repowire ships no Claude Code plugin. Its skills are served by the `repowire` MCP server that `repowire setup` registers, and appear as `repowire:<skill>` (see [Skills](skills.md)). `repowire setup` does not install third-party skills.
 
 You can still use those surfaces alongside Repowire:
 
@@ -54,8 +54,6 @@ You can still use those surfaces alongside Repowire:
 - [Claude Code plugin marketplaces](https://code.claude.com/docs/en/discover-plugins) install plugins that can bundle skills, agents, hooks, MCP servers, LSP servers, and settings. Claude Code exposes them through `/plugin` and `claude plugin ...` commands.
 
 Treat these as capability packaging layers. Repowire's Claude Code integration remains the hooks + MCP transport described above.
-
-The plugin ships skills today. Packaging Claude Code commands or an MCP bootstrap in it is a separate decision ([#449](https://github.com/prassanna-ravishankar/repowire/issues/449), [#442](https://github.com/prassanna-ravishankar/repowire/issues/442)); whatever it carries, it must not replace `repowire setup`, install a second daemon, own `~/.repowire/config.yaml`, or redefine ask/ack/notify behavior. See [Claude Code plugin packaging](../../contributing/design-notes/claude-code-plugin-packaging.md) for the layout.
 
 ## Channel transport (experimental)
 

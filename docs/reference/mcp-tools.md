@@ -421,4 +421,4 @@ Skills need no identity proof: they are the same for every caller.
 
 ## Relay MCP
 
-See [Relay MCP](relay-mcp.md) for the OAuth connection flow, remote tools, token refresh and revocation, and portable/Claude plugin installation. The remote surface is a scoped companion to the local daemon MCP tools, with the same words: `machines`, `peers`, `send`, `wait`, `inbox` and `reply`, each taking an optional `machine`.
+See [Relay MCP](relay-mcp.md) for the OAuth connection flow, remote tools, token refresh and revocation, and the skills it serves. The remote surface is a scoped companion to the local daemon MCP tools, with the same words: `machines`, `peers`, `send`, `wait`, `inbox` and `reply`, each taking an optional `machine`.

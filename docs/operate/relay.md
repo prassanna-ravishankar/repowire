@@ -284,7 +284,7 @@ Each push names an environment per device (`sandbox` for development builds, `pr
 
 ## Remote MCP and OAuth
 
-See [Relay MCP](../reference/relay-mcp.md) for the OAuth connection flow, remote tools, token refresh and revocation, and portable/Claude plugin installation. The remote surface is a scoped companion to the local daemon MCP tools.
+See [Relay MCP](../reference/relay-mcp.md) for the OAuth connection flow, remote tools, token refresh and revocation, and the skills it serves. The remote surface is a scoped companion to the local daemon MCP tools.
 
 OAuth-enabled relay deployments run one relay process on a database that
 outlives it (a volume, or on Cloudflare, Litestream's replica in R2).

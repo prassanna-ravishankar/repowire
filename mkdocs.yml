@@ -194,5 +194,4 @@ nav:
               - Persona routing: contributing/design-notes/persona-routing.md
               - Mesh memory: contributing/design-notes/mesh-memory.md
               - Session binding contract: contributing/design-notes/session-binding-contract.md
-              - Claude Code plugin packaging: contributing/design-notes/claude-code-plugin-packaging.md
           - License: contributing/license.md

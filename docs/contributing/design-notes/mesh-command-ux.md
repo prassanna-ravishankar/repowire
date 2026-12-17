@@ -157,16 +157,10 @@ permission relay health, and degradation matrices belong to the ACP/channel
 health work. This command contract can reserve fields for them, but should not
 claim those states are implemented.
 
-## Plugin packaging boundary
+## Packaging boundary
 
-Future Claude Code plugin packaging may ship these commands as slash commands,
-skills, MCP bootstrap, hook documentation, or documentation. Packaging must
-consume this contract rather than redefine command semantics. Repowire setup
-remains the core daemon and multi-runtime install path; a plugin is a
-convenience package, not a replacement for setup.
-
-A plugin manifest should map every packaged command to one command id from this
-contract and should check drift against the installed Repowire package, MCP
-bootstrap command, hook snippets, Claude Code version, and declared compatible
-Repowire version range. The detailed packaging boundary lives in
-[Claude Code plugin packaging](claude-code-plugin-packaging.md).
+Repowire ships no Claude Code plugin: its skills are served by its MCP servers
+(the daemon's `repowire` server and the relay's), installed by `repowire setup`.
+Any future packaging of these commands, as slash commands or otherwise, must
+consume this contract rather than redefine command semantics, and must not
+replace `repowire setup` as the daemon and multi-runtime install path.

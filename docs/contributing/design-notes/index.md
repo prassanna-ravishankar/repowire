@@ -7,4 +7,3 @@ Design contracts and roadmap notes for contributors. These pages are useful when
 - [Persona routing](persona-routing.md)
 - [Mesh memory](mesh-memory.md)
 - [Session binding contract](session-binding-contract.md)
-- [Claude Code plugin packaging](claude-code-plugin-packaging.md)
