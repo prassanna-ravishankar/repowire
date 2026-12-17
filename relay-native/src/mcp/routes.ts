@@ -66,6 +66,14 @@ async function serve(request: Request, env: Env): Promise<Response> {
 // path above stays this relay's own (JSON answers), never the SDK fallback's.
 // A skill catalog that will not build is a 503, as an unloaded module is.
 async function serveModern(server: McpServerModule, env: Env, auth: McpAuth, request: Request, parsedBody: unknown): Promise<Response> {
+	// The SDK would answer subscriptions/listen with an event stream that a
+	// per-request handler can never publish to, held open until the client
+	// leaves. This relay keeps no streams (as with GET above): the method is
+	// not served.
+	const message = parsedBody as { id?: unknown; method?: unknown } | undefined;
+	if (message?.method === "subscriptions/listen") {
+		return Response.json({ jsonrpc: "2.0", id: message.id ?? null, error: { code: -32601, message: "Method not found: this relay keeps no subscription streams" } });
+	}
 	let skills: SkillCatalog;
 	try {
 		skills = await server.skillCatalog();

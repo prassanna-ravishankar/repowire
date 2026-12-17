@@ -20,5 +20,6 @@ it done. Use `reply` to add to the task while it is open; further tasks use a
 new `send` with the earlier context included.
 
 For an uncertain send, inspect `inbox` rather than automatically resending.
-It lists only open requests; an absent one may already have completed.
+It lists open requests, and answered ones (`status: answered`) for about a day;
+an absent one may still have been delivered.
 If no suitable agent is connected, explain that the remote tools cannot spawn one.

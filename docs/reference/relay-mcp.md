@@ -50,10 +50,12 @@ for plan and setting requirements. The skills are the same for every user and
 change only with a relay deploy. A client on the 2025 protocol revisions gets
 the same tools and no skills.
 
-The `repowire-remote` plugin below carries the same four skills and is being
-retired in favour of the served ones. Use one or the other, not both: with
-both, each skill appears twice. The portable package is under
-`plugins/repowire-remote`, and Claude Code users could install it with:
+The `repowire-remote` plugin below is being retired in favour of the served
+skills. Its own MCP server is this relay, so a client that loads MCP skills
+gets the served skills through it as well as the plugin's bundled copies, and
+sees each skill twice. Uninstall the plugin and add the server as above. The
+portable package is under `plugins/repowire-remote`, and Claude Code users
+could install it with:
 
 ```text
 /plugin marketplace add prassanna-ravishankar/repowire

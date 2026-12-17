@@ -30,8 +30,9 @@ async function modern(method: string, params: Record<string, unknown> = {}): Pro
 		"io.modelcontextprotocol/clientInfo": { name: "test", version: "1.0.0" },
 		"io.modelcontextprotocol/clientCapabilities": {},
 	};
-	// The client names a read's resource in Mcp-Name too, and the server checks the two agree.
-	const name: Record<string, string> = method === "resources/read" ? { "Mcp-Name": String(params.uri) } : {};
+	// The client names a read's resource, or a call's tool, in Mcp-Name too, and the server checks the two agree.
+	const named = method === "resources/read" ? params.uri : method === "tools/call" ? params.name : undefined;
+	const name: Record<string, string> = named === undefined ? {} : { "Mcp-Name": String(named) };
 	const r = await post({ jsonrpc: "2.0", id: 1, method, params: { ...params, _meta } }, { "MCP-Protocol-Version": MODERN, "Mcp-Method": method, ...name });
 	expect(r.status, method).toBe(200);
 	return r.json();
@@ -83,6 +84,24 @@ describe("2026-07-28 clients", () => {
 		expect(read.result!.contents).toEqual([expect.objectContaining({ uri, mimeType: "text/markdown", text: SKILLS["talk-to-agents"] })]);
 		expect((await modern("skills/get", { uri })).result!.skill.uri).toBe(uri);
 		expect((await modern("skills/get", { uri: "skill://no-such-skill/SKILL.md" })).error?.code).toBe(-32602);
+	});
+});
+
+describe("2026-07-28 tools and streams", () => {
+	it("call a tool through the relay's own handler", async () => {
+		const { result } = await modern("tools/call", { name: "machines", arguments: {} });
+		expect(result!.structuredContent).toMatchObject({ machines: [] });
+		const unknown = await modern("tools/call", { name: "no_such_tool", arguments: {} });
+		expect(unknown.error?.code).toBe(-32602);
+	});
+
+	it("are refused a subscription stream: the relay holds no request open", async () => {
+		const r = await post(
+			{ jsonrpc: "2.0", id: 7, method: "subscriptions/listen", params: { _meta: { "io.modelcontextprotocol/protocolVersion": MODERN, "io.modelcontextprotocol/clientInfo": { name: "test", version: "1.0.0" }, "io.modelcontextprotocol/clientCapabilities": {} } } },
+			{ "MCP-Protocol-Version": MODERN, "Mcp-Method": "subscriptions/listen" },
+		);
+		expect(r.headers.get("Content-Type")).toContain("application/json");
+		expect(await r.json()).toMatchObject({ id: 7, error: { code: -32601 } });
 	});
 });
 
