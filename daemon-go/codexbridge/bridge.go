@@ -587,13 +587,21 @@ func (b *Bridge) addThread(thread map[string]any, fresh bool) {
 	if !fresh {
 		cert = cachedBirthCertificate("codex", id)
 	}
+	// The thread's own pane, when one pane runs codex in its cwd, picks its
+	// spawn's hint out of those queued for the path (#1531). The scan sees
+	// tmux only: with no hint for that pane, a rex block's spawn may still be
+	// this thread's, or the pane's thread may have been started by hand; it
+	// cannot tell, so it takes the oldest block's hint, as before.
+	tmux := threadTmuxPlacement(cwd, b.boundary)
 	if cert == nil && !fresh {
 		b.hintMu.Lock()
-		hint = hooks.ConsumeSpawnHint(cwd, "codex")
+		hint = hooks.ConsumeSpawnHint(cwd, "codex", proto.Pane{ID: tmux.paneID})
+		if hint == nil && tmux.paneID != "" {
+			hint = hooks.ConsumeFirstSpawnHint(cwd, "codex", proto.IsRexBlock)
+		}
 		b.hintMu.Unlock()
 	}
 	circle, source := defaultCircle, "fallback"
-	tmux := threadTmuxPlacement(cwd, b.boundary)
 	if tmux.circle != "" {
 		circle, source = tmux.circle, tmux.source
 	}
@@ -609,8 +617,7 @@ func (b *Bridge) addThread(thread map[string]any, fresh bool) {
 			role = value
 		}
 		hintedID = stringValue(hint, "peer_id")
-		hintedPane = stringValue(hint, "pane_id")
-		hintedServer = stringValue(hint, "tmux_socket")
+		hintedPane, hintedServer = hintedPlace(hint)
 	}
 	peerCtx, cancel := context.WithCancel(b.ctx)
 	gitInfo, _ := thread["gitInfo"].(map[string]any)
@@ -929,7 +936,8 @@ func (p *threadPeer) registerLocked(ctx context.Context) error {
 		hint := hooks.ConsumeSpawnHintFor(p.cwd, "codex", claim)
 		p.bridge.hintMu.Unlock()
 		if pane := stringValue(hint, "pane_id"); pane != "" {
-			p.movePane(pane, stringValue(hint, "tmux_socket"))
+			_, server := hintedPlace(hint)
+			p.movePane(pane, server)
 			log.Printf("codex bridge: thread %s moves to pane %s (spawn hint for %s)", p.id, pane, claim)
 		}
 	}
@@ -1026,6 +1034,18 @@ func (p *threadPeer) registerLocked(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// hintedPlace is the place a spawn hint puts its thread in, and the server
+// the bridge registers it on: a rex block's, so destructive proof can find
+// the block. A tmux pane registers on no named server, as before hints named
+// one; whether it should is #1497.
+func hintedPlace(hint map[string]any) (pane, server string) {
+	pane = stringValue(hint, "pane_id")
+	if proto.IsRexBlock(pane) {
+		server = stringValue(hint, "tmux_socket")
+	}
+	return pane, server
 }
 
 func cachedBirthCertificate(backend, sessionID string) map[string]any {

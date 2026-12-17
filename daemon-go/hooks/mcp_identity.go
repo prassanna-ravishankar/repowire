@@ -68,7 +68,7 @@ func resolveMCPIdentity(codexThreadID string) (string, string, string) {
 	// runtime it addresses instead of consuming and discarding it.
 	var hint map[string]any
 	if paneID != "" {
-		hint = consumeSpawnHint(cwd, backend)
+		hint = ConsumeSpawnHint(cwd, backend, pane)
 	}
 	info := detectPlacement()
 	_, circle, source, err := placementCircle(info)

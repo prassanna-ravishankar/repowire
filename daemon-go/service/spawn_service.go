@@ -21,6 +21,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/repowire/repowire/daemon-go/internal/fsutil"
 	"github.com/repowire/repowire/daemon-go/proto"
 )
 
@@ -662,10 +663,11 @@ func writeHint(path, backend, circle, paneID string, role *string, peerID *proto
 	}
 	if paneID != "" {
 		payload["pane_id"] = paneID
-		// The rex server the block is on, so a registration from the hint
-		// (the Codex bridge) names it and destructive proof can find the
-		// block. A tmux hint stays as it was.
-		if server := LocalPane(paneID).Socket; proto.IsRexBlock(paneID) && server != "" {
+		// The server the place is on: a reader judges the place gone only on
+		// that server's word (#1531), and the Codex bridge registers a rex
+		// block on it, so destructive proof can find the block. The bridge
+		// does not forward a tmux pane's server (#1497).
+		if server := LocalPane(paneID).Socket; server != "" {
 			payload["tmux_socket"] = server
 		}
 	}
@@ -682,13 +684,13 @@ func writeHint(path, backend, circle, paneID string, role *string, peerID *proto
 	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 		return
 	}
-	queue := readHintQueue(target)
-	queue = append(queue, payload)
-	blob, err := json.Marshal(queue)
-	if err != nil {
-		return
-	}
-	_ = os.WriteFile(target, blob, 0o644)
+	// The lock orders this append with a runtime claiming a hint (#1531).
+	fsutil.Locked(target, func() {
+		blob, err := json.Marshal(append(readHintQueue(target), payload))
+		if err == nil {
+			_ = os.WriteFile(target, blob, 0o644)
+		}
+	})
 }
 
 // dropHint takes back the queued hint for paneID (a launch that never
@@ -696,21 +698,21 @@ func writeHint(path, backend, circle, paneID string, role *string, peerID *proto
 // take it.
 func dropHint(path, backend, paneID string) {
 	target := hintPath(path, backend)
-	queue := readHintQueue(target)
-	kept := queue[:0]
-	for _, hint := range queue {
-		if pane, _ := hint["pane_id"].(string); pane != paneID {
-			kept = append(kept, hint)
+	fsutil.Locked(target, func() {
+		queue := readHintQueue(target)
+		kept := queue[:0]
+		for _, hint := range queue {
+			if pane, _ := hint["pane_id"].(string); pane != paneID {
+				kept = append(kept, hint)
+			}
 		}
-	}
-	if len(kept) == len(queue) {
-		return
-	}
-	blob, err := json.Marshal(kept)
-	if err != nil {
-		return
-	}
-	_ = os.WriteFile(target, blob, 0o644)
+		if len(kept) == len(queue) {
+			return
+		}
+		if blob, err := json.Marshal(kept); err == nil {
+			_ = os.WriteFile(target, blob, 0o644)
+		}
+	})
 }
 
 // readHintQueue returns queued hint payloads, accepting the legacy single-dict
