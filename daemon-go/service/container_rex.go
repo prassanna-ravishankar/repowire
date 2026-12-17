@@ -168,8 +168,13 @@ func (rexContainer) Probe(id string) *PlaceEvidence {
 	if err != nil || !found {
 		return nil
 	}
+	// No verified server instance, no evidence: a restored block under an
+	// unknown epoch would let proof from before a restart through.
+	epoch, err := rexcmd.Started("")
+	if err != nil {
+		return nil
+	}
 	ensureRexWatch()
-	epoch, _ := rexcmd.Started("") // unknown (0) leaves containment the gate
 	return &PlaceEvidence{
 		Epoch:       epoch,
 		Kind:        "rex",

@@ -3,6 +3,7 @@ package service
 import (
 	"github.com/repowire/repowire/daemon-go/hooks"
 	"github.com/repowire/repowire/daemon-go/proto"
+	"github.com/repowire/repowire/daemon-go/rexcmd"
 )
 
 // DestructiveProof is the kill-authorization result (port of _DestructivePaneProof).
@@ -45,6 +46,15 @@ func (s *SpawnService) paneProof(proc ProcessControl, p *proto.Peer) Destructive
 	// peer pane on another server, or on one not known, is refused first
 	// (#1399). The ownership store refuses it again by its own keying.
 	pane := proto.PeerPane(p)
+	// A rex block's proof is judged against its server's instance (the
+	// epoch); without it nothing below can tell a restored block from the
+	// one that earned the proof.
+	if proto.IsRexBlock(pane.ID) {
+		if _, err := rexcmd.Started(""); err != nil {
+			return DestructiveProof{PaneID: pane.ID, TmuxSession: derefStr(p.TmuxSession), ErrCode: "rex_server_identity_unavailable",
+				Hint: "rex server identity unavailable: rex did not say which server instance holds this block (" + err.Error() + "), so proof from before a rex restart cannot be told from proof of this block. Refusing destructive control; it works again once `rex whoami` answers."}
+		}
+	}
 	if local := LocalPane(pane.ID); pane.ID != "" && !pane.Same(local) {
 		refusal := foreignPane(pane, local)
 		return DestructiveProof{PaneID: pane.ID, TmuxSession: derefStr(p.TmuxSession), ErrCode: refusal.Error, Hint: refusal.Hint}

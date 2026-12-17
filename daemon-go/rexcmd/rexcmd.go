@@ -209,8 +209,10 @@ func Inspect(server, id string) (b Block, found bool, err error) {
 	if err != nil {
 		return Block{}, !NotFound(err), err
 	}
+	// Output rex gave but Repowire cannot read says nothing about whether
+	// the block exists: inconclusive (found, with the error), never gone.
 	b, err = parseBlock(id, view, proc)
-	return b, err == nil, err
+	return b, true, err
 }
 
 // ListBlocks reads every block on server, each as Inspect would: one
