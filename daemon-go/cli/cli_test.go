@@ -1270,20 +1270,27 @@ func TestSetupPrunesLegacyHooksOnlyWhenEveryHookRunsThisBinary(t *testing.T) {
 		name          string
 		written       bool
 		claude, codex string // "" leaves the file out
+		codexHome     string // hooks.json under $CODEX_HOME, the one Codex loads ("" sets none)
 		want          bool
 	}{
-		{"every hook runs this binary", true, config(current), config(strconv.Quote(self) + " hook stop --backend=codex"), true},
-		{"no codex config", true, config(current), "", true},
-		{"an install failed", false, config(current), "", false},
-		{"codex runs an old binary", true, config(current), config(`"/old/v0.20.0/repowire" hook stop`), false},
-		{"an unquoted command", true, config("repowire hook stop"), "", false},
-		{"another binary that exists", true, config(strconv.Quote(other) + " hook stop"), "", false},
-		{"a corrupt config", true, "{not json", "", false},
+		{"every hook runs this binary", true, config(current), config(strconv.Quote(self) + " hook stop --backend=codex"), "", true},
+		{"no codex config", true, config(current), "", "", true},
+		{"an install failed", false, config(current), "", "", false},
+		{"codex runs an old binary", true, config(current), config(`"/old/v0.20.0/repowire" hook stop`), "", false},
+		{"an unquoted command", true, config("repowire hook stop"), "", "", false},
+		{"another binary that exists", true, config(strconv.Quote(other) + " hook stop"), "", "", false},
+		{"a corrupt config", true, "{not json", "", "", false},
+		{"CODEX_HOME's config runs another binary", true, config(current), "", config(strconv.Quote(other) + " hook stop --backend=codex"), false},
+		{"CODEX_HOME's config runs this one", true, config(current), "", config(current), true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			t.Setenv("HOME", dir)
-			for path, body := range map[string]string{filepath.Join(dir, ".claude", "settings.json"): tc.claude, filepath.Join(dir, ".codex", "hooks.json"): tc.codex} {
+			t.Setenv("CODEX_HOME", "")
+			if tc.codexHome != "" {
+				t.Setenv("CODEX_HOME", filepath.Join(dir, "codex-home"))
+			}
+			for path, body := range map[string]string{filepath.Join(dir, ".claude", "settings.json"): tc.claude, filepath.Join(dir, ".codex", "hooks.json"): tc.codex, filepath.Join(dir, "codex-home", "hooks.json"): tc.codexHome} {
 				if body == "" {
 					continue
 				}

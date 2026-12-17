@@ -94,6 +94,11 @@ func PruneLegacyHookFiles(now time.Time) int {
 			if strings.HasSuffix(name, ".lock") {
 				continue
 			}
+			// Checked again just before it goes: a file an old hook
+			// republished since the checks above is recent, and stays.
+			if !legacyFileQuiet(filepath.Join(dir, name), now) {
+				continue
+			}
 			if os.Remove(filepath.Join(dir, name)) == nil {
 				removed++
 			}
@@ -102,21 +107,30 @@ func PruneLegacyHookFiles(now time.Time) int {
 	return removed
 }
 
-// legacyPaneQuiet reports whether every one of a pane's files is older than
-// LegacyQuiet at now. A file it cannot stat is not known to be quiet.
+// legacyPaneQuiet reports whether every one of a pane's files is a regular
+// file older than LegacyQuiet at now.
 func legacyPaneQuiet(dir string, names []string, now time.Time) bool {
 	for _, name := range names {
-		info, err := os.Stat(filepath.Join(dir, name))
-		if err != nil || now.Sub(info.ModTime()) < LegacyQuiet {
+		if !legacyFileQuiet(filepath.Join(dir, name), now) {
 			return false
 		}
 	}
 	return true
 }
 
+// legacyFileQuiet reports whether path is a regular file (not a FIFO a read
+// would block on, a directory or a link) older than LegacyQuiet at now. A
+// file it cannot stat is not known to be quiet.
+func legacyFileQuiet(path string, now time.Time) bool {
+	info, err := os.Lstat(path)
+	return err == nil && info.Mode().IsRegular() && now.Sub(info.ModTime()) >= LegacyQuiet
+}
+
 // legacyAgentEnded reports whether the agent a legacy metadata file names
-// has ended. No file, or an empty one, names no agent. Unreadable or unparseable metadata, or
-// an agent whose pid runs with no start time recorded, has not ended.
+// has ended. No file, an empty one, or one with no agent_pid names no agent.
+// Unreadable or unparseable metadata, an agent_pid that is not a positive
+// integer, or an agent whose pid runs with no start time recorded, has not
+// ended.
 func legacyAgentEnded(metaPath string) bool {
 	raw, err := os.ReadFile(metaPath)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -132,7 +146,14 @@ func legacyAgentEnded(metaPath string) bool {
 	if json.Unmarshal(raw, &meta) != nil {
 		return false
 	}
-	pid := intFromAny(meta["agent_pid"])
+	pid := 0
+	if v, named := meta["agent_pid"]; named {
+		n, ok := v.(float64)
+		if !ok || n <= 0 || n != float64(int(n)) {
+			return false // names an agent it cannot read
+		}
+		pid = int(n)
+	}
 	if !pidAlive(pid) {
 		return true
 	}
@@ -145,8 +166,9 @@ func legacyAgentEnded(metaPath string) bool {
 }
 
 // legacyHookEnded reports whether the hook a legacy .pid file names (a bare
-// pid) has ended. No file, or an empty one, names no hook; an unreadable or unparseable file,
-// or a pid that runs (perhaps reused: it cannot be told), has not ended.
+// pid) has ended. No file, or an empty one, names no hook. An unreadable or
+// unparseable file, or a pid that runs (perhaps reused: it cannot be told),
+// has not ended.
 func legacyHookEnded(pidPath string) bool {
 	raw, err := os.ReadFile(pidPath)
 	if errors.Is(err, fs.ErrNotExist) {

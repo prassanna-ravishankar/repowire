@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strconv"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -59,6 +60,10 @@ func TestPruneLegacyHookFilesKeepsWhatAnOldHookMayNeed(t *testing.T) {
 		"8":  {`not json`, dead},                                                                 // unreadable metadata
 		"9":  {``, ``},                                                                           // both empty: name nothing
 		"10": {`{"agent_pid": ` + dead + `}`, `not a pid`},                                       // unreadable .pid
+		"14": {`{"agent_pid": "unknown"}`, dead},                                                 // an agent_pid it cannot read
+		"15": {`{"agent_pid": ` + dead + `}`, dead},                                              // a FIFO among its files
+		"16": {`{"agent_pid": ` + dead + `}`, dead},                                              // a directory among its files
+		"17": {`{"agent_pid": ` + dead + `}`, dead},                                              // metadata it may not read
 	}
 	for n, p := range panes {
 		write("ws-hook-"+n+".meta.json", p.meta, old)
@@ -76,6 +81,25 @@ func TestPruneLegacyHookFilesKeepsWhatAnOldHookMayNeed(t *testing.T) {
 	if err := os.Chtimes(filepath.Join(dir, "ws-hook-13.meta.json"), old, old); err != nil {
 		t.Fatal(err)
 	}
+	for n, odd := range map[string]func(string) error{
+		"15": func(p string) error { return syscall.Mkfifo(p, 0o600) },
+		"16": func(p string) error { return os.Mkdir(p, 0o700) },
+	} {
+		p := filepath.Join(dir, "ws-hook-"+n+map[string]string{"15": ".log", "16": ".cwd"}[n])
+		if err := os.Remove(p); err != nil {
+			t.Fatal(err)
+		}
+		if err := odd(p); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(p, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Chmod(filepath.Join(dir, "ws-hook-17.meta.json"), 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(filepath.Join(dir, "ws-hook-17.meta.json"), 0o600) })
 	others := []string{"ws-hook-1b08f661f4b07fa9-3.meta.json", "ws-hook-1b08f661f4b07fa9-3.pid",
 		"chat-delta-streamer-1b08f661f4b07fa9-3.lock", "ws-hook-5x.meta.json", "agent-1.meta.json",
 		"ws-hook-3.meta.json.tmp", "old-ws-hook-3.log"}
@@ -104,7 +128,7 @@ func TestPruneLegacyHookFilesKeepsWhatAnOldHookMayNeed(t *testing.T) {
 		}
 	}
 	keep := append([]string{"ws-hook-3.lock", "ws-hook-4.lock", "ws-hook-9.lock", "ws-hook-11.log", "ws-hook-11.meta.json", "ws-hook-13.meta.json"}, others...)
-	for _, n := range []string{"5", "6", "7", "8", "10"} {
+	for _, n := range []string{"5", "6", "7", "8", "10", "14", "15", "16", "17"} {
 		for _, suffix := range []string{".meta.json", ".pid", ".lock", ".log", ".cwd"} {
 			keep = append(keep, "ws-hook-"+n+suffix)
 		}

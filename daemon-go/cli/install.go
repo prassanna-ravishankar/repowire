@@ -160,7 +160,11 @@ func installedHooksRunThisBinary() bool {
 	if self, err = filepath.EvalSymlinks(self); err != nil {
 		return false
 	}
-	for _, path := range []string{home(".claude", "settings.json"), home(".codex", "hooks.json")} {
+	paths := []string{home(".claude", "settings.json"), home(".codex", "hooks.json")}
+	if codexHome := os.Getenv("CODEX_HOME"); codexHome != "" {
+		paths = append(paths, filepath.Join(codexHome, "hooks.json")) // the one Codex loads
+	}
+	for _, path := range paths {
 		settings, err := readJSON(path, true)
 		if err != nil {
 			return false
