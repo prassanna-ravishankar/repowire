@@ -242,9 +242,14 @@ type BroadcastBody struct {
 type MessageRef struct {
 	ID    string
 	Nudge bool
+	// Brief marks the spawn's opening message (proto.BriefKey).
+	Brief bool
 }
 
 func (r MessageRef) stamp(frame map[string]any) {
+	if r.Brief {
+		frame[proto.BriefKey] = true
+	}
 	if r.ID != "" {
 		frame["message_id"] = r.ID
 		if r.Nudge {

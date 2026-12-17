@@ -570,7 +570,7 @@ func handleMessage(ctx context.Context, conn *websocket.Conn, ledger *DeliveryLe
 	// dying socket; the deferred one is a backstop.
 	defer done(false)
 	from, to, text := firstNonempty(stringValue(data, "from_peer"), "unknown"), stringValue(data, "to_peer"), stringValue(data, "text")+formatAttachments(data["attachments"])
-	injected := formatInboundMessage(from, stringValue(data, "from_role"), to, typ, stringValue(data, "correlation_id"), stringValue(data, "message_id"), text) + proto.RecallBlock(stringValue(data, "recall"))
+	injected := formatInboundMessage(from, stringValue(data, "from_role"), to, proto.InboundType(typ, data[proto.BriefKey]), stringValue(data, "correlation_id"), stringValue(data, "message_id"), text) + proto.RecallBlock(stringValue(data, "recall"))
 	backend := firstNonempty(os.Getenv("REPOWIRE_BACKEND"), "claude-code")
 	detail := "native runtime inbox unavailable"
 	if backend == "claude-code" {

@@ -1103,7 +1103,7 @@ func renderFrame(frame map[string]any) string {
 		from = "unknown"
 	}
 	text := str("text") + proto.FormatAttachments(frame["attachments"])
-	return proto.FormatInbound(from, str("from_role"), str("to_peer"), str("type"), str("correlation_id"), str("message_id"), text) + proto.RecallBlock(str("recall"))
+	return proto.FormatInbound(from, str("from_role"), str("to_peer"), proto.InboundType(str("type"), frame[proto.BriefKey]), str("correlation_id"), str("message_id"), text) + proto.RecallBlock(str("recall"))
 }
 
 // --- the turn ---------------------------------------------------------------

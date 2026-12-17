@@ -60,6 +60,20 @@ func FormatInbound(from, fromRole, to, typ, correlationID, messageID, text strin
 	return "<peer-message" + attrs + ">\n" + html.EscapeString(text) + "\n</peer-message>"
 }
 
+// BriefKey is the frame (and queued delivery) field marking a spawn's opening
+// message: the task the runtime was started for. Only the daemon sets it,
+// from the held spawn seed; no request a peer sends carries it.
+const BriefKey = "brief"
+
+// InboundType is the type a delivered message renders with: a notify marked
+// as a brief renders as "brief", anything else as its frame type.
+func InboundType(typ string, brief any) string {
+	if b, _ := brief.(bool); b && typ == string(FrameNotify) {
+		return "brief"
+	}
+	return typ
+}
+
 // AskHint is the line the router appends to an ask's text: how to reply.
 // id is the recipient's message id (msg-...), or the correlation id when the
 // message was not recorded; reply takes either.
