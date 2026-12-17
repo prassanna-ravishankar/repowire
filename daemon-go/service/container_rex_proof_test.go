@@ -600,9 +600,11 @@ func TestBindingARuntimeSession(t *testing.T) {
 	t.Setenv("REPOWIRE_CONFIG_DIR", t.TempDir())
 	own := NewFileOwnership("test-host", func(proto.Pane) (*PlaceEvidence, error) { return nil, nil })
 	own.Record(OwnershipRecord{PaneID: "%5", Path: "/p", Backend: string(proto.AgentClaudeCode), Machine: "test-host"})
+	own.BindRuntimeSession(own.local("%5"), "s-0", true) // fills an empty one
 	for _, s := range []string{"s-1", "", "s-2"} {
-		own.BindRuntimeSession(own.local("%5"), s)
+		own.BindRuntimeSession(own.local("%5"), s, false)
 	}
+	own.BindRuntimeSession(own.local("%5"), "s-old", true) // never replaces
 	if got := stored(own, "%5"); got == nil || got.RuntimeSession != "s-2" {
 		t.Fatalf("record = %+v", got)
 	}

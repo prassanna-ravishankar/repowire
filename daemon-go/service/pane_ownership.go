@@ -199,8 +199,9 @@ type PaneOwnership interface {
 	// registration it was judged for has been accepted.
 	CommitCarry(c RexCarry) bool
 	// BindRuntimeSession records session on pane's record, once a
-	// registration proved by it has been accepted.
-	BindRuntimeSession(pane proto.Pane, session string)
+	// registration proved by it has been accepted; with onlyEmpty, only on
+	// a record that holds none yet.
+	BindRuntimeSession(pane proto.Pane, session string, onlyEmpty bool)
 	ValidateForPeer(p *proto.Peer) OwnershipValidation
 	BackfillPeerID(p *proto.Peer, v OwnershipValidation)
 	SetRoleForPeer(p *proto.Peer, role proto.PeerRole) int
@@ -940,7 +941,7 @@ func (o *fileOwnership) CommitCarry(c RexCarry) bool {
 
 // BindRuntimeSession implements PaneOwnership: pane's record keeps the
 // session its agent last registered with (a /clear starts a new one).
-func (o *fileOwnership) BindRuntimeSession(pane proto.Pane, session string) {
+func (o *fileOwnership) BindRuntimeSession(pane proto.Pane, session string, onlyEmpty bool) {
 	// The bootstrap rule: a pane with no socket was proved as the daemon's own.
 	if session == "" || (pane.Socket != "" && !o.ownServer(pane)) {
 		return
@@ -949,7 +950,7 @@ func (o *fileOwnership) BindRuntimeSession(pane proto.Pane, session string) {
 	defer o.mu.Unlock()
 	records := o.loadLocked()
 	rec, ok := records[pane.ID]
-	if !ok || rec.RuntimeSession == session {
+	if !ok || rec.RuntimeSession == session || (onlyEmpty && rec.RuntimeSession != "") {
 		return
 	}
 	rec.RuntimeSession = session

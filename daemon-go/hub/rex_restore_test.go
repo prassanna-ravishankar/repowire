@@ -211,6 +211,14 @@ func TestCommitPlaceGuardsTheRecord(t *testing.T) {
 	if got := session(); got != "conv-1" {
 		t.Fatalf("after guarded commits the record holds %q, want conv-1", got)
 	}
+	// A spawn record written after its agent's SessionStart holds no
+	// session: the connect fills it.
+	own.Record(service.OwnershipRecord{PaneID: pane, Path: path, Backend: string(proto.AgentClaudeCode), Circle: "work",
+		Role: string(proto.RoleAgent), TmuxSession: "work:proj", Machine: "test-host"})
+	h.commitPlace(proto.PeerID(holder.PeerID), proto.Pane{ID: pane}, bind, service.RuntimeClaim{Session: "conv-1"}, false)
+	if got := session(); got != "conv-1" {
+		t.Fatalf("a connect left the late record with %q", got)
+	}
 	h.commitPlace(proto.PeerID(holder.PeerID), proto.Pane{ID: pane}, bind, service.RuntimeClaim{Session: "conv-2"}, true)
 	if got := session(); got != "conv-2" {
 		t.Fatalf("SessionStart after /clear bound %q", got)

@@ -338,9 +338,9 @@ type paneVerdict struct {
 // the pane's incumbent, changes nothing (#1570 review).
 //
 // The runtime's SessionStart (authoritative) commits everything. A WebSocket
-// connect only carries a record to its live instance: its session comes from
-// pane metadata an older hook may still hold across a /clear, so it neither
-// rebinds the session nor forgets a record.
+// connect only carries a record to its live instance and fills a session the
+// record lacks: its session comes from pane metadata an older hook may still
+// hold across a /clear, so it never replaces a session nor forgets a record.
 //
 // The SessionStart's change can lose a race to a connect that committed
 // first (the record moved under it): it is then judged again on the record
@@ -359,8 +359,11 @@ func (h *Hub) commitPlace(peerID proto.PeerID, pane proto.Pane, v paneVerdict, c
 			v.bind = again.OK && again.Record != nil
 		}
 	}
-	if v.bind && authoritative {
-		own.BindRuntimeSession(pane, claim.Session)
+	// A connect fills a record that holds no session yet (its spawn's
+	// record was written after the SessionStart registered, #1570 review),
+	// and never replaces one.
+	if v.bind {
+		own.BindRuntimeSession(pane, claim.Session, !authoritative)
 	}
 }
 
