@@ -90,11 +90,12 @@ func (h *Hub) WithMCP(cfg config.MCPHTTPConfig, delivery *service.PeerDelivery) 
 }
 
 // newMCPServer is the one MCP server the daemon serves: every tool, the
-// identity-proof gate and the legacy-name middleware. The agent tool manifest
+// skills (mcp_skills.go), the identity-proof gate and the legacy-name middleware. The agent tool manifest
 // is listed from it too, so what plugins bake is what /mcp serves.
 func (h *Hub) newMCPServer(cfg config.MCPHTTPConfig, delivery *service.PeerDelivery) *mcp.Server {
-	srv := mcp.NewServer(&mcp.Implementation{Name: "repowire", Version: "0.1"}, nil)
+	srv := mcp.NewServer(&mcp.Implementation{Name: "repowire", Version: "0.1"}, mcpServerOptions())
 	registerMCPTools(srv, h, delivery, cfg)
+	serveMCPSkills(srv)
 	srv.AddReceivingMiddleware(h.rejectUnprovenToolCalls)
 	return srv
 }

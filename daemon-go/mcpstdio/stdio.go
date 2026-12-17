@@ -38,7 +38,9 @@ func run(in io.Reader, out io.Writer) int {
 		if len(line) == 0 {
 			continue
 		}
-		identity, proof, problem := resolveIdentity(requestThreadID(line))
+		env := readEnvelope(line)
+		threadID, _ := env.Params.Meta["threadId"].(string)
+		identity, proof, problem := resolveIdentity(threadID)
 		req, err := http.NewRequest(http.MethodPost, endpoint, bytes.NewReader(line))
 		if err != nil {
 			writeError(writer, line, err.Error())
@@ -46,6 +48,9 @@ func run(in io.Reader, out io.Writer) int {
 		}
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Accept", "application/json, text/event-stream")
+		for k, v := range env.httpHeaders() {
+			req.Header.Set(k, v)
+		}
 		// A proven claim, a claim whose proof failed (the daemon then fails
 		// the call loudly), or nothing: a runtime without a mesh identity is
 		// anonymous mcp-http by design, not an unproven claim the daemon drops.
@@ -67,7 +72,10 @@ func run(in io.Reader, out io.Writer) int {
 		}
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
 		resp.Body.Close()
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		// From 2026-07-28 a JSON-RPC error comes with a 4xx status: it is
+		// the server's answer, passed on as it is, so its code reaches the
+		// client. Only a status with no JSON-RPC answer becomes the proxy's.
+		if (resp.StatusCode < 200 || resp.StatusCode >= 300) && !isRPCResponse(body) {
 			writeError(writer, line, fmt.Sprintf("HTTP %d: %s", resp.StatusCode, bytes.TrimSpace(body)))
 			continue
 		}
@@ -84,17 +92,57 @@ func run(in io.Reader, out io.Writer) int {
 	return 0
 }
 
-func requestThreadID(request []byte) string {
-	var envelope struct {
-		Params struct {
-			Meta map[string]any `json:"_meta"`
-		} `json:"params"`
+// isRPCResponse reports whether body is a JSON-RPC response: a result or an
+// error.
+func isRPCResponse(body []byte) bool {
+	var r struct {
+		JSONRPC string          `json:"jsonrpc"`
+		Result  json.RawMessage `json:"result"`
+		Error   json.RawMessage `json:"error"`
 	}
-	if json.Unmarshal(request, &envelope) != nil {
-		return ""
+	return json.Unmarshal(bytes.TrimSpace(body), &r) == nil && r.JSONRPC == "2.0" && (r.Result != nil || r.Error != nil)
+}
+
+// envelope is what the proxy reads of a request line: the thread it runs in,
+// and what the 2026-07-28 HTTP transport repeats in headers.
+type envelope struct {
+	Method string `json:"method"`
+	Params struct {
+		Meta map[string]any `json:"_meta"`
+		Name string         `json:"name"`
+		URI  string         `json:"uri"`
+	} `json:"params"`
+}
+
+// HTTPHeaders are the transport headers the proxy sends with a request line
+// (httpHeaders).
+func HTTPHeaders(line []byte) map[string]string { return readEnvelope(line).httpHeaders() }
+
+func readEnvelope(line []byte) envelope {
+	var env envelope
+	_ = json.Unmarshal(line, &env)
+	return env
+}
+
+// httpHeaders are the headers Streamable HTTP requires of a request that
+// names its protocol version in _meta (2026-07-28 and later): the version,
+// the method, and for a tool, prompt or resource its name. stdio has no
+// headers, so the proxy, which turns each line into an HTTP request, adds
+// them. A request without a version in _meta (an initialize-era client)
+// gets none, as before.
+func (e envelope) httpHeaders() map[string]string {
+	version, _ := e.Params.Meta["io.modelcontextprotocol/protocolVersion"].(string)
+	if version == "" || e.Method == "" {
+		return nil
 	}
-	threadID, _ := envelope.Params.Meta["threadId"].(string)
-	return threadID
+	headers := map[string]string{"Mcp-Protocol-Version": version, "Mcp-Method": e.Method}
+	switch e.Method {
+	case "tools/call", "prompts/get":
+		headers["Mcp-Name"] = e.Params.Name
+	case "resources/read":
+		headers["Mcp-Name"] = e.Params.URI
+	}
+	return headers
 }
 
 func writeError(writer *bufio.Writer, request []byte, message string) {

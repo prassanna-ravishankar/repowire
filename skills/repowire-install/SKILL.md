@@ -31,7 +31,7 @@ Claude):
 ```bash
 npx skills add prassanna-ravishankar/repowire        # scans skills/, installs the pack
 # or a single skill:
-npx skills add https://github.com/prassanna-ravishankar/repowire/tree/main/skills/cross-agent-review
+npx skills add https://github.com/prassanna-ravishankar/repowire/tree/main/daemon-go/skills/cross-agent-review
 ```
 Claude Code users can instead add the plugin marketplace:
 ```text

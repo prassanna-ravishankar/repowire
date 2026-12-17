@@ -62,6 +62,13 @@ necessary when multiple peers share a project path; cwd alone is not identity.
 The proxy revalidates its PID-bound identity certificate for every request, and
 the daemon refreshes `last_seen` only after that proof succeeds.
 
+A client on protocol revision 2026-07-28 or later names its version in each
+request's `_meta`. For such a request the proxy adds the headers Streamable
+HTTP requires (`Mcp-Protocol-Version`, `Mcp-Method`, and `Mcp-Name` for
+`tools/call`, `prompts/get` and `resources/read`). A JSON-RPC error, which
+that revision answers with an HTTP 4xx, is passed on with its own code. Only a
+failure with no JSON-RPC answer becomes the proxy's `-32000` error.
+
 Setup normally configures both pieces:
 
 ```bash
@@ -384,6 +391,17 @@ stop(peer_identifier: str, circle: str | None = None) -> str
 ```
 
 Terminate a peer by name or `peer_id`. Ordinary registered peers may only target their own circle; orchestrator, service, and human roles may pass another `circle`. Anonymous HTTP MCP retains the configured admin behavior. The mesh registration is removed once the peer resolves unambiguously, except when the peer's pane or block could not be read: then the call fails with `tmux_unavailable` (or `rex_unavailable`), stops nothing and keeps the peer, and is retryable. If the agent is known to be gone, `repowire peers unregister PEER_ID` (the refusal names the `peer_id`) closes the peer without touching any pane. The tmux pane is killed only when the daemon can prove it belongs to that peer: current/durable Repowire spawn ownership, or live pane hook metadata whose `peer_id` matches the target peer. A spawn record that names no peer, and pane metadata, count only while the peer's agent process is still running in that pane; whenever the peer's agent pid is known and it is not running in the pane, the pane is left alone. Path match alone is not destructive proof. If the pane was read but cannot be verified, the call succeeds with a skipped tmux-kill note so stale/manual peers can be retired from the mesh without touching tmux. If `tmux kill-pane` fails after verification, the call fails loudly and leaves the peer registered for inspection. Otherwise the `peer_id` is closed, the same as `DELETE /peers/{name}`. Its runtime cannot register it again; a Codex App Server thread is interrupted and stays off the mesh until it is resumed.
+
+## Skills
+
+The same server serves the skills in `daemon-go/skills/` (`repowire-patterns`, `cross-agent-review`, `cross-agent-plan`, `delegate`) through the MCP Skills extension (SEP-2640, protocol revision 2026-07-28):
+
+- `server/discover` declares `resources` and `extensions: {"io.modelcontextprotocol/skills": {}}`. `directoryRead` is not offered.
+- `skills/list` returns every skill on one page (no `nextCursor`), sorted by URI, with `resultType: "complete"`, `ttlMs: 300000` and `cacheScope: "public"`. Each entry has its `uri` (`skill://<name>/SKILL.md`), its `frontmatter` as written, and a complete `resources` manifest: every file's `uri`, `digest` (`sha256:` and the hex SHA-256 of its bytes) and `size`.
+- `skills/get` takes `uri`, a `SKILL.md` URI, and returns that one skill. Any other URI is `-32602`.
+- `resources/read` serves each file. `SKILL.md` is `text/markdown`, named for its skill and described by its frontmatter.
+
+Skills need no identity proof: they are the same for every caller.
 
 ## See also
 

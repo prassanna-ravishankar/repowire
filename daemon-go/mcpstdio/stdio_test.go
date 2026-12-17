@@ -3,6 +3,7 @@ package mcpstdio
 import (
 	"bytes"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -59,5 +60,68 @@ func TestRunRefreshesIdentityForEveryRequest(t *testing.T) {
 	}
 	if got := strings.Join(threadIDs, ","); got != ",thread-live,," {
 		t.Fatalf("thread ids = %q", got)
+	}
+}
+
+// A line that names its protocol version in _meta gets the headers
+// Streamable HTTP requires from 2026-07-28; one that does not gets none.
+func TestALineNamingItsVersionGetsTheTransportHeaders(t *testing.T) {
+	meta := `"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}`
+	for line, want := range map[string]string{
+		`{"method":"tools/call","params":{` + meta + `,"name":"send"}}`:                  "2026-07-28 tools/call send",
+		`{"method":"prompts/get","params":{` + meta + `,"name":"p"}}`:                    "2026-07-28 prompts/get p",
+		`{"method":"resources/read","params":{` + meta + `,"uri":"skill://x/SKILL.md"}}`: "2026-07-28 resources/read skill://x/SKILL.md",
+		`{"method":"skills/list","params":{` + meta + `}}`:                               "2026-07-28 skills/list ",
+		`{"method":"tools/call","params":{"name":"send"}}`:                               "  ",
+		`not json`: "  ",
+	} {
+		h := HTTPHeaders([]byte(line))
+		if got := h["Mcp-Protocol-Version"] + " " + h["Mcp-Method"] + " " + h["Mcp-Name"]; got != want {
+			t.Errorf("%s: headers %q, want %q", line, got, want)
+		}
+	}
+}
+
+// A JSON-RPC answer is passed on whatever its HTTP status, so a 2026-07-28
+// error keeps its code; a status with no answer becomes the proxy's error.
+func TestAnErrorAnswerKeepsItsCode(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		switch {
+		case strings.Contains(string(body), `"id":8`):
+			http.Error(w, "plain failure", http.StatusBadGateway)
+			return
+		case strings.Contains(string(body), `"id":9`): // JSON, but no JSON-RPC answer
+			w.WriteHeader(http.StatusUnauthorized)
+			fmt.Fprintln(w, `{"detail":"unauthorized"}`)
+			return
+		case r.Header.Get("Mcp-Method") != "skills/get": // the proxy sent its headers
+			http.Error(w, "no Mcp-Method", http.StatusBadRequest)
+			return
+		}
+		w.WriteHeader(http.StatusBadRequest)
+		fmt.Fprintln(w, `{"jsonrpc":"2.0","id":7,"error":{"code":-32602,"message":"unknown skill"}}`)
+	}))
+	defer server.Close()
+	port, _ := strconv.Atoi(strings.TrimPrefix(server.URL, "http://127.0.0.1:"))
+	t.Setenv("REPOWIRE_CONFIG", t.TempDir()+"/missing.yaml")
+	t.Setenv("REPOWIRE_DAEMON__HOST", "127.0.0.1")
+	t.Setenv("REPOWIRE_DAEMON__PORT", strconv.Itoa(port))
+	original := resolveIdentity
+	t.Cleanup(func() { resolveIdentity = original })
+	resolveIdentity = func(string) (string, string, string) { return "", "", "" }
+
+	var out bytes.Buffer
+	in := `{"jsonrpc":"2.0","id":7,"method":"skills/get","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"},"uri":"skill://nope/SKILL.md"}}` + "\n" +
+		`{"jsonrpc":"2.0","id":8,"method":"tools/list","params":{}}` + "\n" +
+		`{"jsonrpc":"2.0","id":9,"method":"tools/list","params":{}}` + "\n"
+	if code := run(strings.NewReader(in), &out); code != 0 {
+		t.Fatalf("run returned %d", code)
+	}
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) != 3 || lines[0] != `{"jsonrpc":"2.0","id":7,"error":{"code":-32602,"message":"unknown skill"}}` ||
+		!strings.Contains(lines[1], `"id":8`) || !strings.Contains(lines[1], `-32000`) || !strings.Contains(lines[1], "HTTP 502") ||
+		!strings.Contains(lines[2], `"id":9`) || !strings.Contains(lines[2], `-32000`) || !strings.Contains(lines[2], "HTTP 401") {
+		t.Fatalf("out = %q", out.String())
 	}
 }

@@ -1,6 +1,6 @@
 ---
 name: delegate
-description: Hand a task to another AI agent peer over the repowire mesh: reuse an existing peer on the chosen backend, or spawn one if none exists. Use when you want to offload work to a specific agent (e.g. delegate a refactor to a Codex peer) and track it to completion.
+description: Hand a task to another AI agent peer over the repowire mesh, reusing an existing peer on the chosen backend or spawning one if none exists. Use when you want to offload work to a specific agent (e.g. delegate a refactor to a Codex peer) and track it to completion.
 ---
 
 # Delegate a task to a peer

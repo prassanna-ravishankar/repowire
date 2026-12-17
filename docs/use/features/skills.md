@@ -12,18 +12,14 @@ Use the normal CLI/MCP references when you need exact command or tool schemas.
 
 ## Setup
 
-All install channels read the same `skills/` source in the repo.
+The skills live in `daemon-go/skills/`, one directory each, and are built into the `repowire` binary.
 
-Install the pack with `npx skills`:
+**Served over MCP.** The `repowire` MCP server that `repowire setup` registers serves `repowire-patterns`, `cross-agent-review`, `cross-agent-plan` and `delegate` through the MCP Skills extension (`io.modelcontextprotocol/skills`). A client that supports the extension lists them as `repowire:<name>` with nothing to install, and each release's binary serves that release's text. Claude Code supports it from 2.1.331. Details: [MCP tools: Skills](../../reference/mcp-tools.md#skills).
 
-```bash
-npx skills add prassanna-ravishankar/repowire
-```
-
-Install one skill:
+**Installed as files.** For a client without the extension, install one skill with `npx skills`:
 
 ```bash
-npx skills add https://github.com/prassanna-ravishankar/repowire/tree/main/skills/cross-agent-review
+npx skills add https://github.com/prassanna-ravishankar/repowire/tree/main/daemon-go/skills/cross-agent-review
 ```
 
 Claude Code plugin marketplace installs can also bundle the same skills:
