@@ -1244,3 +1244,61 @@ func TestABareIncludeHiddenDropsTheListedFilter(t *testing.T) {
 		t.Fatalf("query = %v, want no listed filter", query)
 	}
 }
+
+// Setup prunes pre-#1399 hook files only when it wrote every runtime's hooks
+// and every repowire hook command in the Claude Code and Codex configs runs
+// this binary, so no hook can run an old one (#1473).
+func TestSetupPrunesLegacyHooksOnlyWhenEveryHookRunsThisBinary(t *testing.T) {
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	saved := legacyPrune
+	legacyPrune = func(time.Time) int { calls++; return 1 }
+	t.Cleanup(func() { legacyPrune = saved })
+	current := strconv.Quote(self) + " hook stop"
+	other := filepath.Join(t.TempDir(), "repowire") // an old install's binary, still on disk
+	if err := os.WriteFile(other, []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	config := func(command string) string {
+		return `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":` + strconv.Quote(command) + `}]}],
+			"SessionStart":[{"hooks":[{"type":"command","command":"echo not ours"}]}]}}`
+	}
+	for _, tc := range []struct {
+		name          string
+		written       bool
+		claude, codex string // "" leaves the file out
+		want          bool
+	}{
+		{"every hook runs this binary", true, config(current), config(strconv.Quote(self) + " hook stop --backend=codex"), true},
+		{"no codex config", true, config(current), "", true},
+		{"an install failed", false, config(current), "", false},
+		{"codex runs an old binary", true, config(current), config(`"/old/v0.20.0/repowire" hook stop`), false},
+		{"an unquoted command", true, config("repowire hook stop"), "", false},
+		{"another binary that exists", true, config(strconv.Quote(other) + " hook stop"), "", false},
+		{"a corrupt config", true, "{not json", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Setenv("HOME", dir)
+			for path, body := range map[string]string{filepath.Join(dir, ".claude", "settings.json"): tc.claude, filepath.Join(dir, ".codex", "hooks.json"): tc.codex} {
+				if body == "" {
+					continue
+				}
+				if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			calls = 0
+			got := pruneLegacyHooks(tc.written)
+			if (calls == 1) != tc.want || (got == 1) != tc.want {
+				t.Errorf("pruned %v (calls %d), want %v", got == 1, calls, tc.want)
+			}
+		})
+	}
+}

@@ -24,6 +24,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/repowire/repowire/daemon-go/config"
+	"github.com/repowire/repowire/daemon-go/hooks"
 	"github.com/repowire/repowire/daemon-go/hub"
 	"github.com/repowire/repowire/daemon-go/internal/fsutil"
 	"github.com/repowire/repowire/daemon-go/logfile"
@@ -90,11 +91,12 @@ func runSetup(argv []string) int {
 	if err := cleanupRetiredRuntimeIntegrations(); err != nil {
 		fmt.Fprintln(os.Stderr, "repowire: retired runtime cleanup:", err)
 	}
-	installed := 0
+	installed, failed := 0, false
 	for _, runtimeName := range []string{"claude-code", "codex", "opencode", "pi"} {
 		if runtimeAvailable(runtimeName) {
 			if changes, err := installRuntime(runtimeName); err != nil {
 				fmt.Fprintf(os.Stderr, "repowire: %s setup: %v\n", runtimeName, err)
+				failed = true
 			} else {
 				printChanges(runtimeName, changes)
 				installed++
@@ -115,6 +117,9 @@ func runSetup(argv []string) int {
 	if installed == 0 {
 		fmt.Println("no supported agent runtimes detected; daemon/MCP configured")
 	}
+	if n := pruneLegacyHooks(installed > 0 && !failed); n > 0 {
+		fmt.Printf("removed %d pre-#1399 hook files\n", n)
+	}
 	if err := installTmuxLifecycle(); err != nil {
 		fmt.Fprintln(os.Stderr, "repowire: tmux lifecycle hooks:", err)
 	}
@@ -127,6 +132,74 @@ func runSetup(argv []string) int {
 		fmt.Println(hint)
 	}
 	return 0
+}
+
+// pruneLegacyHooks removes pre-#1399 hook files (#1473) once no hook can
+// run an old binary: setup wrote every runtime's hooks (written: no install
+// failed), and every repowire hook command in the Claude Code and Codex
+// configs, the two that ever started a pre-#1399 ws-hook, runs this very
+// binary. hooks.PruneLegacyHookFiles keeps what a still-running agent's
+// loaded config may need.
+func pruneLegacyHooks(written bool) int {
+	if !written || !installedHooksRunThisBinary() {
+		return 0
+	}
+	return legacyPrune(time.Now())
+}
+
+var legacyPrune = hooks.PruneLegacyHookFiles
+
+// installedHooksRunThisBinary reports whether every repowire hook command in
+// the Claude Code and Codex hook configs runs the running executable. A
+// config it cannot read, or a command whose binary it cannot resolve, says no.
+func installedHooksRunThisBinary() bool {
+	self, err := os.Executable()
+	if err != nil {
+		return false
+	}
+	if self, err = filepath.EvalSymlinks(self); err != nil {
+		return false
+	}
+	for _, path := range []string{home(".claude", "settings.json"), home(".codex", "hooks.json")} {
+		settings, err := readJSON(path, true)
+		if err != nil {
+			return false
+		}
+		events, _ := settings["hooks"].(map[string]any)
+		for _, rawEntries := range events {
+			entries, _ := rawEntries.([]any)
+			for _, raw := range entries {
+				entry, _ := raw.(map[string]any)
+				items, _ := entry["hooks"].([]any)
+				for _, item := range items {
+					handler, _ := item.(map[string]any)
+					command := fmt.Sprint(handler["command"])
+					if !strings.Contains(command, "repowire") && !strings.Contains(command, executable()) {
+						continue
+					}
+					if !commandRuns(command, self) {
+						return false
+					}
+				}
+			}
+		}
+	}
+	return true
+}
+
+// commandRuns reports whether a hook command's leading quoted binary resolves
+// to self.
+func commandRuns(command, self string) bool {
+	quoted, err := strconv.QuotedPrefix(command)
+	if err != nil {
+		return false
+	}
+	path, err := strconv.Unquote(quoted)
+	if err != nil {
+		return false
+	}
+	resolved, err := filepath.EvalSymlinks(path)
+	return err == nil && resolved == self
 }
 
 func runtimeAvailable(name string) bool {

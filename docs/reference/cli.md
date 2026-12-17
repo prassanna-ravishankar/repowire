@@ -55,6 +55,13 @@ migrations on startup, imports legacy `schedules.json`, `events.json`, and
 compatibility. Migrated state is written to `state.db`, not back to those JSON
 files.
 
+Setup also removes the hook state files hooks from before #1399 left behind
+(`ws-hook-<N>.*`, named by pane number alone), and prints
+`removed N pre-#1399 hook files`. It does so only when every runtime's hooks
+were written and every repowire hook command in the Claude Code and Codex
+configs runs this binary. A pane's files go only when all are over an hour
+old and the agent and hook they name have ended. Its `.lock` file stays.
+
 - `--git-hooks` installs only the current repository’s `prepare-commit-msg` hook; it does not configure runtimes or restart services. Run ordinary setup separately. Existing hooks and custom `core.hooksPath` are left unchanged with instructions for manual integration.
 - `--relay` opts in to the hosted relay at `repowire.io`.
 - `--experimental-channels` enables the experimental MCP channel transport for Claude Code (v2.1.80+, claude.ai login, bun).
