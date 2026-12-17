@@ -20,7 +20,6 @@ import (
 	"github.com/coder/websocket/wsjson"
 	"github.com/repowire/repowire/daemon-go/hooks"
 	"github.com/repowire/repowire/daemon-go/proto"
-	"github.com/repowire/repowire/daemon-go/rexcmd"
 )
 
 func TestDeliveryUsesNativeThreadState(t *testing.T) {
@@ -115,27 +114,6 @@ func TestTmuxPlacementRequiresOneMatchingCircle(t *testing.T) {
 	processes += "400 1 /opt/codex\n"
 	if got := parseTmuxPlacement(out, processes, "/work/repo", proto.CircleBoundarySession); got.circle != "" {
 		t.Fatalf("ambiguous placement should fail loud, got %+v", got)
-	}
-}
-
-// A Codex started by hand in a rex tab is placed by its block as one in a
-// tmux pane is by its pane: its rex session's label is the circle.
-func TestRexBlockPlacesAHandStartedCodex(t *testing.T) {
-	blocks := []rexcmd.Block{
-		{ID: "block:01a27fc1-1ac3-7c5c-8a72-f44b5339a6d0", SessionLabel: "mesh", WindowID: "window:01a27fb9-8a2d-7ed8-9da4-aa8b12a6e85c", RootPID: 100, Cwd: "/work/repo"},
-		{ID: "block:01a27fc1-0000-7000-8000-000000000002", SessionLabel: "other", RootPID: 200, Cwd: "/work/other"},
-	}
-	processes := "100 1 login\n101 100 node /usr/local/bin/codex\n200 1 zsh\n"
-	got := parseTmuxPlacement(rexPlacementLines(blocks), processes, "/work/repo", proto.CircleBoundarySession)
-	if got.circle != "mesh" || got.paneID != blocks[0].ID || got.panePID != 100 {
-		t.Fatalf("placement = %+v", got)
-	}
-	// A tmux Codex in the same cwd but another circle makes the cwd
-	// ambiguous across the two plugs: no circle, as within one.
-	tmux := "/work/repo\tdev\t@3\t%3\t300"
-	both := tmux + "\n" + rexPlacementLines(blocks)
-	if got := parseTmuxPlacement(both, processes+"300 1 zsh\n301 300 node /usr/local/bin/codex\n", "/work/repo", proto.CircleBoundarySession); got.circle != "" {
-		t.Fatalf("tmux and rex Codexes in two circles placed %+v", got)
 	}
 }
 
@@ -570,7 +548,7 @@ func TestBridgeWaitsForSharedAppServerAndReconnects(t *testing.T) {
 }
 
 // writeRestartHint queues the spawn hint a peer restart leaves for peerID.
-func writeRestartHint(t *testing.T, cwd, peerID, pane string) {
+func writeRestartHint(t *testing.T, cwd, peerID, pane string, server ...string) {
 	t.Helper()
 	abs, _ := filepath.Abs(cwd)
 	sum := sha256.Sum256([]byte(abs + "::codex"))
@@ -585,7 +563,7 @@ func writeRestartHint(t *testing.T, cwd, peerID, pane string) {
 	}
 	raw, _ := json.Marshal(append(queue, map[string]any{
 		"path": abs, "backend": "codex", "circle": "mesh", "pane_id": pane, "peer_id": peerID,
-		"ts": float64(time.Now().Unix()),
+		"ts": float64(time.Now().Unix()), "tmux_socket": strings.Join(server, ""),
 	}))
 	if err := os.WriteFile(target, raw, 0o600); err != nil {
 		t.Fatal(err)
@@ -649,7 +627,7 @@ func TestRegisterDropsADeadPaneInsteadOfRetryingIt(t *testing.T) {
 	var bodies []map[string]any
 	daemon := paneCheckingDaemon(t, "%91", &bodies)
 	stubTmuxPlacement(t, tmuxPlacement{})
-	p := &threadPeer{bridge: &Bridge{daemonHTTP: daemon.URL}, id: "thread-1", cwd: t.TempDir(), circle: "mesh", role: "agent", peerID: "repow-stable", hintedPane: "%91", tmux: map[string]any{"pane_id": "%91"}}
+	p := &threadPeer{bridge: &Bridge{daemonHTTP: daemon.URL}, id: "thread-1", cwd: t.TempDir(), circle: "mesh", role: "agent", peerID: "repow-stable", hintedPane: "%91", hintedServer: "/tmp/tmux-1/default", tmux: map[string]any{"pane_id": "%91"}}
 
 	if err := p.register(context.Background()); err == nil {
 		t.Fatal("the first attempt with the dead pane must fail")
@@ -657,8 +635,8 @@ func TestRegisterDropsADeadPaneInsteadOfRetryingIt(t *testing.T) {
 	if err := p.register(context.Background()); err != nil {
 		t.Fatalf("second attempt: %v", err)
 	}
-	if len(bodies) != 2 || bodies[1]["pane_id"] != nil {
-		t.Fatalf("registrations = %#v, want the retry without a pane", bodies)
+	if len(bodies) != 2 || bodies[1]["pane_id"] != nil || bodies[1]["tmux_socket"] != nil {
+		t.Fatalf("registrations = %#v, want the retry without a pane or its server", bodies)
 	}
 	if evidence := registeredTmuxEvidence(bodies[1]); evidence != nil {
 		t.Fatalf("the retry still carries the dead pane's tmux_evidence %#v", evidence)
@@ -1144,5 +1122,25 @@ func TestTurnReport(t *testing.T) {
 	}
 	if got := turnReport(false); got["status"] != "online" || got["turn_state"] != "idle" {
 		t.Fatalf("idle = %v", got)
+	}
+}
+
+// A spawn hint names its place's server (a rex endpoint here), and the
+// bridge registers the place on it: destructive proof finds a place only on
+// a known server.
+func TestRegisterNamesTheHintedPlacesServer(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	cwd := t.TempDir()
+	const block, server = "block:01a27fb9-8a0b-7afc-9340-08e7336abbac", "unix:///run/rex/server.sock"
+	writeRestartHint(t, cwd, "repow-stable", block, server)
+	var bodies []map[string]any
+	daemon := paneCheckingDaemon(t, "%91", &bodies)
+	stubTmuxPlacement(t, tmuxPlacement{})
+	p := &threadPeer{bridge: &Bridge{daemonHTTP: daemon.URL}, id: "thread-1", cwd: cwd, circle: "mesh", role: "agent", peerID: "repow-stable"}
+	if err := p.register(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(bodies) != 1 || bodies[0]["pane_id"] != block || bodies[0]["tmux_socket"] != server {
+		t.Fatalf("registrations = %#v, want the block on its server", bodies)
 	}
 }

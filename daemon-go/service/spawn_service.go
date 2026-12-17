@@ -644,6 +644,11 @@ func writeHint(path, backend, circle, paneID string, role *string, peerID *proto
 	}
 	if paneID != "" {
 		payload["pane_id"] = paneID
+		// The server the place is on, so a registration from the hint (the
+		// Codex bridge) names it and destructive proof can find the place.
+		if server := LocalPane(paneID).Socket; server != "" {
+			payload["tmux_socket"] = server
+		}
 	}
 	if role != nil && *role != "" {
 		payload["role"] = *role

@@ -97,6 +97,55 @@ func TestRexPlugLive(t *testing.T) {
 		t.Fatalf("split landed in %s, want %s", ev2.WindowID, ev.WindowID)
 	}
 
+	// The spawn hint names the block's server, for registrations from it.
+	if hint := readHintQueue(hintPath(project, string(proto.AgentClaudeCode))); len(hint) == 0 || hint[0]["tmux_socket"] != RexServerAddress() || hint[0]["pane_id"] != first.PaneID {
+		t.Fatalf("spawn hint %v does not name the block on its server", hint)
+	}
+
+	// Two spawns into a new circle at once share one session.
+	race := base
+	race.Circle = circle + "-race"
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := plug.Reserve(race); err != nil {
+				t.Errorf("concurrent reserve: %v", err)
+			}
+		}()
+	}
+	wg.Wait()
+	sessions := 0
+	out, _ := rexcmd.Output("", "ls", "--json")
+	sessions = strings.Count(string(out), `"label": "`+race.Circle+`"`) + strings.Count(string(out), `"label":"`+race.Circle+`"`)
+	if sessions != 1 {
+		t.Fatalf("two concurrent spawns made %d sessions labelled %s: %s", sessions, race.Circle, out)
+	}
+
+	// A reserved block a person types into (a failed restart's
+	// would_run.manual) runs the command and keeps a shell.
+	held, err := plug.Reserve(race)
+	if err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(t.TempDir(), "ran")
+	input := `{"data":"touch ` + marker + `\r"}`
+	if _, err := rexcmd.Output("", "block", "call", "-s", held.PaneID, "-b", held.PaneID, "write", input); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for _, err := os.Stat(marker); err != nil; _, err = os.Stat(marker) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the typed command never ran: %v", err)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	time.Sleep(300 * time.Millisecond)
+	if b, found, err := rexcmd.Inspect("", held.PaneID); !found || err != nil || b.Exited {
+		t.Fatalf("the block did not keep a shell after the typed command: %+v %v %v", b, found, err)
+	}
+
 	// 3. Pi and OpenCode are refused before any block is opened.
 	for _, b := range []proto.AgentType{proto.AgentPi, proto.AgentOpenCode} {
 		cfg := base
@@ -120,7 +169,7 @@ func TestRexPlugLive(t *testing.T) {
 			t.Fatalf("stopped block %s: gone %v sure %v", id, gone, sure)
 		}
 	}
-	deadline := time.Now().Add(5 * time.Second)
+	deadline = time.Now().Add(5 * time.Second)
 	for {
 		mu.Lock()
 		heard := closed[first.PaneID] && closed[second.PaneID] && closed[beside.PaneID]

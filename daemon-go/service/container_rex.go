@@ -25,8 +25,13 @@ import (
 // rexPlaceholder is what a reserved block runs until Launch: it reads one
 // line, the path of a launch script, and runs it. A launch command can hold
 // a multi-kilobyte captured PATH, more than a terminal's line discipline
-// takes as input, so only the short path is typed into the block.
-const rexPlaceholder = `IFS= read -r f && exec sh "$f"`
+// takes as input, so only the short path is typed into the block. Any other
+// line is a person's command (a failed restart tells them to run
+// would_run.manual there): it runs, and the block keeps a shell.
+const rexPlaceholder = `IFS= read -r f; case "$f" in */repowire-rex-launch-*.sh) [ -f "$f" ] && exec sh "$f";; esac; eval "$f"; exec "${SHELL:-/bin/sh}" -i`
+
+// rexCircles serializes finding and opening a circle's session and tab.
+var rexCircles sync.Mutex
 
 // rexContainer is the rex plug. A circle is a rex session labelled with the
 // circle's name, as it is a tmux session for the tmux plug, and each spawned
@@ -74,6 +79,10 @@ func (rexContainer) Reserve(cfg SpawnConfig) (PanePlacement, error) {
 		// A failed split falls back to a new tab, as for tmux.
 	}
 
+	// One circle's lookup and creation at a time: rex accepts two sessions
+	// with one label, and two spawns into a new circle would each make one.
+	rexCircles.Lock()
+	defer rexCircles.Unlock()
 	session, labels, err := rexSession(cfg.Circle)
 	if err != nil {
 		return PanePlacement{}, err
