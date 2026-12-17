@@ -63,12 +63,30 @@ func (r routedContainer) Kind() string { return r.spawn.Kind() }
 // placeFor is the plug a new place goes to: TargetPane's own plug when
 // SameWindow or the window boundary puts the place beside it (restart keeps
 // an agent in the plug it ran in, a window circle is the plug's own window),
-// else the configured one.
+// else the spawn's chosen one, else the configured one.
 func (r routedContainer) placeFor(cfg SpawnConfig) Container {
 	if (cfg.SameWindow || cfg.CircleBoundary == proto.CircleBoundaryWindow) && cfg.TargetPane != "" {
 		return r.plugFor(cfg.TargetPane)
 	}
+	switch cfg.Container {
+	case "rex":
+		return r.rex
+	case "tmux":
+		return r.tmux
+	}
 	return r.spawn
+}
+
+// Containers are the plugs a spawn may choose (SpawnConfig.Container).
+var Containers = []string{"tmux", "rex"}
+
+// PlugKind is the plug place id belongs to: "rex" for a rex place, else
+// "tmux".
+func PlugKind(id string) string {
+	if proto.IsRexPlace(id) {
+		return "rex"
+	}
+	return "tmux"
 }
 
 func (r routedContainer) Reserve(cfg SpawnConfig) (PanePlacement, error) {

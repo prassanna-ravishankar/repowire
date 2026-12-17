@@ -272,7 +272,7 @@ func peerCommand(c *client, argv []string) int {
 		if pane := callerPlace().ID; pane != "" && circle == currentCircle {
 			body["source_pane"] = pane
 		}
-		for _, key := range []string{"profile", "command", "message"} {
+		for _, key := range []string{"profile", "command", "message", "container"} {
 			if value := a.string(key, ""); value != "" {
 				body[key] = value
 			}

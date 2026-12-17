@@ -24,6 +24,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -136,6 +137,11 @@ type SpawnConfigResponse struct {
 	// omits the field, and would ignore session_id: a client checks here
 	// first, so its opening message never goes to a new conversation.
 	SessionAdoption []proto.AgentType `json:"session_adoption"`
+	// Container is daemon.container, where a spawn goes by default;
+	// Containers are those a spawn's container may name (#1557). A daemon
+	// that predates the choice omits both, and would ignore container.
+	Container  string   `json:"container"`
+	Containers []string `json:"containers"`
 }
 
 func (h *Hub) handleSpawnConfig(w http.ResponseWriter, r *http.Request) {
@@ -156,6 +162,8 @@ func (h *Hub) handleSpawnConfig(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, SpawnConfigResponse{
 		Enabled:         svc.Enabled(),
 		CircleBoundary:  h.spawn.boundary,
+		Container:       h.spawn.svc.Container().Kind(),
+		Containers:      service.Containers,
 		Commands:        commands,
 		Profiles:        spawnProfiles(svc.Profiles()),
 		AllowedCommands: allowed,
@@ -231,6 +239,10 @@ type SpawnRequest struct {
 	Message    *string          `json:"message"`
 	Role       proto.PeerRole   `json:"role"`
 	SourcePane string           `json:"source_pane,omitempty"`
+	// Container places this spawn in "tmux" or "rex" instead of
+	// daemon.container, which it never changes (#1557). Empty: rex when the
+	// spawner sits in a proven rex block, else daemon.container.
+	Container string `json:"container,omitempty"`
 	// FromPeer is the spawner's identity, used as the sender of the opening
 	// message once the new peer registers. Empty → the daemon's MCP identity.
 	FromPeer string `json:"from_peer,omitempty"`
@@ -373,6 +385,11 @@ func (h *Hub) spawnPeer(ctx context.Context, req SpawnRequest) (SpawnResponse, e
 		}}
 	}
 
+	container, cerr := h.spawnContainer(req, backend, boundary)
+	if cerr != nil {
+		return SpawnResponse{}, cerr
+	}
+
 	svc := h.spawn.svc
 	// Resolve command BEFORE spawn so a 422/403 surfaces without a pane.
 	command, err := svc.ResolveCommand(backend, req.Profile)
@@ -383,7 +400,7 @@ func (h *Hub) spawnPeer(ctx context.Context, req SpawnRequest) (SpawnResponse, e
 		return h.spawnACP(ctx, req, backend, command)
 	}
 	result, err := svc.Spawn(service.SpawnConfig{
-		Path: req.Path, Circle: req.Circle, TargetPane: req.SourcePane,
+		Path: req.Path, Circle: req.Circle, TargetPane: req.SourcePane, Container: container,
 		Backend: backend, Command: command, Message: req.Message, Role: req.Role, Profile: derefString(req.Profile),
 	})
 	if err != nil {
@@ -1185,4 +1202,55 @@ func (h *Hub) writeQuiesceError(w http.ResponseWriter, qerr error, ctx context.C
 		"error": inProgressErr,
 		"hint":  inProgressHint,
 	})
+}
+
+// spawnContainer is the plug req's new place goes to: req.Container when
+// given (refused when unknown, for a backend the daemon runs itself, or
+// against a window-boundary source pane in the other plug); else "rex" when
+// the spawner sits in a rex block it proved at registration; else "" for
+// daemon.container (#1557).
+func (h *Hub) spawnContainer(req SpawnRequest, backend proto.AgentType, boundary proto.CircleBoundary) (string, error) {
+	if req.Container == "" {
+		if h.spawnerInRex(req.SourcePane, req.FromPeer) {
+			return "rex", nil
+		}
+		return "", nil
+	}
+	refuse := func(code, hint string) error {
+		return &service.SpawnError{Status: http.StatusUnprocessableEntity, Detail: map[string]any{"error": code, "container": req.Container, "hint": hint}}
+	}
+	if !slices.Contains(service.Containers, req.Container) {
+		return "", refuse("invalid_container", "container is tmux or rex")
+	}
+	if acpBackend(backend) {
+		return "", refuse("container_unsupported", string(backend)+" runs as a daemon child, in no container")
+	}
+	if boundary == proto.CircleBoundaryWindow && req.SourcePane != "" && service.PlugKind(req.SourcePane) != req.Container {
+		return "", refuse("container_mismatch", "under daemon.circle_boundary: window the spawn goes beside its source pane, which is in "+service.PlugKind(req.SourcePane))
+	}
+	return req.Container, nil
+}
+
+// spawnerInRex reports whether block is a rex block on the daemon's rex
+// server that a live registered peer holds (its pane was proved from rex's
+// own evidence when it registered), that peer is the spawner when one is
+// named, and rex reads the block live now. The spawner's environment alone
+// ($REX_BLOCK, sent as source_pane) is never enough.
+func (h *Hub) spawnerInRex(block, fromPeer string) bool {
+	if !proto.IsRexBlock(block) || h.spawn == nil || h.spawn.reg == nil || h.spawn.svc == nil {
+		return false
+	}
+	pane := service.LocalPane(block)
+	if pane.Socket == "" {
+		return false
+	}
+	p, ok := h.spawn.reg.GetPeerByPane(pane)
+	if !ok || p.Status == proto.StatusOffline {
+		return false
+	}
+	if fromPeer != "" && fromPeer != string(p.PeerID) && fromPeer != string(p.DisplayName) {
+		return false
+	}
+	ev, err := h.spawn.svc.Container().Probe(pane)
+	return err == nil && ev != nil
 }

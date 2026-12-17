@@ -1,0 +1,80 @@
+package hub
+
+import (
+	"net/http"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/repowire/repowire/daemon-go/proto"
+	"github.com/repowire/repowire/daemon-go/service"
+)
+
+// A spawn's container: an explicit choice is checked and kept; rex is
+// inferred only from a rex block a live registered peer holds and rex reads
+// live, never from the spawner's environment alone (#1557).
+func TestSpawnContainer(t *testing.T) {
+	const block, other = "block:01a27fb9-8a0b-7afc-9340-08e7336abbac", "block:02b38fc0-9b1c-7bfd-a451-19f8447bbcd0"
+	rexDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(rexDir, "rex"), []byte("#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = whoami ] && echo '{\"endpoint\":\"unix:///run/rex/test-restart.sock\"}' && exit 0; done\nexit 2\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("REX_BIN_DIR", rexDir)
+	socket := service.RexServerAddress()
+	if socket != "unix:///run/rex/test-restart.sock" {
+		t.Fatalf("rex server %q", socket)
+	}
+	t.Setenv("REPOWIRE_CONFIG_DIR", t.TempDir())
+	rt := &fakeRuntime{evidence: map[string]*service.PlaceEvidence{block: {Kind: "rex", PlaceID: block, RootPID: 900}}}
+	pane := block
+	spawner := &proto.Peer{PeerID: "repow-mesh-lead", DisplayName: "lead", Status: proto.StatusOnline, PaneID: &pane, TmuxSocket: &socket}
+	reg := &restartRegistry{fakeSpawnRegistry: fakeSpawnRegistry{peers: []*proto.Peer{spawner}}}
+	h := &Hub{}
+	h.WithSpawn(service.NewSpawnService(rt, service.NewFileOwnership("test-host", rt.Probe), nil, nil), reg, nil, "test-host", proto.CircleBoundarySession)
+
+	claude, agy := proto.AgentClaudeCode, proto.AgentType("antigravity")
+	for _, tc := range []struct {
+		name     string
+		req      SpawnRequest
+		backend  proto.AgentType
+		boundary proto.CircleBoundary
+		want     string
+		refused  string
+	}{
+		{"explicit rex", SpawnRequest{Container: "rex"}, claude, proto.CircleBoundarySession, "rex", ""},
+		{"explicit tmux from a rex block", SpawnRequest{Container: "tmux", SourcePane: block}, claude, proto.CircleBoundarySession, "tmux", ""},
+		{"unknown", SpawnRequest{Container: "docker"}, claude, proto.CircleBoundarySession, "", "invalid_container"},
+		{"daemon child", SpawnRequest{Container: "rex"}, agy, proto.CircleBoundarySession, "", "container_unsupported"},
+		{"window beside a tmux pane", SpawnRequest{Container: "rex", SourcePane: "%3"}, claude, proto.CircleBoundaryWindow, "", "container_mismatch"},
+		{"from a proven rex block", SpawnRequest{SourcePane: block, FromPeer: "repow-mesh-lead"}, claude, proto.CircleBoundarySession, "rex", ""},
+		{"from a proven rex block, unnamed spawner", SpawnRequest{SourcePane: block}, claude, proto.CircleBoundarySession, "rex", ""},
+		{"block no peer holds (env only)", SpawnRequest{SourcePane: other}, claude, proto.CircleBoundarySession, "", ""},
+		{"spawner is another peer", SpawnRequest{SourcePane: block, FromPeer: "someone-else"}, claude, proto.CircleBoundarySession, "", ""},
+		{"from a tmux pane", SpawnRequest{SourcePane: "%3"}, claude, proto.CircleBoundarySession, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := h.spawnContainer(tc.req, tc.backend, tc.boundary)
+			if tc.refused != "" {
+				se, ok := err.(*service.SpawnError)
+				if !ok || se.Status != http.StatusUnprocessableEntity || se.Detail.(map[string]any)["error"] != tc.refused {
+					t.Fatalf("err = %v, want 422 %s", err, tc.refused)
+				}
+				return
+			}
+			if err != nil || got != tc.want {
+				t.Fatalf("container %q err %v, want %q", got, err, tc.want)
+			}
+		})
+	}
+
+	// An offline holder, or a block rex no longer reads, is no evidence.
+	spawner.Status = proto.StatusOffline
+	if got, _ := h.spawnContainer(SpawnRequest{SourcePane: block}, claude, proto.CircleBoundarySession); got != "" {
+		t.Fatalf("offline holder inferred %q", got)
+	}
+	spawner.Status = proto.StatusOnline
+	delete(rt.evidence, block)
+	if got, _ := h.spawnContainer(SpawnRequest{SourcePane: block}, claude, proto.CircleBoundarySession); got != "" {
+		t.Fatalf("a block rex does not read inferred %q", got)
+	}
+}
