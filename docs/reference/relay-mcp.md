@@ -170,7 +170,10 @@ The database is bound to that issuer; changing it requires a new database and
 new client authorization. Omit the issuer to leave relay MCP disabled.
 
 Persist `/data` across container replacement and restrict database access. The
-Helm chart provisions a retained PVC and uses one replica with a Recreate strategy.
+hosted relay runs in a Cloudflare Container, whose disk is wiped on each restart,
+so Litestream streams its database to R2 and restores it at start
+(`deploy/cloudflare/`). The GKE Helm chart, the hosted relay's rollback until the
+native relay switch, provisions a retained PVC and uses one replica with a Recreate strategy.
 It rejects multiple replicas with OAuth enabled: live tunnel ownership and the
 SQLite store are not a distributed service. Back up the database as sensitive
 state. Losing it invalidates app registrations, grants, and refresh tokens.
@@ -225,7 +228,9 @@ caller in one rate-limit bucket. With no mode set the relay uses `direct`.
 The same setting decides the address for the new-key limit, pairing claims and
 the network shown in refused-key logs.
 
-The hosted workflow reads the gateway IP from Kubernetes and enables this mode.
+The hosted relay runs in `cloudflare-worker` mode. Its GKE deployment (the
+rollback until the native relay switch) uses `gclb`, with the gateway IP read
+from Kubernetes by `relay.yml`.
 Self-hosted defaults and local daemon MCP remain unchanged. A sidecar proxy or
 regional load balancer needs a different trust configuration; do not enable this
 mode for either. Provider CIDRs are embedded from published lists checked on
