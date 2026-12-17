@@ -515,6 +515,19 @@ func (o *fileOwnership) validateDirect(p *proto.Peer) OwnershipValidation {
 		return OwnershipValidation{Record: &rec, Error: "ownership_machine_mismatch",
 			Hint: "Ownership proof was written on a different host."}
 	}
+	// A rex block outlives its server instance: a record from an earlier
+	// one is stale whoever it names, and must not veto the block's live
+	// proof by its identity (#1546 review). It is read first, as stale.
+	if proto.IsRexBlock(paneID) && rec.ServerEpoch != 0 {
+		ev, err := o.probe(o.local(paneID))
+		if err != nil {
+			return unanswered(&rec, err)
+		}
+		if ev == nil || recordPredatesServer(rec, ev) {
+			return OwnershipValidation{Record: &rec, Error: "pane_not_live",
+				Hint: "The recorded rex block is gone, or is from an earlier rex server instance; refusing to use stale proof."}
+		}
+	}
 	if rec.PeerID != nil && *rec.PeerID != string(p.PeerID) {
 		return OwnershipValidation{Record: &rec, Error: "ownership_peer_mismatch",
 			Hint: "Ownership proof belongs to a different peer id."}

@@ -633,3 +633,31 @@ func (a agentInTree) Args(int) ([]string, bool) { return nil, false }
 func (a agentInTree) Alive(pid int) bool        { return pid == a.pid }
 func (a agentInTree) InTree(pid, root int) bool { return pid == a.pid && root == a.root }
 func (a agentInTree) Terminate(int) error       { return nil }
+
+// An old-instance record naming another peer (an orchestrator spawned there
+// before the restart) does not veto the live metadata of the agent now in
+// the block (Codex review of #1558, round 2).
+func TestAStaleRexRecordOfAnotherPeerDoesNotVetoLiveProof(t *testing.T) {
+	pinRexServer(t)
+	t.Setenv("REPOWIRE_CONFIG_DIR", t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+	const block = "block:01a27fb9-8a0b-7afc-9340-08e7336abbac"
+	path, pid, other := t.TempDir(), 4242, "repow-work-old"
+	ct := &stopContainer{evidence: map[string]*PlaceEvidence{block: {Kind: "rex", PlaceID: block, SessionName: "work", Label: "work:proj", CurrentPath: path, RootPID: 1, Epoch: 2}}}
+	own := NewFileOwnership("test-host", ct.Probe)
+	own.Record(OwnershipRecord{PaneID: block, Path: path, Backend: string(proto.AgentClaudeCode), Circle: "work",
+		Role: string(proto.RoleOrchestrator), TmuxSession: "work:proj", Machine: "test-host", PeerID: &other, ServerEpoch: 1})
+	meta, _ := json.Marshal(map[string]any{"peer_id": "repow-work-new", "agent_pid": pid, "tmux_socket": RexServerAddress(), "pane_id": block})
+	if err := os.MkdirAll(filepath.Dir(hooks.WSHookMetaPath(LocalPane(block))), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(hooks.WSHookMetaPath(LocalPane(block)), meta, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pane, socket := block, RexServerAddress()
+	p := &proto.Peer{PeerID: "repow-work-new", PaneID: &pane, TmuxSocket: &socket, Path: path,
+		Backend: proto.AgentClaudeCode, Circle: "work", Role: proto.RoleAgent, AgentPID: &pid}
+	if proof := NewSpawnService(ct, own, nil, nil).placeProof(agentInTree{pid: pid, root: 1}, p, own, ct.Probe); !proof.OK || proof.Mode != "verified_pane_metadata" {
+		t.Fatalf("proof = %+v, want verified_pane_metadata", proof)
+	}
+}
