@@ -39,6 +39,9 @@ type WireLedger interface {
 	// DeliveryQueued is the delivery queue's answer for a notify traced as
 	// pending: still waiting, or gone (drained or expired).
 	DeliveryQueued(ctx context.Context, deliveryID string, now time.Time) (bool, error)
+	// AskCopyQueued is the queue's answer for an ask traced as deferred:
+	// whether its holder still has a takeable copy (#1488).
+	AskCopyQueued(ctx context.Context, correlationID, peerID string, now time.Time) (bool, error)
 }
 
 // WirePeers resolves a party; *peer.Registry satisfies it.
@@ -344,6 +347,23 @@ func (w *Wire) reduceRows(ctx context.Context, traceID, kind string, rows []stat
 		}
 	} else {
 		w.reduceAsk(&t, rows, ask, tracked)
+		gone, err := w.deferredCopyGone(ctx, &t, traceID)
+		if err != nil {
+			return WireThread{}, false, err
+		}
+		if gone {
+			// The queue was read after the stages: a replay that finished
+			// in between wrote its receipt before its row left, so read
+			// the stages again before calling the copy unconfirmed.
+			if fresh, err := w.ledger.StagesFor(ctx, traceID); err == nil {
+				rows = fresh
+				t = WireThread{ID: wireDisplayID(traceID), Kind: kind, HolderTurns: -1}
+				w.reduceAsk(&t, rows, ask, tracked)
+			}
+			if t.State == "deferred" {
+				t.State = "unconfirmed"
+			}
+		}
 	}
 	if t.Open && kind == "ask" {
 		w.askStuck(ctx, &t, ask)
@@ -403,7 +423,10 @@ func (w *Wire) reduceAsk(t *WireThread, rows []state.TraceRow, ask *Ask, tracked
 		if n := len(assigns); n > 0 {
 			cur := &assigns[n-1]
 			switch {
-			case wireDelivered[r.Stage]:
+			case wireDelivered[r.Stage] && (r.PeerID == "" || proto.PeerID(r.PeerID) == cur.holder):
+				// Only the holder's own copy: a former holder's receipt
+				// (a replay it took after a reassign) says nothing of
+				// this one's (#1488 review).
 				cur.delivery = "delivered"
 			case r.Stage == "websocket_sent" && r.Detail["transport"] == "deferred" && cur.delivery == "":
 				cur.delivery = "deferred" // a busy or unreachable holder; its Stop hook (or the replay on reconnect) surfaces the ask
@@ -582,6 +605,20 @@ func (w *Wire) reduceNotify(ctx context.Context, t *WireThread, id string, rows 
 		t.State, t.Open = "sent", true
 	}
 	return nil
+}
+
+// deferredCopyGone asks the queue, the authority, whether an open ask read
+// deferred from its stages no longer waits there for its holder (#1488).
+// The stages cannot tell: the copy may have expired, been dropped or lost,
+// or never been traced as queued. With no takeable copy and no delivery
+// stage the ask reads unconfirmed, not undelivered: a replay can land
+// without its receipt. Read when the Wire is read, never on a timer.
+func (w *Wire) deferredCopyGone(ctx context.Context, t *WireThread, cid string) (bool, error) {
+	if !t.Open || t.State != "deferred" || t.Holder.PeerID == "" {
+		return false, nil
+	}
+	queued, err := w.ledger.AskCopyQueued(ctx, cid, string(t.Holder.PeerID), w.now())
+	return !queued && err == nil, err
 }
 
 // askStuck computes an open ask's stuck signals now (never on a timer).

@@ -24,10 +24,27 @@ type fakeWireLedger struct {
 	many   int             // StagesForMany calls
 	turns  map[string]int  // peer -> assistant turns in any window
 	queued map[string]bool // delivery ids still in the queue
+	copies map[string]bool // correlation_id|peer_id ask copies still in the queue
+	onCopy func()          // runs inside AskCopyQueued, as a replay finishing then would
 }
 
 func (f *fakeWireLedger) DeliveryQueued(_ context.Context, id string, _ time.Time) (bool, error) {
 	return f.queued[id], nil
+}
+
+func (f *fakeWireLedger) AskCopyQueued(_ context.Context, cid, peer string, _ time.Time) (bool, error) {
+	if f.onCopy != nil {
+		f.onCopy()
+	}
+	return f.copies[cid+"|"+peer], nil
+}
+
+// queue puts peer's copy of ask cid in the fake queue.
+func (f *fakeWireLedger) queue(cid, peer string) {
+	if f.copies == nil {
+		f.copies = map[string]bool{}
+	}
+	f.copies[cid+"|"+peer] = true
 }
 
 func (f *fakeWireLedger) add(id, kind, stage, status, peer, from string, at time.Time, detail map[string]any) {
@@ -333,8 +350,24 @@ func TestWireReadsTheStagesTheDaemonWrites(t *testing.T) {
 	for _, st := range fixture.Traces {
 		ledger.add(cid, "ask", st.Stage, st.Status, st.Peer, st.From, time.Now(), st.Detail)
 	}
+	ledger.queue(cid, "repow-b")
 	if got, _, _ := w.Thread(ctx, cid); got.State != "deferred" {
 		t.Fatalf("busy holder: state %q, want deferred", got.State)
+	}
+	// The queue, not the stages, says whether the holder can still take it:
+	// with its copy gone and no delivery stage, it is unconfirmed (#1488).
+	ledger.copies[cid+"|repow-b"] = false
+	if got, _, _ := w.Thread(ctx, cid); got.State != "unconfirmed" || !got.Open {
+		t.Fatalf("busy holder, copy gone: state %q open %v, want open unconfirmed", got.State, got.Open)
+	}
+	// A replay that finishes between the stage read and the queue read wrote
+	// its receipt before its row left: the Wire reads the stages again.
+	ledger.onCopy = func() {
+		ledger.onCopy = nil
+		ledger.add(cid, "ask", "thread_input_accepted", "ok", "repow-b", "repow-a", time.Now(), map[string]any{"transport": "ws_replay"})
+	}
+	if got, _, _ := w.Thread(ctx, cid); got.State != "delivered" {
+		t.Fatalf("taken during the read: state %q, want delivered", got.State)
 	}
 
 	// An open ask whose holder's queued copy never reached it reads
@@ -385,6 +418,7 @@ func TestWireReadsTheStagesTheDaemonWrites(t *testing.T) {
 		return cid
 	}
 	waiting, written := acp(), acp()
+	ledger.queue(waiting, "repow-b")
 	ledger.add(written, "ask", "thread_input_accepted", "ok", "repow-b", "repow-a", time.Now(), map[string]any{"transport": "acp"})
 	// Delegated to gamma before the former holder's queue stage was
 	// written: that stage says nothing of gamma's delivery.
@@ -401,7 +435,27 @@ func TestWireReadsTheStagesTheDaemonWrites(t *testing.T) {
 	ledger.add(movedACP, "ask", "created", "ok", "repow-b", "repow-a", time.Now(), nil)
 	ledger.add(movedACP, "ask", "delegated", "ok", "repow-c", "repow-b", time.Now(), nil)
 	ledger.add(movedACP, "ask", "acp_queued", "ok", "repow-b", "repow-a", time.Now(), nil)
-	for cid, want := range map[string]string{waiting: "deferred", written: "delivered", movedACP: "delegated"} {
+	// A former holder's receipt, written after the ask moved on (a replay it
+	// took late), says nothing of the new holder's copy; the new holder's
+	// own receipt does (#1488 review).
+	movedThenTaken := func(taker string) string {
+		cid, err := w.asks.Register(ctx, RegisterAskParams{FromPeerID: "repow-a", ToPeerID: "repow-b", SkipHistory: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = w.asks.Claim(cid); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err = w.asks.Delegate(ctx, cid, DelegateParams{To: "repow-c", ToName: "gamma"}); err != nil {
+			t.Fatal(err)
+		}
+		ledger.add(cid, "ask", "created", "ok", "repow-b", "repow-a", time.Now(), nil)
+		ledger.add(cid, "ask", "delegated", "ok", "repow-c", "repow-b", time.Now(), nil)
+		ledger.add(cid, "ask", "thread_input_accepted", "ok", taker, "repow-a", time.Now(), map[string]any{"transport": "ws_replay"})
+		return cid
+	}
+	lateFormer, takenByNew := movedThenTaken("repow-b"), movedThenTaken("repow-c")
+	for cid, want := range map[string]string{waiting: "deferred", written: "delivered", movedACP: "delegated", lateFormer: "delegated", takenByNew: "delivered"} {
 		if got, _, _ := w.Thread(ctx, cid); got.State != want || !got.Open {
 			t.Errorf("acp ask %s: state %q open %v, want open %q", cid, got.State, got.Open, want)
 		}

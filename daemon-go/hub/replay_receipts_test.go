@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/repowire/repowire/daemon-go/config"
 	"github.com/repowire/repowire/daemon-go/peer"
 	"github.com/repowire/repowire/daemon-go/proto"
 	"github.com/repowire/repowire/daemon-go/service"
@@ -480,4 +481,38 @@ func TestCloseBackgroundJoinsTheStoreWriters(t *testing.T) {
 	if n := framesOf(beta, mid); n != 1 {
 		t.Fatalf("frames after CloseBackground = %d, want 1", n)
 	}
+}
+
+// A deferred ask replayed to its holder, who takes it, reads delivered on
+// the Wire: the receipt goes on the ask's own trace, where the queue
+// journals its exits (#1488 review). Before it is taken, the Wire reads it
+// deferred while its copy waits in the queue.
+func TestAReplayedAskTheHolderTakesReadsDelivered(t *testing.T) {
+	s := newMailStack(t)
+	s.h.asks = s.asks
+	s.h.replayAckTimeout = 200 * time.Millisecond
+	wire := service.NewWire(s.asks, s.store, s.h.reg, s.store, config.Defaults().Wire.Stuck)
+	ctx := context.Background()
+	id, connect := receiptsAgent(t, s, "beta")
+	// The human's ask to an away holder waits in the queue for it.
+	cid, _ := humanAsk(t, s, string(id), "who owns the lexer?")
+	if len(queuedFor(t, s, id)) != 1 {
+		t.Fatalf("the ask did not queue: %+v", queuedFor(t, s, id))
+	}
+	wireState := func() string {
+		t.Helper()
+		th, ok, err := wire.Thread(ctx, cid)
+		if err != nil || !ok {
+			t.Fatalf("wire: %v %v", ok, err)
+		}
+		return th.State
+	}
+	if got := wireState(); got != "deferred" {
+		t.Fatalf("queued for its away holder: %q, want deferred", got)
+	}
+	// It connects: the replay hands it the ask, and it takes it.
+	beta := connect(func(map[string]any) string { return "accepted" })
+	beta.waitFrame(func(f map[string]any) bool { return f["correlation_id"] == cid })
+	until(t, "the taken row leaves", func() bool { return len(queuedFor(t, s, id)) == 0 })
+	until(t, "the wire reads delivered", func() bool { return wireState() == "delivered" })
 }

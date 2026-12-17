@@ -173,3 +173,52 @@ func TestTheCapCountsAHeldRow(t *testing.T) {
 		t.Fatalf("queue = %v, want the held d-a and the newest d-c", ids)
 	}
 }
+
+// AskCopyQueued is the queue's own answer to "can the holder still take this
+// ask" (#1488): the expiry sweep's predicate, so a copy past its expiry but
+// not yet swept is gone, a held copy past its expiry still counts, and a
+// dropped, parked or another peer's copy never does.
+func TestAnAskCopyIsQueuedOnlyWhileTheSweepWouldKeepIt(t *testing.T) {
+	s := newQDStore(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	later := now.Add(2 * time.Second) // past a 1s expiry, before any sweep
+	queued := func(cid, peer string, at time.Time) bool {
+		t.Helper()
+		ok, err := s.AskCopyQueued(ctx, cid, peer, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ok
+	}
+	queuedAskCopy(t, s, "ask-live", "d-live", 3600, now)
+	queuedAskCopy(t, s, "ask-expired", "d-expired", 1, now)
+	queuedAskCopy(t, s, "ask-held", "d-held", 1, now)
+	queuedAskCopy(t, s, "ask-dropped", "d-dropped", 3600, now)
+	queuedAskCopy(t, s, "ask-parked", "d-parked", 3600, now)
+	if parked, err := s.ParkDelivery(ctx, "d-parked", 1<<20); err != nil || !parked {
+		t.Fatalf("park: %v %v", parked, err)
+	}
+	if held, err := s.HoldDelivery(ctx, "d-held", "hold-1", now); err != nil || !held {
+		t.Fatalf("hold: %v %v", held, err)
+	}
+	if n, err := s.DropQueuedForAsk(ctx, "ask-dropped", "repow-b", "reassigned"); err != nil || n != 1 {
+		t.Fatalf("drop: %d %v", n, err)
+	}
+	for cid, want := range map[string]bool{"ask-live": true, "ask-expired": false, "ask-held": true, "ask-dropped": false, "ask-parked": false, "ask-none": false} {
+		if got := queued(cid, "repow-b", later); got != want {
+			t.Errorf("%s at its holder: queued %v, want %v", cid, got, want)
+		}
+	}
+	if queued("ask-live", "repow-c", later) {
+		t.Error("another peer's copy counts for this one")
+	}
+	// A hold goes stale after claimGrace, as the sweep reads it.
+	if queued("ask-held", "repow-b", now.Add(claimGrace+time.Minute)) {
+		t.Error("a stale hold still counts")
+	}
+	// DeliveryQueued reads the queue the same way.
+	if ok, err := s.DeliveryQueued(ctx, "d-held", later); err != nil || !ok {
+		t.Errorf("held delivery past expiry: queued %v %v, want true", ok, err)
+	}
+}

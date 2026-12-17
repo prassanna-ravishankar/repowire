@@ -751,7 +751,11 @@ func (h *Hub) settleHeld(ctx context.Context, key heldKey, conn *websocket.Conn,
 		log.Printf("ws: no receipt for replayed %s %s from %s on that connection; it goes again on the next replay unless taken meanwhile", d.Kind, d.DeliveryID, key.peer)
 		return
 	}
-	recordDeliveryOutcome(ctx, h.deliveryTraces, d.DeliveryID, string(d.Kind), string(key.peer), derefString(d.FromPeerID), "ws_replay", ack)
+	// The receipt is kept as the row's delete is, even when shutdown
+	// cancels ctx now: a row gone with no receipt would read unconfirmed.
+	rctx, rcancel := context.WithTimeout(context.WithoutCancel(ctx), flushWriteTimeout)
+	recordDeliveryOutcome(rctx, h.deliveryTraces, d.TraceID(), string(d.Kind), string(key.peer), derefString(d.FromPeerID), "ws_replay", ack)
+	rcancel()
 	if service.ReceiptFailed(ack) {
 		detail, _ := ack["detail"].(string)
 		log.Printf("ws: replayed %s %s refused by %s, left queued for the next replay or its Stop hook: %s", d.Kind, d.DeliveryID, key.peer, detail)
@@ -827,7 +831,7 @@ const defaultReplayAckTimeout = 5 * time.Second
 // as a refused live send does.
 func (h *Hub) settleReplayed(ctx context.Context, id proto.PeerID, d state.QueuedDelivery, awaitAck func(context.Context, time.Duration) map[string]any) {
 	ack := awaitAck(ctx, cmp.Or(h.replayAckTimeout, defaultReplayAckTimeout))
-	recordDeliveryOutcome(ctx, h.deliveryTraces, d.DeliveryID, string(d.Kind), string(id), derefString(d.FromPeerID), "ws_replay", ack)
+	recordDeliveryOutcome(ctx, h.deliveryTraces, d.TraceID(), string(d.Kind), string(id), derefString(d.FromPeerID), "ws_replay", ack)
 	if service.ReceiptFailed(ack) {
 		detail, _ := ack["detail"].(string)
 		log.Printf("ws: replayed %s %s refused by %s, left unread: %s", d.Kind, d.DeliveryID, id, detail)
