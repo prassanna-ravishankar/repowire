@@ -333,7 +333,7 @@ func runDaemon() {
 	// A state directory copied from another machine keeps off the relay
 	// until setup says which machine this is (#1407). Before the relay reads
 	// the install id: --new-machine renews it.
-	hostRefusal := hostGuard(ctx, store, filepath.Dir(*dbPath))
+	hostRefusal := hostGuard(ctx, store, *dbPath, selfMachine, recordedMachine)
 	if hostRefusal != "" {
 		configWarnings = append(configWarnings, hostRefusal)
 	}

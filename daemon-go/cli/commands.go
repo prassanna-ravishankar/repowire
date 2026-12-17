@@ -69,7 +69,12 @@ func runStatus() int {
 	}
 	fmt.Printf("daemon: ok (%s)\npeers: %v\nschema: %v\n", c.base, health["peers"], health["schema_version"])
 	if relay, ok := health["relay"].(map[string]any); ok {
-		fmt.Printf("relay: %v\n", first(stringValue(relay, "state"), stringValue(relay, "status")))
+		status := first(stringValue(relay, "state"), stringValue(relay, "status"))
+		if why := stringValue(relay, "last_error"); why != "" && status == "down" {
+			fmt.Printf("relay: %v (%s)\n", status, why)
+		} else {
+			fmt.Printf("relay: %v\n", status)
+		}
 	}
 	if proof, ok := health["hook_proof"].(map[string]any); ok {
 		if n, ok := proof["refused"]; ok {

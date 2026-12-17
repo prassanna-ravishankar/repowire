@@ -66,9 +66,9 @@ var orchestratorAssets embed.FS
 func runSetup(argv []string) int {
 	a := parse(argv, "git-hooks", "relay", "http-mcp", "no-service", "non-interactive", "experimental-channels", "update-checks", hostid.NewMachine, hostid.ReplaceMachine)
 	if len(a.pos) > 0 {
-		return usage("setup [--git-hooks] [--relay] [--experimental-channels] [--http-mcp] [--update-checks|--no-update-checks] [--no-service] [--non-interactive] [--new-machine|--replace-machine]")
+		return usage("setup [--git-hooks] [--relay] [--experimental-channels] [--http-mcp] [--update-checks|--no-update-checks] [--no-service] [--non-interactive] [--new-machine|--replace-machine [--db PATH]]")
 	}
-	allowed := map[string]bool{"git-hooks": true, "relay": true, "http-mcp": true, "no-service": true, "non-interactive": true, "experimental-channels": true, "update-checks": true, hostid.NewMachine: true, hostid.ReplaceMachine: true}
+	allowed := map[string]bool{"git-hooks": true, "relay": true, "http-mcp": true, "no-service": true, "non-interactive": true, "experimental-channels": true, "update-checks": true, hostid.NewMachine: true, hostid.ReplaceMachine: true, "db": true}
 	for name := range a.flags {
 		if !allowed[name] {
 			return fatal(fmt.Errorf("unknown setup option --%s", name))
@@ -82,7 +82,7 @@ func runSetup(argv []string) int {
 		if a.bool(hostid.ReplaceMachine) {
 			mode = hostid.ReplaceMachine
 		}
-		return adoptThisMachine(mode)
+		return adoptThisMachine(mode, a.string("db", state.DefaultPath()))
 	}
 	if a.bool("git-hooks") {
 		if err := installGitHook(); err != nil {
@@ -142,17 +142,18 @@ func runSetup(argv []string) int {
 }
 
 // adoptThisMachine settles a state directory copied from another machine
-// (#1407): it leaves the mode for the daemon's next start, which applies it
-// (the daemon is the state database's only writer), and restarts it.
-func adoptThisMachine(mode string) int {
-	marker := filepath.Join(filepath.Dir(state.DefaultPath()), hostid.AdoptFile)
-	if err := os.WriteFile(marker, []byte(mode+"\n"), 0o600); err != nil {
+// (#1407): it leaves the request beside the database at dbPath for that
+// database's daemon, which applies it at its next start (it is the
+// database's only writer), and restarts it.
+func adoptThisMachine(mode, dbPath string) int {
+	if err := hostid.WriteAdopt(dbPath, mode); err != nil {
 		return fatal(err)
 	}
 	if mode == hostid.NewMachine {
 		fmt.Println("this machine becomes its own install on the daemon's next start; the relay sees a new machine")
+		fmt.Println("it must run under its own name: a copy still named as the machine it came from is not adopted (repowire status --check says so)")
 		if cfg, err := config.Load(); err == nil && strings.TrimSpace(cfg.Daemon.MachineName) != "" {
-			fmt.Printf("config.yaml sets daemon.machine_name: %s, probably copied with the state directory: give this machine its own name so the two stay apart\n", cfg.Daemon.MachineName)
+			fmt.Printf("config.yaml sets daemon.machine_name: %s, probably copied with the state directory: give this machine its own name first\n", cfg.Daemon.MachineName)
 		}
 	} else {
 		fmt.Println("this machine takes over the install it was copied from on the daemon's next start; stop the daemon on the old machine")

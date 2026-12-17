@@ -40,3 +40,11 @@ func TestThisMachinesIDIsStable(t *testing.T) {
 		t.Fatalf("machine id unstable or empty")
 	}
 }
+
+func TestAnUninitializedMachineIDIsNotAnID(t *testing.T) {
+	for id, ok := range map[string]bool{"0123456789abcdef0123456789abcdef": true, "uninitialized": false, "": false, "0123456789ABCDEF0123456789ABCDEF": false} {
+		if machineID.MatchString(id) != ok {
+			t.Errorf("machine-id %q valid=%v, want %v", id, !ok, ok)
+		}
+	}
+}

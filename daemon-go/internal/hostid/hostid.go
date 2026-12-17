@@ -18,15 +18,37 @@ import (
 	"strings"
 )
 
-// AdoptFile, beside the state database, is what `repowire setup
-// --new-machine` or `--replace-machine` leaves for the daemon's next start,
-// which applies it (the daemon is the database's only writer) and removes it.
-// It holds one of the two modes.
+// The two ways `repowire setup` settles a copied state directory.
 const (
-	AdoptFile      = "host-adopt"
 	NewMachine     = "new-machine"     // this copy becomes its own install
 	ReplaceMachine = "replace-machine" // this machine takes over the install
 )
+
+// AdoptPath is the request `repowire setup --new-machine` or
+// `--replace-machine` leaves beside the database at dbPath, for that
+// database's daemon only: it applies it at its next start (it is the
+// database's only writer) and removes it.
+func AdoptPath(dbPath string) string { return dbPath + ".host-adopt" }
+
+// WriteAdopt leaves mode for the daemon of dbPath, under a fresh request id,
+// so a request applied once is never applied again.
+func WriteAdopt(dbPath, mode string) error {
+	id := make([]byte, 8)
+	if _, err := rand.Read(id); err != nil {
+		return err
+	}
+	return os.WriteFile(AdoptPath(dbPath), []byte(mode+" "+hex.EncodeToString(id)+"\n"), 0o600)
+}
+
+// ReadAdopt is the request left for dbPath: its mode and its id.
+func ReadAdopt(dbPath string) (mode, request string, err error) {
+	b, err := os.ReadFile(AdoptPath(dbPath))
+	if err != nil {
+		return "", "", err
+	}
+	mode, request, _ = strings.Cut(strings.TrimSpace(string(b)), " ")
+	return mode, request, nil
+}
 
 // ErrUnavailable is a machine whose id cannot be read: the guard stands down.
 var ErrUnavailable = errors.New("hostid: this machine's id cannot be read")
@@ -34,7 +56,12 @@ var ErrUnavailable = errors.New("hostid: this machine's id cannot be read")
 // Raw is this machine's id, replaceable in tests.
 var Raw = raw
 
-var platformUUID = regexp.MustCompile(`"IOPlatformUUID"\s*=\s*"([^"]+)"`)
+var (
+	platformUUID = regexp.MustCompile(`"IOPlatformUUID"\s*=\s*"([^"]+)"`)
+	// machine-id is 32 lowercase hex digits; "uninitialized" (first boot)
+	// and anything else is not one.
+	machineID = regexp.MustCompile(`^[0-9a-f]{32}$`)
+)
 
 func raw() (string, error) {
 	switch runtime.GOOS {
@@ -49,7 +76,7 @@ func raw() (string, error) {
 	case "linux":
 		for _, path := range []string{"/etc/machine-id", "/var/lib/dbus/machine-id"} {
 			if b, err := os.ReadFile(path); err == nil {
-				if id := strings.TrimSpace(string(b)); id != "" {
+				if id := strings.TrimSpace(string(b)); machineID.MatchString(id) {
 					return id, nil
 				}
 			}
