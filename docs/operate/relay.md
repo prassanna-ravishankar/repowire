@@ -66,6 +66,12 @@ so a URL carrying a relay key never reaches a relay Worker or its logs. Deploy
 it with `wrangler deploy -c d-retired.wrangler.jsonc`; the route is applied in
 clusterkit at the native relay switch.
 
+**Which build is serving.** The native relay's `/health` answers
+`{"status": "ok", "commit": "<full sha>", "version": "<deploy version id>"}`.
+The build step (`relay-native/stamp-build.mjs`, run by `wrangler deploy`)
+stamps the commit of the tree it deploys from. A tree with uncommitted changes
+adds `"dirty": true`, and a build without git reports `"commit": "unknown"`.
+
 **A restart is short.** On shutdown the relay stops taking daemons (`/health`
 answers 503), fails the requests waiting on them, and closes each daemon's
 tunnel with status 1012 (service restart). It then exits within about 8
