@@ -37,6 +37,12 @@ func (h *Hub) lostAskCopies(ctx context.Context, asks []*service.Ask) map[string
 	for i, a := range asks {
 		ids[i] = a.CorrelationID
 	}
+	// A copy past its TTL records its exit only when swept: sweep first, on
+	// this read, so an expired copy settles its ask without waiting for
+	// another queue operation.
+	if err := h.store.SweepExpired(ctx, time.Time{}); err != nil {
+		log.Printf("ask: sweep expired copies before settling asks: %v", err)
+	}
 	traces, err := h.store.StagesForMany(ctx, ids)
 	if err != nil {
 		log.Printf("ask: read traces to settle undelivered asks: %v", err)

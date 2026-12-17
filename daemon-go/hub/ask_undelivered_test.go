@@ -5,6 +5,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/coder/websocket"
+	"github.com/repowire/repowire/daemon-go/peer"
 	"github.com/repowire/repowire/daemon-go/proto"
 	"github.com/repowire/repowire/daemon-go/service"
 	"github.com/repowire/repowire/daemon-go/state"
@@ -204,5 +206,98 @@ func TestAReplyThatFailsAfterTheFinalReplayLeavesTheAskUndelivered(t *testing.T)
 	}
 	if ask, _ := s.h.ask.asks.Get(cid); ask == nil || ask.CloseReason != service.CloseUndelivered {
 		t.Fatalf("ask = %+v", ask)
+	}
+}
+
+// A copy past its TTL that no queue operation has swept yet still settles
+// its ask: settlement sweeps on its own read (Codex review of #1502).
+func TestAnUnsweptExpiredCopySettlesItsAsk(t *testing.T) {
+	s := newMailStack(t)
+	ctx := context.Background()
+	id, _ := receiptsAgent(t, s, "beta")
+	cid := openTracedAsk(t, s, id)
+	if _, err := s.store.EnqueueDelivery(ctx, state.QueuedDelivery{PeerID: string(id), Kind: state.DeliveryAsk, CorrelationID: &cid,
+		FromPeerName: "asker", ToPeerName: "beta", Text: "there?"}, 1, 10, time.Now().Add(-time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	s.h.ask.asks.SettleUndelivered(ctx, cid)
+	if ask, _ := s.h.ask.asks.Get(cid); ask == nil || ask.CloseReason != service.CloseUndelivered {
+		t.Fatalf("an expired, unswept copy left its ask %+v", ask)
+	}
+}
+
+// A client without receipts has its row held through the write too: an
+// expiry sweep or the cap meanwhile cannot take it, and once written it
+// leaves dequeued, so its ask never reads undelivered (Codex review of
+// #1502).
+func TestAReceiptlessReplayHoldsItsRowThroughTheWrite(t *testing.T) {
+	s := newMailStack(t)
+	ctx := context.Background()
+	path := "/work/pi"
+	id, display, err := s.h.reg.AllocateAndRegister(ctx, peer.AllocateParams{Circle: "1", Backend: proto.AgentType("pi"), Path: &path, Role: proto.RoleAgent})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cid := openTracedAsk(t, s, id)
+	askCopy(t, s, cid, id, 60)
+	s.h.beforeReplayWrite = func(d state.QueuedDelivery) {
+		// Minutes later: past its TTL, within the hold's grace; and a full
+		// queue.
+		if _, err := s.store.ListDeliveries(ctx, string(id), 10, time.Now().Add(5*time.Minute)); err != nil {
+			t.Error(err)
+		}
+		other := "ask-other"
+		if _, err := s.store.EnqueueDelivery(ctx, state.QueuedDelivery{PeerID: string(id), Kind: state.DeliveryAsk, CorrelationID: &other,
+			FromPeerName: "asker", ToPeerName: "pi", Text: "more"}, 3600, 1, time.Time{}); err != nil {
+			t.Error(err)
+		}
+	}
+	c := s.connect(t, map[string]any{"peer_id": string(id), "display_name": string(display), "circle": "1", "backend": "pi", "role": "agent", "path": path}, nil)
+	c.waitFrame(func(f map[string]any) bool { return f["correlation_id"] == cid })
+	until(t, "the copy leaves", func() bool {
+		rows, _ := s.store.StagesFor(ctx, cid)
+		for _, r := range rows {
+			if r.Stage == state.QueueDequeued {
+				return true
+			}
+		}
+		return false
+	})
+	rows, _ := s.store.StagesFor(ctx, cid)
+	for _, r := range rows {
+		if r.Stage == state.QueueExpired || r.Stage == state.QueueDropped {
+			t.Fatalf("a row in flight left as %s: %+v", r.Stage, rows)
+		}
+	}
+	s.h.ask.asks.SettleUndelivered(ctx, cid)
+	if ask, _ := s.h.ask.asks.Get(cid); ask == nil || ask.Closed {
+		t.Fatalf("a delivered ask settled: %+v", ask)
+	}
+}
+
+// A positive receipt seen as shutdown cancels the replay worker still
+// removes its row as dequeued (Codex review of #1502).
+func TestATakenReceiptFinishesThroughShutdown(t *testing.T) {
+	s := newMailStack(t)
+	ctx := context.Background()
+	id, _ := receiptsAgent(t, s, "beta")
+	cid := openTracedAsk(t, s, id)
+	row := askCopy(t, s, cid, id, 3600)
+	if held, err := s.store.HoldDelivery(ctx, row.DeliveryID, "hold-1", time.Time{}); err != nil || !held {
+		t.Fatalf("hold: %v %v", held, err)
+	}
+	key := heldKey{id, row.DeliveryID}
+	s.h.holding.Store(key, (*websocket.Conn)(nil))
+	stopped, stop := context.WithCancel(ctx)
+	stop()
+	s.h.settleHeld(stopped, key, nil, "hold-1", *row, func(context.Context, time.Duration) map[string]any {
+		return map[string]any{"status": "accepted"}
+	})
+	if len(queuedFor(t, s, id)) != 0 {
+		t.Fatal("a taken row stayed queued through shutdown")
+	}
+	rows, _ := s.store.StagesFor(ctx, cid)
+	if last := rows[len(rows)-1]; last.Stage != state.QueueDequeued {
+		t.Fatalf("last stage = %+v", last)
 	}
 }

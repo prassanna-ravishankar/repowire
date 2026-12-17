@@ -79,6 +79,9 @@ type Hub struct {
 	// beforeConnect, when set by a test, runs between a peer's registration
 	// and the attach of its socket.
 	beforeConnect func(proto.PeerID)
+	// beforeReplayWrite, when set by a test, runs as a held replayed row's
+	// frame is about to be written.
+	beforeReplayWrite func(state.QueuedDelivery)
 	// seeds are spawn opening messages waiting for their peers (spawn_seed.go).
 	seeds spawnSeeds
 

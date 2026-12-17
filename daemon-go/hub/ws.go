@@ -625,29 +625,30 @@ func (h *Hub) flushQueuedDeliveries(ctx context.Context, conn *websocket.Conn, i
 		// A row whose receipt will be awaited is held before its frame can
 		// arrive, so no other consumer sees it unheld while it is in flight.
 		key := heldKey{id, d.DeliveryID}
-		token := ""
 		if receipts {
 			h.holding.Store(key, conn)
-			// The row is held in the queue too, so the expiry sweep, the
-			// cap and a loss leave it to this hold's decision (#1470).
-			token = "ws-replay-" + uuid.NewString()
-			if queued, err := h.store.HoldDelivery(ctx, d.DeliveryID, token, time.Time{}); err != nil || !queued {
-				if err != nil {
-					log.Printf("ws: %v", err)
-				}
-				cancelAck()
-				h.holding.CompareAndDelete(key, conn)
-				continue // gone meanwhile, or not held: not sent
+		}
+		// Every replayed row is held in the queue through its write, and
+		// with receipts until its receipt, so the expiry sweep, the cap and
+		// a loss leave its exit to this replay's decision (#1470).
+		token := "ws-replay-" + uuid.NewString()
+		if queued, err := h.store.HoldDelivery(ctx, d.DeliveryID, token, time.Time{}); err != nil || !queued {
+			if err != nil {
+				log.Printf("ws: %v", err)
 			}
+			cancelAck()
+			h.holding.CompareAndDelete(key, conn)
+			continue // gone meanwhile, or not held: not sent
+		}
+		if h.beforeReplayWrite != nil {
+			h.beforeReplayWrite(d)
 		}
 		writeCtx, cancel := context.WithTimeout(ctx, flushWriteTimeout)
 		err = h.transport.WriteOn(writeCtx, id, conn, raw)
 		cancel()
 		if err != nil {
 			cancelAck()
-			if receipts {
-				h.releaseHeld(ctx, key, conn, token)
-			}
+			h.releaseHeld(ctx, key, conn, token)
 			log.Printf("ws: flush-on-connect replay to %s stopped after write failure (%s): %v", id, d.DeliveryID, err)
 			return // row NOT deleted — a later reconnect retries it
 		}
@@ -667,9 +668,11 @@ func (h *Hub) flushQueuedDeliveries(ctx context.Context, conn *websocket.Conn, i
 			}
 			continue
 		}
-		// Delete only after the frame is on the wire.
-		if _, err := h.store.DeleteDelivery(ctx, d.DeliveryID); err != nil {
-			log.Printf("ws: flush-on-connect delete after replay to %s failed (%s): %v", id, d.DeliveryID, err)
+		// Delete only after the frame is on the wire, even when shutdown
+		// cancels ctx meanwhile: the frame went, so its row leaves dequeued.
+		if !h.finishTaken(ctx, key, conn, token) {
+			cancelAck()
+			continue
 		}
 		if awaitAck == nil {
 			h.queuedDelivered(ctx, d)
@@ -741,10 +744,27 @@ func (h *Hub) settleHeld(ctx context.Context, key heldKey, conn *websocket.Conn,
 		log.Printf("ws: replayed %s %s refused by %s, left queued for the next replay or its Stop hook: %s", d.Kind, d.DeliveryID, key.peer, detail)
 		return
 	}
-	if _, err := h.store.DeleteDelivery(ctx, d.DeliveryID); err != nil {
-		log.Printf("ws: delete taken replay %s for %s failed: %v", d.DeliveryID, key.peer, err)
+	// Taken: the row leaves dequeued even when shutdown cancels ctx now.
+	if h.finishTaken(ctx, key, conn, token) {
+		wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), flushWriteTimeout)
+		defer cancel()
+		h.queuedDelivered(wctx, d)
 	}
-	h.queuedDelivered(ctx, d)
+}
+
+// finishTaken deletes a held row its frame was handed over for (dequeued),
+// with a context shutdown cannot cancel. A delete that still fails gives the
+// row back, so it goes again (delivery is at least once) rather than wait
+// out its hold and expire as if never taken. It reports whether the row left.
+func (h *Hub) finishTaken(ctx context.Context, key heldKey, conn *websocket.Conn, token string) bool {
+	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), flushWriteTimeout)
+	defer cancel()
+	if _, err := h.store.DeleteDelivery(wctx, key.delivery); err != nil {
+		log.Printf("ws: delete taken replay %s for %s failed, it goes again: %v", key.delivery, key.peer, err)
+		h.releaseHeld(wctx, key, conn, token)
+		return false
+	}
+	return true
 }
 
 // loseQueued gives up a row replayed state.MaxReplayAttempts times and never

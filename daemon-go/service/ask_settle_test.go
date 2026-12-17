@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -207,4 +208,44 @@ func TestEveryAskReadSettlesFirst(t *testing.T) {
 			t.Fatalf("evicted %d, closed %v, first close %+v (%s)", n, closed, seen, cid)
 		}
 	})
+}
+
+// A wait that times out while a reply holds the ask commits its default
+// only once delivery is rechecked under its own claim: a reply that then
+// fails leaves the asker hearing undelivered, not the default (Codex review
+// of #1502).
+func TestADeferredDefaultRechecksDelivery(t *testing.T) {
+	ctx := context.Background()
+	tr := NewAskTracker(0)
+	cid := openAskTo(t, tr, "repow-1-beta")
+	var closed []string
+	var lostNow atomic.Bool
+	u := settler(t, nil, &closed)
+	lost := u.Lost
+	u.Lost = func(ctx context.Context, asks []*Ask) map[string]string {
+		if !lostNow.Load() {
+			return nil
+		}
+		return lost(ctx, asks)
+	}
+	tr.SetUndelivered(u)
+	if _, err := tr.Claim(cid); err != nil {
+		t.Fatal(err)
+	}
+	answered := make(chan Answer, 1)
+	go func() {
+		ans, _ := tr.WaitForAnswer(ctx, cid, 20*time.Millisecond, nil)
+		answered <- ans
+	}()
+	time.Sleep(100 * time.Millisecond) // the timer fired; its default waits on the claim
+	lostNow.Store(true)
+	tr.Release(cid) // the reply failed
+	select {
+	case ans := <-answered:
+		if ans.Outcome != "cancelled" || ans.Message == nil || *ans.Message != CloseUndelivered {
+			t.Fatalf("the asker heard %+v", ans)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("the wait never returned")
+	}
 }

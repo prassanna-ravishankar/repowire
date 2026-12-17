@@ -150,6 +150,24 @@ func (s *Store) ReleaseClaim(ctx context.Context, deliveryID, token string) erro
 	return nil
 }
 
+// SweepExpired removes every expired row not held, recording each one's
+// exit, as every queue read does first: a reader that settles asks by their
+// traces sweeps before it reads them (#1470).
+func (s *Store) SweepExpired(ctx context.Context, now time.Time) error {
+	if now.IsZero() {
+		now = time.Now()
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin sweep tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := deleteExpiredTx(ctx, tx, formatISO(now.UTC())); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 // HoldDelivery claims row deliveryID under token while its replayed frame
 // awaits a receipt (#1470): the expiry sweep, the per-peer cap and a loss
 // spare it for claimGrace, so the row leaves the queue once, by the hold's
@@ -707,16 +725,22 @@ func (s *Store) RecordDropped(ctx context.Context, rows []QueuedDelivery, reason
 // enforceCapTx deletes the oldest rows beyond maxPerPeer for one peer. The
 // Python keeps the newest `max` (ORDER BY created_at DESC ... OFFSET max). A
 // row held for a frame in flight counts toward the cap but is not dropped
-// under it: its hold decides how it leaves (#1470).
+// under it: its hold decides how it leaves (#1470), and the oldest rows not
+// held make room in its place.
 func enforceCapTx(ctx context.Context, tx *sql.Tx, peerID string, maxPerPeer int, nowISO string) error {
+	var total int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM queued_deliveries WHERE peer_id = ?`, peerID).Scan(&total); err != nil {
+		return fmt.Errorf("count queued deliveries: %w", err)
+	}
+	if total <= maxPerPeer {
+		return nil
+	}
 	rows, err := tx.QueryContext(ctx, `
-		SELECT delivery_id FROM (
-			SELECT delivery_id, metadata_json FROM queued_deliveries
-			WHERE peer_id = ?
-			ORDER BY created_at DESC, delivery_id DESC
-			LIMIT -1 OFFSET ?)
-		WHERE NOT (`+freshClaim+`)
-	`, peerID, maxPerPeer, claimCutoff(nowISO))
+		SELECT delivery_id FROM queued_deliveries
+		WHERE peer_id = ? AND NOT (`+freshClaim+`)
+		ORDER BY created_at ASC, delivery_id ASC
+		LIMIT ?
+	`, peerID, claimCutoff(nowISO), total-maxPerPeer)
 	if err != nil {
 		return fmt.Errorf("select over-cap deliveries: %w", err)
 	}

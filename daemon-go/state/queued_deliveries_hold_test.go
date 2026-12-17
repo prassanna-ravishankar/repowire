@@ -135,3 +135,33 @@ func TestLoseDeliveryReportsTheExitItRecorded(t *testing.T) {
 		}
 	}
 }
+
+// The cap counts a held row and makes room from the oldest rows not held:
+// a hold never lets the queue grow past its cap (Codex review of #1502).
+func TestTheCapCountsAHeldRow(t *testing.T) {
+	s := newQDStore(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	for i, id := range []string{"d-a", "d-b"} {
+		if _, err := s.EnqueueDelivery(ctx, QueuedDelivery{DeliveryID: id, PeerID: "repow-b", Kind: DeliveryNotify, FromPeerName: "a", ToPeerName: "b", Text: "q"}, 3600, 3, now.Add(time.Duration(i)*time.Millisecond)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if held, err := s.HoldDelivery(ctx, "d-a", "hold-1", now); err != nil || !held {
+		t.Fatalf("hold: %v %v", held, err)
+	}
+	if _, err := s.EnqueueDelivery(ctx, QueuedDelivery{DeliveryID: "d-c", PeerID: "repow-b", Kind: DeliveryNotify, FromPeerName: "a", ToPeerName: "b", Text: "q"}, 3600, 2, now.Add(2*time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := s.ListDeliveries(ctx, "repow-b", 10, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, d := range rows {
+		ids = append(ids, d.DeliveryID)
+	}
+	if len(ids) != 2 || ids[0] != "d-a" || ids[1] != "d-c" {
+		t.Fatalf("queue = %v, want the held d-a and the newest d-c", ids)
+	}
+}

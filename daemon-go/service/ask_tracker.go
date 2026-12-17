@@ -541,21 +541,47 @@ func (t *AskTracker) settleUndelivered(ctx context.Context, snaps []*Ask) {
 		if !ok {
 			continue
 		}
-		if closed := t.closeAssignment(snap, CloseUndelivered); closed != nil && u.Closed != nil {
+		if closed := t.closeAssignment(snap, CloseUndelivered, false); closed != nil && u.Closed != nil {
 			u.Closed(ctx, closed, outcome)
 		}
 	}
 }
 
+// settleClaimed is SettleUndelivered by a caller that holds cid's claim (a
+// timed-out wait about to commit its default): the claim is the caller's
+// own, so it does not hold the close back. It reports whether cid closed.
+func (t *AskTracker) settleClaimed(ctx context.Context, cid string) bool {
+	t.mu.Lock()
+	u := t.undelivered
+	var snap *Ask
+	if ask, ok := t.asks[cid]; ok && !ask.Closed {
+		snap = ask.clone()
+	}
+	t.unlock()
+	if snap == nil || u.Lost == nil {
+		return false
+	}
+	outcome, lost := u.Lost(ctx, []*Ask{snap})[cid]
+	if !lost {
+		return false
+	}
+	closed := t.closeAssignment(snap, CloseUndelivered, true)
+	if closed != nil && u.Closed != nil {
+		u.Closed(ctx, closed, outcome)
+	}
+	return closed != nil
+}
+
 // closeAssignment closes snap's ask with reason only while it is still the
-// assignment snap read. It returns the closed snapshot, or nil.
-func (t *AskTracker) closeAssignment(snap *Ask, reason string) *Ask {
+// assignment snap read, and unclaimed unless the caller holds the claim
+// (claimed). It returns the closed snapshot, or nil.
+func (t *AskTracker) closeAssignment(snap *Ask, reason string, claimed bool) *Ask {
 	t.mu.Lock()
 	t.markChanged()
 	defer t.unlock()
 	ask, ok := t.asks[snap.CorrelationID]
 	if !ok || ask.Closed || ask.ToPeerID != snap.ToPeerID || ask.Generation != snap.Generation ||
-		t.claimedLocked(snap.CorrelationID) || !t.guardLocked(ask, reason) {
+		(!claimed && t.claimedLocked(snap.CorrelationID)) || !t.guardLocked(ask, reason) {
 		return nil
 	}
 	t.closeLocked(ask, reason)
@@ -988,14 +1014,18 @@ func (t *AskTracker) WaitForAnswer(ctx context.Context, cid string, timeout time
 	case <-ctx.Done():
 		return Answer{}, ctx.Err()
 	case <-timer:
-		// An ask whose copy never reached its holder closes undelivered,
-		// not with the default.
-		t.SettleUndelivered(ctx, cid)
 		// Commit the default under this ask's claim, after any reply or
 		// hand-off holding it. Whatever closes the ask first (this default,
 		// a real answer, another waiter's default, a close or an eviction)
 		// closes done, and every waiter returns what was recorded.
-		t.runClaimedOn(cid, ask, func(*Ask) { _, _ = t.AnswerClaimed(ctx, cid, resolvedDefault) })
+		// An ask whose copy never reached its holder closes undelivered,
+		// not with the default: delivery is checked under the claim that
+		// commits, after any reply or hand-off that held it has failed.
+		t.runClaimedOn(cid, ask, func(*Ask) {
+			if !t.settleClaimed(ctx, cid) {
+				_, _ = t.AnswerClaimed(ctx, cid, resolvedDefault)
+			}
+		})
 		select {
 		case <-ask.done:
 		case <-ctx.Done():
