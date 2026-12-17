@@ -26,11 +26,13 @@ import (
 	"github.com/repowire/repowire/daemon-go/config"
 	"github.com/repowire/repowire/daemon-go/hub"
 	"github.com/repowire/repowire/daemon-go/internal/fsutil"
+	"github.com/repowire/repowire/daemon-go/internal/hostid"
 	"github.com/repowire/repowire/daemon-go/logfile"
 	"github.com/repowire/repowire/daemon-go/mobile"
 	"github.com/repowire/repowire/daemon-go/proto"
 	"github.com/repowire/repowire/daemon-go/relayserver"
 	"github.com/repowire/repowire/daemon-go/service"
+	"github.com/repowire/repowire/daemon-go/state"
 	"github.com/repowire/repowire/daemon-go/tmuxcmd"
 )
 
@@ -62,15 +64,33 @@ var channelLock string
 var orchestratorAssets embed.FS
 
 func runSetup(argv []string) int {
-	a := parse(argv, "git-hooks", "relay", "http-mcp", "no-service", "non-interactive", "experimental-channels", "update-checks")
+	a := parse(argv, "git-hooks", "relay", "http-mcp", "no-service", "non-interactive", "experimental-channels", "update-checks", hostid.NewMachine, hostid.ReplaceMachine)
 	if len(a.pos) > 0 {
-		return usage("setup [--git-hooks] [--relay] [--experimental-channels] [--http-mcp] [--update-checks|--no-update-checks] [--no-service] [--non-interactive]")
+		return usage("setup [--git-hooks] [--relay] [--experimental-channels] [--http-mcp] [--update-checks|--no-update-checks] [--no-service] [--non-interactive] [--new-machine|--replace-machine [--db PATH]]")
 	}
-	allowed := map[string]bool{"git-hooks": true, "relay": true, "http-mcp": true, "no-service": true, "non-interactive": true, "experimental-channels": true, "update-checks": true}
+	allowed := map[string]bool{"git-hooks": true, "relay": true, "http-mcp": true, "no-service": true, "non-interactive": true, "experimental-channels": true, "update-checks": true, hostid.NewMachine: true, hostid.ReplaceMachine: true, "db": true}
 	for name := range a.flags {
 		if !allowed[name] {
 			return fatal(fmt.Errorf("unknown setup option --%s", name))
 		}
+	}
+	adopting := a.bool(hostid.NewMachine) || a.bool(hostid.ReplaceMachine)
+	db, dbGiven := a.flags["db"]
+	if dbGiven && (!adopting || db[len(db)-1] == "true" || strings.TrimSpace(db[len(db)-1]) == "") {
+		return usage("setup --new-machine|--replace-machine --db PATH")
+	}
+	if adopting {
+		if a.bool(hostid.NewMachine) && a.bool(hostid.ReplaceMachine) {
+			return usage("setup --new-machine | --replace-machine")
+		}
+		mode := hostid.NewMachine
+		if a.bool(hostid.ReplaceMachine) {
+			mode = hostid.ReplaceMachine
+		}
+		// The service serves the default database: it is restarted only when
+		// the request is for that one, named neither here nor in this shell.
+		serviceDB := !dbGiven && os.Getenv("REPOWIRE_STATE_DB") == ""
+		return adoptThisMachine(mode, a.string("db", state.DefaultPath()), serviceDB)
 	}
 	if a.bool("git-hooks") {
 		if err := installGitHook(); err != nil {
@@ -126,6 +146,40 @@ func runSetup(argv []string) int {
 	if hint := orchestratorDriftHint(); hint != "" {
 		fmt.Println(hint)
 	}
+	return 0
+}
+
+// adoptThisMachine settles a state directory copied from another machine
+// (#1407): it leaves the request, sealed to this machine, beside the
+// database at dbPath for that database's daemon, which applies it at its
+// next start (it is the database's only writer). It restarts the service
+// only when serviceDB says the request is for the service's database.
+func adoptThisMachine(mode, dbPath string, serviceDB bool) int {
+	if err := hostid.WriteAdopt(dbPath, mode); err != nil {
+		if errors.Is(err, hostid.ErrUnavailable) {
+			fmt.Println("this machine's id cannot be read, so its daemon does not guard against a copied state directory and there is nothing to settle; a copy here needs a fresh state directory")
+			return 0
+		}
+		return fatal(err)
+	}
+	if mode == hostid.NewMachine {
+		fmt.Println("this machine becomes its own install on its daemon's next start; the relay sees a new machine")
+		fmt.Println("give it a name of its own (its hostname, or daemon.machine_name in config.yaml): under the same name as another machine the relay can take it for that machine")
+		if cfg, err := config.Load(); err == nil && strings.TrimSpace(cfg.Daemon.MachineName) != "" {
+			fmt.Printf("config.yaml sets daemon.machine_name: %s, probably copied with the state directory\n", cfg.Daemon.MachineName)
+		}
+	} else {
+		fmt.Println("this machine takes over the install it was copied from on its daemon's next start; stop the daemon on the old machine")
+	}
+	if !serviceDB {
+		fmt.Printf("restart the daemon that serves %s to apply it\n", dbPath)
+		return 0
+	}
+	if err := restartService(); err != nil {
+		fmt.Fprintln(os.Stderr, "repowire: restart the daemon to apply it (repowire daemon restart):", err)
+		return 1
+	}
+	fmt.Println("daemon restarted; check the relay link with: repowire status --check")
 	return 0
 }
 

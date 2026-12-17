@@ -330,6 +330,13 @@ func runDaemon() {
 	identity := config.ResolveMachineName(cfg.Daemon, recordedMachine, err == nil)
 	selfMachine := identity.Name
 	configWarnings := slices.Clone(cfg.Warnings)
+	// A state directory copied from another machine keeps off the relay
+	// until setup says which machine this is (#1407). Before the relay reads
+	// the install id: --new-machine renews it.
+	hostRefusal := hostGuard(ctx, store, *dbPath)
+	if hostRefusal != "" {
+		configWarnings = append(configWarnings, hostRefusal)
+	}
 	if identity.Warning != "" {
 		log.Print(identity.Warning)
 		configWarnings = append(configWarnings, identity.Warning)
@@ -530,6 +537,9 @@ func runDaemon() {
 		// and is refused by the relay instead of replacing this one.
 		install, _ := store.StoreEpoch(ctx)
 		relayClient.WithMachine(install, func() map[string]any { return machineDescriptor(true) })
+		if hostRefusal != "" {
+			relayClient.Refuse(hostRefusal)
+		}
 		// The iOS app renders the inbox as APNs alerts, which leave through
 		// the relay because it holds the APNs key.
 		if inbox != nil {
