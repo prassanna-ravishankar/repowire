@@ -291,8 +291,15 @@ func peerCommand(c *client, argv []string) int {
 			body["session_id"] = session
 		}
 		if body["message"] != nil {
-			if from, ferr := cliPeerIdentity(c); ferr == nil && from != "" {
-				body["from_peer"] = from // the opening message is sent from the spawner once the peer registers
+			// The opening message is sent from the spawner once the peer
+			// registers; an identity that fails to resolve stops the spawn
+			// rather than send it unattributed.
+			from, ferr := senderForMessage(c)
+			if ferr != nil {
+				return fatal(ferr)
+			}
+			if from != "" {
+				body["from_peer"] = from
 			}
 		}
 		result, err := c.request(http.MethodPost, "/spawn", body)
@@ -350,7 +357,11 @@ func peerCommand(c *client, argv []string) int {
 			if value := a.string("circle", ""); value != "" {
 				body["circle"] = value
 			}
-			if from, ferr := cliPeerIdentity(c); ferr == nil && from != "" {
+			from, ferr := senderForMessage(c)
+			if ferr != nil && body["message"] != nil {
+				return fatal(ferr) // a message is never sent misattributed
+			}
+			if ferr == nil && from != "" {
 				body["from_peer"] = from
 			}
 			result, err = c.request(http.MethodPost, path, body)
@@ -640,7 +651,7 @@ func codexThreadPeer(c *client) (string, error) {
 		return "", nil
 	}
 	if err != nil {
-		return "", fmt.Errorf("could not look up this Codex thread's peer %s: %w (pass --peer NAME)", id, err)
+		return "", fmt.Errorf("could not look up this Codex thread's peer %s: %w (name the peer explicitly: --peer for inbox and reply, --from-peer for send, --peer-id for peers whoami)", id, err)
 	}
 	return id, nil
 }
@@ -663,6 +674,20 @@ func callerPlace() proto.Pane {
 		return proto.Pane{Socket: os.Getenv("REX_SERVER"), ID: block}
 	}
 	return proto.Pane{}
+}
+
+// senderForMessage is the sender a spawn's or restart's opening message is
+// sent from: cliPeerIdentity, except that a place no agent holds (the daemon
+// answers 404: a person's own pane) sends it unattributed, as before. Any
+// other failure is returned, so the message is not sent under a default
+// identity while the caller's own may exist.
+func senderForMessage(c *client) (string, error) {
+	from, err := cliPeerIdentity(c)
+	var de *daemonError
+	if errors.As(err, &de) && de.status == http.StatusNotFound {
+		return "", nil
+	}
+	return from, err
 }
 
 func cliPeerIdentity(c *client) (string, error) {

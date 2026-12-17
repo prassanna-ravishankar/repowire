@@ -126,6 +126,26 @@ func TestCallerPlaceInTmuxWithoutAPaneIsNotTheRexBlock(t *testing.T) {
 	}
 }
 
+// A spawn's opening message is sent from its spawner: a person's pane no
+// agent holds (404) sends it unattributed, and any other identity failure
+// stops the spawn rather than send it under a default identity.
+func TestSenderForMessage(t *testing.T) {
+	t.Setenv("CODEX_THREAD_ID", "")
+	t.Setenv("TMUX", "/no/such/rwsock,1,0")
+	t.Setenv("TMUX_PANE", "%25")
+	for status, wantErr := range map[int]bool{http.StatusNotFound: false, http.StatusInternalServerError: true} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(status)
+			_ = json.NewEncoder(w).Encode(map[string]any{"detail": "no"})
+		}))
+		from, err := senderForMessage(&client{base: server.URL, http: server.Client()})
+		server.Close()
+		if (err != nil) != wantErr || from != "" {
+			t.Errorf("status %d: from %q, err %v", status, from, err)
+		}
+	}
+}
+
 // The circle of a rex block is its session's, as the hooks derive it, so
 // spawn and whoami --register default to it.
 func TestOwnCircleInARexBlock(t *testing.T) {
