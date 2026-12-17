@@ -49,12 +49,55 @@ func (h *Hub) lostAskCopies(ctx context.Context, asks []*service.Ask) (map[strin
 		return nil, err
 	}
 	out := map[string]string{}
+	reminders := map[string][]string{} // ask -> its queued reminders' deliveries
+	var reminderIDs []string
 	for _, a := range asks {
-		if outcome := lostCopy(traces[a.CorrelationID], string(a.ToPeerID)); outcome != "" {
+		outcome := lostCopy(traces[a.CorrelationID], string(a.ToPeerID))
+		if outcome != "" && outcome != service.AskTaken {
+			if ids := queuedReminders(traces[a.CorrelationID], string(a.ToPeerID)); len(ids) > 0 {
+				reminders[a.CorrelationID] = ids
+				reminderIDs = append(reminderIDs, ids...)
+			}
+		}
+		if outcome != "" {
 			out[a.CorrelationID] = outcome
 		}
 	}
+	if len(reminderIDs) == 0 {
+		return out, nil
+	}
+	// A reminder queued for the holder and taken later reached it as surely
+	// as one delivered live (#1516).
+	reminderTraces, err := h.store.StagesForMany(ctx, reminderIDs)
+	if err != nil {
+		return nil, err
+	}
+	for _, a := range asks {
+		for _, id := range reminders[a.CorrelationID] {
+			if lostCopy(reminderTraces[id], string(a.ToPeerID)) == service.AskTaken {
+				out[a.CorrelationID] = service.AskTaken
+			}
+		}
+	}
 	return out, nil
+}
+
+// queuedReminders are the deliveries of the reminders queued for holder
+// since its assignment, read from the ask's "reminded" stages.
+func queuedReminders(rows []state.TraceRow, holder string) []string {
+	from := 0
+	for i, r := range rows {
+		if askAssigned[r.Stage] && r.PeerID == holder {
+			from = i
+		}
+	}
+	var ids []string
+	for _, r := range rows[from:] {
+		if id, _ := r.Detail["reminder_delivery_id"].(string); r.Stage == "reminded" && r.Status == "queued" && r.PeerID == holder && id != "" {
+			ids = append(ids, id)
+		}
+	}
+	return ids
 }
 
 // lostCopy is the queue exit that ended holder's copy of an ask, read from

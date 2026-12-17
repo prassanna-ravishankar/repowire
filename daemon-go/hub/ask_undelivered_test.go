@@ -467,3 +467,50 @@ func TestATraceReadErrorIsNoAnswer(t *testing.T) {
 		t.Fatalf("a failed trace read = %v, nil error; want the error", lost)
 	}
 }
+
+// A reminder queued for the holder of an ask whose copy was lost clears the
+// warning once the holder takes it: its acceptance is traced under the
+// reminder's own delivery, which the ask's "reminded" stage names (#1516).
+// Until then the warning stands.
+func TestAQueuedReminderTakenLaterClearsTheWarning(t *testing.T) {
+	s := newMailStack(t)
+	ctx := context.Background()
+	id, _ := receiptsAgent(t, s, "beta") // registered, no socket: mail to it queues
+	cid, err := s.h.ask.asks.Register(ctx, service.RegisterAskParams{FromPeerID: "repow-1-asker", FromPeerName: "asker", ToPeerID: id, ToPeerName: "beta",
+		Text: "which region?", Question: map[string]any{"kind": "choice", "options": []any{map[string]any{"id": "eu", "title": "EU"}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.store.RecordTrace(ctx, cid, "ask", "created", "", cid, string(id), "repow-1-asker", nil); err != nil {
+		t.Fatal(err)
+	}
+	askCopy(t, s, cid, id, 1)
+	if _, err := s.store.ListDeliveries(ctx, string(id), 10, time.Now().Add(2*time.Second)); err != nil {
+		t.Fatal(err) // the sweep expires the copy
+	}
+	ask := []*service.Ask{{CorrelationID: cid, ToPeerID: id}}
+	if lost, err := s.h.lostAskCopies(ctx, ask); err != nil || lost[cid] != state.QueueExpired {
+		t.Fatalf("lost = %v %v, want expired", lost, err)
+	}
+
+	s.h.remindHeld(ctx, id, time.Now().Add(time.Second))
+	rows, _ := s.store.StagesFor(ctx, cid)
+	reminder := ""
+	for _, r := range rows {
+		if r.Stage == "reminded" && r.Status == "queued" {
+			reminder, _ = r.Detail["reminder_delivery_id"].(string)
+		}
+	}
+	if reminder == "" {
+		t.Fatalf("no queued reminder names its delivery: %+v", rows)
+	}
+	if lost, err := s.h.lostAskCopies(ctx, ask); err != nil || lost[cid] != state.QueueExpired {
+		t.Fatalf("a reminder still queued: lost = %v %v, want the warning to stand", lost, err)
+	}
+	if ok, err := s.store.DeleteDelivery(ctx, reminder); err != nil || !ok {
+		t.Fatalf("dequeue the reminder: %v %v", ok, err)
+	}
+	if lost, err := s.h.lostAskCopies(ctx, ask); err != nil || lost[cid] != service.AskTaken {
+		t.Fatalf("a reminder the holder took: lost = %v %v, want taken", lost, err)
+	}
+}
