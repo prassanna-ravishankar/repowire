@@ -247,6 +247,9 @@ type SpawnRequest struct {
 	// fork marks a backend fork: its SourcePane is the source peer's, not
 	// the caller's, so it is no evidence of where the caller sits.
 	fork bool
+	// briefFrom is who the opening message is delivered from, as briefSender
+	// checked it. FromPeer stays as sent: placement reads it.
+	briefFrom string
 	// FromPeer is the spawner's identity, used as the sender of the opening
 	// message once the new peer registers. Empty → the daemon's MCP identity.
 	FromPeer string `json:"from_peer,omitempty"`
@@ -346,7 +349,7 @@ func (h *Hub) spawnPeer(ctx context.Context, req SpawnRequest) (SpawnResponse, e
 		if err != nil {
 			return SpawnResponse{}, err
 		}
-		req.FromPeer = from
+		req.briefFrom = from
 	}
 
 	// Single runtime selector (mirrors SpawnRequest._single_runtime_selector).
@@ -504,7 +507,7 @@ func (h *Hub) spawnPeer(ctx context.Context, req SpawnRequest) (SpawnResponse, e
 			resp.Warnings = append(resp.Warnings, "opening message not delivered: spawn returned no pane to await")
 		default:
 			resp.SeedState = "awaiting_registration"
-			from := firstNonempty(req.FromPeer, mcpDefaultIdentity)
+			from := firstNonempty(req.briefFrom, mcpDefaultIdentity)
 			h.holdSpawnSeed(h.spawn.ctx, result.PaneID, result.DisplayName, backend, req.Path, from, *req.Message, true)
 		}
 	}
@@ -1344,10 +1347,12 @@ func (h *Hub) spawnerInRex(block, fromPeer string) bool {
 	}
 	ev, err := h.spawn.svc.Container().Probe(pane)
 	return err == nil && ev != nil
+}
+
 // briefSenders are the names a brief may come from without being a peer: the
 // human (and the surfaces that speak for them), the daemon, and an
-// unidentified MCP caller.
-var briefSenders = map[string]bool{"human": true, "dashboard": true, "telegram": true, "slack": true, "system": true, mcpDefaultIdentity: true}
+// unidentified MCP or CLI caller (the CLI outside tmux or rex).
+var briefSenders = map[string]bool{"human": true, "dashboard": true, "telegram": true, "slack": true, "system": true, mcpDefaultIdentity: true, "repowire-cli": true}
 
 // briefSender is the sender a spawn's opening message is delivered from: a
 // reserved name, or the one peer from names, as its peer_id. The brief is the

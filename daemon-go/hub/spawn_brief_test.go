@@ -186,6 +186,7 @@ func TestABriefsSenderIsAPeerOrAReservedName(t *testing.T) {
 		{"", mcpDefaultIdentity, ""},
 		{"human", "human", ""},
 		{"@system", "system", ""},
+		{"repowire-cli", "repowire-cli", ""}, // the CLI outside tmux or rex
 		{"lead", "repow-dev-aaaa", ""},
 		{"repow-dev-bbbb", "repow-dev-bbbb", ""},
 		{"the-boss", "", "unknown_sender"},
