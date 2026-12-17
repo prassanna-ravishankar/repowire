@@ -85,14 +85,16 @@ func (s *SpawnService) paneProof(proc ProcessControl, p *proto.Peer) Destructive
 // recorded server, or one a known or answering server shows is on another
 // server, is refused or judged as before.
 func (s *SpawnService) tmuxProof(proc ProcessControl, p *proto.Peer, pane proto.Pane) DestructiveProof {
-	asBefore := func() DestructiveProof { return s.placeProof(proc, p, s.Ownership(), s.Container().Probe) }
 	local := LocalPane(pane.ID)
 	if pane.ID == "" || pane.Socket == "" || (local.Socket != "" && !pane.Same(local)) {
-		return asBefore()
+		return s.placeProof(proc, p, s.Ownership(), s.Container().Probe)
 	}
 	ev, err := probeConclusive(s.Container(), pane)
-	if errors.Is(err, ErrOtherTmuxServer) {
-		return asBefore()
+	// The server the daemon's tmux reaches says it is another: refused
+	// outright, never judged by a proof that would act on that server.
+	if other := (*OtherTmuxServerError)(nil); errors.As(err, &other) {
+		refusal := foreignPane(pane, proto.Pane{Socket: other.Socket, ID: pane.ID})
+		return DestructiveProof{PaneID: pane.ID, TmuxSession: derefStr(p.TmuxSession), ErrCode: refusal.Error, Hint: refusal.Hint}
 	}
 	if err == nil && ev != nil && local.Socket == "" {
 		// The pane's own server answered, live, but the daemon's own server
@@ -102,7 +104,7 @@ func (s *SpawnService) tmuxProof(proc ProcessControl, p *proto.Peer, pane proto.
 	}
 	if err != nil {
 		return DestructiveProof{PaneID: pane.ID, TmuxSession: derefStr(p.TmuxSession), ErrCode: "tmux_unavailable", Retryable: true,
-			Hint: "tmux did not answer for this pane (" + err.Error() + "), so Repowire cannot tell whether the agent still runs there. Nothing was stopped and the peer stays registered; retry once tmux answers. If you know the agent is gone, `repowire peers unregister " + string(p.DisplayName) + "` closes the peer without touching any pane."}
+			Hint: "tmux did not answer for this pane (" + err.Error() + "), so Repowire cannot tell whether the agent still runs there. Nothing was stopped and the peer stays registered; retry once tmux answers. If you know the agent is gone, `repowire peers unregister " + string(p.PeerID) + "` closes the peer without touching any pane."}
 	}
 	probe := func(id string) *PlaceEvidence {
 		if id == pane.ID {

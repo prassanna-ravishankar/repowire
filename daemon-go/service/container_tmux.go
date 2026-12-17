@@ -228,8 +228,18 @@ func tmuxEvidenceFrom(paneID, line string) *PlaceEvidence {
 }
 
 // ErrOtherTmuxServer is ProbeConclusive's answer when the tmux server that
-// answered is not the pane's own: the pane is on another server.
+// answered is not the pane's own: the pane is on another server. The error
+// is an *OtherTmuxServerError naming the server that answered.
 var ErrOtherTmuxServer = errors.New("another tmux server answered")
+
+// OtherTmuxServerError is ErrOtherTmuxServer with the socket that answered.
+type OtherTmuxServerError struct{ Pane, Socket string }
+
+func (e *OtherTmuxServerError) Error() string {
+	return fmt.Sprintf("%v for %s: %s", ErrOtherTmuxServer, e.Pane, e.Socket)
+}
+
+func (e *OtherTmuxServerError) Unwrap() error { return ErrOtherTmuxServer }
 
 // ProbeConclusive is Probe for a destructive proof (#1496): it tells a pane
 // tmux says is gone (nil, nil) from one tmux did not answer for (an error),
@@ -257,10 +267,12 @@ func (tmuxContainer) ProbeConclusive(pane proto.Pane) (*PlaceEvidence, error) {
 	socket, rest, ok := strings.Cut(answer, "\t")
 	id, line, ok2 := strings.Cut(rest, "\t")
 	switch {
-	case !ok || !ok2 || socket == "" || strings.Count(answer, "\t") != strings.Count(format, "\t") || strings.Contains(answer, "\n"):
+	// A newline is field data (a path may hold one); a tab is not, so the
+	// answer has exactly the format's fields.
+	case !ok || !ok2 || socket == "" || strings.Count(answer, "\t") != strings.Count(format, "\t"):
 		return nil, fmt.Errorf("tmux gave an unreadable answer for %s: %q", pane.ID, answer)
 	case proto.CanonicalSocket(socket) != proto.CanonicalSocket(pane.Socket):
-		return nil, fmt.Errorf("%w for %s: %s, not %s", ErrOtherTmuxServer, pane.ID, socket, pane.Socket)
+		return nil, &OtherTmuxServerError{Pane: pane.ID, Socket: socket}
 	case id == "":
 		return nil, nil // the pane's own server has no such pane: tmux prints no pane id
 

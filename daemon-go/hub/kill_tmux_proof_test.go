@@ -88,7 +88,7 @@ func TestKillKeepsAPeerWhosePaneTmuxDidNotAnswerFor(t *testing.T) {
 	if len(f.reg.unregistered) != 0 || len(f.reg.closed) != 0 || len(f.tmux.killed) != 0 {
 		t.Fatalf("unregistered %v, closed %v, killed %v: the peer must stay and nothing stop", f.reg.unregistered, f.reg.closed, f.tmux.killed)
 	}
-	if hint, _ := body["hint"].(string); !strings.Contains(hint, "repowire peers unregister "+string(f.peer.DisplayName)) {
+	if hint, _ := body["hint"].(string); !strings.Contains(hint, "repowire peers unregister "+string(f.peer.PeerID)) {
 		t.Fatalf("the refusal names no way out: %q", hint)
 	}
 }
@@ -127,7 +127,7 @@ func TestUnregisterClosesAPeerKillCouldNotProve(t *testing.T) {
 	resp := postSpawnJSON(t, srv, "/kill-peer", KillPeerRequest{PeerIdentifier: string(id)})
 	raw, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
-	if resp.StatusCode != http.StatusServiceUnavailable || !strings.Contains(string(raw), "repowire peers unregister "+string(name)) {
+	if resp.StatusCode != http.StatusServiceUnavailable || !strings.Contains(string(raw), "repowire peers unregister "+string(id)) {
 		t.Fatalf("kill = %d %s, want 503 naming unregister", resp.StatusCode, raw)
 	}
 	req, err := http.NewRequest(http.MethodDelete, srv.URL+"/peers/"+string(name), nil)

@@ -73,8 +73,11 @@ func TestTmuxProbeConclusiveOnASandboxServer(t *testing.T) {
 	if err != nil || ev == nil || !reflect.DeepEqual(ev, realProbeTmuxPane(pane)) {
 		t.Fatalf("live pane: %+v %v, want Probe's %+v", ev, err, realProbeTmuxPane(pane))
 	}
-	if ev, err := c.ProbeConclusive(proto.PaneOf(srv.Socket, "%999")); ev != nil || err != nil {
-		t.Fatalf("missing pane: %+v %v, want gone", ev, err)
+	// tmux 3.5a answers a missing pane with its socket and no pane id (gone);
+	// older tmux (3.1c) fails "can't find pane", which names no server and so
+	// is inconclusive. Either way, never evidence.
+	if ev, err := c.ProbeConclusive(proto.PaneOf(srv.Socket, "%999")); ev != nil || (err != nil && !strings.Contains(err.Error(), "can't find pane")) {
+		t.Fatalf("missing pane: %+v %v, want gone, or inconclusive on an older tmux", ev, err)
 	}
 	other := filepath.Join(srv.Dir, "other")
 	if _, err := c.ProbeConclusive(proto.Pane{Socket: other, ID: pane}); !errors.Is(err, ErrOtherTmuxServer) {
@@ -147,6 +150,7 @@ func TestTmuxProofReadsOnlyThePanesOwnServer(t *testing.T) {
 		{"no answer", "echo 'server busy' >&2; exit 1", sock, "tmux_unavailable", true},
 		{"own server unknown, pane live", answer(sock), "", "tmux_unavailable", true},
 		{"another server answered", answer("/tmp/rw-other/sock"), "", "foreign_tmux_server", false},
+		{"another server answered, own cached and spawned", answer("/tmp/rw-other/sock"), sock, "foreign_tmux_server", false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -159,15 +163,32 @@ func TestTmuxProofReadsOnlyThePanesOwnServer(t *testing.T) {
 			prev := LocalServerSocket
 			LocalServerSocket = func() string { return c.local }
 			t.Cleanup(func() { LocalServerSocket = prev })
-			svc := NewSpawnService(NewContainer("tmux"), NewFileOwnership("test-host", nil), nil, nil)
+			own := NewFileOwnership("test-host", nil)
+			own.MarkSpawned(proto.PaneOf(sock, "%7"), 0) // a record the wrong server must not act on
+			svc := NewSpawnService(NewContainer("tmux"), own, nil, nil)
 			pane, socket := "%7", sock
 			proof := svc.DestructivePaneProof(NewProcessControl(), &proto.Peer{PeerID: "repow-1-a", DisplayName: "alpha", PaneID: &pane, TmuxSocket: &socket})
 			if proof.OK || proof.Retryable != c.retryable || proof.ErrCode != c.code {
 				t.Fatalf("proof = %+v, want %s retryable=%v", proof, c.code, c.retryable)
 			}
-			if c.retryable && !strings.Contains(proof.Hint, "repowire peers unregister alpha") {
+			if c.retryable && !strings.Contains(proof.Hint, "repowire peers unregister repow-1-a") {
 				t.Fatalf("the refusal names no way out: %q", proof.Hint)
 			}
 		})
+	}
+}
+
+// A newline in a field (a pane's path may hold one) is field data: the
+// answer is read, not refused (Codex review of #1503).
+func TestTmuxProbeConclusiveReadsANewlineInAPath(t *testing.T) {
+	dir := t.TempDir()
+	body := "printf '/tmp/rw-own/sock\\t%%7\\tw\\t@1\\twin\\t/tmp/a\\nb\\t42\\t1\\t1797516164\\n'"
+	if err := os.WriteFile(filepath.Join(dir, "tmux"), []byte("#!/bin/sh\n"+body+"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	ev, err := tmuxContainer{}.ProbeConclusive(proto.Pane{Socket: "/tmp/rw-own/sock", ID: "%7"})
+	if err != nil || ev == nil || ev.CurrentPath != "/tmp/a\nb" || ev.RootPID != 42 {
+		t.Fatalf("ProbeConclusive = %+v %v, want the pane with its two-line path", ev, err)
 	}
 }
