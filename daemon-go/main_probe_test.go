@@ -27,3 +27,18 @@ func TestALegacyPaneOnAnUnknownServerIsNoEvidenceOnlyWhenTmuxSaidSo(t *testing.T
 		t.Fatalf("no answer = %v, want the non-answer", err)
 	}
 }
+
+// A place is runtime evidence only while it runs a program: a rex block whose
+// program exited (root pid 0) is none (#1496 review).
+func TestMainRunningPlaceIsEvidence(t *testing.T) {
+	block := "block:01a27fb9-8a0b-7afc-9340-08e7336abbac"
+	p := &proto.Peer{PeerID: "repow-1-rex", PaneID: &block}
+	for root, want := range map[int]bool{0: false, 7: true} {
+		probe := realPaneProbe{probe: func(proto.Pane) (*service.PlaceEvidence, error) {
+			return &service.PlaceEvidence{Kind: "rex", RootPID: root}, nil
+		}}
+		if has, err := probe.HasRuntimeEvidence(p); has != want || err != nil {
+			t.Fatalf("root pid %d: evidence = %v %v, want %v", root, has, err, want)
+		}
+	}
+}

@@ -496,7 +496,7 @@ func (h *Hub) planRestart(ctx context.Context, p *proto.Peer, req RestartPeerReq
 	paneGone := plan.proof.ErrCode == "missing_pane" || plan.proof.ErrCode == "pane_not_live"
 	// The pane is read again only where its state decides the plan; any
 	// other refusal (rehook first, a foreign server) stands as it is.
-	if oldPane == nil && plan.proof.PaneID != "" && (plan.proof.OK || paneGone) {
+	if oldPane == nil && plan.proof.PaneID != "" && plan.proof.OK {
 		ev, err := svc.Container().Probe(service.LocalPane(plan.proof.PaneID))
 		if err != nil {
 			detail := h.paneControlErrorDetail(p, service.UnansweredProof(p, plan.proof.PaneID, err))
@@ -790,6 +790,7 @@ func (h *Hub) runRestart(ctx context.Context, run *restartRun, plan *restartPlan
 	// wait: the pid first (SIGTERM lets the runtime flush its session file), then the pane.
 	stage(restartStageWait)
 	if plan.exitMode != "none" {
+		var unread error // the last pane read that got no answer
 		gone := func() bool {
 			if plan.pid > 0 {
 				return !h.spawn.proc.Alive(plan.pid)
@@ -797,6 +798,7 @@ func (h *Hub) runRestart(ctx context.Context, run *restartRun, plan *restartPlan
 			// Only the pane's own server saying it is gone counts: a
 			// non-answer waits on, to the bound, and never launches.
 			ev, err := svc.Container().Probe(service.LocalPane(plan.proof.PaneID))
+			unread = err
 			return err == nil && ev == nil
 		}
 		started := time.Now()
@@ -812,10 +814,16 @@ func (h *Hub) runRestart(ctx context.Context, run *restartRun, plan *restartPlan
 			unfence()
 			abandonReservation()
 			reason := waitReason(err, "runtime_still_alive")
+			detail := fmt.Sprintf("%s was signalled but had not exited when the wait ended (bound %s); it may still exit. Nothing was relaunched: once it is gone, run would_run.manual", exitTarget(plan), restartExitTimeout)
+			if unread != nil {
+				// Not seen alive: tmux stopped answering, so the exit is unknown.
+				reason = "exit_unconfirmed"
+				detail = fmt.Sprintf("%s was signalled, but tmux stopped answering for its pane (%v), so whether it exited is unknown (bound %s). Nothing was relaunched: once it is gone, run would_run.manual", exitTarget(plan), unread, restartExitTimeout)
+			}
 			if cancelled {
 				reason = "cancelled"
 			}
-			fail(restartStageWait, reason, fmt.Sprintf("%s was signalled but had not exited when the wait ended (bound %s); it may still exit. Nothing was relaunched: once it is gone, run would_run.manual", exitTarget(plan), restartExitTimeout), false)
+			fail(restartStageWait, reason, detail, false)
 			return
 		}
 		if plan.proof.PaneID != "" {

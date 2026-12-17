@@ -183,3 +183,14 @@ func TestTmuxServerUnread(t *testing.T) {
 		t.Fatal("a failure read as no server")
 	}
 }
+
+// Only a place running a program is runtime evidence: an exited rex block
+// (root pid 0) is not (#1496 review).
+func TestOnlyARunningPlaceIsEvidence(t *testing.T) {
+	var none *PlaceEvidence
+	for ev, want := range map[*PlaceEvidence]bool{none: false, {Kind: "rex"}: false, {Kind: "rex", RootPID: 7}: true} {
+		if got := ev.Running(); got != want {
+			t.Errorf("%+v running = %v, want %v", ev, got, want)
+		}
+	}
+}

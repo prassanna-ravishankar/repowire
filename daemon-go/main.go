@@ -65,9 +65,11 @@ func (realLiveness) PIDAlive(pid int) bool {
 // realPaneProbe implements peer.PaneProbe: runtime evidence for an OFFLINE peer
 // is a live agent_pid OR a tmux pane that still exists. agent_pid is the strong
 // signal (syscall.Kill(pid,0)); a leftover pane must not keep a dead pid alive.
-type realPaneProbe struct{}
+type realPaneProbe struct {
+	probe func(proto.Pane) (*service.PlaceEvidence, error) // nil: service.ProbePlace
+}
 
-func (realPaneProbe) HasRuntimeEvidence(p *proto.Peer) (bool, error) {
+func (r realPaneProbe) HasRuntimeEvidence(p *proto.Peer) (bool, error) {
 	if p.AgentPID != nil && *p.AgentPID > 0 {
 		return syscall.Kill(*p.AgentPID, 0) == nil, nil
 	}
@@ -84,11 +86,16 @@ func (realPaneProbe) HasRuntimeEvidence(p *proto.Peer) (bool, error) {
 			return false, service.LocalServerUnread()
 		}
 	}
-	ev, err := service.ProbePlace(pane)
+	probe := r.probe
+	if probe == nil {
+		probe = service.ProbePlace
+	}
+	ev, err := probe(pane)
 	if err != nil {
 		return false, err
 	}
-	return ev != nil, nil
+	// A rex block outlives its program: only a running one is evidence.
+	return ev.Running(), nil
 }
 
 // realProcessProbe implements peer.ProcessProbe for the destructive pane-claim

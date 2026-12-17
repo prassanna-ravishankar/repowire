@@ -186,8 +186,8 @@ func TestRestartNeverLaunchesOnAPaneThatStoppedAnswering(t *testing.T) {
 	if out.Outcome == "restarted" || len(f.launchedCommands()) != 0 {
 		t.Fatalf("restart launched after tmux stopped answering: outcome %q launched %v", out.Outcome, f.launchedCommands())
 	}
-	if out.Failed == nil || out.Failed.Stage != restartStageWait {
-		t.Fatalf("failed = %+v, want the wait stage", out.Failed)
+	if out.Failed == nil || out.Failed.Stage != restartStageWait || out.Failed.Reason != "exit_unconfirmed" {
+		t.Fatalf("failed = %+v, want the wait stage, its exit unconfirmed", out.Failed)
 	}
 	if lk := out.Failed.LastKnown; lk.OldPaneExists != nil || lk.NewPaneExists != nil {
 		t.Fatalf("last_known = %+v, want both panes unknown (null) once tmux stopped answering", lk)

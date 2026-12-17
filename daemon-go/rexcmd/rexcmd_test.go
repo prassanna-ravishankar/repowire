@@ -67,11 +67,14 @@ func TestFocusedBlockNamesAWindowsBlock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := focusedBlock(view, "window:01a27fb9-8a2d-7ed8-9da4-aa8b12a6e85c"); got != "block:01a27fb9-8a0b-7afc-9340-08e7336abbac" {
-		t.Fatalf("focused block = %q", got)
+	if got, err := focusedBlock(view, "window:01a27fb9-8a2d-7ed8-9da4-aa8b12a6e85c"); err != nil || got != "block:01a27fb9-8a0b-7afc-9340-08e7336abbac" {
+		t.Fatalf("focused block = %q %v", got, err)
 	}
-	if got := focusedBlock(view, "window:01a27fb9-0000-7000-8000-000000000000"); got != "" {
-		t.Fatalf("an unknown window named %q", got)
+	if got, err := focusedBlock(view, "window:01a27fb9-0000-7000-8000-000000000000"); err != nil || got != "" {
+		t.Fatalf("an unknown window named %q %v", got, err)
+	}
+	if _, err := focusedBlock([]byte("{not json"), "window:x"); err == nil {
+		t.Fatal("an unreadable view read as no such window")
 	}
 	if _, err := BlockOf("", "%3"); err == nil {
 		t.Fatal("a tmux pane passed for a rex place")
@@ -154,7 +157,7 @@ func TestAWindowIsGoneOnlyWhenEverySessionWasRead(t *testing.T) {
 case "$*" in
 *" ls --json"*|"ls --json"*) printf '{"sessions":[{"session_id":"session:1"},{"session_id":"session:2"}]}' ;;
 *"inspect session:1"*) cat "` + dir + `/view.json" ;;
-*"inspect session:2"*) if [ -e "` + dir + `/fail" ]; then echo "connection reset" >&2; exit 1; fi; printf '{"windows":[]}' ;;
+*"inspect session:2"*) if [ -e "` + dir + `/fail" ]; then echo "connection reset" >&2; exit 1; fi; if [ -e "` + dir + `/garbled" ]; then printf '{not json'; exit 0; fi; printf '{"windows":[]}' ;;
 *) exit 2 ;;
 esac
 `
@@ -169,10 +172,13 @@ esac
 	if _, err := BlockOf("", missing); !errors.Is(err, ErrPlaceNotFound) {
 		t.Fatalf("a window no read session has = %v, want not found", err)
 	}
-	if err := os.WriteFile(dir+"/fail", nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := BlockOf("", missing); err == nil || errors.Is(err, ErrPlaceNotFound) {
-		t.Fatalf("with a session unread = %v, want an error that is not not-found", err)
+	for _, broken := range []string{"garbled", "fail"} {
+		if err := os.WriteFile(dir+"/"+broken, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := BlockOf("", missing); err == nil || errors.Is(err, ErrPlaceNotFound) {
+			t.Fatalf("with a session %s = %v, want an error that is not not-found", broken, err)
+		}
+		_ = os.Remove(dir + "/" + broken)
 	}
 }

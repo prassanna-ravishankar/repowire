@@ -31,6 +31,7 @@ type fakeRuntime struct {
 	evidence   map[string]*service.PlaceEvidence
 	unreadable error // set: its place gave no conclusive answer
 	silentStop bool  // set: tmux stops answering once a place is stopped
+	answers    int   // set: tmux stops answering after this many probes
 	probes     int   // Probe calls
 	nextPane   string
 	created    []service.SpawnConfig
@@ -91,6 +92,9 @@ func (f *fakeRuntime) Probe(place proto.Pane) (*service.PlaceEvidence, error) {
 	f.probes++
 	if f.unreadable != nil {
 		return nil, f.unreadable
+	}
+	if f.answers > 0 && f.probes > f.answers {
+		return nil, errors.New("tmux stopped answering: signal: killed")
 	}
 	return f.evidence[place.ID], nil
 }
@@ -514,6 +518,22 @@ func TestRestartBestGuessesMissingFields(t *testing.T) {
 	}
 	if f.rt.created[0].SameWindow || len(f.rt.terminated) != 0 {
 		t.Fatalf("an offline peer with no pane has nothing to stop or split: %+v term=%v", f.rt.created[0], f.rt.terminated)
+	}
+}
+
+// A pane the proof found gone is not read again: tmux going quiet after that
+// cannot refuse the restart of an offline peer (#1496 review).
+func TestRestartTrustsAProofThatThePaneIsGone(t *testing.T) {
+	f := newRestartFixture(t, map[proto.AgentType]string{proto.AgentCodex: "codex"})
+	f.peer.Status, f.peer.AgentPID, f.peer.Metadata = proto.StatusOffline, nil, nil
+	delete(f.rt.evidence, restartOldPane)
+	f.h.spawn.svc.Ownership().Forget(service.LocalPane(restartOldPane)) // proven by reading the pane, not by the spawned set
+	f.rt.mu.Lock()
+	f.rt.answers, f.rt.probes = 1, 0 // the proof's read is the last tmux answers
+	f.rt.mu.Unlock()
+	out := f.restart(t, RestartPeerRequest{})
+	if out.Outcome != restartOutcomeRestarted {
+		t.Fatalf("outcome = %s failed=%+v", out.Outcome, out.Failed)
 	}
 }
 

@@ -124,6 +124,10 @@ type PlaceEvidence struct {
 	Epoch float64
 }
 
+// Running is whether e shows a running program: a rex block outlives its
+// program (root pid 0 then); a tmux pane always has one.
+func (e *PlaceEvidence) Running() bool { return e != nil && e.RootPID > 0 }
+
 // Circle is the circle this place is in under boundary (session when unset).
 func (e *PlaceEvidence) Circle(boundary proto.CircleBoundary) string {
 	if e == nil {

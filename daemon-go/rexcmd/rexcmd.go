@@ -287,7 +287,12 @@ func BlockOf(server, id string) (string, error) {
 			unread = err
 			continue
 		}
-		if block := focusedBlock(view, id); block != "" {
+		block, err := focusedBlock(view, id)
+		if err != nil {
+			unread = err
+			continue
+		}
+		if block != "" {
 			return block, nil
 		}
 	}
@@ -302,18 +307,23 @@ func BlockOf(server, id string) (string, error) {
 // none has the window: the window is gone, not unread.
 var ErrPlaceNotFound = errors.New("not found")
 
-// focusedBlock is window's focused block in a session view, or "".
-func focusedBlock(view []byte, window string) string {
+// focusedBlock is window's focused block in a session view, or "" when the
+// view has no such window. A view that does not decode, or names the window
+// with no block, is an error: the window is not known to be absent.
+func focusedBlock(view []byte, window string) (string, error) {
 	var s sessionView
-	if json.Unmarshal(view, &s) != nil {
-		return ""
+	if err := json.Unmarshal(view, &s); err != nil {
+		return "", fmt.Errorf("unreadable rex session view: %w", err)
 	}
 	for _, w := range s.Windows {
 		if w.WindowID == window {
-			return w.FocusedBlockID
+			if w.FocusedBlockID == "" {
+				return "", fmt.Errorf("rex window %s names no focused block", window)
+			}
+			return w.FocusedBlockID, nil
 		}
 	}
-	return ""
+	return "", nil
 }
 
 type sessionView struct {
