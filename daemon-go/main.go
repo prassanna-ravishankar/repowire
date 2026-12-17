@@ -44,6 +44,7 @@ import (
 	"github.com/repowire/repowire/daemon-go/proto"
 	"github.com/repowire/repowire/daemon-go/push"
 	"github.com/repowire/repowire/daemon-go/relay"
+	"github.com/repowire/repowire/daemon-go/rexcmd"
 	"github.com/repowire/repowire/daemon-go/routing"
 	"github.com/repowire/repowire/daemon-go/service"
 	"github.com/repowire/repowire/daemon-go/state"
@@ -555,9 +556,11 @@ func runDaemon() {
 		// disabled, so /mcp falls through to the dashboard catch-all as before.
 		WithMCP(cfg.Daemon.MCPHTTP, delivery).
 		WithLifecycle(lifecycle)
-	// A closed rex block is its pane-died (rex has no tmux hooks).
-	service.OnRexBlockClosed(ctx, func(block string) {
-		lifecycle.HandlePaneDied(ctx, service.LocalPane(block).Socket, block)
+	// rex's events stand in for tmux's lifecycle hooks.
+	service.OnRexEvent(ctx, func(ev rexcmd.Event) {
+		lifecycle.HandleRexEvent(ctx, service.RexServerAddress(), ev, func(session string) (string, []rexcmd.Window, error) {
+			return rexcmd.SessionWindows("", session)
+		})
 	})
 	// Reviews defaults its JSON store at Routes() time if unset; leave it.
 

@@ -273,34 +273,36 @@ func RexServerAddress() string {
 }
 
 // rexWatch follows `rex events` while the daemon has rex places: a closed
-// block is its pane-died, as tmux's pane-exited hook reports a pane's. It
+// block is its pane-died, as tmux's pane-exited hook reports a pane's, and a
+// renamed tab or session is tmux's window or session rename. It
 // starts on the rex plug's first use (a launch, or a probe that found a
 // block, as every rex peer's registration does) and is never restarted on a
 // timer: when the stream ends, because the rex server stopped, the next use
 // starts it again.
 var rexWatch struct {
 	sync.Mutex
-	ctx      context.Context
-	onClosed func(block string)
-	running  bool
+	ctx     context.Context
+	onEvent func(rexcmd.Event)
+	running bool
 }
 
-// OnRexBlockClosed sets what a closed rex block reports to, for as long as
-// ctx lives (main: the lifecycle handler, for the daemon's life).
-func OnRexBlockClosed(ctx context.Context, f func(block string)) {
+// OnRexEvent sets what the rex events Repowire acts on (a closed block, a
+// renamed tab or session) report to, for as long as ctx lives (main: the
+// lifecycle handler, for the daemon's life).
+func OnRexEvent(ctx context.Context, f func(rexcmd.Event)) {
 	rexWatch.Lock()
 	defer rexWatch.Unlock()
-	rexWatch.ctx, rexWatch.onClosed = ctx, f
+	rexWatch.ctx, rexWatch.onEvent = ctx, f
 }
 
 func ensureRexWatch() {
 	rexWatch.Lock()
 	defer rexWatch.Unlock()
-	if rexWatch.running || rexWatch.onClosed == nil || rexWatch.ctx.Err() != nil {
+	if rexWatch.running || rexWatch.onEvent == nil || rexWatch.ctx.Err() != nil {
 		return
 	}
 	rexWatch.running = true
-	go func(ctx context.Context, f func(block string)) {
+	go func(ctx context.Context, f func(rexcmd.Event)) {
 		defer func() {
 			rexWatch.Lock()
 			rexWatch.running = false
@@ -309,12 +311,12 @@ func ensureRexWatch() {
 		if err := followRexEvents(ctx, f); err != nil && ctx.Err() == nil {
 			log.Printf("rex events: the stream ended (%v); the next rex place starts it again", err)
 		}
-	}(rexWatch.ctx, rexWatch.onClosed)
+	}(rexWatch.ctx, rexWatch.onEvent)
 }
 
 // followRexEvents streams every session's events from the rex server until
-// it stops or ctx ends, reporting each closed block.
-func followRexEvents(ctx context.Context, f func(block string)) error {
+// it stops or ctx ends, reporting each event Repowire acts on.
+func followRexEvents(ctx context.Context, f func(rexcmd.Event)) error {
 	cmd := exec.CommandContext(ctx, rexcmd.Binary(), "--autostart=false", "events", "--json")
 	out, err := cmd.StdoutPipe()
 	if err != nil {
@@ -326,8 +328,8 @@ func followRexEvents(ctx context.Context, f func(block string)) error {
 	lines := bufio.NewScanner(out)
 	lines.Buffer(make([]byte, 64*1024), 4*1024*1024) // events carry process and port lists
 	for lines.Scan() {
-		if block, _, ok := rexcmd.BlockClosed(lines.Bytes()); ok {
-			f(block)
+		if ev, ok := rexcmd.ParseEvent(lines.Bytes()); ok {
+			f(ev)
 		}
 	}
 	return cmd.Wait()

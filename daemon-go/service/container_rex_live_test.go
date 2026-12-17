@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -42,9 +43,18 @@ func TestRexPlugLive(t *testing.T) {
 
 	var mu sync.Mutex
 	closed := map[string]bool{}
+	var renamed []rexcmd.Event
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	OnRexBlockClosed(ctx, func(block string) { mu.Lock(); closed[block] = true; mu.Unlock() })
+	OnRexEvent(ctx, func(ev rexcmd.Event) {
+		mu.Lock()
+		defer mu.Unlock()
+		if ev.Type == rexcmd.BlockClosedEvent {
+			closed[ev.BlockID] = true
+		} else {
+			renamed = append(renamed, ev)
+		}
+	})
 
 	project := filepath.Join(t.TempDir(), "proj")
 	if err := os.Mkdir(project, 0o755); err != nil {
@@ -144,6 +154,35 @@ func TestRexPlugLive(t *testing.T) {
 	time.Sleep(300 * time.Millisecond)
 	if b, found, err := rexcmd.Inspect("", held.PaneID); !found || err != nil || b.Exited {
 		t.Fatalf("the block did not keep a shell after the typed command: %+v %v %v", b, found, err)
+	}
+
+	// A renamed tab reaches the watch, and the session reads its new label.
+	if _, err := rexcmd.Output("", "window", "rename", "-s", first.PaneID, ev.WindowID, "proj-renamed"); err != nil {
+		t.Fatal(err)
+	}
+	deadline = time.Now().Add(5 * time.Second)
+	for {
+		mu.Lock()
+		got := len(renamed) > 0 && renamed[len(renamed)-1].WindowID == ev.WindowID
+		mu.Unlock()
+		if got {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the watch heard no tab rename: %v", renamed)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	label, windows, err := rexcmd.SessionWindows("", renamed[len(renamed)-1].SessionID)
+	if err != nil || label != circle {
+		t.Fatalf("session read back: %q %v", label, err)
+	}
+	found := false
+	for _, w := range windows {
+		found = found || w.ID == ev.WindowID && w.Label == "proj-renamed" && slices.Contains(w.Blocks, first.PaneID)
+	}
+	if !found {
+		t.Fatalf("the renamed tab read back as %+v", windows)
 	}
 
 	// 3. Pi and OpenCode are refused before any block is opened.
@@ -257,6 +296,11 @@ func TestRexPlugLiveRestart(t *testing.T) {
 	if recordPredatesServer(rec, before) || !PaneRunsPeer(proc, before, peer) {
 		t.Fatalf("before the restart the record does not prove the agent: %+v", before)
 	}
+	own := NewFileOwnership("test-host", plug.Probe)
+	own.MarkSpawned(LocalPane(res.PaneID))
+	if !own.IsSpawned(LocalPane(res.PaneID)) {
+		t.Fatal("before the restart the spawned mark does not prove the block")
+	}
 
 	time.Sleep(1100 * time.Millisecond) // the new start must be later to the second
 	for _, args := range [][]string{{"--autostart=false", "server", "stop"}, {"server", "start", "--state-dir", state}} {
@@ -274,6 +318,9 @@ func TestRexPlugLiveRestart(t *testing.T) {
 	}
 	if after.Epoch <= before.Epoch || !recordPredatesServer(rec, after) {
 		t.Fatalf("epoch %v -> %v: the record still proves the restored block", before.Epoch, after.Epoch)
+	}
+	if own.IsSpawned(LocalPane(res.PaneID)) {
+		t.Fatal("the spawned mark from before the restart still proves the restored block")
 	}
 	if proc.Alive(agent) || PaneRunsPeer(proc, after, peer) {
 		t.Fatalf("the pre-restart agent %d still runs in the restored block (root %d)", agent, after.RootPID)

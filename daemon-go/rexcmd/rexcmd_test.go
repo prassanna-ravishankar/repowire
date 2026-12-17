@@ -38,20 +38,26 @@ func TestOnlyRexsAnswerIsNotFound(t *testing.T) {
 	}
 }
 
-// Only a block_closed session event names a closed block; the stream's other
-// events (a child's exit, ports, titles) do not.
-func TestBlockClosedReadsOnlyItsEvent(t *testing.T) {
-	closed := `{"type":"session_event","payload":{"session_id":"session:1","event":{"type":"block_closed","payload":{"block_id":"block:01a27fc1-1ac3-7c5c-8a72-f44b5339a6d0"}}}}`
-	if block, session, ok := BlockClosed([]byte(closed)); !ok || block != "block:01a27fc1-1ac3-7c5c-8a72-f44b5339a6d0" || session != "session:1" {
-		t.Fatalf("block_closed read as %q %q %v", block, session, ok)
+// Repowire acts on three session events: a closed block, a renamed tab and a
+// renamed session (shapes from rex 1.0.1); the stream's others do not count.
+func TestParseEventReadsOnlyWhatRepowireActsOn(t *testing.T) {
+	for line, want := range map[string]Event{
+		`{"type":"session_event","payload":{"session_id":"session:1","event":{"type":"block_closed","payload":{"block_id":"block:01a27fc1-1ac3-7c5c-8a72-f44b5339a6d0"}}}}`: {Type: BlockClosedEvent, SessionID: "session:1", BlockID: "block:01a27fc1-1ac3-7c5c-8a72-f44b5339a6d0"},
+		`{"type":"session_event","payload":{"session_id":"session:1","event":{"type":"window_label_changed","payload":{"window_id":"window:2","label":"renamed"}}}}`:        {Type: WindowLabelEvent, SessionID: "session:1", WindowID: "window:2", Label: "renamed"},
+		`{"type":"session_event","payload":{"session_id":"session:1","event":{"type":"session_label_changed","payload":{"label":"mesh2"}}}}`:                                {Type: SessionLabelEvent, SessionID: "session:1", Label: "mesh2"},
+	} {
+		if got, ok := ParseEvent([]byte(line)); !ok || got != want {
+			t.Errorf("%s read as %+v %v", line, got, ok)
+		}
 	}
 	for _, line := range []string{
 		`{"type":"session_event","payload":{"session_id":"session:1","event":{"type":"block_event","payload":{"block_id":"block:x","name":"child_exited"}}}}`,
 		`{"type":"session_event","payload":{"session_id":"session:1","event":{"type":"block_closed","payload":{}}}}`,
+		`{"type":"session_event","payload":{"session_id":"session:1","event":{"type":"window_label_changed","payload":{"label":"x"}}}}`,
 		`not json`,
 	} {
-		if _, _, ok := BlockClosed([]byte(line)); ok {
-			t.Errorf("%s read as a closed block", line)
+		if _, ok := ParseEvent([]byte(line)); ok {
+			t.Errorf("%s read as an event to act on", line)
 		}
 	}
 }

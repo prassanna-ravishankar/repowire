@@ -105,25 +105,80 @@ func Gone(server, id string) (gone, sure bool, err error) {
 	return false, false, err
 }
 
-// BlockClosed reads one line of `rex events --json`: the block and session
-// of a block_closed event, ok false for any other event.
-func BlockClosed(line []byte) (block, session string, ok bool) {
-	var ev struct {
+// Event is one event of `rex events --json` that Repowire acts on: a
+// block_closed (BlockID), a window_label_changed (WindowID, Label) or a
+// session_label_changed (Label), each in SessionID.
+type Event struct {
+	Type, SessionID, BlockID, WindowID, Label string
+}
+
+// Event types ParseEvent reads.
+const (
+	BlockClosedEvent  = "block_closed"
+	WindowLabelEvent  = "window_label_changed"
+	SessionLabelEvent = "session_label_changed"
+)
+
+// ParseEvent reads one line of `rex events --json`; ok is false for an event
+// Repowire does not act on, or one missing what names its target.
+func ParseEvent(line []byte) (ev Event, ok bool) {
+	var raw struct {
 		Type    string `json:"type"`
 		Payload struct {
 			SessionID string `json:"session_id"`
 			Event     struct {
 				Type    string `json:"type"`
 				Payload struct {
-					BlockID string `json:"block_id"`
+					BlockID  string `json:"block_id"`
+					WindowID string `json:"window_id"`
+					Label    string `json:"label"`
 				} `json:"payload"`
 			} `json:"event"`
 		} `json:"payload"`
 	}
-	if json.Unmarshal(line, &ev) != nil || ev.Type != "session_event" || ev.Payload.Event.Type != "block_closed" || ev.Payload.Event.Payload.BlockID == "" {
-		return "", "", false
+	if json.Unmarshal(line, &raw) != nil || raw.Type != "session_event" || raw.Payload.SessionID == "" {
+		return Event{}, false
 	}
-	return ev.Payload.Event.Payload.BlockID, ev.Payload.SessionID, true
+	p := raw.Payload.Event.Payload
+	ev = Event{Type: raw.Payload.Event.Type, SessionID: raw.Payload.SessionID, BlockID: p.BlockID, WindowID: p.WindowID, Label: p.Label}
+	switch ev.Type {
+	case BlockClosedEvent:
+		return ev, ev.BlockID != ""
+	case WindowLabelEvent:
+		return ev, ev.WindowID != ""
+	case SessionLabelEvent:
+		return ev, true
+	}
+	return Event{}, false
+}
+
+// Window is one tab of a session: its id, label and blocks.
+type Window struct {
+	ID, Label string
+	Blocks    []string
+}
+
+// SessionWindows reads session id on server: its label and its tabs.
+func SessionWindows(server, id string) (string, []Window, error) {
+	out, err := Output(server, "session", "inspect", id, "--json")
+	if err != nil {
+		return "", nil, err
+	}
+	var s sessionView
+	if err := json.Unmarshal(out, &s); err != nil {
+		return "", nil, err
+	}
+	var windows []Window
+	for _, w := range s.Windows {
+		win := Window{ID: w.WindowID, Label: w.Label}
+		for _, layer := range w.Layers {
+			for _, b := range layer.Blocks {
+				win.Blocks = append(win.Blocks, b.BlockID)
+			}
+		}
+		windows = append(windows, win)
+	}
+	return s.Label, windows, nil
 }
 
 // Block is what rex reports, live, about one block.

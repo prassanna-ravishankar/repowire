@@ -172,7 +172,7 @@ type fileOwnership struct {
 	selfMachine string
 	probe       func(paneID string) *PlaceEvidence
 	proc        ProcessControl
-	spawned     map[string]struct{}
+	spawned     map[string]float64 // pane id -> when it was marked (unix seconds)
 	// local is a pane id on the daemon's own tmux server (LocalPane; tests
 	// replace it).
 	local func(id string) proto.Pane
@@ -212,7 +212,7 @@ func NewFileOwnership(selfMachine string, probe func(paneID string) *PlaceEviden
 		selfMachine: selfMachine,
 		probe:       probe,
 		proc:        NewProcessControl(),
-		spawned:     make(map[string]struct{}),
+		spawned:     make(map[string]float64),
 		local:       LocalPane,
 	}
 }
@@ -225,19 +225,33 @@ func (o *fileOwnership) MarkSpawned(pane proto.Pane) {
 	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	o.spawned[pane.ID] = struct{}{}
+	o.spawned[pane.ID] = float64(time.Now().UnixNano()) / 1e9
 }
 
 // IsSpawned reports whether pane, on the daemon's own server, is in the
-// in-process spawned set. A pane on another server never is, whatever its id.
+// in-process spawned set. A pane on another server never is, whatever its id;
+// nor is one whose server started after it was marked: a restarted server
+// (a rex server restores the block id, not its program) holds another
+// process there, and the mark is dropped.
 func (o *fileOwnership) IsSpawned(pane proto.Pane) bool {
 	if !o.ownServer(pane) {
 		return false
 	}
 	o.mu.Lock()
-	defer o.mu.Unlock()
-	_, ok := o.spawned[pane.ID]
-	return ok
+	marked, ok := o.spawned[pane.ID]
+	o.mu.Unlock()
+	if !ok {
+		return false
+	}
+	if ev := o.probe(pane.ID); ev != nil && ev.Epoch > marked {
+		o.mu.Lock()
+		if o.spawned[pane.ID] == marked {
+			delete(o.spawned, pane.ID)
+		}
+		o.mu.Unlock()
+		return false
+	}
+	return true
 }
 
 // Record persists proof that Repowire spawned rec.PaneID. Path is normalized and

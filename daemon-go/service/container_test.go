@@ -2,6 +2,7 @@ package service
 
 import (
 	"testing"
+	"time"
 
 	"github.com/repowire/repowire/daemon-go/proto"
 )
@@ -93,5 +94,31 @@ func TestRexPlugRefusesWhatIsNotItsOwn(t *testing.T) {
 	}
 	if (rexContainer{}).Stop("%3") || (rexContainer{}).Probe("%3") != nil {
 		t.Fatal("rex acted on a tmux pane id")
+	}
+}
+
+// A spawned mark proves its place only within the server life it was made
+// in: once the server restarted (a rex server restores the block id with a
+// login shell, a tmux server reuses the pane id), the mark is dropped
+// (mutation: keep the mark whatever the epoch).
+func TestASpawnedMarkEndsWithItsServer(t *testing.T) {
+	var epoch float64
+	own := NewFileOwnership("test-host", func(string) *PlaceEvidence { return &PlaceEvidence{Kind: "tmux", PlaceID: "%7", Epoch: epoch} })
+	pane := LocalPane("%7")
+	own.MarkSpawned(pane)
+	if !own.IsSpawned(pane) {
+		t.Fatal("a fresh mark on an unknown epoch did not prove its place")
+	}
+	epoch = float64(time.Now().Add(-time.Hour).Unix())
+	if !own.IsSpawned(pane) {
+		t.Fatal("a mark made after the server started did not prove its place")
+	}
+	epoch = float64(time.Now().Add(time.Second).Unix())
+	if own.IsSpawned(pane) {
+		t.Fatal("a mark from before the server restarted still proves the place")
+	}
+	epoch = 0
+	if own.IsSpawned(pane) {
+		t.Fatal("a dropped mark came back")
 	}
 }
