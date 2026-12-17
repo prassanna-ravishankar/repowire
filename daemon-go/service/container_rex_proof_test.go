@@ -1,6 +1,7 @@
 package service
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -9,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/repowire/repowire/daemon-go/hooks"
 	"github.com/repowire/repowire/daemon-go/proto"
 	"github.com/repowire/repowire/daemon-go/rexcmd"
 )
@@ -588,3 +590,46 @@ func pinRexServer(t *testing.T) {
 	rexServer.Unlock()
 	t.Cleanup(func() { rexServer.Lock(); rexServer.address = ""; rexServer.Unlock() })
 }
+
+// A pending old-instance record proves nothing, and blocks nothing either:
+// live metadata naming the peer, whose agent runs in the block, still proves
+// it, so a kill stops the agent rather than only unregistering it (Codex
+// review of #1558).
+func TestAPendingRexRecordLetsLiveMetadataProveTheBlock(t *testing.T) {
+	pinRexServer(t)
+	t.Setenv("REPOWIRE_CONFIG_DIR", t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+	const block = "block:01a27fb9-8a0b-7afc-9340-08e7336abbac"
+	path, pid := t.TempDir(), os.Getpid()
+	ct := &stopContainer{evidence: map[string]*PlaceEvidence{block: {Kind: "rex", PlaceID: block, SessionName: "work", Label: "work:proj", CurrentPath: path, RootPID: 1, Epoch: 2}}}
+	own := NewFileOwnership("test-host", ct.Probe)
+	own.Record(OwnershipRecord{PaneID: block, Path: path, Backend: string(proto.AgentClaudeCode), Circle: "work",
+		Role: string(proto.RoleAgent), TmuxSession: "work:proj", Machine: "test-host", ServerEpoch: 1})
+	if v := own.ValidateBootstrap(proto.Pane{ID: block}); !v.OK || v.Record != nil {
+		t.Fatalf("session-less bootstrap = %+v", v)
+	}
+	// The block's metadata, naming its own pane as the hook writes it.
+	meta, _ := json.Marshal(map[string]any{"peer_id": "repow-work-a", "agent_pid": pid, "tmux_socket": RexServerAddress(), "pane_id": block})
+	if err := os.MkdirAll(filepath.Dir(hooks.WSHookMetaPath(LocalPane(block))), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(hooks.WSHookMetaPath(LocalPane(block)), meta, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pane, socket := block, RexServerAddress()
+	p := &proto.Peer{PeerID: "repow-work-a", PaneID: &pane, TmuxSocket: &socket, Path: path,
+		Backend: proto.AgentClaudeCode, Circle: "work", Role: proto.RoleAgent, AgentPID: &pid}
+	// placeProof is the judgement DestructivePaneProof makes on rex's one
+	// reading of the block (here the fake's).
+	if proof := NewSpawnService(ct, own, nil, nil).placeProof(agentInTree{pid: pid, root: 1}, p, own, ct.Probe); !proof.OK || proof.Mode != "verified_pane_metadata" {
+		t.Fatalf("proof = %+v, want verified_pane_metadata", proof)
+	}
+}
+
+// agentInTree is a process table holding one live agent pid under root.
+type agentInTree struct{ pid, root int }
+
+func (a agentInTree) Args(int) ([]string, bool) { return nil, false }
+func (a agentInTree) Alive(pid int) bool        { return pid == a.pid }
+func (a agentInTree) InTree(pid, root int) bool { return pid == a.pid && root == a.root }
+func (a agentInTree) Terminate(int) error       { return nil }

@@ -38,6 +38,8 @@ func TestAResumedRexAgentKeepsItsPeerAndRole(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Setenv("REX_BIN_DIR", rexDir)
+			service.ResetRexServerAddress()
+			t.Cleanup(service.ResetRexServerAddress)
 			if got := service.RexServerAddress(); got != "unix:///run/rex/test-restart.sock" {
 				t.Fatalf("rex server %q", got)
 			}
