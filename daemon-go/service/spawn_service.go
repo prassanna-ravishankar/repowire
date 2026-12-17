@@ -662,10 +662,11 @@ func writeHint(path, backend, circle, paneID string, role *string, peerID *proto
 	}
 	if paneID != "" {
 		payload["pane_id"] = paneID
-		// The rex server the block is on, so a registration from the hint
-		// (the Codex bridge) names it and destructive proof can find the
-		// block. A tmux hint stays as it was.
-		if server := LocalPane(paneID).Socket; proto.IsRexBlock(paneID) && server != "" {
+		// The server the place is on: a reader judges the place gone only on
+		// that server's word (#1531), and the Codex bridge registers a rex
+		// block on it, so destructive proof can find the block. The bridge
+		// does not forward a tmux pane's server (#1497).
+		if server := LocalPane(paneID).Socket; server != "" {
 			payload["tmux_socket"] = server
 		}
 	}

@@ -13,6 +13,8 @@ import (
 	"github.com/repowire/repowire/daemon-go/proto"
 )
 
+const testHintServer = "/nonexistent-repowire-test/tmux-0/default"
+
 // queueHints writes hints for (cwd, codex), oldest first, each naming a pane.
 func queueHints(t *testing.T, cwd string, panes ...string) string {
 	t.Helper()
@@ -25,7 +27,7 @@ func queueHints(t *testing.T, cwd string, panes ...string) string {
 	for _, pane := range panes {
 		hint := map[string]any{"circle": "c" + pane, "ts": float64(time.Now().Unix())}
 		if pane != "" {
-			hint["pane_id"] = pane
+			hint["pane_id"], hint["tmux_socket"] = pane, testHintServer
 		}
 		queue = append(queue, hint)
 	}
@@ -136,5 +138,44 @@ func TestARuntimeWithoutAPaneSkipsAndDropsGonePanes(t *testing.T) {
 	}
 	if _, err := os.Stat(target); !os.IsNotExist(err) {
 		t.Fatalf("the gone hints are still queued (%v)", err)
+	}
+}
+
+// A hint written before hints named their server is never judged gone: a
+// reader could only ask its own server, which may not be the spawn's.
+func TestAHintWithoutItsServerIsNeverJudgedGone(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	cwd := t.TempDir()
+	target := queueHints(t, cwd, "%22")
+	raw, _ := json.Marshal([]map[string]any{{"circle": "old", "pane_id": "%22", "ts": float64(time.Now().Unix())}})
+	if err := os.WriteFile(target, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	asked := stubGone(t, "%22")
+	if hint := ConsumeSpawnHint(cwd, "codex", proto.Pane{}); stringValue(hint, "circle") != "old" {
+		t.Fatalf("took %#v, want the unjudged hint", hint)
+	}
+	if len(*asked) != 0 {
+		t.Fatalf("a hint without its server was judged on %v", *asked)
+	}
+}
+
+// A runtime sure of its tmux pane leaves a rex block's hint; the Codex
+// bridge, whose scan cannot see blocks, still takes it with the live claim
+// among blocks, and leaves tmux panes' hints to their panes.
+func TestALiveClaimAmongRexBlocksLeavesTmuxHints(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	cwd := t.TempDir()
+	const block = "block:01a27fb9-8a0b-7afc-9340-08e7336abbac"
+	target := queueHints(t, cwd, "%22", block)
+	stubGone(t)
+	if hint := ConsumeSpawnHint(cwd, "codex", proto.Pane{ID: "%40"}); hint != nil {
+		t.Fatalf("pane %%40 took %#v", hint)
+	}
+	if hint := ConsumeLiveSpawnHint(cwd, "codex", proto.IsRexBlock); stringValue(hint, "pane_id") != block {
+		t.Fatalf("took %#v, want the block's hint", hint)
+	}
+	if got := queuedPanes(t, target); len(got) != 1 || got[0] != "%22" {
+		t.Fatalf("queue = %v, want the tmux pane's hint left", got)
 	}
 }

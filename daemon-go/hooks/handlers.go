@@ -110,7 +110,12 @@ func handleSession(raw map[string]any, backend string, emitContext bool) int {
 		return 0
 	}
 
-	hint := ConsumeSpawnHint(cwd, backend, info.Pane)
+	// Every use of a spawn hint below needs a pane: a runtime outside one
+	// leaves the hint queued for the runtime it addresses.
+	var hint map[string]any
+	if info.PaneID != "" {
+		hint = ConsumeSpawnHint(cwd, backend, info.Pane)
+	}
 	_, circle, circleSource, boundaryErr := placementCircle(info)
 	if boundaryErr != nil {
 		errf("session: load circle boundary: %v", boundaryErr)

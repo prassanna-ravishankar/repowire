@@ -1145,8 +1145,8 @@ func TestRegisterNamesTheHintedPlacesServer(t *testing.T) {
 	}
 }
 
-// writeSpawnHint queues a fresh spawn's hint (no peer id) for pane.
-func writeSpawnHint(t *testing.T, cwd, pane, circle string) {
+// writeSpawnHint queues a fresh spawn's hint (no peer id) for pane on server.
+func writeSpawnHint(t *testing.T, cwd, pane, circle string, server ...string) {
 	t.Helper()
 	abs, _ := filepath.Abs(cwd)
 	sum := sha256.Sum256([]byte(abs + "::codex"))
@@ -1160,6 +1160,7 @@ func writeSpawnHint(t *testing.T, cwd, pane, circle string) {
 	}
 	raw, _ := json.Marshal(append(queue, map[string]any{
 		"path": abs, "backend": "codex", "circle": circle, "pane_id": pane, "pending_first_turn": true, "ts": float64(time.Now().Unix()),
+		"tmux_socket": strings.Join(server, ""),
 	}))
 	if err := os.WriteFile(target, raw, 0o600); err != nil {
 		t.Fatal(err)
@@ -1189,16 +1190,19 @@ func discoveredThread(t *testing.T, id, cwd string) *threadPeer {
 func TestADiscoveredThreadTakesItsOwnPanesSpawnHint(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	cwd := t.TempDir()
-	writeSpawnHint(t, cwd, "%22", "first")
-	writeSpawnHint(t, cwd, "%24", "second")
+	writeSpawnHint(t, cwd, "%22", "first", "/tmp/tmux-1/default")
+	writeSpawnHint(t, cwd, "%24", "second", "/tmp/tmux-1/default")
 	stubTmuxPlacement(t, tmuxPlacement{circle: "tmux-circle", source: "tmux", session: "1", windowID: "@9", paneID: "%24", panePID: 4242})
 
 	p := discoveredThread(t, "thread-rexmux", cwd)
 	p.mu.Lock()
-	pane, circle, source := p.hintedPane, p.circle, p.circleSrc
+	pane, server, circle, source := p.hintedPane, p.hintedServer, p.circle, p.circleSrc
 	p.mu.Unlock()
 	if pane != "%24" || circle != "second" || source != "spawn_hint" {
 		t.Fatalf("pane %q circle %q (%s), want %%24 from its own spawn's hint", pane, circle, source)
+	}
+	if server != "" {
+		t.Fatalf("a tmux pane registers on server %q; it names none until #1497", server)
 	}
 	if left := hooks.ConsumeSpawnHint(cwd, "codex", proto.Pane{ID: "%22"}); stringValue(left, "circle") != "first" {
 		t.Fatalf("the other spawn's hint must stay queued, got %#v", left)
@@ -1230,5 +1234,24 @@ func TestARegisteredThreadNeverTakesAHintLater(t *testing.T) {
 	}
 	if left := hooks.ConsumeSpawnHint(cwd, "codex", proto.Pane{ID: "%24"}); stringValue(left, "circle") != "second" {
 		t.Fatalf("the hint must stay queued, got %#v", left)
+	}
+}
+
+// A Codex TUI already open in a tmux pane of the project makes the scan find
+// that pane, but the thread is a rex spawn's: it still takes the block's
+// hint, which the scan cannot see, and registers the block on its server.
+func TestADiscoveredThreadTakesARexHintTheScanCannotSee(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	cwd := t.TempDir()
+	const block, rex = "block:01a27fb9-8a0b-7afc-9340-08e7336abbac", "unix:///run/rex/server.sock"
+	writeSpawnHint(t, cwd, block, "rex-circle", rex)
+	stubTmuxPlacement(t, tmuxPlacement{circle: "tmux-circle", source: "tmux", session: "1", windowID: "@9", paneID: "%40", panePID: 4242})
+
+	p := discoveredThread(t, "thread-in-block", cwd)
+	p.mu.Lock()
+	pane, server, circle := p.hintedPane, p.hintedServer, p.circle
+	p.mu.Unlock()
+	if pane != block || server != rex || circle != "rex-circle" {
+		t.Fatalf("pane %q on %q circle %q, want the block on its server", pane, server, circle)
 	}
 }

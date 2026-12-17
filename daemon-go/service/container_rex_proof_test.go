@@ -393,16 +393,17 @@ func TestARexLaunchKeysItsProofOnItsServerInstance(t *testing.T) {
 	}
 }
 
-// A rex spawn's hint names the block's server, so the Codex bridge registers
-// it where proof can find it; a tmux spawn's hint is as it was before rex.
-func TestOnlyARexHintNamesItsServer(t *testing.T) {
+// A spawn's hint names its place's server: the Codex bridge registers a rex
+// block on it, and a reader judges a place gone only on its own server's word
+// (#1531).
+func TestASpawnHintNamesItsPlacesServer(t *testing.T) {
 	t.Setenv("REPOWIRE_CACHE_DIR", t.TempDir())
 	const block, server = "block:01a27fb9-8a0b-7afc-9340-08e7336abbac", "unix:///run/rex/server.sock"
 	rexServer.Lock()
 	rexServer.address = server
 	rexServer.Unlock()
 	t.Cleanup(func() { rexServer.Lock(); rexServer.address = ""; rexServer.Unlock() })
-	for pane, want := range map[string]any{block: server, "%5": nil} {
+	for pane, want := range map[string]any{block: server, "%5": LocalPane("%5").Socket} {
 		path := t.TempDir()
 		writeHint(path, string(proto.AgentCodex), "c", pane, nil, nil, false)
 		hint := readHintQueue(hintPath(path, string(proto.AgentCodex)))

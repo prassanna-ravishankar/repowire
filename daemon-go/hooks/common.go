@@ -649,28 +649,39 @@ func findExpectedAgentPID(pane proto.Pane, expectedCommand string) int {
 // (backend) in place. Hints for one path queue up when spawns follow each
 // other, so a runtime that knows its pane takes that pane's hint, or one that
 // names no pane, and leaves the others queued: never an older spawn's (#1531).
-// One whose pane is not known (place.ID "") takes the oldest hint whose pane
-// is still there, and drops those whose pane is gone as it reads them: their
-// runtimes can never come up.
+// One whose pane is not known (place.ID "") takes ConsumeLiveSpawnHint's.
 func ConsumeSpawnHint(path, backend string, place proto.Pane) map[string]any {
+	if place.ID == "" {
+		return ConsumeLiveSpawnHint(path, backend, func(string) bool { return true })
+	}
 	return takeSpawnHint(path, backend, func(hint map[string]any) hintVerdict {
-		pane := stringValue(hint, "pane_id")
-		switch {
-		case pane == "" || pane == place.ID:
+		if pane := stringValue(hint, "pane_id"); pane == "" || pane == place.ID {
 			return hintTake
-		case place.ID != "":
+		}
+		return hintKeep
+	})
+}
+
+// ConsumeLiveSpawnHint claims the oldest hint that names no pane, or whose
+// pane among accepts and is still there. A hint whose pane its own server
+// says is gone is dropped as it is read: its runtime can never come up. A
+// hint that names no server (written before hints did) is never judged.
+func ConsumeLiveSpawnHint(path, backend string, among func(pane string) bool) map[string]any {
+	return takeSpawnHint(path, backend, func(hint map[string]any) hintVerdict {
+		pane, server := stringValue(hint, "pane_id"), stringValue(hint, "tmux_socket")
+		switch {
+		case pane == "":
+			return hintTake
+		case !among(pane):
 			return hintKeep
-		case spawnHintPaneGone(proto.Pane{Socket: stringValue(hint, "tmux_socket"), ID: pane}):
+		case server != "" && spawnHintPaneGone(proto.Pane{Socket: server, ID: pane}):
 			return hintDrop
 		}
 		return hintTake
 	})
 }
 
-// spawnHintPaneGone is paneGone, a seam so tests need no tmux. A tmux hint
-// names no server, so it is read on the reader's own: for the one reader
-// that does not know its pane, the Codex bridge, that is the daemon's, which
-// the spawn used.
+// spawnHintPaneGone is paneGone, a seam so tests need no tmux.
 var spawnHintPaneGone = paneGone
 
 // ConsumeSpawnHintFor claims the next queued spawn hint addressed to peerID
