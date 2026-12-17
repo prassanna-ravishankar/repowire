@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"github.com/repowire/repowire/daemon-go/config"
-	"github.com/repowire/repowire/daemon-go/hooks"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -17,7 +15,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/repowire/repowire/daemon-go/proto"
+	"github.com/repowire/repowire/daemon-go/config"
+	"github.com/repowire/repowire/daemon-go/hooks"
+
 	"gopkg.in/yaml.v3"
 )
 
@@ -76,12 +76,90 @@ func TestCLIPeerIdentityOutsideTmuxIsAdminIdentity(t *testing.T) {
 	}
 }
 
-func TestTmuxCircleFromOutput(t *testing.T) {
-	if got := tmuxCircleFromOutput(proto.CircleBoundarySession, "mesh\t@9\n"); got != "mesh" {
-		t.Fatalf("session circle = %q", got)
+// inRexBlock places this test in a rex block on a server that does not
+// exist, outside tmux, with a fake rex that answers inspect and process from
+// the rexcmd fixtures, so nothing reaches a live rex or tmux server.
+func inRexBlock(t *testing.T) (block, server string) {
+	t.Helper()
+	block, server = "block:01a27fb9-8a0b-7afc-9340-08e7336abbac", "unix:///no/such/rex.sock"
+	t.Setenv("CODEX_THREAD_ID", "")
+	t.Setenv("TMUX", "")
+	t.Setenv("TMUX_PANE", "")
+	t.Setenv("REX_BLOCK", block)
+	t.Setenv("REX_SERVER", server)
+	fixtures, err := filepath.Abs("../rexcmd/testdata")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if got := tmuxCircleFromOutput(proto.CircleBoundaryWindow, "mesh\t@9\n"); got != "window-9" {
-		t.Fatalf("window circle = %q", got)
+	dir := t.TempDir()
+	script := "#!/bin/sh\nfor a in \"$@\"; do case \"$a\" in inspect) cat '" + fixtures + "/session.json'; exit 0;; process) cat '" + fixtures + "/process.json'; exit 0;; esac; done\necho \"Error: unexpected call: $*\" >&2; exit 2\n"
+	if err := os.WriteFile(filepath.Join(dir, "rex"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("REX_BIN_DIR", dir)
+	return block, server
+}
+
+// Inside a rex block the CLI names its agent by $REX_BLOCK on $REX_SERVER,
+// as the hooks do (#1491), not by $TMUX_PANE alone.
+func TestCLIPeerIdentityNamesTheRexBlock(t *testing.T) {
+	block, rexServer := inRexBlock(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/peers/by-pane/"+block || r.URL.Query().Get("tmux_socket") != rexServer {
+			t.Errorf("request = %s %s", r.Method, r.URL.String())
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"peer_id": "repow-rex"})
+	}))
+	defer server.Close()
+	if identity, err := cliPeerIdentity(&client{base: server.URL, http: server.Client()}); err != nil || identity != "repow-rex" {
+		t.Fatalf("identity = %q, err = %v", identity, err)
+	}
+}
+
+// A shell in a tmux nested in a rex block that lost $TMUX_PANE is not the
+// outer block's agent (#1491 review): it names no place.
+func TestCallerPlaceInTmuxWithoutAPaneIsNotTheRexBlock(t *testing.T) {
+	inRexBlock(t)
+	t.Setenv("TMUX", "/no/such/rwsock,1,0")
+	if got := callerPlace(); got.ID != "" {
+		t.Fatalf("callerPlace() = %+v, want none", got)
+	}
+}
+
+// A spawn's opening message is sent from its spawner: a person's pane no
+// agent holds (404) sends it unattributed, and any other identity failure
+// stops the spawn rather than send it under a default identity.
+func TestSenderForMessage(t *testing.T) {
+	t.Setenv("CODEX_THREAD_ID", "")
+	t.Setenv("TMUX", "/no/such/rwsock,1,0")
+	t.Setenv("TMUX_PANE", "%25")
+	for status, wantErr := range map[int]bool{http.StatusNotFound: false, http.StatusInternalServerError: true} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(status)
+			_ = json.NewEncoder(w).Encode(map[string]any{"detail": "no"})
+		}))
+		from, err := senderForMessage(&client{base: server.URL, http: server.Client()})
+		server.Close()
+		if (err != nil) != wantErr || from != "" {
+			t.Errorf("status %d: from %q, err %v", status, from, err)
+		}
+	}
+}
+
+// The circle of a rex block is its session's, as the hooks derive it, so
+// spawn and whoami --register default to it.
+func TestOwnCircleInARexBlock(t *testing.T) {
+	inRexBlock(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	config := filepath.Join(home, "config.yaml")
+	if err := os.WriteFile(config, []byte("daemon:\n  circle_boundary: session\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("REPOWIRE_CONFIG", config)
+	t.Setenv("REPOWIRE_DAEMON__CIRCLE_BOUNDARY", "")
+	if got := ownCircle(); got != "mesh" {
+		t.Fatalf("ownCircle() = %q, want the rex session's circle", got)
 	}
 }
 
@@ -109,12 +187,13 @@ func TestOrchestratorStartOnlyIncludesSourcePaneForCurrentCircle(t *testing.T) {
 	port := endpoint.Port()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("CODEX_THREAD_ID", "")
 	t.Setenv("TMUX_PANE", "%42")
 	bin := filepath.Join(home, "bin")
 	if err := os.Mkdir(bin, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(bin, "tmux"), []byte("#!/bin/sh\nprintf 'mesh\\t@9\\n'\n"), 0o700); err != nil {
+	if err := os.WriteFile(filepath.Join(bin, "tmux"), []byte("#!/bin/sh\nprintf 'mesh\\t@9\\tmain\\n'\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -1171,6 +1250,28 @@ func TestPeersWhoamiShowsTheCodexThreadsPeer(t *testing.T) {
 	}
 	if len(asked) == 0 || asked[len(asked)-1] != "/peers/repow-1-thread" {
 		t.Fatalf("whoami asked %v", asked)
+	}
+}
+
+// Bare `peers whoami` in an unresolved Codex thread's shell does not print
+// the agent of the rex block it inherited as the caller (#1491 review).
+func TestPeersWhoamiRefusesAnInheritedBlocksAgent(t *testing.T) {
+	inRexBlock(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"peer_id": "repow-1-claude", "backend": "claude-code"})
+	}))
+	defer server.Close()
+	endpoint, _ := url.Parse(server.URL)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("CODEX_THREAD_ID", "thread-unregistered")
+	configPath := filepath.Join(home, "config.yaml")
+	t.Setenv("REPOWIRE_CONFIG", configPath)
+	if err := os.WriteFile(configPath, []byte(fmt.Sprintf("daemon:\n  host: %s\n  port: %s\n", endpoint.Hostname(), endpoint.Port())), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code := Run([]string{"peers", "whoami"}); code == 0 {
+		t.Fatal("whoami printed the block's Claude as this Codex thread")
 	}
 }
 

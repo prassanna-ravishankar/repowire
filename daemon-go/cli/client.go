@@ -13,8 +13,7 @@ import (
 	"time"
 
 	"github.com/repowire/repowire/daemon-go/config"
-	"github.com/repowire/repowire/daemon-go/proto"
-	"github.com/repowire/repowire/daemon-go/tmuxcmd"
+	"github.com/repowire/repowire/daemon-go/hooks"
 )
 
 type args struct {
@@ -181,29 +180,10 @@ func first(values ...string) string {
 	return ""
 }
 
-func currentTmuxCircle() string {
-	pane := os.Getenv("TMUX_PANE")
-	if pane == "" {
-		return ""
-	}
-	cfg, err := config.Load()
-	if err != nil {
-		return ""
-	}
-	out, err := tmuxcmd.Command("display-message", "-t", pane, "-p", "#{session_name}\t#{window_id}").Output()
-	if err != nil {
-		return ""
-	}
-	return tmuxCircleFromOutput(cfg.Daemon.CircleBoundary, string(out))
-}
+// ownCircle is the circle of the place this CLI runs in, a tmux pane or
+// a rex block, as the hooks derive it (#1491).
+func ownCircle() string { return hooks.CircleOf(callerPlace()) }
 
-func tmuxCircleFromOutput(boundary proto.CircleBoundary, output string) string {
-	parts := strings.Split(strings.TrimSpace(output), "\t")
-	if len(parts) != 2 {
-		return ""
-	}
-	return proto.TmuxCircle(boundary, parts[0], parts[1])
-}
 func anySlice(value any) []any { items, _ := value.([]any); return items }
 func addQuery(q url.Values, key, value string) {
 	if value != "" {

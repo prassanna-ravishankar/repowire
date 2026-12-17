@@ -258,7 +258,7 @@ func hookTestEnvironment(t *testing.T) (string, string) {
 	if err := os.MkdirAll(binDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	tmux := "#!/bin/sh\nprintf '0\\tzsh\\t@1\\n'\n"
+	tmux := "#!/bin/sh\nprintf '0\\t@1\\tzsh\\n'\n"
 	if err := os.WriteFile(filepath.Join(binDir, "tmux"), []byte(tmux), 0o700); err != nil {
 		t.Fatal(err)
 	}

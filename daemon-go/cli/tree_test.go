@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/repowire/repowire/daemon-go/hooks"
 )
 
 // The CLI has thirteen visible commands; everything else is hidden.
@@ -103,6 +105,74 @@ func TestMailOwnerFollowsContext(t *testing.T) {
 	owner, rest, _ = mailOwner(nil, []string{"--human", "--all"})
 	if !owner.human() || !slices.Equal(rest, []string{"--all"}) {
 		t.Fatalf("--human: %+v %v", owner, rest)
+	}
+}
+
+// In a rex block the mailbox is the block's agent, looked up on its rex
+// server (#1491).
+func TestMailOwnerInARexBlockIsItsAgent(t *testing.T) {
+	asPerson(t)
+	block, _ := inRexBlock(t)
+	c, _ := fakeDaemon(t, http.StatusOK)
+	owner, _, err := mailOwner(c, nil)
+	if err != nil || owner.id != "repow-1-worker" {
+		t.Fatalf("mailOwner in %s = %+v, %v", block, owner, err)
+	}
+}
+
+// A Codex thread in a rex block reads its own mail, not the block's agent's:
+// the block may be another agent's that the thread inherited (#1491 review).
+func TestMailOwnerIsTheCodexThreadBeforeTheRexBlock(t *testing.T) {
+	asPerson(t)
+	inRexBlock(t)
+	t.Setenv("HOME", t.TempDir())
+	if err := hooks.WriteRuntimeIdentity("codex", "thread-a", map[string]any{"birth_certificate": map[string]any{"peer_id": "repow-1-thread", "nonce": "n"}}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CODEX_THREAD_ID", "thread-a")
+	c, _ := fakeDaemon(t, http.StatusOK)
+	owner, _, err := mailOwner(c, nil)
+	if err != nil || owner.id != "repow-1-thread" {
+		t.Fatalf("mailOwner = %+v, %v; want the thread's peer", owner, err)
+	}
+}
+
+// A failed lookup of the thread's known peer stops the command: falling back
+// to the inherited block would act as another agent (#1491 review).
+func TestMailOwnerStopsWhenTheCodexThreadLookupFails(t *testing.T) {
+	asPerson(t)
+	inRexBlock(t)
+	t.Setenv("HOME", t.TempDir())
+	if err := hooks.WriteRuntimeIdentity("codex", "thread-a", map[string]any{"birth_certificate": map[string]any{"peer_id": "repow-1-thread", "nonce": "n"}}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CODEX_THREAD_ID", "thread-a")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/peers/repow-1-thread" {
+			w.WriteHeader(http.StatusInternalServerError)
+			_ = json.NewEncoder(w).Encode(map[string]any{"detail": "boom"})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"peer_id": "repow-1-block"})
+	}))
+	defer server.Close()
+	owner, _, err := mailOwner(&client{base: server.URL, http: server.Client()}, nil)
+	if err == nil {
+		t.Fatalf("mailOwner = %+v, want an error, not the block's agent", owner)
+	}
+}
+
+// A Codex thread's shell names no rex block it inherited: an unregistered
+// thread in another agent's block is refused, not given that agent's mail
+// (#1491 review; matching a thread to its place is #1536).
+func TestMailOwnerIgnoresARexBlockInACodexThread(t *testing.T) {
+	asPerson(t)
+	inRexBlock(t)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("CODEX_THREAD_ID", "thread-unregistered")
+	c, _ := fakeDaemon(t, http.StatusOK)
+	if owner, _, err := mailOwner(c, nil); err == nil {
+		t.Fatalf("mailOwner = %+v, want a refusal", owner)
 	}
 }
 

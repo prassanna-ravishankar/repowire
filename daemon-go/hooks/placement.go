@@ -27,8 +27,11 @@ type placement struct {
 
 // detectPlacement finds the place this hook runs in: its own pane, a tmux
 // pane or else a rex block (ownPane), described by that place's plug.
-func detectPlacement() placement {
-	pane := ownPane()
+func detectPlacement() placement { return placementOf(ownPane()) }
+
+// placementOf describes pane, a tmux pane or rex block on its own server,
+// through its plug.
+func placementOf(pane proto.Pane) placement {
 	switch {
 	case pane.ID == "":
 		return placement{}
@@ -42,14 +45,16 @@ func detectPlacement() placement {
 // detectTmux describes a tmux pane on its own server.
 func detectTmux(pane proto.Pane) placement {
 	p := placement{Kind: "tmux", PaneID: pane.ID, Pane: pane}
-	out, err := tmuxCmd(pane.Socket, "display-message", "-t", pane.ID, "-p", "#{session_name}\t#{window_name}\t#{window_id}").Output()
+	// The window title goes last, so a tab in it stays in the title and
+	// cannot cost the circle.
+	out, err := tmuxCmd(pane.Socket, "display-message", "-t", pane.ID, "-p", "#{session_name}\t#{window_id}\t#{window_name}").Output()
 	if err != nil {
 		return p
 	}
-	if parts := strings.Split(strings.TrimSpace(string(out)), "\t"); len(parts) == 3 {
-		p.SessionName, p.WindowID = parts[0], parts[2]
-		if parts[0] != "" && parts[1] != "" {
-			p.Label = parts[0] + ":" + parts[1]
+	if parts := strings.SplitN(strings.TrimRight(string(out), "\n"), "\t", 3); len(parts) == 3 {
+		p.SessionName, p.WindowID = parts[0], parts[1]
+		if parts[0] != "" && parts[2] != "" {
+			p.Label = parts[0] + ":" + parts[2]
 		}
 	}
 	return p
@@ -90,4 +95,18 @@ func placementCircle(p placement) (proto.CircleBoundary, string, string, error) 
 		}
 	}
 	return boundary, p.circle(boundary), source, err
+}
+
+// CircleOf is the circle of pane, a tmux pane or rex block on its own
+// server, under the configured boundary, derived as the hooks derive their
+// own (#1491); "" for no place or an unreadable config.
+func CircleOf(pane proto.Pane) string {
+	if pane.ID == "" {
+		return ""
+	}
+	_, circle, _, err := placementCircle(placementOf(pane))
+	if err != nil {
+		return ""
+	}
+	return circle
 }
