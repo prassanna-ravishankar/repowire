@@ -59,7 +59,9 @@ describe("2026-07-28 clients", () => {
 	it("discover the skills extension beside the relay's tools", async () => {
 		const { result } = await modern("server/discover");
 		expect(result!.supportedVersions).toContain(MODERN);
-		expect(result!.capabilities.resources).toBeDefined();
+		// No list advertises listChanged: the relay sends no list_changed (#1548).
+		expect(result!.capabilities.tools).toEqual({ listChanged: false });
+		expect(result!.capabilities.resources).toEqual({ listChanged: false });
 		expect(result!.capabilities.extensions).toHaveProperty(["io.modelcontextprotocol/skills"]);
 		expect((await modern("tools/list")).result!.tools).toEqual(golden.tools);
 	});
@@ -111,7 +113,7 @@ describe("2025-era clients", () => {
 		expect(r.status).toBe(200);
 		expect(r.headers.get("Content-Type")).toContain("application/json");
 		const { result } = await r.json<{ result: { capabilities: unknown; serverInfo: unknown } }>();
-		expect(result.capabilities).toEqual(golden.initialize.capabilities);
+		expect(result.capabilities).toEqual({ ...golden.initialize.capabilities, tools: {} });
 		expect(result.serverInfo).toEqual(golden.initialize.serverInfo);
 	});
 });

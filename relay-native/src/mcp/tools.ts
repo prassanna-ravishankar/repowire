@@ -25,6 +25,12 @@ const TOOLS: Record<string, { scope: McpScope; run: Tool }> = {
 	reply: { scope: "write", run: reply },
 };
 
+// No list_changed ever leaves this relay (it refuses subscriptions/listen and
+// has no stale-tool answer), so it advertises listChanged for no list; the
+// daemon keeps tools.listChanged because its stale-tool answer sends one inline
+// (daemon-go/hub/mcp_stale.go). Deliberately unlike the Go capture (#1548).
+const CAPABILITIES = { ...golden.initialize.capabilities, tools: {} };
+
 // The low-level Server, not McpServer: the tool list is the Go relay's,
 // served as captured rather than rebuilt from schemas, so it stays byte for
 // byte (the SDK keeps Server for such advanced uses).
@@ -32,7 +38,7 @@ const TOOLS: Record<string, { scope: McpScope; run: Tool }> = {
 // relay's is), bound to that request's auth.
 export function mcpServer(env: Env, auth: McpAuth): Server {
 	const init = golden.initialize;
-	return withTools(new Server(init.serverInfo, { capabilities: init.capabilities, instructions: init.instructions }), env, auth);
+	return withTools(new Server(init.serverInfo, { capabilities: CAPABILITIES, instructions: init.instructions }), env, auth);
 }
 
 // modernServer serves the 2026-07-28 revision (createMcpHandler, routes.ts):
@@ -41,7 +47,9 @@ export function mcpServer(env: Env, auth: McpAuth): Server {
 // attaches to one; no tool is registered through it.
 export function modernServer(env: Env, auth: McpAuth, skills: SkillCatalog): McpServer {
 	const init = golden.initialize;
-	const mcp = new McpServer(init.serverInfo, { capabilities: init.capabilities, instructions: init.instructions });
+	// Set explicitly: McpServer defaults both lists' listChanged to true.
+	const capabilities = { ...CAPABILITIES, tools: { listChanged: false }, resources: { listChanged: false } };
+	const mcp = new McpServer(init.serverInfo, { capabilities, instructions: init.instructions });
 	withTools(mcp.server, env, auth);
 	skills.attach(mcp);
 	return mcp;

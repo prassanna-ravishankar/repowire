@@ -76,7 +76,12 @@ An answer framed as an event stream is passed on one message a line.
 The daemon serves no subscriptions: `subscriptions/listen` gets `-32601`
 (method not found), as from the relay. The server is stateless, so a stream
 would carry nothing but its acknowledgment; a tool change comes with a daemon
-restart, which the stale-tool answer above covers.
+restart, which the stale-tool answer above covers. So `tools.listChanged` is
+advertised, but on 2026-07-28 `notifications/tools/list_changed` arrives only
+inline, after a stale-tool answer to any caller through the stdio proxy
+(Claude Code is the runtime known to re-list on it). `resources.listChanged` is not advertised: the skills change only with
+the binary. The relay advertises `listChanged` for neither list, since it sends
+no list change at all.
 
 Setup normally configures both pieces:
 
