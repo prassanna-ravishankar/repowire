@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io/fs"
 	"mime"
+	"net/url"
 	"path"
 	"sort"
 	"strings"
@@ -142,7 +143,14 @@ func frontmatter(fsys fs.FS, name string) (map[string]any, error) {
 	return front, nil
 }
 
-func uri(skill, file string) string { return "skill://" + skill + "/" + file }
+// uri is a skill file's URI, each path segment escaped.
+func uri(skill, file string) string {
+	parts := strings.Split(file, "/")
+	for i, p := range parts {
+		parts[i] = url.PathEscape(p)
+	}
+	return "skill://" + skill + "/" + strings.Join(parts, "/")
+}
 
 func mimeType(file string, binary bool) string {
 	if path.Ext(file) == ".md" && !binary {

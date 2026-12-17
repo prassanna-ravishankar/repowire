@@ -110,6 +110,11 @@ func TestMCPServesTheSkillsCatalog(t *testing.T) {
 		}
 	}
 
+	// One page: a cursor was never issued, so any cursor is invalid.
+	if _, env := proxied(t, url, modernCall("skills/list", map[string]any{"cursor": "x"})); env == nil || !bytes.Contains(env["error"], []byte("-32602")) {
+		t.Fatalf("skills/list with a cursor = %v, want -32602", env)
+	}
+
 	status, env = proxied(t, url, modernCall("skills/get", map[string]any{"uri": "skill://delegate/SKILL.md"}))
 	var got struct {
 		ResultType string       `json:"resultType"`

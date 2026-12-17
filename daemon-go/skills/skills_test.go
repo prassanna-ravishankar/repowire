@@ -26,7 +26,13 @@ func TestTheEmbeddedCatalogDescribesItsFiles(t *testing.T) {
 		if d, _ := s.Frontmatter["description"].(string); d == "" {
 			t.Errorf("%s: no description", name)
 		}
-		files, _ := fs.Glob(embedded, name+"/*")
+		var files []string
+		_ = fs.WalkDir(embedded, name, func(p string, d fs.DirEntry, err error) error {
+			if err == nil && !d.IsDir() {
+				files = append(files, p)
+			}
+			return err
+		})
 		if len(s.Resources) != len(files) || !containsURI(s.Resources, s.URI) {
 			t.Errorf("%s: manifest %+v, files %v", name, s.Resources, files)
 		}
@@ -83,16 +89,20 @@ func TestACatalogRefusesASkillTheExtensionWouldReject(t *testing.T) {
 		"x/SKILL.md":         {Data: []byte("---\nname: x\ndescription: d\nlicense: MIT\n---\nbody\n")},
 		"x/references/a.txt": {Data: []byte("a")},
 		"x/img/blob":         {Data: []byte{0xff, 0xfe, 0x00}},
+		"x/notes #1.md":      {Data: []byte("n")},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	s := c.Skills[0]
+	if f, ok := c.Files["skill://x/notes%20%231.md"]; !ok || f.Name != "x/notes #1.md" {
+		t.Fatalf("a file name that needs escaping: %v", c.Files)
+	}
 	bin := c.Files["skill://x/img/blob"]
 	if !bin.Binary || bin.MIMEType != "application/octet-stream" || c.Files["skill://x/SKILL.md"].Binary {
 		t.Fatalf("binary file = %+v", bin)
 	}
-	if s.Frontmatter["license"] != "MIT" || len(s.Resources) != 3 || s.Resources[2].URI != "skill://x/references/a.txt" || c.Files["skill://x/references/a.txt"].MIMEType != "text/plain; charset=utf-8" {
+	if s.Frontmatter["license"] != "MIT" || len(s.Resources) != 4 || s.Resources[3].URI != "skill://x/references/a.txt" || c.Files["skill://x/references/a.txt"].MIMEType != "text/plain; charset=utf-8" {
 		t.Fatalf("a skill with a nested file = %+v %+v", s, c.Files)
 	}
 }

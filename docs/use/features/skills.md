@@ -16,7 +16,7 @@ The skills live in `daemon-go/skills/`, one directory each, and are built into t
 
 **Served over MCP.** The `repowire` MCP server that `repowire setup` registers serves `repowire-patterns`, `cross-agent-review`, `cross-agent-plan` and `delegate` through the MCP Skills extension (`io.modelcontextprotocol/skills`). A client that supports the extension lists them as `repowire:<name>` with nothing to install, and each release's binary serves that release's text. Claude Code supports it from 2.1.331. Details: [MCP tools: Skills](../../reference/mcp-tools.md#skills).
 
-**Installed as files.** For a client without the extension, install the four with `npx skills`, or one of them by its directory:
+**Installed as files.** If your client does not list the `repowire:*` skills (an older version, or a mode or organization setting that does not load MCP skills), install the four with `npx skills`, or one of them by its directory:
 
 ```bash
 npx skills add https://github.com/prassanna-ravishankar/repowire/tree/main/daemon-go/skills

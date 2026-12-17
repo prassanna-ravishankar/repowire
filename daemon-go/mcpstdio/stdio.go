@@ -15,6 +15,11 @@ import (
 
 var resolveIdentity = hooks.MCPIdentityProofForThread
 
+// maxResponse is the largest answer the proxy passes on: room for a 16 MiB
+// skill (SEP-2640's limit) read as base64, with its JSON around it. A larger
+// one is refused, never cut short.
+var maxResponse int64 = 24 << 20
+
 // Run proxies newline-delimited MCP stdio messages to the daemon's stateless
 // Streamable HTTP endpoint while preserving the hosting runtime's identity.
 func Run() int {
@@ -70,8 +75,15 @@ func run(in io.Reader, out io.Writer) int {
 			writeError(writer, line, err.Error())
 			continue
 		}
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+		body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse+1))
 		resp.Body.Close()
+		if err == nil && int64(len(body)) > maxResponse {
+			err = fmt.Errorf("the response is over %d bytes", maxResponse)
+		}
+		if err != nil {
+			writeError(writer, line, err.Error())
+			continue
+		}
 		// From 2026-07-28 a JSON-RPC error comes with a 4xx status: it is
 		// the server's answer, passed on as it is, so its code reaches the
 		// client. Only a status with no JSON-RPC answer becomes the proxy's.

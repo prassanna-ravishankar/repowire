@@ -125,3 +125,36 @@ func TestAnErrorAnswerKeepsItsCode(t *testing.T) {
 		t.Fatalf("out = %q", out.String())
 	}
 }
+
+// An answer over the limit is refused with an error, never passed on cut short.
+func TestAnAnswerOverTheLimitIsRefusedNotCut(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `{"jsonrpc":"2.0","id":1,"result":{"text":%q}}`, strings.Repeat("x", 200))
+	}))
+	defer server.Close()
+	port, _ := strconv.Atoi(strings.TrimPrefix(server.URL, "http://127.0.0.1:"))
+	t.Setenv("REPOWIRE_CONFIG", t.TempDir()+"/missing.yaml")
+	t.Setenv("REPOWIRE_DAEMON__HOST", "127.0.0.1")
+	t.Setenv("REPOWIRE_DAEMON__PORT", strconv.Itoa(port))
+	original, limit := resolveIdentity, maxResponse
+	t.Cleanup(func() { resolveIdentity, maxResponse = original, limit })
+	resolveIdentity = func(string) (string, string, string) { return "", "", "" }
+
+	for _, tc := range []struct {
+		limit int64
+		cut   bool
+	}{{100, true}, {1000, false}} {
+		maxResponse = tc.limit
+		var out bytes.Buffer
+		if code := run(strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`+"\n"), &out); code != 0 {
+			t.Fatalf("run returned %d", code)
+		}
+		got := strings.TrimSpace(out.String())
+		if tc.cut && (!strings.Contains(got, "-32000") || !strings.Contains(got, "over 100 bytes")) {
+			t.Errorf("over the limit: %q, want the proxy's error", got)
+		}
+		if !tc.cut && !strings.Contains(got, strings.Repeat("x", 200)) {
+			t.Errorf("under the limit: %q, want the answer whole", got)
+		}
+	}
+}

@@ -69,7 +69,10 @@ func registerMCPSkills(srv *mcp.Server) error {
 				return &mcp.ReadResourceResult{Cacheable: skillsCacheable(), Contents: []*mcp.ResourceContents{skillContents(f)}}, nil
 			})
 	}
-	if err := mcp.AddReceivingCustomMethod(srv, "skills/list", func(context.Context, *mcp.ServerSession, *skillsListParams) (*skillsListResult, error) {
+	if err := mcp.AddReceivingCustomMethod(srv, "skills/list", func(_ context.Context, _ *mcp.ServerSession, p *skillsListParams) (*skillsListResult, error) {
+		if p.Cursor != "" { // one page: no cursor was ever issued
+			return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "invalid cursor"}
+		}
 		return &skillsListResult{Cacheable: skillsCacheable(), ResultType: "complete", Skills: catalog.Skills}, nil
 	}); err != nil {
 		return err
