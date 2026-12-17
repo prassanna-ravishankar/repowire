@@ -1,6 +1,7 @@
 package service
 
 import (
+	"errors"
 	"github.com/repowire/repowire/daemon-go/hooks"
 	"github.com/repowire/repowire/daemon-go/proto"
 )
@@ -77,19 +78,31 @@ func (s *SpawnService) paneProof(proc ProcessControl, p *proto.Peer) Destructive
 	return proof
 }
 
-// tmuxProof is paneProof for a tmux pane on the daemon's own server: the pane
-// is read once, conclusively, and judged by that reading. A pane tmux did not
-// answer for is a retryable refusal: kill keeps the peer, as for rex (#1496).
-// A peer with no pane, or one on another server, is refused or judged as
-// before.
+// tmuxProof is paneProof for a tmux pane: the pane is read once,
+// conclusively, by the server that names itself the pane's own, and judged
+// by that reading. A pane tmux did not answer for is a retryable refusal:
+// kill keeps the peer, as for rex (#1496). A peer with no pane or no
+// recorded server, or one a known or answering server shows is on another
+// server, is refused or judged as before.
 func (s *SpawnService) tmuxProof(proc ProcessControl, p *proto.Peer, pane proto.Pane) DestructiveProof {
-	if pane.ID == "" || !pane.Same(LocalPane(pane.ID)) {
-		return s.placeProof(proc, p, s.Ownership(), s.Container().Probe)
+	asBefore := func() DestructiveProof { return s.placeProof(proc, p, s.Ownership(), s.Container().Probe) }
+	local := LocalPane(pane.ID)
+	if pane.ID == "" || pane.Socket == "" || (local.Socket != "" && !pane.Same(local)) {
+		return asBefore()
 	}
 	ev, err := probeConclusive(s.Container(), pane)
+	if errors.Is(err, ErrOtherTmuxServer) {
+		return asBefore()
+	}
+	if err == nil && ev != nil && local.Socket == "" {
+		// The pane's own server answered, live, but the daemon's own server
+		// is not identified yet (its discovery is re-asked within seconds):
+		// nothing it would kill can be pinned to this pane yet.
+		err = errors.New("the daemon's own tmux server is not identified yet")
+	}
 	if err != nil {
 		return DestructiveProof{PaneID: pane.ID, TmuxSession: derefStr(p.TmuxSession), ErrCode: "tmux_unavailable", Retryable: true,
-			Hint: "tmux did not answer for this pane (" + err.Error() + "), so Repowire cannot tell whether the agent still runs there. Nothing was stopped and the peer stays registered; retry once tmux answers."}
+			Hint: "tmux did not answer for this pane (" + err.Error() + "), so Repowire cannot tell whether the agent still runs there. Nothing was stopped and the peer stays registered; retry once tmux answers. If you know the agent is gone, `repowire peers unregister " + string(p.DisplayName) + "` closes the peer without touching any pane."}
 	}
 	probe := func(id string) *PlaceEvidence {
 		if id == pane.ID {

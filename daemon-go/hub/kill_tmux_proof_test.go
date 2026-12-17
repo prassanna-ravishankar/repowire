@@ -1,12 +1,16 @@
 package hub
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
+	"github.com/repowire/repowire/daemon-go/peer"
 	"github.com/repowire/repowire/daemon-go/proto"
 	"github.com/repowire/repowire/daemon-go/service"
 )
@@ -83,6 +87,67 @@ func TestKillKeepsAPeerWhosePaneTmuxDidNotAnswerFor(t *testing.T) {
 	}
 	if len(f.reg.unregistered) != 0 || len(f.reg.closed) != 0 || len(f.tmux.killed) != 0 {
 		t.Fatalf("unregistered %v, closed %v, killed %v: the peer must stay and nothing stop", f.reg.unregistered, f.reg.closed, f.tmux.killed)
+	}
+	if hint, _ := body["hint"].(string); !strings.Contains(hint, "repowire peers unregister "+string(f.peer.DisplayName)) {
+		t.Fatalf("the refusal names no way out: %q", hint)
+	}
+}
+
+// The way out the refusal names, for a peer whose agent is gone but whose
+// pane tmux will not answer for: on the daemon that refused the kill,
+// `repowire peers unregister` (DELETE /peers/{name}) closes the peer and
+// touches no pane (#1496).
+func TestUnregisterClosesAPeerKillCouldNotProve(t *testing.T) {
+	ctx := context.Background()
+	const sock = "/tmp/rw-own/sock"
+	prev := service.LocalServerSocket
+	service.LocalServerSocket = func() string { return sock }
+	t.Cleanup(func() { service.LocalServerSocket = prev })
+	t.Setenv("REPOWIRE_CONFIG_DIR", t.TempDir())
+	t.Setenv("REPOWIRE_CACHE_DIR", t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+
+	h := newTestHub(t)
+	tmux := &conclusiveTmux{fakeTmux: &fakeTmux{killOK: true, evidence: map[string]*service.PlaceEvidence{}},
+		unreadable: errors.New("tmux did not answer for %109: signal: killed")}
+	svc := newHermeticSpawnService(t, tmux, service.NewFileOwnership("test-host", tmux.Probe),
+		map[proto.AgentType]string{proto.AgentClaudeCode: "claude"}, []string{t.TempDir()})
+	h.WithSpawn(svc, h.reg, service.NewAskTracker(0), "test-host", proto.CircleBoundarySession)
+	mux := http.NewServeMux()
+	h.Routes(mux)
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	path, pane, socket := t.TempDir(), "%109", sock
+	id, name, err := h.reg.AllocateAndRegister(ctx, peer.AllocateParams{Circle: "1", Backend: proto.AgentClaudeCode,
+		Path: &path, Role: proto.RoleAgent, PaneID: &pane, TmuxSocket: &socket})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp := postSpawnJSON(t, srv, "/kill-peer", KillPeerRequest{PeerIdentifier: string(id)})
+	raw, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusServiceUnavailable || !strings.Contains(string(raw), "repowire peers unregister "+string(name)) {
+		t.Fatalf("kill = %d %s, want 503 naming unregister", resp.StatusCode, raw)
+	}
+	req, err := http.NewRequest(http.MethodDelete, srv.URL+"/peers/"+string(name), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ = io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("unregister = %d %s", resp.StatusCode, raw)
+	}
+	if p, ok := h.reg.GetPeer(id); ok && p != nil {
+		t.Fatalf("the peer is still registered: %+v", p)
+	}
+	if len(tmux.killed) != 0 {
+		t.Fatalf("unregister touched a pane: %v", tmux.killed)
 	}
 }
 

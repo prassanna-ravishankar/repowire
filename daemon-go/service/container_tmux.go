@@ -227,14 +227,24 @@ func tmuxEvidenceFrom(paneID, line string) *PlaceEvidence {
 	}
 }
 
+// ErrOtherTmuxServer is ProbeConclusive's answer when the tmux server that
+// answered is not the pane's own: the pane is on another server.
+var ErrOtherTmuxServer = errors.New("another tmux server answered")
+
 // ProbeConclusive is Probe for a destructive proof (#1496): it tells a pane
 // tmux says is gone (nil, nil) from one tmux did not answer for (an error),
-// which Probe reads alike as nil. Gone is only what tmux positively reports:
-// no such pane on the server that answered, or no server at the pane's own
-// recorded socket. No server at any other path, or at a pane whose socket
-// was never recorded, is not evidence: a wrong path must not read as gone.
+// which Probe reads alike as nil. The answering server names its socket, so
+// gone is only what the pane's own recorded server says: it has no such pane
+// (tmux prints the socket and an empty pane id), or no server listens at that
+// socket. A server at another socket is ErrOtherTmuxServer. No server at any
+// other path, an unrecorded socket, or any other answer is an error: a wrong
+// path or an unclear answer never reads as gone.
 func (tmuxContainer) ProbeConclusive(pane proto.Pane) (*PlaceEvidence, error) {
-	cmd, cancel := TmuxCommand("display-message", "-t", pane.ID, "-p", "#{pane_id}\t"+tmuxEvidenceFormat)
+	if pane.Socket == "" {
+		return nil, fmt.Errorf("the tmux server of %s is not recorded", pane.ID)
+	}
+	format := "#{socket_path}\t#{pane_id}\t" + tmuxEvidenceFormat
+	cmd, cancel := TmuxCommand("display-message", "-t", pane.ID, "-p", format)
 	defer cancel()
 	out, err := cmd.Output()
 	if err != nil {
@@ -243,29 +253,37 @@ func (tmuxContainer) ProbeConclusive(pane proto.Pane) (*PlaceEvidence, error) {
 		}
 		return nil, fmt.Errorf("tmux did not answer for %s: %w%s", pane.ID, err, tmuxStderr(err))
 	}
-	id, line, _ := strings.Cut(strings.TrimRight(string(out), "\n"), "\t")
-	if id != pane.ID {
-		return nil, nil // the server answered without that pane (tmux prints empty fields)
+	answer := strings.TrimSuffix(string(out), "\n")
+	socket, rest, ok := strings.Cut(answer, "\t")
+	id, line, ok2 := strings.Cut(rest, "\t")
+	switch {
+	case !ok || !ok2 || socket == "" || strings.Count(answer, "\t") != strings.Count(format, "\t") || strings.Contains(answer, "\n"):
+		return nil, fmt.Errorf("tmux gave an unreadable answer for %s: %q", pane.ID, answer)
+	case proto.CanonicalSocket(socket) != proto.CanonicalSocket(pane.Socket):
+		return nil, fmt.Errorf("%w for %s: %s, not %s", ErrOtherTmuxServer, pane.ID, socket, pane.Socket)
+	case id == "":
+		return nil, nil // the pane's own server has no such pane: tmux prints no pane id
+
+	case id != pane.ID:
+		return nil, fmt.Errorf("tmux gave an unreadable answer for %s: %q", pane.ID, answer)
 	}
-	if ev := tmuxEvidenceFrom(pane.ID, line); ev != nil {
+	if ev := tmuxEvidenceFrom(pane.ID, line); ev != nil && ev.RootPID > 0 {
 		return ev, nil
 	}
 	return nil, fmt.Errorf("tmux gave unreadable evidence for %s: %q", pane.ID, line)
 }
 
-// tmuxSaysGone reports whether tmux's failure says the pane is gone: the
-// server has no such pane, or no server listens at socket, the pane's own
-// recorded socket ("" never matches).
+// tmuxSaysGone reports whether tmux's failure says the pane is gone: no
+// server listens at socket, the pane's own recorded socket ("" never
+// matches), which tmux names in its diagnostic. A failure that does not
+// name the server (such as "can't find pane" from an older tmux) is not
+// evidence: which server said it is unknown.
 func tmuxSaysGone(err error, socket string) bool {
 	var exit *exec.ExitError
 	if !errors.As(err, &exit) {
 		return false
 	}
-	stderr := strings.TrimSpace(string(exit.Stderr))
-	if strings.Contains(stderr, "can't find pane") || strings.Contains(stderr, "can't find window") {
-		return true
-	}
-	path, ok := tmuxNoServerAt(stderr)
+	path, ok := tmuxNoServerAt(strings.TrimSpace(string(exit.Stderr)))
 	return ok && socket != "" && proto.CanonicalSocket(path) == proto.CanonicalSocket(socket)
 }
 

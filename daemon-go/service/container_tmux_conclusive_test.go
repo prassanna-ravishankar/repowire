@@ -1,6 +1,7 @@
 package service
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -23,18 +24,18 @@ func exitWith(t *testing.T, stderr string) error {
 	return err
 }
 
-// Only what tmux positively says is gone reads gone: no such pane, or no
-// server at the pane's own recorded socket. No server at any other path, a
-// socket never recorded, or any other failure is not evidence (#1496).
+// A failure reads gone only when tmux names the pane's own recorded socket
+// as having no server. No server at any other path, a socket never
+// recorded, a failure that names no server, or any other failure is not
+// evidence (#1496).
 func TestTmuxSaysGoneOnlyForThePanesOwnSocket(t *testing.T) {
 	const sock = "/tmp/rw-own/sock"
 	cases := []struct {
 		name, stderr, socket string
 		want                 bool
 	}{
-		{"no such pane", "can't find pane: %9", sock, true},
-		{"no such window", "can't find window: @3", sock, true},
-		{"no such pane, socket unknown", "can't find pane: %9", "", true},
+		{"no such pane, server not named", "can't find pane: %9", sock, false},
+		{"a socket path that reads like a diagnostic", "error connecting to /tmp/can't find pane/sock (Permission denied)", "/tmp/can't find pane/sock", false},
 		{"no server at its socket (Linux)", "no server running on " + sock, sock, true},
 		{"no server at its socket (macOS)", "error connecting to " + sock + " (No such file or directory)", sock, true},
 		{"a dead server's socket", "error connecting to " + sock + " (Connection refused)", sock, true},
@@ -75,6 +76,13 @@ func TestTmuxProbeConclusiveOnASandboxServer(t *testing.T) {
 	if ev, err := c.ProbeConclusive(proto.PaneOf(srv.Socket, "%999")); ev != nil || err != nil {
 		t.Fatalf("missing pane: %+v %v, want gone", ev, err)
 	}
+	other := filepath.Join(srv.Dir, "other")
+	if _, err := c.ProbeConclusive(proto.Pane{Socket: other, ID: pane}); !errors.Is(err, ErrOtherTmuxServer) {
+		t.Fatalf("a pane recorded on another server: %v, want ErrOtherTmuxServer", err)
+	}
+	if _, err := c.ProbeConclusive(proto.Pane{ID: pane}); err == nil || errors.Is(err, ErrOtherTmuxServer) {
+		t.Fatalf("a pane with no recorded server: %v, want inconclusive", err)
+	}
 	if _, err := srv.Run("kill-server"); err != nil && !strings.Contains(err.Error(), "server exited") {
 		t.Fatal(err)
 	}
@@ -92,10 +100,17 @@ func TestTmuxProbeConclusiveOnASandboxServer(t *testing.T) {
 // timeout, another failure, or a line Repowire cannot read. The fake tmux
 // is on this test process's PATH only.
 func TestTmuxProbeConclusiveRefusesAnUnclearAnswer(t *testing.T) {
+	full := func(socket, id string) string { // a full-width answer, as tmux prints it
+		return "printf '" + socket + "\\t" + strings.ReplaceAll(id, "%", "%%") + "\\tw\\t@1\\twin\\t/tmp\\t42\\t1\\t1797516164\\n'"
+	}
 	cases := map[string]string{
-		"busy server":     "echo 'server busy' >&2; exit 1",
-		"unreadable line": `printf '%s\t%s\n' "$4" "garbage"`, // tmuxcmd's -u, display-message, -t, the pane
-		"not a socket":    "echo \"error connecting to /tmp/rw-own/sock (Socket operation on non-socket)\" >&2; exit 1",
+		"busy server":              "echo 'server busy' >&2; exit 1",
+		"not a socket":             "echo \"error connecting to /tmp/rw-own/sock (Socket operation on non-socket)\" >&2; exit 1",
+		"no pane, no server named": "echo \"can't find pane: %7\" >&2; exit 1",
+		"no output":                "exit 0",
+		"truncated, no pane id":    "printf '/tmp/rw-own/sock\\t\\t\\n'",
+		"another pane's id":        full("/tmp/rw-own/sock", "%8"),
+		"unreadable evidence":      "printf '/tmp/rw-own/sock\\t%%7\\tw\\t@1\\twin\\t/tmp\\tnotapid\\t1\\t1797516164\\n'",
 	}
 	if !testing.Short() {
 		cases["timeout"] = "sleep 30"
@@ -116,23 +131,43 @@ func TestTmuxProbeConclusiveRefusesAnUnclearAnswer(t *testing.T) {
 }
 
 // A destructive proof over a pane tmux did not answer for is a retryable
-// tmux_unavailable refusal; the kill route, a session's release and restart
-// all keep the peer on it.
-func TestAPaneTmuxDidNotAnswerForIsARetryableRefusal(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "tmux"), []byte("#!/bin/sh\necho 'server busy' >&2\nexit 1\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	t.Setenv("REPOWIRE_CONFIG_DIR", t.TempDir())
+// tmux_unavailable refusal naming the way out; so is a live pane while the
+// daemon's own server is not identified yet (its kill could not be pinned
+// to the pane). A server that answers as another socket leaves the pane on
+// another server, refused as before (#1496).
+func TestTmuxProofReadsOnlyThePanesOwnServer(t *testing.T) {
 	const sock = "/tmp/rw-own/sock"
-	prev := LocalServerSocket
-	LocalServerSocket = func() string { return sock }
-	t.Cleanup(func() { LocalServerSocket = prev })
-	svc := NewSpawnService(NewContainer("tmux"), NewFileOwnership("test-host", nil), nil, nil)
-	pane, socket := "%7", sock
-	proof := svc.DestructivePaneProof(NewProcessControl(), &proto.Peer{PeerID: "repow-1-a", PaneID: &pane, TmuxSocket: &socket})
-	if proof.OK || !proof.Retryable || proof.ErrCode != "tmux_unavailable" || proof.PaneID != pane {
-		t.Fatalf("proof = %+v, want a retryable tmux_unavailable refusal", proof)
+	answer := func(socket string) string {
+		return "printf '" + socket + "\\t%%7\\tw\\t@1\\twin\\t/tmp\\t42\\t1\\t1797516164\\n'"
+	}
+	cases := []struct {
+		name, tmux, local, code string
+		retryable               bool
+	}{
+		{"no answer", "echo 'server busy' >&2; exit 1", sock, "tmux_unavailable", true},
+		{"own server unknown, pane live", answer(sock), "", "tmux_unavailable", true},
+		{"another server answered", answer("/tmp/rw-other/sock"), "", "foreign_tmux_server", false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "tmux"), []byte("#!/bin/sh\n"+c.tmux+"\n"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+			t.Setenv("REPOWIRE_CONFIG_DIR", t.TempDir())
+			prev := LocalServerSocket
+			LocalServerSocket = func() string { return c.local }
+			t.Cleanup(func() { LocalServerSocket = prev })
+			svc := NewSpawnService(NewContainer("tmux"), NewFileOwnership("test-host", nil), nil, nil)
+			pane, socket := "%7", sock
+			proof := svc.DestructivePaneProof(NewProcessControl(), &proto.Peer{PeerID: "repow-1-a", DisplayName: "alpha", PaneID: &pane, TmuxSocket: &socket})
+			if proof.OK || proof.Retryable != c.retryable || proof.ErrCode != c.code {
+				t.Fatalf("proof = %+v, want %s retryable=%v", proof, c.code, c.retryable)
+			}
+			if c.retryable && !strings.Contains(proof.Hint, "repowire peers unregister alpha") {
+				t.Fatalf("the refusal names no way out: %q", proof.Hint)
+			}
+		})
 	}
 }

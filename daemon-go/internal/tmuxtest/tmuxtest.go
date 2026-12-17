@@ -70,7 +70,7 @@ func New(t testing.TB, opts ...Option) *Server {
 	if err != nil {
 		t.Skip("tmux is not installed")
 	}
-	dir, err := os.MkdirTemp("/tmp", "rwtmux")
+	dir, err := os.MkdirTemp(filepath.Dir(sandboxPrefix), filepath.Base(sandboxPrefix))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,9 +102,39 @@ func New(t testing.TB, opts ...Option) *Server {
 	t.Setenv("TMUX", "")
 	t.Setenv("TMUX_PANE", "")
 	t.Setenv("TMUX_TMPDIR", dir)
+	if err := requireOwnTmpdir(dir); err != nil {
+		t.Fatal(err)
+	}
 	t.Cleanup(s.kill)
 	return s
 }
+
+// requireOwnTmpdir fails unless TMUX_TMPDIR is dir, which tmuxtest just
+// created, and dir exists now. A bare tmux whose TMUX_TMPDIR names a missing
+// directory falls back to the live default socket, so this is checked in
+// code before any tmux call, not left to convention.
+func requireOwnTmpdir(dir string) error {
+	if got := os.Getenv("TMUX_TMPDIR"); dir == "" || got != dir {
+		return fmt.Errorf("tmuxtest: TMUX_TMPDIR is %q, not the sandbox directory %q", got, dir)
+	}
+	return requireSandboxTmpdir()
+}
+
+// requireSandboxTmpdir fails unless TMUX_TMPDIR names an existing directory
+// tmuxtest created (a sandbox's, or Isolate's): checked before every Run.
+func requireSandboxTmpdir() error {
+	dir := os.Getenv("TMUX_TMPDIR")
+	if !strings.HasPrefix(dir, sandboxPrefix) {
+		return fmt.Errorf("tmuxtest: TMUX_TMPDIR is %q, not a directory tmuxtest created", dir)
+	}
+	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+		return fmt.Errorf("tmuxtest: TMUX_TMPDIR %s is not an existing directory: %v", dir, err)
+	}
+	return nil
+}
+
+// sandboxPrefix starts every directory tmuxtest creates.
+const sandboxPrefix = "/tmp/rwtmux"
 
 // Run runs tmux against the sandbox server and returns its trimmed output;
 // an error carries tmux's diagnostic. Only new-session may run before the
@@ -119,6 +149,9 @@ func (s *Server) Run(args ...string) (string, error) {
 	}
 	if args[0] != "new-session" && !s.exists() {
 		return "", fmt.Errorf("tmuxtest: refusing %q: sandbox socket %s does not exist", args[0], s.Socket)
+	}
+	if err := requireSandboxTmpdir(); err != nil {
+		return "", fmt.Errorf("refusing %q: %w", args[0], err)
 	}
 	cmd := exec.Command(s.bin, append([]string{"-S", s.Socket, "-f", "/dev/null"}, args...)...)
 	cmd.Env = append(os.Environ(), "TMUX=", "TMUX_PANE=")
@@ -230,9 +263,12 @@ func isSocket(path string) bool {
 // after m.Run.
 func Isolate() func() {
 	if dir := os.Getenv(isolatedEnv); dir != "" && os.Getenv("TMUX") == "" && os.Getenv("TMUX_TMPDIR") == dir {
+		if err := requireOwnTmpdir(dir); err != nil {
+			panic(err.Error())
+		}
 		return func() {}
 	}
-	dir, err := os.MkdirTemp("/tmp", "rwtmuxbase")
+	dir, err := os.MkdirTemp(filepath.Dir(sandboxPrefix), filepath.Base(sandboxPrefix)+"base")
 	if err != nil {
 		panic(fmt.Sprintf("tmuxtest: isolate: %v", err))
 	}
@@ -244,6 +280,9 @@ func Isolate() func() {
 		if err := os.Setenv(k, v); err != nil {
 			panic(fmt.Sprintf("tmuxtest: isolate: %v", err))
 		}
+	}
+	if err := requireOwnTmpdir(dir); err != nil {
+		panic(err.Error())
 	}
 	return func() {
 		// A stray server some test started at the isolated default.
