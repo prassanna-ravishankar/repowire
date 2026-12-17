@@ -16,6 +16,13 @@ func (s *Store) HostFingerprint(ctx context.Context) (string, error) {
 	return s.metaValue(ctx, hostFingerprintKey)
 }
 
+// InstallID is the install id this database holds (its store epoch), ""
+// when it has none yet. It only reads, so it is safe on a read-only store
+// beside a running daemon, unlike StoreEpoch, which creates one.
+func (s *Store) InstallID(ctx context.Context) (string, error) {
+	return s.metaValue(ctx, "store_epoch")
+}
+
 // SetHostFingerprint records sealed as the machine this database runs on.
 func (s *Store) SetHostFingerprint(ctx context.Context, sealed string) error {
 	_, err := s.db.ExecContext(ctx, upsertMeta, hostFingerprintKey, sealed)

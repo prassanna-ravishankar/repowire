@@ -25,6 +25,16 @@ func guardStore(t *testing.T) (*state.Store, string) {
 	return statetest.NewStore(t, db), db
 }
 
+// request leaves setup's request for db, bound to the install store holds.
+func request(t *testing.T, store *state.Store, db, mode string) error {
+	t.Helper()
+	install, err := store.StoreEpoch(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return hostid.WriteAdopt(db, mode, install)
+}
+
 // A copy of machine-a's state on machine-b, refused.
 func copiedTo(t *testing.T) (*state.Store, string) {
 	t.Helper()
@@ -92,7 +102,7 @@ func TestSetupRequestsSettleACopy(t *testing.T) {
 			ctx := context.Background()
 			store, db := copiedTo(t)
 			epoch, _ := store.StoreEpoch(ctx)
-			if err := hostid.WriteAdopt(db, tc.mode); err != nil {
+			if err := request(t, store, db, tc.mode); err != nil {
 				t.Fatal(err)
 			}
 			if got := hostGuard(ctx, store, db); got != "" {
@@ -119,7 +129,7 @@ func TestSetupRequestsSettleACopy(t *testing.T) {
 func TestANewMachineRequestIsAppliedOnce(t *testing.T) {
 	ctx := context.Background()
 	store, db := copiedTo(t)
-	if err := hostid.WriteAdopt(db, hostid.NewMachine); err != nil {
+	if err := request(t, store, db, hostid.NewMachine); err != nil {
 		t.Fatal(err)
 	}
 	request, _ := os.ReadFile(hostid.AdoptPath(db))
@@ -144,7 +154,7 @@ func TestARequestIsForItsOwnDatabase(t *testing.T) {
 	ctx := context.Background()
 	store, db := copiedTo(t)
 	other := filepath.Join(filepath.Dir(db), "other.db")
-	if err := hostid.WriteAdopt(other, hostid.ReplaceMachine); err != nil {
+	if err := request(t, store, other, hostid.ReplaceMachine); err != nil {
 		t.Fatal(err)
 	}
 	if got := hostGuard(ctx, store, db); got == "" {
@@ -172,7 +182,7 @@ func TestARequestMadeOnAnotherMachineIsNotApplied(t *testing.T) {
 	ctx := context.Background()
 	store, db := copiedTo(t)
 	onMachine(t, "machine-c", nil)
-	if err := hostid.WriteAdopt(db, hostid.ReplaceMachine); err != nil {
+	if err := request(t, store, db, hostid.ReplaceMachine); err != nil {
 		t.Fatal(err)
 	}
 	onMachine(t, "machine-b", nil)
@@ -195,7 +205,7 @@ func TestARequestOnTheOwnerKeepsTheRelay(t *testing.T) {
 	onMachine(t, "machine-a", nil)
 	hostGuard(ctx, store, db)
 	epoch, _ := store.StoreEpoch(ctx)
-	if err := hostid.WriteAdopt(db, hostid.NewMachine); err != nil {
+	if err := request(t, store, db, hostid.NewMachine); err != nil {
 		t.Fatal(err)
 	}
 	if got := hostGuard(ctx, store, db); got != "" {
@@ -214,5 +224,59 @@ func TestTheRefusalNamesACustomDatabase(t *testing.T) {
 	store, db := copiedTo(t)
 	if got := hostGuard(context.Background(), store, db); !strings.Contains(got, "--db "+db) {
 		t.Fatalf("refusal %q does not name the database %s", got, db)
+	}
+}
+
+// A request made for the install that was at this path is not applied to
+// another database restored over it before the daemon starts; nor is one
+// from before requests were bound to an install.
+func TestARequestForAnotherInstallIsNotApplied(t *testing.T) {
+	for name, line := range map[string]func(sealed string) string{
+		"another install": func(sealed string) string {
+			return hostid.ReplaceMachine + " " + sealed + " 00112233445566778899aabbccddeeff\n"
+		},
+		"unbound": func(sealed string) string { return hostid.ReplaceMachine + " " + sealed + "\n" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			store, db := copiedTo(t)
+			sealed, err := hostid.Seal("machine-b")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(hostid.AdoptPath(db), []byte(line(sealed)), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if got := hostGuard(ctx, store, db); got == "" {
+				t.Fatal("a request for another install adopted this database")
+			}
+			if owner, _ := store.HostFingerprint(ctx); hostid.Matches(owner, "machine-b") {
+				t.Fatal("this machine was recorded on a request for another install")
+			}
+			if _, err := os.Stat(hostid.AdoptPath(db)); !os.IsNotExist(err) {
+				t.Fatal("the request for another install was kept")
+			}
+		})
+	}
+}
+
+// A database that never joined the relay has no install id until the guard
+// gives it one, so a copy of a local-only daemon can be settled too.
+func TestALocalOnlyCopyGetsAnInstallIDToSettle(t *testing.T) {
+	ctx := context.Background()
+	store, db := guardStore(t)
+	if id, _ := store.InstallID(ctx); id != "" {
+		t.Fatalf("a fresh database already has install id %q", id)
+	}
+	onMachine(t, "machine-a", nil)
+	hostGuard(ctx, store, db)
+	id, _ := store.InstallID(ctx)
+	if id == "" {
+		t.Fatal("the guard left the database without an install id")
+	}
+	// Created once (INSERT OR IGNORE): every later start keeps it.
+	hostGuard(ctx, store, db)
+	if again, _ := store.InstallID(ctx); again != id {
+		t.Fatalf("a later start changed the install id: %s -> %s", id, again)
 	}
 }

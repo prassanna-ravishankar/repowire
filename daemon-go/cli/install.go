@@ -87,10 +87,7 @@ func runSetup(argv []string) int {
 		if a.bool(hostid.ReplaceMachine) {
 			mode = hostid.ReplaceMachine
 		}
-		// The service serves the default database: it is restarted only when
-		// the request is for that one, named neither here nor in this shell.
-		serviceDB := !dbGiven && os.Getenv("REPOWIRE_STATE_DB") == ""
-		return adoptThisMachine(mode, a.string("db", state.DefaultPath()), serviceDB)
+		return adoptThisMachine(mode, a.string("db", state.DefaultPath()))
 	}
 	if a.bool("git-hooks") {
 		if err := installGitHook(); err != nil {
@@ -150,16 +147,25 @@ func runSetup(argv []string) int {
 }
 
 // adoptThisMachine settles a state directory copied from another machine
-// (#1407): it leaves the request, sealed to this machine, beside the
-// database at dbPath for that database's daemon, which applies it at its
-// next start (it is the database's only writer). It restarts the service
-// only when serviceDB says the request is for the service's database.
-func adoptThisMachine(mode, dbPath string, serviceDB bool) int {
-	if err := hostid.WriteAdopt(dbPath, mode); err != nil {
-		if errors.Is(err, hostid.ErrUnavailable) {
-			fmt.Println("this machine's id cannot be read, so its daemon does not guard against a copied state directory and there is nothing to settle; a copy here needs a fresh state directory")
-			return 0
-		}
+// (#1407): it leaves the request beside the database at dbPath for that
+// database's daemon, which applies it at its next start (it is the
+// database's only writer). The request is bound to this machine and to the
+// install dbPath holds now, read without writing. It restarts nothing: from
+// outside, which daemon serves dbPath cannot be told for sure, and a restart
+// of the wrong one bounces the mesh for nothing.
+func adoptThisMachine(mode, dbPath string) int {
+	// Unguarded first: such a machine's daemon gives no database an install
+	// id, so asking for one would send the operator to a restart that
+	// cannot help.
+	if _, err := hostid.Raw(); err != nil {
+		fmt.Println("this machine's id cannot be read, so its daemon does not guard against a copied state directory and there is nothing to settle; a copy here needs a fresh state directory")
+		return 0
+	}
+	install, err := installID(dbPath)
+	if err != nil {
+		return fatal(err)
+	}
+	if err := hostid.WriteAdopt(dbPath, mode, install); err != nil {
 		return fatal(err)
 	}
 	if mode == hostid.NewMachine {
@@ -171,16 +177,27 @@ func adoptThisMachine(mode, dbPath string, serviceDB bool) int {
 	} else {
 		fmt.Println("this machine takes over the install it was copied from on its daemon's next start; stop the daemon on the old machine")
 	}
-	if !serviceDB {
-		fmt.Printf("restart the daemon that serves %s to apply it\n", dbPath)
-		return 0
+	if dbPath == state.DefaultPath() {
+		fmt.Println("restart the daemon to apply it (repowire daemon restart), then check the relay link: repowire status --check")
+	} else {
+		fmt.Printf("restart the daemon that serves %s to apply it, then check its relay link (its /health, relay.last_error)\n", dbPath)
 	}
-	if err := restartService(); err != nil {
-		fmt.Fprintln(os.Stderr, "repowire: restart the daemon to apply it (repowire daemon restart):", err)
-		return 1
-	}
-	fmt.Println("daemon restarted; check the relay link with: repowire status --check")
 	return 0
+}
+
+// installID is the install id the database at dbPath holds, read without
+// writing, beside its running daemon.
+func installID(dbPath string) (string, error) {
+	store, err := state.OpenReadOnly(dbPath)
+	if err != nil {
+		return "", fmt.Errorf("no state database to settle at %s: %w", dbPath, err)
+	}
+	defer func() { _ = store.Close() }()
+	id, err := store.InstallID(context.Background())
+	if err == nil && id == "" {
+		err = fmt.Errorf("%s has no install id yet: start its daemon once on this version, which gives it one, then run setup again", dbPath)
+	}
+	return id, err
 }
 
 func runtimeAvailable(name string) bool {
