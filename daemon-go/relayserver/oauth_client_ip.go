@@ -27,7 +27,9 @@ const (
 	proxyWorker = "cloudflare-worker"
 	// proxyRetiredGCLB was the Google load balancer mode, removed on
 	// 2026-12-17. An old config naming it runs in direct mode with a warning,
-	// never a refusal to start: optional config must not stop an upgrade.
+	// never a refusal to start: optional config must not stop an upgrade. The
+	// warning names the cost (one bucket, every pairing claim same-network),
+	// unlike an unusable mode that is still supported, which refuses.
 	proxyRetiredGCLB = "gclb"
 )
 
@@ -50,7 +52,7 @@ func newClientProxy(mode, edgeSecret string) (clientProxy, error) {
 	case "", proxyDirect:
 		return clientProxy{mode: proxyDirect}, nil
 	case proxyRetiredGCLB:
-		log.Printf("relay: WARNING: gclb proxy mode was removed; using direct, so client IPs come from the socket (unset REPOWIRE_RELAY_OAUTH_PROXY_MODE and REPOWIRE_RELAY_OAUTH_GCLB_FORWARDING_IP)")
+		log.Printf("relay: WARNING: gclb proxy mode was removed; using direct, so client IPs come from the socket. Behind a load balancer every caller then shares one rate-limit bucket and every pairing claim shows as on the owner's network; expose the relay directly, and unset REPOWIRE_RELAY_OAUTH_PROXY_MODE and REPOWIRE_RELAY_OAUTH_GCLB_FORWARDING_IP")
 		return clientProxy{mode: proxyDirect}, nil
 	case proxyWorker:
 		if len(edgeSecret) < minEdgeSecret || !headerToken(edgeSecret) {
