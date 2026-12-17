@@ -485,3 +485,73 @@ func TestARexRecordSurvivesALabelWithAColon(t *testing.T) {
 		t.Fatalf("proof = %+v", proof)
 	}
 }
+
+// After a rex server restart, a record moves to the new instance only when
+// the registration continues its peer and the block's locator and path still
+// match; anything else forgets it, as before (#1494).
+func TestARexRecordMovesToTheRestoredBlockOnlyForItsContinuation(t *testing.T) {
+	const block = "block:01a27fb9-8a0b-7afc-9340-08e7336abbac"
+	peerID := "peer-1"
+	for _, tc := range []struct {
+		name      string
+		continues Continuation
+		label     string
+		path      bool
+		want      bool
+	}{
+		{"continues", func(OwnershipRecord, *PlaceEvidence) bool { return true }, "work:proj", true, true},
+		{"no claim", nil, "work:proj", true, false},
+		{"another conversation", func(OwnershipRecord, *PlaceEvidence) bool { return false }, "work:proj", true, false},
+		{"moved tab", func(OwnershipRecord, *PlaceEvidence) bool { return true }, "work:other", true, false},
+		{"another path", func(OwnershipRecord, *PlaceEvidence) bool { return true }, "work:proj", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("REPOWIRE_CONFIG_DIR", t.TempDir())
+			path := t.TempDir()
+			evPath := path
+			if !tc.path {
+				evPath = t.TempDir()
+			}
+			ev := &PlaceEvidence{Kind: "rex", PlaceID: block, SessionName: "work", Label: tc.label, CurrentPath: evPath, RootPID: 900, Epoch: 2}
+			own := NewFileOwnership("test-host", func(proto.Pane) (*PlaceEvidence, error) { return ev, nil })
+			own.Record(OwnershipRecord{PaneID: block, Path: path, Backend: string(proto.AgentClaudeCode), Circle: "work",
+				Role: string(proto.RoleOrchestrator), TmuxSession: "work:proj", Machine: "test-host", PeerID: &peerID, ServerEpoch: 1})
+			proof := own.ValidateBootstrapContinuing(proto.Pane{ID: block}, tc.continues)
+			if !proof.OK {
+				t.Fatalf("proof = %+v", proof)
+			}
+			if got := proof.Record != nil; got != tc.want {
+				t.Fatalf("record kept = %v, want %v", got, tc.want)
+			}
+			// What a later bootstrap sees: the moved record under the new
+			// instance, or nothing.
+			again := own.ValidateBootstrap(proto.Pane{ID: block})
+			if kept := again.Record != nil; kept != tc.want {
+				t.Fatalf("stored record kept = %v, want %v", kept, tc.want)
+			}
+			if tc.want && (again.Record.ServerEpoch != 2 || again.Record.Role != string(proto.RoleOrchestrator)) {
+				t.Fatalf("moved record = %+v", again.Record)
+			}
+		})
+	}
+}
+
+// The carry changes only the epoch of the record as stored: a role change
+// that landed after the record was read is kept (#1494 review).
+func TestCarryingARexRecordKeepsARoleChangedMeanwhile(t *testing.T) {
+	t.Setenv("REPOWIRE_CONFIG_DIR", t.TempDir())
+	const block = "block:01a27fb9-8a0b-7afc-9340-08e7336abbac"
+	own := NewFileOwnership("test-host", func(proto.Pane) (*PlaceEvidence, error) { return nil, nil })
+	read := OwnershipRecord{PaneID: block, Path: "/p", Backend: string(proto.AgentClaudeCode), Role: string(proto.RoleOrchestrator), Machine: "test-host", ServerEpoch: 1}
+	own.Record(read)
+	changed := read
+	changed.Role = string(proto.RoleAgent)
+	own.Record(changed)
+	if got := own.carryRexRecord(block, read, 2); got.Role != string(proto.RoleAgent) || got.ServerEpoch != 2 {
+		t.Fatalf("carried = %+v", got)
+	}
+	// A record already moved (or replaced) under another instance is left.
+	if got := own.carryRexRecord(block, read, 3); got.ServerEpoch != 2 {
+		t.Fatalf("a stale carry moved the record: %+v", got)
+	}
+}

@@ -179,7 +179,8 @@ func (h *Hub) registerPeerImpl(r *http.Request, req RegisterPeerRequest, persist
 	}
 	role, circle, circleSource := req.Role, "", derefString(req.CircleSource)
 	if req.PaneID != nil && *req.PaneID != "" {
-		v := h.verifiedPaneIdentity(proto.PaneOf(derefString(req.TmuxSocket), *req.PaneID), backend, derefString(req.Path), derefString(req.Circle), req.Role)
+		claim := runtimeClaim{peerID: derefString(req.PeerID), session: derefString(runtimeSessionIDFromMetadata(req.Metadata)), agentPID: req.AgentPID}
+		v := h.verifiedPaneIdentity(proto.PaneOf(derefString(req.TmuxSocket), *req.PaneID), backend, derefString(req.Path), derefString(req.Circle), req.Role, claim)
 		if v.status != http.StatusOK {
 			return RegisterResponse{}, v.status, v.detail
 		}
@@ -320,11 +321,80 @@ type paneVerdict struct {
 	code    string
 }
 
-func (h *Hub) verifiedPaneIdentity(pane proto.Pane, backend proto.AgentType, path, requestedCircle string, requestedRole proto.PeerRole) paneVerdict {
+// runtimeClaim is what a registering runtime says of itself: the peer id its
+// pane's hint names, its session id and its agent pid. It proves nothing
+// alone; continuesRexPeer checks it against the registry and the place's
+// process tree.
+type runtimeClaim struct {
+	peerID   string
+	session  string
+	agentPID *int
+}
+
+// continuesRexPeer is the Continuation for a registration carrying claim: it
+// continues the peer a rex record was written for only when all of these
+// hold (any miss forgets the record, as before #1494): the peer (the
+// record's, else the claimed one; both, when both are named) was registered
+// from that block, is the record's backend and was bound to the same runtime
+// session (rex resumed the conversation, `claude --resume`), and the claimed
+// agent pid is alive inside the restored block's process tree. Same block
+// id, locator and path are checked by the store. A spawn's record names its
+// peer only once a kill or restart has proved it, so the claim usually names
+// it.
+func (h *Hub) continuesRexPeer(claim runtimeClaim) service.Continuation {
+	if claim.session == "" || claim.agentPID == nil || *claim.agentPID <= 0 || h.reg == nil {
+		return nil
+	}
+	return func(rec service.OwnershipRecord, ev *service.PlaceEvidence) bool {
+		id := claim.peerID
+		if rec.PeerID != nil {
+			if id != "" && id != *rec.PeerID {
+				return false
+			}
+			id = *rec.PeerID
+		}
+		if id == "" {
+			// The usual resume: the spawn hint is used up, so the hook claims
+			// no peer, and a spawn's record names none until a kill or
+			// restart proved it. The peer is then the one registered from
+			// this block in this conversation, when exactly one is.
+			id = h.blockSessionPeer(rec.PaneID, rec.Backend, claim.session)
+		}
+		if id == "" {
+			return false
+		}
+		p, ok := h.reg.GetPeer(proto.PeerID(id))
+		if !ok || p.PaneID == nil || *p.PaneID != rec.PaneID || string(p.Backend) != rec.Backend ||
+			derefString(runtimeSessionIDFromMetadata(p.Metadata)) != claim.session {
+			return false
+		}
+		return h.spawn.proc != nil && service.PaneRunsPeer(h.spawn.proc, ev, &proto.Peer{AgentPID: claim.agentPID})
+	}
+}
+
+// blockSessionPeer is the one peer of backend registered from place id
+// (any server: the record names the block, the store's own server) whose
+// runtime session is session, or "" when none or several are.
+func (h *Hub) blockSessionPeer(place, backend, session string) string {
+	found := ""
+	for _, p := range h.reg.GetAllPeers() {
+		if p.PaneID == nil || *p.PaneID != place || string(p.Backend) != backend ||
+			derefString(runtimeSessionIDFromMetadata(p.Metadata)) != session {
+			continue
+		}
+		if found != "" {
+			return ""
+		}
+		found = string(p.PeerID)
+	}
+	return found
+}
+
+func (h *Hub) verifiedPaneIdentity(pane proto.Pane, backend proto.AgentType, path, requestedCircle string, requestedRole proto.PeerRole, claim runtimeClaim) paneVerdict {
 	if h.spawn == nil || h.spawn.svc == nil {
 		return paneVerdict{status: http.StatusForbidden, detail: "pane-backed runtime registration requires live tmux evidence"}
 	}
-	proof := h.spawn.svc.Ownership().ValidateBootstrap(pane)
+	proof := h.spawn.svc.Ownership().ValidateBootstrapContinuing(pane, h.continuesRexPeer(claim))
 	if !proof.OK || proof.Evidence == nil {
 		detail := "pane-backed runtime registration rejected: " + proof.Error
 		if proof.Hint != "" {

@@ -181,6 +181,9 @@ type PaneOwnership interface {
 	// instead of probing it again, so one proof reads a place once.
 	Seeing(id string, ev *PlaceEvidence) PaneOwnership
 	ValidateBootstrap(pane proto.Pane) OwnershipValidation
+	// ValidateBootstrapContinuing is ValidateBootstrap for a registration
+	// that may continue the peer a rex record was written for (#1494).
+	ValidateBootstrapContinuing(pane proto.Pane, continues Continuation) OwnershipValidation
 	ValidateForPeer(p *proto.Peer) OwnershipValidation
 	BackfillPeerID(p *proto.Peer, v OwnershipValidation)
 	SetRoleForPeer(p *proto.Peer, role proto.PeerRole) int
@@ -364,6 +367,24 @@ func (o *fileOwnership) UpdatePlacement(pane proto.Pane, tmuxSession, circle str
 // that predates tmux_socket) is taken to be on the daemon's own, as before:
 // registration is not destructive, and those clients have no other server.
 func (o *fileOwnership) ValidateBootstrap(pane proto.Pane) OwnershipValidation {
+	return o.ValidateBootstrapContinuing(pane, nil)
+}
+
+// Continuation says whether a registration on a rex block continues the peer
+// rec was written for, under ev, a later server instance than rec's: the
+// same conversation, resumed by rex in the restored block (#1494). The
+// caller holds what the store does not: the registering runtime's session
+// and agent pid, and the record's peer's session.
+type Continuation func(rec OwnershipRecord, ev *PlaceEvidence) bool
+
+// ValidateBootstrapContinuing is ValidateBootstrap, except that a rex record
+// from an earlier server instance moves to ev's instance, instead of being
+// forgotten, when continues says the registration continues its peer. Rex
+// restores a block under its id and resumes a Claude Code in it, so the
+// record (its role, and the proof kill and restart need) still describes
+// that agent. Anything short of continues, and a nil continues, forgets it
+// as before.
+func (o *fileOwnership) ValidateBootstrapContinuing(pane proto.Pane, continues Continuation) OwnershipValidation {
 	if pane.ID == "" {
 		return OwnershipValidation{Error: "missing_ownership", Hint: "Pane-backed registration requires a pane id."}
 	}
@@ -398,6 +419,13 @@ func (o *fileOwnership) ValidateBootstrap(pane proto.Pane) OwnershipValidation {
 	// live server is stale by construction; so is one naming a different tmux
 	// session. A window rename within the same session on the same server
 	// remains a fail-loud mismatch until UpdatePlacement has reconciled the proof.
+	if recordPredatesServer(rec, ev) && continues != nil && proto.IsRexBlock(paneID) && rec.ServerEpoch != 0 &&
+		ev.Epoch > rec.ServerEpoch && ev.Label == rec.TmuxSession && NormPath(ev.CurrentPath) == NormPath(rec.Path) && continues(rec, ev) {
+		if moved := o.carryRexRecord(paneID, rec, ev.Epoch); moved.ServerEpoch == ev.Epoch {
+			return OwnershipValidation{OK: true, Record: &moved, Evidence: ev}
+		}
+		return OwnershipValidation{OK: true, Evidence: ev}
+	}
 	if recordPredatesServer(rec, ev) || (tmuxSessionName(rec.TmuxSession) != "" && ev.SessionName != "" && !inSession(rec.TmuxSession, ev.SessionName)) {
 		o.Forget(o.local(paneID))
 		return OwnershipValidation{OK: true, Evidence: ev}
@@ -819,4 +847,24 @@ func writtenSinceStart(path string, pid int) bool {
 	}
 	started, ok := hooks.ProcessStartedAt(pid)
 	return ok && !info.ModTime().Before(started)
+}
+
+// carryRexRecord moves the record for rex block id from rec's server
+// instance to epoch and returns it as stored. Only the epoch changes, and
+// only while the stored record is still under rec's instance: a role change
+// that landed meanwhile is kept. The spawned mark is not carried: rex, not
+// Repowire, launched the resumed process, and the durable record is the
+// proof.
+func (o *fileOwnership) carryRexRecord(id string, rec OwnershipRecord, epoch float64) OwnershipRecord {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	records := o.loadLocked()
+	current, ok := records[id]
+	if !ok || current.ServerEpoch != rec.ServerEpoch {
+		return current
+	}
+	current.ServerEpoch = epoch
+	records[id] = current
+	o.saveLocked(records)
+	return current
 }
