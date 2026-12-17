@@ -625,14 +625,14 @@ export class Tenant extends DurableObject<Env> {
 		if (!this.budget.reserve(size)) return goError(429, "The relay is carrying too much for this account right now; try again shortly");
 		let response: Frame;
 		try {
-			const reply = new Promise<Frame>((resolve) => this.pending.set(id, { conn: to.conn.id, resolve }));
+			const reply = replyBy(deadline, (resolve) => this.pending.set(id, { conn: to.conn.id, resolve }));
 			const sent = send(to.ws, frame, text);
 			text = "";
 			if (!sent) {
 				this.pending.delete(id);
 				return goError(502, "Failed to reach daemon");
 			}
-			response = await Promise.race([reply, scheduler.wait(deadline).then((): Frame => ({ type: "timeout" }))]);
+			response = await reply;
 			this.pending.delete(id);
 		} finally {
 			this.budget.release(size);
@@ -755,6 +755,9 @@ export class Tenant extends DurableObject<Env> {
 	// answer on its way back.
 	private async cross(work: Work, src: Conn, sourceId: string, frame: Frame): Promise<Answer> {
 		work.running.set(sourceId, "");
+		// Taken off the frame first, so no answer below leaves it reachable.
+		let body = stringValue(frame.body);
+		delete frame.body;
 		const machine = stringValue(frame.machine);
 		const route = stringValue(frame.path);
 		if (!machine || machine === src.daemon) return answer(400, "machine must name another machine");
@@ -764,10 +767,10 @@ export class Tenant extends DurableObject<Env> {
 		const deadline = Date.now() + this.machineDeadlineMs;
 		const id = "mreq_" + crypto.randomUUID().replaceAll("-", "");
 		// The body passes through as the source sent it: never decoded here.
-		let text = remoteRequest(id, src.daemon, stringValue(frame.method), route, stringValue(frame.body), deadline);
-		delete frame.body;
+		let text = remoteRequest(id, src.daemon, stringValue(frame.method), route, body, deadline);
+		body = "";
 		if (byteLength(text) > proto.RelayFrameLimit) return answer(413, "request is larger than the tunnel carries");
-		const reply = new Promise<Frame>((resolve) => this.pending.set(id, { conn: to.conn.id, resolve }));
+		const reply = replyBy(deadline - Date.now(), (resolve) => this.pending.set(id, { conn: to.conn.id, resolve }));
 		work.running.set(sourceId, id);
 		const sent = send(to.ws, {}, text);
 		text = "";
@@ -775,7 +778,7 @@ export class Tenant extends DurableObject<Env> {
 			this.pending.delete(id);
 			return answer(502, "machine disconnected");
 		}
-		const response = await Promise.race([reply, scheduler.wait(deadline - Date.now()).then((): Frame => ({ type: "timeout" }))]);
+		const response = await reply;
 		this.pending.delete(id);
 		if (response.type === "timeout") return answer(504, "machine did not respond in time");
 		if (response.type === SOURCE_GONE) return answer(502, "source disconnected");
@@ -901,6 +904,21 @@ export class Tenant extends DurableObject<Env> {
 			entry.stream?.close();
 		}
 	}
+}
+
+// replyBy is a request's answer, or a timeout frame once ms pass, whichever
+// comes first: wait registers the resolver an answer arrives through. An
+// answer stops the timer. A Promise.race against scheduler.wait would leave
+// the losing timer holding the settled answer, body and all, until the
+// deadline (#1507).
+function replyBy(ms: number, wait: (resolve: (frame: Frame) => void) => void): Promise<Frame> {
+	return new Promise<Frame>((resolve) => {
+		const timer = setTimeout(() => resolve({ type: "timeout" }), Math.max(0, ms));
+		wait((frame) => {
+			clearTimeout(timer);
+			resolve(frame);
+		});
+	});
 }
 
 // send writes a frame to a daemon's socket, reporting whether it went: a

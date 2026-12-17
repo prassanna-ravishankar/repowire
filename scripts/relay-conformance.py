@@ -1119,12 +1119,16 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
                         if len(remotes) + len(answers()) >= n or alpha.task.done() or beta.task.done():
                             break
                         await asyncio.sleep(0.1)
-                    for m in remotes:
-                        await beta.ws.send(json.dumps({"type": "http_response", "request_id": m["request_id"], "status": 200, "body": payload}))
+                    try:
+                        for m in remotes:
+                            await beta.ws.send(json.dumps({"type": "http_response", "request_id": m["request_id"], "status": 200, "body": payload}))
+                    except websockets.ConnectionClosed:
+                        pass  # a reset mid-round: counted below, and the next round still runs
                     for _ in range(600):
                         if len(answers()) >= n or alpha.task.done() or beta.task.done():
                             break
                         await asyncio.sleep(0.1)
+                    await asyncio.sleep(2)  # a reset as the last answer lands still shows
                     got = answers()
                     statuses = []
                     for b in range(n):
@@ -1138,8 +1142,11 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
                     alive = not alpha.task.done() and not beta.task.done()
                     return statuses, alive
                 finally:
-                    await alpha.close()
-                    await beta.close()
+                    for d in (alpha, beta):
+                        try:
+                            await d.close()
+                        except websockets.ConnectionClosed:
+                            pass
 
             for n in (4, 5):
                 rounds = [await crossing_round(n, i) for i in range(crossing_runs)]
