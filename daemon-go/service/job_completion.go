@@ -4,6 +4,7 @@ import (
 	"context"
 	"log"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/repowire/repowire/daemon-go/proto"
@@ -12,6 +13,23 @@ import (
 
 var workMarker = regexp.MustCompile(`\bwork-[0-9a-f]{12}`)
 var attemptMarker = regexp.MustCompile(`\battempt-[0-9a-f]{12}`)
+
+// dispatchHeader is a job_id or attempt_id line of a dispatch prompt.
+var dispatchHeader = regexp.MustCompile(`(?m)^[ \t]*(?:job_id: work|attempt_id: attempt)-[0-9a-f]{12}[ \t]*$`)
+
+// AskPreview is an ask's text as a reminder quotes it: one line, at most 150
+// characters, without a dispatch prompt's job_id and attempt_id lines. Only
+// the prompt's own delivery may start its fire: a reminder that quoted those
+// lines could arm a fire whose prompt was never taken (#1523). An ID an ask
+// names in its prose stays.
+func AskPreview(text string) string {
+	text = dispatchHeader.ReplaceAllString(text, "")
+	body := strings.Join(strings.Fields(text), " ")
+	if r := []rune(body); len(r) > 150 {
+		body = string(r[:149]) + "…"
+	}
+	return body
+}
 
 type JobCompletion struct {
 	store    *state.Store
