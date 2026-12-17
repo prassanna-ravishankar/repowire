@@ -68,7 +68,14 @@ type OwnershipRecord struct {
 	// start). The record proves the place only while that instance holds it.
 	// Zero for tmux, whose records are judged by CreatedAt.
 	ServerEpoch float64 `json:"server_epoch,omitempty"`
-	CreatedAt   float64 `json:"created_at"`
+	// RuntimeSession is the runtime session the place's agent last
+	// registered with (its hook's session id). It is what lets a rex record
+	// outlive its server instance: an agent rex resumes in the block
+	// registers with the same session (#1550). Empty for a record no agent
+	// has registered against, or one older than the field: such a record
+	// never continues.
+	RuntimeSession string  `json:"runtime_session,omitempty"`
+	CreatedAt      float64 `json:"created_at"`
 }
 
 // PeerAgentPIDs returns the agent pids known for p on paneID: its registered
@@ -146,6 +153,9 @@ func recordPredatesServer(rec OwnershipRecord, ev *PlaceEvidence) bool {
 // ownership_peer_mismatch, ownership_identity_mismatch, pane_not_live,
 // pane_identity_mismatch, ownership_unbound}.
 type OwnershipValidation struct {
+	// Carry is a rex record's move to the live server instance, staged
+	// by ValidateBootstrapClaiming for the caller to commit (#1550).
+	Carry    *RexCarry
 	OK       bool
 	Record   *OwnershipRecord
 	Evidence *PlaceEvidence
@@ -182,9 +192,17 @@ type PaneOwnership interface {
 	// reading, so it reads the place once.
 	Probing(probe func(proto.Pane) (*PlaceEvidence, error)) PaneOwnership
 	ValidateBootstrap(pane proto.Pane) OwnershipValidation
-	// ValidateBootstrapContinuing is ValidateBootstrap for a registration
-	// that may continue the peer a rex record was written for (#1494).
-	ValidateBootstrapContinuing(pane proto.Pane, continues Continuation) OwnershipValidation
+	// ValidateBootstrapClaiming is ValidateBootstrap for a registration that
+	// says which runtime it is, so a rex record from an earlier server
+	// instance can be judged for it (#1550).
+	ValidateBootstrapClaiming(pane proto.Pane, claim RuntimeClaim) OwnershipValidation
+	// CommitCarry moves a rex record to its new server instance once the
+	// registration it was judged for has been accepted.
+	CommitCarry(c RexCarry) bool
+	// BindRuntimeSession records session on pane's record, once a
+	// registration proved by it has been accepted; with onlyEmpty, only on
+	// a record that holds none yet.
+	BindRuntimeSession(pane proto.Pane, session string, onlyEmpty bool)
 	ValidateForPeer(p *proto.Peer) OwnershipValidation
 	BackfillPeerID(p *proto.Peer, v OwnershipValidation)
 	SetRoleForPeer(p *proto.Peer, role proto.PeerRole) int
@@ -249,6 +267,13 @@ func NewFileOwnership(selfMachine string, probe func(place proto.Pane) (*PlaceEv
 		proc:           NewProcessControl(),
 		local:          LocalPane,
 	}
+}
+
+// WithProcessControl sets the process table the store reads an agent's
+// liveness and tree from (a fake in tests).
+func (o *fileOwnership) WithProcessControl(proc ProcessControl) *fileOwnership {
+	o.proc = proc
+	return o
 }
 
 // Probing implements PaneOwnership.
@@ -362,24 +387,39 @@ func (o *fileOwnership) UpdatePlacement(pane proto.Pane, tmuxSession, circle str
 // that predates tmux_socket) is taken to be on the daemon's own, as before:
 // registration is not destructive, and those clients have no other server.
 func (o *fileOwnership) ValidateBootstrap(pane proto.Pane) OwnershipValidation {
-	return o.ValidateBootstrapContinuing(pane, nil)
+	return o.ValidateBootstrapClaiming(pane, RuntimeClaim{})
 }
 
-// Continuation says whether a registration on a rex block continues the peer
-// rec was written for, under ev, a later server instance than rec's: the
-// same conversation, resumed by rex in the restored block (#1494). The
-// caller holds what the store does not: the registering runtime's session
-// and agent pid, and the record's peer's session.
-type Continuation func(rec OwnershipRecord, ev *PlaceEvidence) bool
+// RuntimeClaim is what a registering runtime says of itself: its session id
+// and agent pid. It proves nothing alone; the store judges it against the
+// record and the place's live evidence.
+type RuntimeClaim struct {
+	Session  string
+	AgentPID int
+}
 
-// ValidateBootstrapContinuing is ValidateBootstrap, except that a rex record
-// from an earlier server instance moves to ev's instance, instead of being
-// forgotten, when continues says the registration continues its peer. Rex
-// restores a block under its id and resumes a Claude Code in it, so the
-// record (its role, and the proof kill and restart need) still describes
-// that agent. Anything short of continues, and a nil continues, forgets it
-// as before.
-func (o *fileOwnership) ValidateBootstrapContinuing(pane proto.Pane, continues Continuation) OwnershipValidation {
+// RexCarry is a rex record's move from server instance From to To (0: the
+// record is forgotten), staged by a bootstrap validation and committed once
+// the registry has accepted the registration it was judged for.
+type RexCarry struct {
+	PaneID   string
+	From, To float64
+}
+
+// ValidateBootstrapClaiming is ValidateBootstrap, except that a rex record
+// from an earlier server instance is judged for claim rather than forgotten
+// outright. rex restores a block under its id after a server restart and
+// resumes a Claude Code there; that agent registers with the session the
+// record holds. The judgement uses the record and the live block only:
+//   - no session in the claim: the record stays, pending, and grants this
+//     registration nothing (a ws connect, an MCP lazy registration);
+//   - the record's session, the claimed agent alive in the block's process
+//     tree, and the block's locator and path the record's: the record is
+//     returned under the new instance with OwnershipValidation.Carry, for the
+//     caller to commit once the registration is accepted;
+//   - anything else, including a record with no session: forgetting it is
+//     staged the same way.
+func (o *fileOwnership) ValidateBootstrapClaiming(pane proto.Pane, claim RuntimeClaim) OwnershipValidation {
 	if pane.ID == "" {
 		return OwnershipValidation{Error: "missing_ownership", Hint: "Pane-backed registration requires a pane id."}
 	}
@@ -414,20 +454,24 @@ func (o *fileOwnership) ValidateBootstrapContinuing(pane proto.Pane, continues C
 	// live server is stale by construction; so is one naming a different tmux
 	// session. A window rename within the same session on the same server
 	// remains a fail-loud mismatch until UpdatePlacement has reconciled the proof.
-	if recordPredatesServer(rec, ev) && continues != nil && proto.IsRexBlock(paneID) && rec.ServerEpoch != 0 &&
-		ev.Epoch > rec.ServerEpoch && ev.Label == rec.TmuxSession && NormPath(ev.CurrentPath) == NormPath(rec.Path) && continues(rec, ev) {
-		if moved := o.carryRexRecord(paneID, rec, ev.Epoch); moved.ServerEpoch == ev.Epoch {
-			return OwnershipValidation{OK: true, Record: &moved, Evidence: ev}
+	if proto.IsRexBlock(paneID) && rec.ServerEpoch != 0 && ev.Epoch > rec.ServerEpoch {
+		if claim.Session == "" {
+			// Nothing to judge by: pending for a registration that can,
+			// granting this one nothing. Every other proof refuses the
+			// record while it is from the old instance (#1546).
+			return OwnershipValidation{OK: true, Evidence: ev}
 		}
-		return OwnershipValidation{OK: true, Evidence: ev}
-	}
-	if continues == nil && proto.IsRexBlock(paneID) && rec.ServerEpoch != 0 && ev.Epoch > rec.ServerEpoch {
-		// No runtime session to judge by (a ws connect, an MCP lazy
-		// registration, before the resumed agent's SessionStart): the
-		// record stays for a registration that can judge it, and grants
-		// this one nothing. Every other proof refuses it while it is from
-		// the old instance (#1546).
-		return OwnershipValidation{OK: true, Evidence: ev}
+		if rec.RuntimeSession != "" && rec.RuntimeSession == claim.Session && claim.AgentPID > 0 &&
+			ev.Label == rec.TmuxSession && NormPath(ev.CurrentPath) == NormPath(rec.Path) &&
+			o.proc != nil && PaneRunsPeer(o.proc, ev, &proto.Peer{AgentPID: &claim.AgentPID}) {
+			moved := rec
+			moved.ServerEpoch = ev.Epoch
+			return OwnershipValidation{OK: true, Record: &moved, Evidence: ev, Carry: &RexCarry{PaneID: paneID, From: rec.ServerEpoch, To: ev.Epoch}}
+		}
+		// Another runtime in the block: the record goes, but only once
+		// this registration is accepted, so a refused one deletes nothing
+		// (#1570 review). Staged like a move, to no instance.
+		return OwnershipValidation{OK: true, Evidence: ev, Carry: &RexCarry{PaneID: paneID, From: rec.ServerEpoch}}
 	}
 	if recordPredatesServer(rec, ev) || (tmuxSessionName(rec.TmuxSession) != "" && ev.SessionName != "" && !inSession(rec.TmuxSession, ev.SessionName)) {
 		o.Forget(o.local(paneID))
@@ -865,22 +909,46 @@ func writtenSinceStart(path string, pid int) bool {
 	return ok && !info.ModTime().Before(started)
 }
 
-// carryRexRecord moves the record for rex block id from rec's server
-// instance to epoch and returns it as stored. Only the epoch changes, and
-// only while the stored record is still under rec's instance: a role change
-// that landed meanwhile is kept. The spawned mark is not carried: rex, not
-// Repowire, launched the resumed process, and the durable record is the
-// proof.
-func (o *fileOwnership) carryRexRecord(id string, rec OwnershipRecord, epoch float64) OwnershipRecord {
+// CommitCarry implements PaneOwnership. A carry to no instance forgets the
+// record. Otherwise only the epoch changes, and only
+// while the stored record is still under c.From: a role change that landed
+// meanwhile is kept, and a record moved or replaced since is left. The
+// spawned mark is not carried: rex, not Repowire, launched the resumed
+// process, and the durable record is the proof.
+func (o *fileOwnership) CommitCarry(c RexCarry) bool {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	records := o.loadLocked()
-	current, ok := records[id]
-	if !ok || current.ServerEpoch != rec.ServerEpoch {
-		return current
+	current, ok := records[c.PaneID]
+	if !ok || current.ServerEpoch != c.From {
+		return false
 	}
-	current.ServerEpoch = epoch
-	records[id] = current
+	if c.To == 0 {
+		delete(records, c.PaneID)
+		o.saveLocked(records)
+		return true
+	}
+	current.ServerEpoch = c.To
+	records[c.PaneID] = current
 	o.saveLocked(records)
-	return current
+	return true
+}
+
+// BindRuntimeSession implements PaneOwnership: pane's record keeps the
+// session its agent last registered with (a /clear starts a new one).
+func (o *fileOwnership) BindRuntimeSession(pane proto.Pane, session string, onlyEmpty bool) {
+	// The bootstrap rule: a pane with no socket was proved as the daemon's own.
+	if session == "" || (pane.Socket != "" && !o.ownServer(pane)) {
+		return
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	records := o.loadLocked()
+	rec, ok := records[pane.ID]
+	if !ok || rec.RuntimeSession == session || (onlyEmpty && rec.RuntimeSession != "") {
+		return
+	}
+	rec.RuntimeSession = session
+	records[pane.ID] = rec
+	o.saveLocked(records)
 }

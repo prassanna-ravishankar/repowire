@@ -260,6 +260,22 @@ func intFromAny(value any) int {
 // wsConnectFrame is the ws-hook's connect frame before its tmux and
 // identity details: it names the hook's protocol version and its binary's
 // build, which rehook compares with the daemon's (#703).
+// sessionAgentPIDKey names, in pane metadata, the process SessionStart
+// registered hook_session_id for.
+const sessionAgentPIDKey = "session_agent_pid"
+
+// agentRuntimeSession is the runtime session SessionStart registered for
+// the agent pid in pane, from the pane's metadata while it is still that
+// agent's, else "" (#1550). It matches the process SessionStart recorded,
+// never agent_pid, which a reconnect rewrites.
+func agentRuntimeSession(pane proto.Pane, pid int) string {
+	meta := ReadPaneRuntimeMetadata(pane)
+	if pid <= 0 || intFromAny(meta[sessionAgentPIDKey]) != pid {
+		return ""
+	}
+	return stringValue(meta, "hook_session_id")
+}
+
 func wsConnectFrame(displayName, circle, backend, cwd, paneID, source string) map[string]any {
 	connect := map[string]any{
 		"type": "connect", "display_name": displayName, "circle": circle,
@@ -382,6 +398,9 @@ func RunWS() int {
 		}
 		if pid := reportedPID(session, agentPID); pid > 0 {
 			connect["agent_pid"] = pid
+			if s := agentRuntimeSession(pane, pid); s != "" {
+				connect["runtime_session"] = s
+			}
 		}
 		if model := os.Getenv("REPOWIRE_MODEL"); model != "" {
 			connect["model"] = model

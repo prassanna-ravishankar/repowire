@@ -325,6 +325,9 @@ type ConnectFrame struct {
 	ModelDetails map[string]any `json:"model_details,omitempty"`
 	AgentPID     *int           `json:"agent_pid,omitempty"`
 	PeerID       *PeerID        `json:"peer_id,omitempty"` // claimed on reconnect
+	// RuntimeSession is the agent's runtime session id, as its SessionStart
+	// registered it (#1550); absent from older hooks.
+	RuntimeSession *string `json:"runtime_session,omitempty"`
 	// NativeName is the runtime's own session name; it becomes the address.
 	NativeName *string `json:"native_name,omitempty"`
 	// HookEpoch is the epoch the connecting hook holds for its peer and pane
