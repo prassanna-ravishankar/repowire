@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/repowire/repowire/daemon-go/proto"
 	"github.com/repowire/repowire/daemon-go/rexcmd"
@@ -181,6 +182,9 @@ func (c rexContainer) Launch(cfg SpawnConfig) (SpawnResult, error) {
 		input, _ := json.Marshal(map[string]string{"data": script.Name() + "\r"})
 		_, err = rexcmd.Output("", "block", "call", "-s", placement.PaneID, "-b", placement.PaneID, "write", string(input))
 	}
+	if err == nil {
+		err = awaitLaunchTaken(script.Name(), placement.PaneID)
+	}
 	if err != nil {
 		_ = os.Remove(script.Name())
 		dropHint(cfg.Path, string(cfg.Backend), placement.PaneID)
@@ -197,6 +201,32 @@ func (c rexContainer) Launch(cfg SpawnConfig) (SpawnResult, error) {
 // simple command is exec'd directly: no sh exec's the last command of sh -c
 // for certain (dash does not). Anything else runs as tmux's respawn-pane runs
 // it, through exec sh -c, where the agent may stay the shell's child.
+// rexLaunchAck bounds how long Launch waits for the placeholder to take its
+// script: it is waiting on read, so it answers in milliseconds.
+var rexLaunchAck = 5 * time.Second
+
+// awaitLaunchTaken waits until the block's placeholder has taken the launch
+// script at path, which the script acknowledges by removing itself as its
+// first act (rexLaunchScript). rex accepting the write says only that rex
+// took the input: a placeholder that died, or a terminal that dropped the
+// line, would otherwise be reported as a launched agent with its ownership
+// recorded (#1499). Past the bound Launch removes the script itself; whichever
+// removal comes first decides, so a script taken at the last moment is still
+// a launch, and one removed here can no longer run.
+func awaitLaunchTaken(path, block string) error {
+	for deadline := time.Now().Add(rexLaunchAck); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+	}
+	if err := os.Remove(path); errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return fmt.Errorf("block %s did not take the launch within %s (its placeholder is gone or the input was dropped); nothing was started", block, rexLaunchAck)
+}
+
+// rexLaunchScript is the script the placeholder runs. Its first act, removing
+// itself, is also its acknowledgement to awaitLaunchTaken.
 func rexLaunchScript(command string) string {
 	line := "exec sh -c " + ShellQuote(command)
 	if simpleCommand(command) {
