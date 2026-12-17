@@ -193,6 +193,16 @@ func TestAnOpenEventStreamDoesNotHoldUpTheNextRequests(t *testing.T) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		fmt.Fprintf(w, "event: message\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/subscriptions/acknowledged\",\"params\":{\"for\":%s}}\n\n", req.ID)
 		w.(http.Flusher).Flush()
+		var sid string
+		_ = json.Unmarshal(req.ID, &sid)
+		if sid == "esc" { // asked as "\u0065sc", answered as "esc": one id
+			fmt.Fprint(w, "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":\"esc\",\"result\":{}}\n\n")
+			return
+		}
+		if sid == "split" { // one event over two data lines, then one cut off
+			fmt.Fprint(w, "event: message\ndata: {\"jsonrpc\":\"2.0\",\ndata: \"method\":\"notifications/x\",\"params\":{\"for\":\"split\"}}\n\ndata: {\"jsonrpc\":\"2.0\",\"id\":\"split\",\"res")
+			return
+		}
 		if string(req.ID) == `"answers"` { // the stream's own answer ends it
 			fmt.Fprintf(w, "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{}}\n\n", req.ID)
 			return
@@ -279,6 +289,27 @@ func TestAnOpenEventStreamDoesNotHoldUpTheNextRequests(t *testing.T) {
 	if !strings.Contains(got[0], "acknowledged") || !strings.Contains(got[1], "-32000") || !strings.Contains(got[1], "without an answer") {
 		t.Fatalf("a dropped stream = %q", got)
 	}
+	// An id is matched by value: its answer ends the stream with no error
+	// (one would arrive before the next stream's).
+	send(`{"jsonrpc":"2.0","id":"\u0065sc","method":"subscriptions/listen","params":{}}`)
+	if l := next(); !strings.Contains(l, "acknowledged") {
+		t.Fatalf("ack = %q", l)
+	}
+	if l := next(); l != `{"jsonrpc":"2.0","id":"esc","result":{}}` {
+		t.Fatalf("answer = %q", l)
+	}
+	// An event's data lines make one message on one line; an event the
+	// stream's end cuts off is dropped, and the stream gets the proxy's error.
+	send(`{"jsonrpc":"2.0","id":"split","method":"subscriptions/listen","params":{}}`)
+	if l := next(); strings.Contains(l, `"esc"`) || !strings.Contains(l, "acknowledged") {
+		t.Fatalf("ack = %q", l)
+	}
+	if l := next(); l != `{"jsonrpc":"2.0","method":"notifications/x","params":{"for":"split"}}` {
+		t.Fatalf("a two-line event = %q", l)
+	}
+	if l := next(); !strings.Contains(l, `"id":"split"`) || !strings.Contains(l, "-32000") {
+		t.Fatalf("after a cut-off event = %q", l)
+	}
 	feed.Close()
 	select {
 	case code := <-done:
@@ -290,7 +321,7 @@ func TestAnOpenEventStreamDoesNotHoldUpTheNextRequests(t *testing.T) {
 	}
 	// The cancelled stream wrote nothing after its cancel.
 	for l := range out {
-		if strings.Contains(l, `"sub"`) || strings.Contains(l, `"answers"`) {
+		if strings.Contains(l, `"sub"`) || strings.Contains(l, `"answers"`) || strings.Contains(l, `"esc"`) || strings.Contains(l, "split") {
 			t.Fatalf("after its cancel: %q", l)
 		}
 	}

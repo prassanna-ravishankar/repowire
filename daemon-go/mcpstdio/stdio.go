@@ -224,12 +224,22 @@ type openStreams struct {
 	wg     sync.WaitGroup
 }
 
+// idKey is a request id by value: "\u0041" and "A" are one id, the string
+// "1" and the number 1 are two.
 func idKey(id json.RawMessage) string {
-	var b bytes.Buffer
-	if json.Compact(&b, id) != nil {
+	var v any
+	dec := json.NewDecoder(bytes.NewReader(id))
+	dec.UseNumber()
+	if dec.Decode(&v) != nil {
 		return string(id)
 	}
-	return b.String()
+	switch v := v.(type) {
+	case string:
+		return "s:" + v
+	case json.Number:
+		return "n:" + v.String()
+	}
+	return string(id)
 }
 
 func (s *openStreams) open(id json.RawMessage, cancel context.CancelFunc, run func(context.Context)) {
@@ -282,16 +292,23 @@ func stream(ctx context.Context, body io.ReadCloser, request []byte, id json.Raw
 	scanner.Buffer(make([]byte, 64*1024), int(maxResponse))
 	var data [][]byte
 	answered := false
+	// An event is dispatched at its blank line, its data lines joined, and
+	// passed on as one compact line; one cut off by the stream's end is
+	// dropped, never written half.
 	flush := func() {
 		if len(data) == 0 {
 			return
 		}
-		msg := bytes.Join(data, []byte("\n"))
+		var msg bytes.Buffer
+		err := json.Compact(&msg, bytes.Join(data, []byte("\n")))
 		data = nil
-		if isRPCResponse(msg) && idKey(responseID(msg)) == idKey(id) {
+		if err != nil {
+			return // not a JSON-RPC message
+		}
+		if isRPCResponse(msg.Bytes()) && idKey(responseID(msg.Bytes())) == idKey(id) {
 			answered = true
 		}
-		writer.line(msg)
+		writer.line(msg.Bytes())
 	}
 	for scanner.Scan() {
 		line := scanner.Bytes()
@@ -302,7 +319,7 @@ func stream(ctx context.Context, body io.ReadCloser, request []byte, id json.Raw
 			data = append(data, bytes.Clone(bytes.TrimPrefix(bytes.TrimPrefix(line, []byte("data:")), []byte(" "))))
 		}
 	}
-	flush()
+	// The stream's end without a blank line cuts its last event off.
 	if answered || ctx.Err() != nil {
 		return
 	}
