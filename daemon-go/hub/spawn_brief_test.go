@@ -94,14 +94,28 @@ func TestOnlyTheSpawnSeedSetsBrief(t *testing.T) {
 		ast.Inspect(file, func(n ast.Node) bool {
 			switch n := n.(type) {
 			case *ast.KeyValueExpr:
-				if key, ok := n.Key.(*ast.Ident); ok && key.Name == "Brief" {
+				if key, ok := n.Key.(*ast.Ident); ok && (key.Name == "Brief" || key.Name == "brief") {
 					if v, ok := n.Value.(*ast.Ident); !ok || v.Name != "false" {
 						setters = append(setters, rel)
 					}
 				}
 			case *ast.AssignStmt:
 				for _, lhs := range n.Lhs {
-					if sel, ok := lhs.(*ast.SelectorExpr); ok && sel.Sel.Name == "Brief" {
+					switch lhs := lhs.(type) {
+					case *ast.SelectorExpr: // x.Brief = ...
+						if lhs.Sel.Name == "Brief" || lhs.Sel.Name == "brief" {
+							setters = append(setters, rel)
+						}
+					case *ast.IndexExpr: // frame[proto.BriefKey] = ..., frame["brief"] = ...
+						if isBriefKey(lhs.Index) {
+							setters = append(setters, rel)
+						}
+					}
+				}
+			case *ast.CallExpr: // holdSpawnSeed(..., true), messageMetadata(msg, pull, true)
+				fn, method := n.Fun.(*ast.SelectorExpr)
+				if (method && fn.Sel.Name == "holdSpawnSeed") || isIdent(n.Fun, "messageMetadata") {
+					if last, ok := n.Args[len(n.Args)-1].(*ast.Ident); ok && last.Name == "true" {
 						setters = append(setters, rel)
 					}
 				}
@@ -113,9 +127,12 @@ func TestOnlyTheSpawnSeedSetsBrief(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The seed (and an ACP spawn's opening message) sets it; Notify carries it to its MessageRef; the Stop drain
-	// copies it from the queued delivery the daemon wrote.
-	want := []string{"hub/acp_spawn.go", "hub/routes_session.go", "hub/spawn_seed.go", "service/delivery.go"}
+	// Every setter, once per site: the spawn route holds its seed as a brief
+	// and the seed carries it to NotifyParams (spawn_seed.go: the field and
+	// its use); an ACP spawn's opening message; Notify's MessageRef and the
+	// queued copy's metadata (delivery.go); the frame stamp (router.go); the
+	// replayed frame (ws.go); the Stop drain's copy (routes_session.go).
+	want := []string{"hub/acp_spawn.go", "hub/routes_session.go", "hub/routes_spawn.go", "hub/spawn_seed.go", "hub/spawn_seed.go", "hub/ws.go", "service/delivery.go", "service/delivery.go", "service/router.go"}
 	if strings.Join(setters, ",") != strings.Join(want, ",") {
 		t.Fatalf("Brief is set in %v, want only %v", setters, want)
 	}
@@ -137,4 +154,22 @@ func TestAQueuedBriefReplaysAsOne(t *testing.T) {
 	if frame, _ := h.queuedFrame(context.Background(), "repow-default-bbbb", "beta", d); frame[proto.BriefKey] != nil || h.pendingDelivery(d).Brief {
 		t.Fatalf("an ordinary queued notify replays as a brief: %v", frame)
 	}
+}
+
+func isIdent(e ast.Expr, name string) bool {
+	id, ok := e.(*ast.Ident)
+	return ok && id.Name == name
+}
+
+// isBriefKey reports whether e names the brief frame field.
+func isBriefKey(e ast.Expr) bool {
+	switch e := e.(type) {
+	case *ast.SelectorExpr:
+		return e.Sel.Name == "BriefKey"
+	case *ast.Ident:
+		return e.Name == "BriefKey"
+	case *ast.BasicLit:
+		return e.Value == `"brief"`
+	}
+	return false
 }
