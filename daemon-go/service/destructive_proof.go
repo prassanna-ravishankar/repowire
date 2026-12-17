@@ -175,10 +175,7 @@ func derefStr(s *string) string {
 // that reading it is not stopped. A tmux place stops as before.
 func (s *SpawnService) StopPlace(id string, proven *PlaceEvidence) bool {
 	if proto.IsRexBlock(id) {
-		ev, err := rexEvidence(id)
-		if err != nil || ev == nil || proven == nil || ev.Epoch != proven.Epoch {
-			return false
-		}
+		return rexClose(id, proven)
 	}
 	return s.Container().Stop(id)
 }

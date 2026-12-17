@@ -194,15 +194,19 @@ func TestRexPlugLive(t *testing.T) {
 		}
 	}
 
-	// 4. Stop closes the block and ends its program; rex reports it gone and
+	// 4. A block is not closed by id alone, only with the evidence it was
+	// proven on; the close ends its program; rex reports it gone and
 	// the events watch hears the close. The emptied session stays, and the
 	// circle's next spawn opens its tab there.
 	for _, id := range []string{first.PaneID, second.PaneID, beside.PaneID} {
 		if gone, sure, err := PlaceGone(id); gone || !sure || err != nil {
 			t.Fatalf("live block %s: gone %v sure %v err %v", id, gone, sure, err)
 		}
-		if !plug.Stop(id) {
-			t.Fatalf("stop %s failed", id)
+		if plug.Stop(id) {
+			t.Fatalf("rex closed %s by id alone", id)
+		}
+		if !rexClose(id, plug.Probe(id)) {
+			t.Fatalf("close %s failed", id)
 		}
 		if gone, sure, _ := PlaceGone(id); !gone || !sure {
 			t.Fatalf("stopped block %s: gone %v sure %v", id, gone, sure)
@@ -229,8 +233,8 @@ func TestRexPlugLive(t *testing.T) {
 	if ev3 := waitProbe(t, plug, again.PaneID, "sleep"); ev3.SessionName != circle {
 		t.Fatalf("reuse of the empty session: %+v", ev3)
 	}
-	if !plug.Stop(again.PaneID) {
-		t.Fatal("stop after reuse failed")
+	if !rexClose(again.PaneID, plug.Probe(again.PaneID)) {
+		t.Fatal("close after reuse failed")
 	}
 	if s2, _, _ := rexSession(circle); s2 != session {
 		t.Fatalf("the circle got session %q, want the reused %q", s2, session)
@@ -331,7 +335,10 @@ func TestRexPlugLiveRestart(t *testing.T) {
 	if proc.Alive(agent) || PaneRunsPeer(proc, after, peer) {
 		t.Fatalf("the pre-restart agent %d still runs in the restored block (root %d)", agent, after.RootPID)
 	}
-	if !plug.Stop(res.PaneID) {
-		t.Fatal("stop failed")
+	if rexClose(res.PaneID, before) {
+		t.Fatal("closed the restored block on evidence from before the restart")
+	}
+	if !rexClose(res.PaneID, after) {
+		t.Fatal("close under the live instance failed")
 	}
 }

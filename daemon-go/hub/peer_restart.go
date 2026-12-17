@@ -613,6 +613,14 @@ func (h *Hub) planRestart(ctx context.Context, p *proto.Peer, req RestartPeerReq
 	if p.Circle == "" {
 		return plan, &RestartFailure{Reason: "missing_circle", Hint: "Peer has no circle to relaunch into."}
 	}
+	// The replacement goes beside the old place when it is visible, else
+	// where the configured plug puts it. In rex, refuse a relaunch that
+	// could not register there before touching the old runtime.
+	if inRex := svc.Container().Kind() == "rex"; (oldPane != nil && proto.IsRexBlock(plan.proof.PaneID)) || (oldPane == nil && inRex) {
+		if refusal := service.RexRefusal(p.Backend, plan.command); refusal != nil {
+			return plan, &RestartFailure{Reason: "rex_unsupported", Hint: fmt.Sprint(refusal.Detail)}
+		}
+	}
 
 	plan.spawn = service.SpawnConfig{
 		Path: cwd, Circle: p.Circle, Backend: p.Backend, Role: p.Role, PeerID: &p.PeerID,
@@ -703,6 +711,7 @@ func (h *Hub) runRestart(ctx context.Context, run *restartRun, plan *restartPlan
 	defer run.cancel()
 	svc := h.spawn.svc
 	reserved, restartID := "", run.snapshot().RestartID
+	reservedEpoch := 0.0 // the rex server instance the reservation was made under
 	// unfence: the old execution was not stopped by this restart (never
 	// signalled, or still alive), so its own future offline posts count again.
 	unfence := func() { h.spawn.restarts.unsupersede(plan.peer.PeerID, restartID) }
@@ -722,7 +731,7 @@ func (h *Hub) runRestart(ctx context.Context, run *restartRun, plan *restartPlan
 	// the reserved pane is the window's survivor and stays as a shell.
 	abandonReservation := func() {
 		if reserved != "" {
-			svc.Container().Stop(reserved)
+			svc.StopPlace(reserved, &service.PlaceEvidence{Epoch: reservedEpoch})
 		}
 	}
 	cleanup := context.WithoutCancel(ctx)
@@ -734,7 +743,7 @@ func (h *Hub) runRestart(ctx context.Context, run *restartRun, plan *restartPlan
 		fail(restartStagePrepare, "pane_reserve_failed", err.Error(), false)
 		return
 	}
-	plan.spawn, reserved = reservedCfg, reservedCfg.Reserved.PaneID
+	plan.spawn, reserved, reservedEpoch = reservedCfg, reservedCfg.Reserved.PaneID, reservedCfg.Reserved.Epoch
 	run.update(func(r *RestartResult) { r.NewPaneID, r.TmuxSession = reserved, reservedCfg.Reserved.TmuxSession })
 	if ctx.Err() != nil {
 		abandonReservation()

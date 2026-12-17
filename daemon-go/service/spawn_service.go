@@ -682,6 +682,28 @@ func writeHint(path, backend, circle, paneID string, role *string, peerID *proto
 	_ = os.WriteFile(target, blob, 0o644)
 }
 
+// dropHint takes back the queued hint for paneID (a launch that never
+// reached its place), so a later registration from the same path cannot
+// take it.
+func dropHint(path, backend, paneID string) {
+	target := hintPath(path, backend)
+	queue := readHintQueue(target)
+	kept := queue[:0]
+	for _, hint := range queue {
+		if pane, _ := hint["pane_id"].(string); pane != paneID {
+			kept = append(kept, hint)
+		}
+	}
+	if len(kept) == len(queue) {
+		return
+	}
+	blob, err := json.Marshal(kept)
+	if err != nil {
+		return
+	}
+	_ = os.WriteFile(target, blob, 0o644)
+}
+
 // readHintQueue returns queued hint payloads, accepting the legacy single-dict
 // format (mirrors _read_hint_queue). A corrupt file is treated as empty.
 func readHintQueue(target string) []map[string]any {

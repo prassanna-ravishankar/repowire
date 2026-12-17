@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/repowire/repowire/daemon-go/proto"
+	"github.com/repowire/repowire/daemon-go/rexcmd"
 )
 
 // fakeRex is a rex on $REX_BIN_DIR answering from files a test rewrites:
@@ -250,9 +251,48 @@ func TestARexBlockIsClosedOnlyUnderItsProvenInstance(t *testing.T) {
 	if svc.StopPlace(block, nil) || rex.closed() {
 		t.Fatal("closed a rex block with no proven instance")
 	}
+	if plug.Stop(block) || svc.Container().Stop(block) || rex.closed() {
+		t.Fatal("rex closed a block by id alone")
+	}
 	rex.set(t, rex.who, `{"endpoint":"unix:///run/rex/server.sock","started_at":"2026-12-17T00:28:32Z"}`)
+	if plug.Stop(block) || rex.closed() {
+		t.Fatal("rex closed a block by id alone, under its proven instance")
+	}
 	if !svc.StopPlace(block, proven) || !rex.closed() {
 		t.Fatal("did not close the block under the instance it was proven in")
+	}
+}
+
+// rexClose is the only code that closes a rex block, and StopPlace the only
+// caller of it: no caller, now or later, closes a block without the evidence
+// it was proven on (Codex review of #1487, round 7).
+func TestOnlyStopPlaceClosesARexBlock(t *testing.T) {
+	closes, callers := map[string]int{}, map[string]int{}
+	err := filepath.WalkDir("..", func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			return err
+		}
+		src, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		if n := strings.Count(string(src), "block.close"); n > 0 && !strings.HasSuffix(path, "rexcmd/rexcmd.go") {
+			closes[path] += n
+		}
+		if n := strings.Count(string(src), "rexClose("); n > 0 {
+			callers[path] += n
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rex, proof := filepath.Join("..", "service", "container_rex.go"), filepath.Join("..", "service", "destructive_proof.go")
+	if len(closes) != 1 || closes[rex] != 1 {
+		t.Errorf("block.close outside rexClose: %v", closes)
+	}
+	if len(callers) != 2 || callers[rex] != 1 || callers[proof] != 1 {
+		t.Errorf("rexClose called outside StopPlace: %v", callers)
 	}
 }
 
@@ -270,6 +310,30 @@ func TestARexLaunchRefusesABlockReservedUnderAnotherInstance(t *testing.T) {
 	calls, _ := os.ReadFile(rex.calls)
 	if err == nil || !strings.Contains(err.Error(), "restarted") || strings.Contains(string(calls), "write") {
 		t.Fatalf("launch into a block reserved under another instance: %v; calls:\n%s", err, calls)
+	}
+}
+
+// A launch leaves its spawn hint only once its block took the script: one
+// refused before (another server instance) or whose hand-over failed leaves
+// none for a later registration in the project to take (Codex review of
+// #1487, round 7).
+func TestAFailedRexLaunchLeavesNoHint(t *testing.T) {
+	t.Setenv("REPOWIRE_CACHE_DIR", t.TempDir())
+	const block = "block:01a27fb9-8a0b-7afc-9340-08e7336abbac"
+	rex := fakeRexBin(t) // answers no "write": the hand-over fails
+	rex.set(t, rex.who, `{"endpoint":"unix:///run/rex/server.sock","started_at":"2026-12-17T03:00:00Z"}`)
+	now, err := rexcmd.Started("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := t.TempDir()
+	queued := func() []map[string]any { return readHintQueue(hintPath(path, string(proto.AgentCodex))) }
+	writeHint(path, string(proto.AgentCodex), "c", "block:other", nil, nil, false) // another spawn's
+	for _, epoch := range []float64{now - 60, now} {
+		_, err := NewRexContainer().Launch(SpawnConfig{Path: path, Circle: "c", Backend: proto.AgentCodex, Command: "codex", Reserved: &PanePlacement{PaneID: block, Epoch: epoch}})
+		if hints := queued(); err == nil || len(hints) != 1 || hints[0]["pane_id"] != "block:other" {
+			t.Fatalf("reserved under %v: launch %v left hints %v, want only the other spawn's", epoch, err, hints)
+		}
 	}
 }
 

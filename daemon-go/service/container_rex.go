@@ -53,15 +53,8 @@ func (rexContainer) Kind() string { return "rex" }
 // it replaces; a window circle is one rex tab, window-<uuid>), else in a new
 // tab of the circle's session.
 func (c rexContainer) Reserve(cfg SpawnConfig) (PanePlacement, error) {
-	if cfg.Backend == proto.AgentPi || cfg.Backend == proto.AgentOpenCode {
-		// Their plugins name their place by $TMUX_PANE only, so in a rex
-		// block they would never register against it.
-		return PanePlacement{}, &SpawnError{Status: 422, Detail: string(cfg.Backend) + " cannot run in a rex block yet: its plugin knows only tmux panes. Spawn it with daemon.container: tmux."}
-	}
-	if cfg.Backend == proto.AgentClaudeCode && strings.Contains(cfg.Command, ClaudeChannelServer) {
-		// The channel server registers by $TMUX_PANE only, and in channel
-		// mode it is Claude's only registration.
-		return PanePlacement{}, &SpawnError{Status: 422, Detail: "Claude in channel mode (repowire setup --experimental-channels) cannot run in a rex block yet: the channel server knows only tmux panes. Spawn it with daemon.container: tmux."}
+	if refusal := RexRefusal(cfg.Backend, cfg.Command); refusal != nil {
+		return PanePlacement{}, refusal
 	}
 	// Read before the block exists: a launch that later reads the same
 	// instance knows no restart replaced the placeholder in between.
@@ -72,6 +65,22 @@ func (c rexContainer) Reserve(cfg SpawnConfig) (PanePlacement, error) {
 	placement, err := c.reserve(cfg)
 	placement.Epoch = epoch
 	return placement, err
+}
+
+// RexRefusal is the 422 for an agent that cannot register from a rex block,
+// launched by command: nil when it can.
+func RexRefusal(backend proto.AgentType, command string) *SpawnError {
+	switch {
+	case backend == proto.AgentPi || backend == proto.AgentOpenCode:
+		// Their plugins name their place by $TMUX_PANE only, so in a rex
+		// block they would never register against it.
+		return &SpawnError{Status: 422, Detail: string(backend) + " cannot run in a rex block yet: its plugin knows only tmux panes. Spawn it with daemon.container: tmux."}
+	case backend == proto.AgentClaudeCode && strings.Contains(command, ClaudeChannelServer):
+		// The channel server registers by $TMUX_PANE only, and in channel
+		// mode it is Claude's only registration.
+		return &SpawnError{Status: 422, Detail: "Claude in channel mode (repowire setup --experimental-channels) cannot run in a rex block yet: the channel server knows only tmux panes. Spawn it with daemon.container: tmux."}
+	}
+	return nil
 }
 
 func (rexContainer) reserve(cfg SpawnConfig) (PanePlacement, error) {
@@ -121,8 +130,9 @@ func (rexContainer) reserve(cfg SpawnConfig) (PanePlacement, error) {
 	return PanePlacement{PaneID: id, TmuxSession: cfg.Circle + ":" + name, DisplayName: name}, nil
 }
 
-// Launch writes the spawn hint, then hands the reserved block's placeholder
-// a script that runs the launch command.
+// Launch hands the reserved block's placeholder a script that runs the
+// launch command, with the spawn hint written once the block is known to be
+// the one reserved, and taken back if the hand-over fails.
 func (c rexContainer) Launch(cfg SpawnConfig) (SpawnResult, error) {
 	placement := cfg.Reserved
 	if placement == nil {
@@ -137,7 +147,6 @@ func (c rexContainer) Launch(cfg SpawnConfig) (SpawnResult, error) {
 		r := string(cfg.Role)
 		rolePtr = &r
 	}
-	writeHint(cfg.Path, string(cfg.Backend), cfg.Circle, placement.PaneID, rolePtr, cfg.PeerID, cfg.Message != nil)
 
 	// The server instance the block runs under keys its proof: the spawned
 	// mark and the ownership record prove the block only while the same
@@ -153,6 +162,7 @@ func (c rexContainer) Launch(cfg SpawnConfig) (SpawnResult, error) {
 		return SpawnResult{}, fmt.Errorf("the rex server restarted since block %s was reserved; not launching into the restored block", placement.PaneID)
 	}
 
+	writeHint(cfg.Path, string(cfg.Backend), cfg.Circle, placement.PaneID, rolePtr, cfg.PeerID, cfg.Message != nil)
 	script, err := os.CreateTemp("", "repowire-rex-launch-*.sh")
 	if err != nil {
 		return SpawnResult{}, fmt.Errorf("rex launch script: %w", err)
@@ -167,6 +177,7 @@ func (c rexContainer) Launch(cfg SpawnConfig) (SpawnResult, error) {
 	}
 	if err != nil {
 		_ = os.Remove(script.Name())
+		dropHint(cfg.Path, string(cfg.Backend), placement.PaneID)
 		return SpawnResult{}, fmt.Errorf("rex launch command: %w", err)
 	}
 	ensureRexWatch()
@@ -241,16 +252,30 @@ var shellWords = func() map[string]bool {
 	return m
 }()
 
-// Stop closes the block and ends what runs in it; true on success. Callers
-// prove ownership first. A circle's session the block leaves empty stays:
+// Stop refuses: a rex block id outlives a rex server restart, which restores
+// another process under it, so an id alone proves nothing. StopPlace closes
+// a block, with the evidence it was proven on (rexClose).
+func (rexContainer) Stop(id string) bool {
+	log.Printf("rex stop needs proven evidence: refusing to close %s by id alone", id)
+	return false
+}
+
+// rexClose is the only place a rex block is closed: only while the server
+// instance proven holds it, read again conclusively just before the close (a
+// restart since the proof restored another process under the id), and never
+// without proven evidence. A circle's session the block leaves empty stays:
 // rex keeps an empty session, has no destroy-if-empty, and a tab opened
 // between a check and a destroy would be closed unproven. The circle's next
 // spawn opens its tab there.
-func (rexContainer) Stop(id string) bool {
-	if !proto.IsRexBlock(id) {
+func rexClose(id string, proven *PlaceEvidence) bool {
+	if !proto.IsRexBlock(id) || proven == nil || proven.Epoch == 0 {
 		return false
 	}
-	_, err := rexcmd.Output("", "api", "call", "-s", id, "block.close", `{"block_id":"`+id+`"}`)
+	ev, err := rexEvidence(id)
+	if err != nil || ev == nil || ev.Epoch != proven.Epoch {
+		return false
+	}
+	_, err = rexcmd.Output("", "api", "call", "-s", id, "block.close", `{"block_id":"`+id+`"}`)
 	return err == nil
 }
 
