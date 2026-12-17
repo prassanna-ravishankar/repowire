@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -133,44 +136,93 @@ func TestACodexSpawnBehindAStuckOneIsRefusedAtTheDeadline(t *testing.T) {
 	}
 }
 
-// Through the spawn route: the second Codex spawn into a path launches only
-// after the first's runtime registered on its pane; a Claude spawn there does
-// not wait.
-func TestCodexSpawnsIntoOnePathLaunchOneAtATime(t *testing.T) {
-	withCodexSpawnWait(t, 5*time.Second)
+// lockedSpawnRegistry lets a test put peers on the mesh while spawns read it.
+type lockedSpawnRegistry struct {
+	*fakeSpawnRegistry
+	mu sync.Mutex
+}
+
+func (r *lockedSpawnRegistry) GetPeerByPane(pane proto.Pane) (*proto.Peer, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.fakeSpawnRegistry.GetPeerByPane(pane)
+}
+
+// register puts a live Codex peer on pane of socket and runs what
+// POST /peers runs for the gate after a registration.
+func (r *lockedSpawnRegistry) register(h *Hub, id, socket, pane string) {
+	p := peerWith(id, id, "mesh", proto.StatusOnline)
+	p.PaneID, p.TmuxSocket = &pane, &socket
+	r.mu.Lock()
+	r.peers = append(r.peers, p)
+	r.mu.Unlock()
+	h.codexSpawnRegistered(&pane)
+}
+
+func newGateHub(t *testing.T, hooksOnly bool) (*Hub, *lockedSpawnRegistry, string) {
+	t.Helper()
 	t.Setenv("REPOWIRE_CONFIG_DIR", t.TempDir())
 	t.Setenv("REPOWIRE_CACHE_DIR", t.TempDir())
+	codexHome := t.TempDir()
+	t.Setenv("CODEX_HOME", codexHome) // not the host's hooks.json
+	if hooksOnly {
+		if err := os.WriteFile(filepath.Join(codexHome, "hooks.json"), []byte(`{"cmd":"repowire hook session --backend=codex"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	root := t.TempDir()
 	tmux := &fakeTmux{
 		spawnResult: service.SpawnResult{DisplayName: "b-codex", TmuxSession: "mesh:b", PaneID: "%5"},
 		evidence:    map[string]*service.PlaceEvidence{"%5": {PlaceID: "%5"}, "%6": {PlaceID: "%6"}},
 	}
-	reg := &fakeSpawnRegistry{}
+	reg := &lockedSpawnRegistry{fakeSpawnRegistry: &fakeSpawnRegistry{}}
 	own := service.NewFileOwnership("test-host", tmux.Probe)
 	svc := newHermeticSpawnService(t, tmux, own, map[proto.AgentType]string{proto.AgentClaudeCode: "claude", proto.AgentCodex: "codex"}, []string{root})
 	h := &Hub{}
 	h.WithSpawn(svc, reg, service.NewAskTracker(0), "test-host", proto.CircleBoundarySession)
-	codex, claude := proto.AgentCodex, proto.AgentClaudeCode
-	spawn := func(backend *proto.AgentType) <-chan error {
-		done := make(chan error, 1)
-		go func() {
-			_, err := h.spawnPeer(context.Background(), SpawnRequest{Path: root, Backend: backend, Circle: "mesh"})
-			done <- err
-		}()
-		return done
-	}
+	return h, reg, root
+}
 
-	if err := within(t, spawn(&codex)); err != nil {
+func spawnAsync(h *Hub, root string, backend proto.AgentType) <-chan error {
+	done := make(chan error, 1)
+	go func() {
+		_, err := h.spawnPeer(context.Background(), SpawnRequest{Path: root, Backend: &backend, Circle: "mesh"})
+		done <- err
+	}()
+	return done
+}
+
+// Through the spawn route: the second Codex spawn into a path launches only
+// after the first's runtime registered on its pane in the daemon's own tmux
+// server; a peer on the same pane id of another server opens nothing, and a
+// Claude spawn there does not wait.
+func TestCodexSpawnsIntoOnePathLaunchOneAtATime(t *testing.T) {
+	withCodexSpawnWait(t, 5*time.Second)
+	h, reg, root := newGateHub(t, false)
+	if err := within(t, spawnAsync(h, root, proto.AgentCodex)); err != nil {
 		t.Fatal(err)
 	}
-	second := spawn(&codex)
+	second := spawnAsync(h, root, proto.AgentCodex)
 	notYet(t, second)
-	if err := within(t, spawn(&claude)); err != nil {
+	if err := within(t, spawnAsync(h, root, proto.AgentClaudeCode)); err != nil {
 		t.Fatalf("a Claude spawn waited: %v", err)
 	}
-	h.codexSpawns.paneSettled("%5") // the first Codex runtime's POST /peers
+	reg.register(h, "elsewhere", "/tmp/another-tmux-server", "%5")
+	notYet(t, second)
+	reg.register(h, "first-codex", service.TmuxServerSocket(), "%5")
 	if err := within(t, second); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Hooks-only Codex claims its hint by its own pane, so its spawns never wait.
+func TestHooksOnlyCodexSpawnsDoNotWait(t *testing.T) {
+	withCodexSpawnWait(t, 5*time.Second)
+	h, _, root := newGateHub(t, true)
+	for range 2 {
+		if err := within(t, spawnAsync(h, root, proto.AgentCodex)); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
@@ -268,5 +320,34 @@ func TestACancelledWaiterDoesNotTakeTheFreedPath(t *testing.T) {
 	g.mu.Unlock()
 	if held != nil {
 		t.Fatalf("the cancelled request holds the path (pane %q)", held.pane)
+	}
+}
+
+// The registration route is what lets the next spawn go: a real POST /peers
+// on the pending pane, judged by the real registry.
+func TestPostPeersOnThePendingPaneLetsTheNextCodexSpawnGo(t *testing.T) {
+	withCodexSpawnWait(t, 5*time.Second)
+	t.Setenv("REPOWIRE_CONFIG_DIR", t.TempDir())
+	path, pane := t.TempDir(), "%81"
+	tmux := &fakeTmux{evidence: map[string]*service.PlaceEvidence{pane: {PlaceID: pane, Label: "mesh:work", CurrentPath: path}}}
+	h := newTestHub(t)
+	h.WithSpawn(service.NewSpawnService(tmux, service.NewFileOwnership("test-host", tmux.Probe), nil, nil), h.reg, nil, "test-host", proto.CircleBoundarySession)
+	mux := http.NewServeMux()
+	h.Routes(mux)
+
+	release, err := h.codexSpawns.enter(context.Background(), path, neverSettled)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release(pane)
+	next := enterAsync(&h.codexSpawns, context.Background(), path, neverSettled)
+	notYet(t, next)
+	circle, socket := "mesh", service.TmuxServerSocket()
+	rec := postLifecycleJSON(t, mux, "/peers", RegisterPeerRequest{Name: "worker", Path: &path, PaneID: &pane, TmuxSocket: &socket, Backend: proto.AgentCodex, Circle: &circle})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("register: %d %s", rec.Code, rec.Body.String())
+	}
+	if err := within(t, next); err != nil {
+		t.Fatal(err)
 	}
 }

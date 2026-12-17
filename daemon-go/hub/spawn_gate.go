@@ -153,14 +153,32 @@ func (g *codexSpawnGate) paneSettled(pane string) {
 // spawn waiting on it goes on at once.
 func (h *Hub) CodexSpawnPaneGone(pane proto.Pane) { h.codexSpawns.paneSettled(pane.ID) }
 
+// codexSpawnRegistered lets a Codex spawn waiting on pane go on once a
+// registration put a live peer on it. The registry is the judge, not the
+// request: a pane id of another tmux server, or a pane the registry did not
+// assign, opens nothing.
+func (h *Hub) codexSpawnRegistered(pane *string) {
+	if pane == nil || *pane == "" || h.spawn == nil || h.spawn.reg == nil {
+		return
+	}
+	if h.paneOnMesh(*pane) {
+		h.codexSpawns.paneSettled(*pane)
+	}
+}
+
+// paneOnMesh reports whether a live peer holds the daemon's own pane.
+func (h *Hub) paneOnMesh(pane string) bool {
+	p, ok := h.spawn.reg.GetPeerByPane(service.LocalPane(pane))
+	return ok && p != nil && p.Status != proto.StatusOffline
+}
+
 // codexSpawnSettled reads whether the runtime spawned on pane registered,
 // or its pane is gone on its plug's (tmux's or rex's) own word, asked of the
 // container the spawn launched it with. No answer is neither.
 func (h *Hub) codexSpawnSettled(pane string) (registered, gone bool) {
-	place := service.LocalPane(pane)
-	if p, ok := h.spawn.reg.GetPeerByPane(place); ok && p != nil && p.Status != proto.StatusOffline {
+	if h.paneOnMesh(pane) {
 		return true, false
 	}
-	evidence, err := h.spawn.svc.Container().Probe(place)
+	evidence, err := h.spawn.svc.Container().Probe(service.LocalPane(pane))
 	return false, err == nil && evidence == nil
 }
