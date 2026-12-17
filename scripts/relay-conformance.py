@@ -353,7 +353,7 @@ async def mcp_bearer(http: httpx.AsyncClient, base: str, key: str) -> str:
     return g["access_token"]
 
 
-async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: str | None = None, mcp_test_auth: bool = False, only: set[str] | None = None) -> None:
+async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: str | None = None, mcp_test_auth: bool = False, only: set[str] | None = None, crossing_runs: int = 1) -> None:
     async with httpx.AsyncClient(base_url=base, timeout=60, follow_redirects=False) as http:
         key = desk = cookie = again = None
 
@@ -1088,6 +1088,69 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
             await alpha.close()
             await beta.close()
 
+        @section("crossing memory")
+        async def crossing_memory():
+            # #1507: a Tenant's isolate (128 MB) was killed when 3 or more 10 MiB
+            # crossings ran at once both ways, because every waiting crossing
+            # kept copies of its body the budget never counted. N concurrent
+            # 10 MiB machine_requests, each answered with 10 MiB, each round
+            # in its own tenant: every crossing is answered (200, or 429 past
+            # the body budget) and neither daemon's socket drops. A kill shows
+            # as both sockets closing 1006 with crossings unanswered. Only a
+            # deployed relay enforces the limit: run it there with
+            # --crossing-runs 10 (wrangler dev proves the shape, not the edge).
+            big = 10 << 20
+            payload = base64.b64encode(b"m" * big).decode()
+
+            async def crossing_round(n: int, i: int) -> tuple[list[int], bool]:
+                owner = new_key()
+                alpha = await Daemon(base, owner, f"mem-alpha-{n}-{i}", f"install-mem-alpha-{n}-{i}").connect()
+                beta = await Daemon(base, owner, f"mem-beta-{n}-{i}", f"install-mem-beta-{n}-{i}").connect()
+                try:
+                    for b in range(n):
+                        await alpha.ws.send(json.dumps({"type": "machine_request", "id": f"mem-{b}", "machine": f"mem-beta-{n}-{i}", "method": "POST", "path": "/remote/blob", "body": payload}))
+
+                    def answers() -> dict:
+                        return {m.get("id"): m for m in alpha.seen if m.get("type") == "machine_response"}
+
+                    remotes: list = []
+                    for _ in range(600):  # admitted ones reach beta; the rest are refused at once
+                        remotes = [m for m in beta.seen if m.get("type") == "remote_request"]
+                        if len(remotes) + len(answers()) >= n or alpha.task.done() or beta.task.done():
+                            break
+                        await asyncio.sleep(0.1)
+                    for m in remotes:
+                        await beta.ws.send(json.dumps({"type": "http_response", "request_id": m["request_id"], "status": 200, "body": payload}))
+                    for _ in range(600):
+                        if len(answers()) >= n or alpha.task.done() or beta.task.done():
+                            break
+                        await asyncio.sleep(0.1)
+                    got = answers()
+                    statuses = []
+                    for b in range(n):
+                        m = got.get(f"mem-{b}")
+                        if m is None:
+                            statuses.append(0)  # unanswered
+                        elif m.get("status") == 200 and len(base64.b64decode(m.get("body", ""))) == big:
+                            statuses.append(200)
+                        else:
+                            statuses.append(m.get("status") or -1)
+                    alive = not alpha.task.done() and not beta.task.done()
+                    return statuses, alive
+                finally:
+                    await alpha.close()
+                    await beta.close()
+
+            for n in (4, 5):
+                rounds = [await crossing_round(n, i) for i in range(crossing_runs)]
+                kills = sum(1 for st, alive in rounds if not alive or 0 in st)
+                if n == 4:
+                    ok = all(alive and st == [200] * n for st, alive in rounds)
+                    check("4 concurrent 10 MiB crossings both ways never reset the Tenant", ok, f"{crossing_runs} runs, {kills} reset: {[st for st, _ in rounds]}")
+                else:
+                    ok = all(alive and set(st) <= {200, 429} and st.count(200) >= 4 for st, alive in rounds)
+                    check("5 concurrent 10 MiB crossings: past the budget 429, never a reset", ok, f"{crossing_runs} runs, {kills} reset: {[st for st, _ in rounds]}")
+
         # ---- lane B (keys, pairing, shares): new sections below this line ----
         @section("limits")
         async def limits():
@@ -1662,6 +1725,7 @@ def main() -> None:
     p.add_argument("--apns-stub", type=int, metavar="PORT", help="run a stub APNs on this port (the relay's APNS_ENDPOINT must point at it) for the push checks")
     p.add_argument("--apns-key", metavar="PEM", help="the relay's throwaway APNs key, to verify its ES256 signature (needs --with cryptography)")
     p.add_argument("--mcp-test-auth", action="store_true", help="this run started the relay with MCP test auth (conformance/dev-vars.sh): skip the check that a relay key is refused as the MCP bearer")
+    p.add_argument("--crossing-runs", type=int, default=1, metavar="N", help="rounds of the crossing memory section (#1507): 10 against the native shadow")
     p.add_argument("--only", help="comma-separated section names: run just those (a drill, never a parity run)")
     p.add_argument("--access-dump", metavar="JSON", help="write the access matrix this relay answered (to read ACCESS_GO from a Go relay)")
     a = p.parse_args()
@@ -1672,7 +1736,7 @@ def main() -> None:
     if (a.issuer or a.relay) and not a.smoke:
         sys.exit("--issuer and --relay go with --smoke")
     url = a.url.rstrip("/")
-    asyncio.run(run_smoke(url, a.issuer or url, a.relay) if a.smoke else run_held(url) if a.held else run(url, a.idle, a.apns_stub, Path(a.apns_key).read_text() if a.apns_key else None, a.mcp_test_auth, set(a.only.split(",")) if a.only else None))
+    asyncio.run(run_smoke(url, a.issuer or url, a.relay) if a.smoke else run_held(url) if a.held else run(url, a.idle, a.apns_stub, Path(a.apns_key).read_text() if a.apns_key else None, a.mcp_test_auth, set(a.only.split(",")) if a.only else None, a.crossing_runs))
     failed = [n for n, ok, _ in RESULTS if not ok]
     print(f"\n{len(RESULTS) - len(failed)}/{len(RESULTS)} passed")
     if not a.expect:
