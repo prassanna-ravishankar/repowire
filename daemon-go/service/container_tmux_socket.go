@@ -68,7 +68,7 @@ func TmuxServerSocket() string {
 func tmuxServerUnread(err error, out []byte) error {
 	var exit *exec.ExitError
 	if errors.As(err, &exit) {
-		if _, none := tmuxNoServerAt(strings.TrimSpace(string(exit.Stderr))); none {
+		if len(tmuxNoServerAt(string(exit.Stderr))) > 0 {
 			return nil
 		}
 	}

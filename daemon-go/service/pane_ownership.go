@@ -227,10 +227,17 @@ type fileOwnership struct {
 // unanswered, so a record from before #1399 (no server named) does not hold
 // a kill retryable until a server starts (#1513). A discovery that got no
 // answer still probes, and so reads unanswered.
+//
+// The socket is read again after the discovery's outcome: a discovery that
+// succeeds between the two reads clears the outcome, and only the socket it
+// found tells that apart from "no server". A found socket stays found, so
+// the second read sees it (#1513 review).
 func (o *fileOwnership) probeOwn(id string) (*PlaceEvidence, error) {
 	pane := o.local(id)
 	if pane.Socket == "" && !proto.IsRexBlock(id) && LocalServerUnread() == nil {
-		return nil, nil
+		if pane = o.local(id); pane.Socket == "" {
+			return nil, nil
+		}
 	}
 	return o.probe(pane)
 }

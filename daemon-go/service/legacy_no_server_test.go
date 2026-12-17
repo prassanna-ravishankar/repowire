@@ -38,4 +38,20 @@ func TestALegacyRecordWithNoTmuxServerIsGone(t *testing.T) {
 	if v := own.ValidateForPeer(p); v.Unanswered == nil {
 		t.Fatalf("discovery unanswered: %+v, want unanswered", v)
 	}
+
+	// A discovery that succeeds between the socket's read and its outcome's
+	// clears the outcome: the found socket, read again, says a server runs,
+	// so the pane is read there, never taken as gone (#1513 review).
+	reads := 0
+	LocalServerSocket = func() string {
+		if reads++; reads == 1 {
+			return ""
+		}
+		return TestDaemonSocket
+	}
+	LocalServerUnread = func() error { return nil }
+	probed = 0
+	if v := own.ValidateForPeer(p); probed == 0 || v.OK {
+		t.Fatalf("a server found between the reads: %+v (probed %d), want the pane read", v, probed)
+	}
 }

@@ -335,44 +335,51 @@ func tmuxSaysGone(err error, socket string) bool {
 	if !errors.As(err, &exit) {
 		return false
 	}
-	path, ok := tmuxNoServerAt(strings.TrimSpace(string(exit.Stderr)))
-	return ok && socket != "" && proto.CanonicalSocket(path) == proto.CanonicalSocket(socket)
+	if socket == "" {
+		return false
+	}
+	for _, path := range tmuxNoServerAt(string(exit.Stderr)) {
+		if proto.CanonicalSocket(path) == proto.CanonicalSocket(socket) {
+			return true
+		}
+	}
+	return false
 }
 
-// tmuxNoServerAt is the socket path tmux found no server at, from its
+// tmuxNoServerAt is each reading of the socket path tmux found no server at, from its
 // diagnostic: "no server running on <path>" (Linux), or "error connecting
 // to <path> (No such file or directory)" or "(Connection refused)" (a socket
 // with no server). Any other connect error (a path that is not a socket, no
 // permission) is not one.
-func tmuxNoServerAt(stderr string) (string, bool) {
-	// tmux prints a socket path's newline as it is, so the whole diagnostic
-	// is read as one when it is one; a line only of a longer diagnostic whose
-	// whole is not (#1513). A newline path is then never cut at a line.
-	if path, ok := noServerLine(strings.TrimSpace(stderr)); ok {
-		return path, true
-	}
-	for _, line := range strings.Split(stderr, "\n") {
-		if path, ok := noServerLine(line); ok {
-			return path, true
+func tmuxNoServerAt(stderr string) []string {
+	// tmux prints a socket path's newline as it is, and something may follow
+	// its diagnostic (a wrapper's warning), so where the path ends is not in
+	// the text: every reading from the diagnostic's line through each later
+	// line is one, and the caller matches them against the socket it asked
+	// about (#1513).
+	lines := strings.Split(strings.TrimSpace(stderr), "\n")
+	var paths []string
+	for i, line := range lines {
+		if rest, ok := strings.CutPrefix(line, "no server running on "); ok {
+			for j := i; j < len(lines); j++ {
+				paths = append(paths, strings.TrimSpace(strings.Join(append([]string{rest}, lines[i+1:j+1]...), "\n")))
+			}
+			continue
+		}
+		rest, ok := strings.CutPrefix(line, "error connecting to ")
+		if !ok {
+			continue
+		}
+		for j := i; j < len(lines); j++ {
+			text := strings.TrimSpace(strings.Join(append([]string{rest}, lines[i+1:j+1]...), "\n"))
+			for _, why := range []string{" (No such file or directory)", " (Connection refused)"} {
+				if path, ok := strings.CutSuffix(text, why); ok {
+					paths = append(paths, path)
+				}
+			}
 		}
 	}
-	return "", false
-}
-
-func noServerLine(line string) (string, bool) {
-	if path, ok := strings.CutPrefix(line, "no server running on "); ok {
-		return strings.TrimSpace(path), true
-	}
-	rest, ok := strings.CutPrefix(line, "error connecting to ")
-	if !ok {
-		return "", false
-	}
-	for _, why := range []string{" (No such file or directory)", " (Connection refused)"} {
-		if path, ok := strings.CutSuffix(strings.TrimSpace(rest), why); ok {
-			return path, true
-		}
-	}
-	return "", false
+	return paths
 }
 
 // tmuxStderr is tmux's diagnostic in err, for an error message.
