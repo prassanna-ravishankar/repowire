@@ -1,7 +1,10 @@
 package service
 
 import (
+	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"strings"
 	"sync"
 	"time"
@@ -13,6 +16,9 @@ var ownTmuxSocket struct {
 	sync.Mutex
 	env, socket string
 	unknownAt   time.Time // when tmux last gave no answer for env
+	// unread is why tmux named no server: nil when it said none runs (an
+	// answer), else its failure (no answer).
+	unread error
 }
 
 // tmuxUnknownTTL is how long an unknown answer stands before tmux is asked
@@ -49,11 +55,36 @@ func TmuxServerSocket() string {
 	if err == nil {
 		socket = proto.CanonicalSocket(strings.TrimSpace(string(out)))
 	}
-	ownTmuxSocket.env, ownTmuxSocket.socket, ownTmuxSocket.unknownAt = env, socket, time.Time{}
+	ownTmuxSocket.env, ownTmuxSocket.socket, ownTmuxSocket.unknownAt, ownTmuxSocket.unread = env, socket, time.Time{}, nil
 	if socket == "" {
 		ownTmuxSocket.unknownAt = tmuxSocketNow()
+		ownTmuxSocket.unread = tmuxServerUnread(err, out)
 	}
 	return socket
+}
+
+// tmuxServerUnread is why a socket discovery named no server: nil when tmux
+// said no server runs, else the non-answer.
+func tmuxServerUnread(err error, out []byte) error {
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		if _, none := tmuxNoServerAt(strings.TrimSpace(string(exit.Stderr))); none {
+			return nil
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("tmux did not say which server is the daemon's: %w%s", err, tmuxStderr(err))
+	}
+	return fmt.Errorf("tmux gave an unreadable socket path: %q", out)
+}
+
+// LocalServerUnread is why LocalServerSocket names no server: nil when tmux
+// said none runs, else the error of a discovery that got no answer. Tests
+// replace it with LocalServerSocket.
+var LocalServerUnread = func() error {
+	ownTmuxSocket.Lock()
+	defer ownTmuxSocket.Unlock()
+	return ownTmuxSocket.unread
 }
 
 // LocalPane is place id on the daemon's own server: the tmux server every

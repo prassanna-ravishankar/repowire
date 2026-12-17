@@ -10,6 +10,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -296,6 +297,9 @@ func (rexContainer) Probe(place proto.Pane) (*PlaceEvidence, error) {
 // proof waits for an answer rather than reading it as gone.
 func rexEvidence(id string) (*PlaceEvidence, error) {
 	block, err := rexcmd.BlockOf("", id)
+	if errors.Is(err, rexcmd.ErrPlaceNotFound) {
+		return nil, nil // every session was read, and none has the window
+	}
 	if err != nil {
 		return nil, err
 	}

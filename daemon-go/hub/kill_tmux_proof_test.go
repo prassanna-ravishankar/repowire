@@ -154,6 +154,19 @@ func TestRestartRefusesAPaneTmuxDidNotAnswerFor(t *testing.T) {
 	}
 }
 
+// A definitive refusal (the pane is on another tmux server) stands as it is:
+// a pane read that gets no answer cannot turn it into a retry (#1496 review).
+func TestRestartKeepsADefinitiveRefusal(t *testing.T) {
+	f := newRestartFixture(t, map[proto.AgentType]string{proto.AgentClaudeCode: "claude"})
+	other := "/nonexistent-repowire-test/other/tmux-0/default"
+	f.peer.TmuxSocket = &other
+	f.rt.unreadable = errors.New("tmux did not answer for %10: signal: killed")
+	out := f.restart(t, RestartPeerRequest{})
+	if out.Failed == nil || out.Failed.Reason != "foreign_tmux_server" {
+		t.Fatalf("failed = %+v, want the foreign server refusal", out.Failed)
+	}
+}
+
 // Restart's wait for the old pane to go ends only on its own server's word
 // that it is gone: a server that stops answering after the kill-pane leaves
 // the wait to its bound, and nothing is launched (#1496).

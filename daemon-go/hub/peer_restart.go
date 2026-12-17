@@ -492,14 +492,11 @@ func (h *Hub) planRestart(ctx context.Context, p *proto.Peer, req RestartPeerReq
 
 	// Destructive authority is not guessed: a live runtime needs pane proof.
 	plan.proof = h.spawn.svc.DestructivePaneProof(h.spawn.proc, p)
-	if plan.proof.Retryable {
-		// The place did not answer: a second probe of it cannot change that,
-		// and may stall as long again.
-		detail := h.paneControlErrorDetail(p, plan.proof)
-		return plan, &RestartFailure{Reason: fmt.Sprint(detail["error"]), Hint: fmt.Sprint(detail["hint"])}
-	}
 	oldPane := plan.proof.Evidence
-	if oldPane == nil && plan.proof.PaneID != "" {
+	paneGone := plan.proof.ErrCode == "missing_pane" || plan.proof.ErrCode == "pane_not_live"
+	// The pane is read again only where its state decides the plan; any
+	// other refusal (rehook first, a foreign server) stands as it is.
+	if oldPane == nil && plan.proof.PaneID != "" && (plan.proof.OK || paneGone) {
 		ev, err := svc.Container().Probe(service.LocalPane(plan.proof.PaneID))
 		if err != nil {
 			detail := h.paneControlErrorDetail(p, service.UnansweredProof(p, plan.proof.PaneID, err))
@@ -522,7 +519,6 @@ func (h *Hub) planRestart(ctx context.Context, p *proto.Peer, req RestartPeerReq
 	}
 	pidVerified := plan.proof.OK && oldPane != nil && plan.pid > 0 && proc.Alive(plan.pid) &&
 		proc.InTree(plan.pid, oldPane.RootPID)
-	paneGone := plan.proof.ErrCode == "missing_pane" || plan.proof.ErrCode == "pane_not_live"
 	switch {
 	case pidVerified:
 		plan.exitMode = "sigterm"

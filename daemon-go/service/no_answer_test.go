@@ -3,6 +3,7 @@ package service
 import (
 	"errors"
 	"os"
+	"os/exec"
 	"strings"
 	"sync"
 	"testing"
@@ -16,6 +17,7 @@ type switchProbe struct {
 	mu   sync.Mutex
 	err  error
 	gone bool
+	n    int // probes asked
 }
 
 func (s *switchProbe) set(err error, gone bool) {
@@ -27,6 +29,7 @@ func (s *switchProbe) set(err error, gone bool) {
 func (s *switchProbe) probe(place proto.Pane) (*PlaceEvidence, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.n++
 	switch {
 	case s.err != nil:
 		return nil, s.err
@@ -64,16 +67,38 @@ func TestANonAnswerDecidesNothingInTheServiceLayer(t *testing.T) {
 		return own, sp
 	}
 	cases := map[string]func(t *testing.T){
-		"a recorded pane is not proven or called dead": func(t *testing.T) {
-			own, _ := setup(t)
+		"a recorded pane is not proven or called dead, and is asked once": func(t *testing.T) {
+			own, sp := setup(t)
+			sp.mu.Lock()
+			sp.n = 0
+			sp.mu.Unlock()
 			if v := own.ValidateForPeer(peer(true)); v.OK || !errors.Is(v.Unanswered, silent) || v.Record == nil || v.Record.PaneID != pane {
 				t.Fatalf("validate = %+v", v)
+			}
+			if sp.n != 1 {
+				t.Fatalf("the silent pane was asked %d times, want once", sp.n)
 			}
 		},
 		"a pane known only by ownership is not proven or called dead": func(t *testing.T) {
 			own, _ := setup(t)
 			if v := own.ValidateForPeer(peer(false)); v.OK || !errors.Is(v.Unanswered, silent) || v.Record == nil || v.Record.PaneID != pane {
 				t.Fatalf("validate = %+v", v)
+			}
+		},
+		"a stale pane read gone does not outweigh a candidate that did not answer": func(t *testing.T) {
+			own, sp := setup(t)
+			sp.set(nil, false)
+			stale := "%9"
+			own.probe = func(place proto.Pane) (*PlaceEvidence, error) {
+				if place.ID == stale {
+					return nil, nil
+				}
+				return nil, silent
+			}
+			p := peer(false)
+			p.PaneID = &stale
+			if v := own.ValidateForPeer(p); v.OK || !errors.Is(v.Unanswered, silent) || v.Record == nil || v.Record.PaneID != pane {
+				t.Fatalf("validate = %+v, want the unanswered candidate", v)
 			}
 		},
 		"a record is not pruned": func(t *testing.T) {
@@ -116,5 +141,45 @@ func TestANonAnswerDecidesNothingInTheServiceLayer(t *testing.T) {
 	}
 	for name, run := range cases {
 		t.Run(name, run)
+	}
+}
+
+// A rex window is gone only when rex listed every session and none has it; a
+// session that went unread is no answer (#1496 review).
+func TestARexWindowIsGoneOnlyOnACompleteListing(t *testing.T) {
+	dir := t.TempDir()
+	script := `#!/bin/sh
+case "$*" in
+*"ls --json"*) printf '{"sessions":[{"session_id":"session:1"}]}' ;;
+*"inspect session:1"*) if [ -e "` + dir + `/fail" ]; then echo "connection reset" >&2; exit 1; fi; printf '{"windows":[]}' ;;
+*) exit 2 ;;
+esac
+`
+	if err := os.WriteFile(dir+"/rex", []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("REX_BIN_DIR", dir)
+	if ev, err := rexEvidence("window:01a27fb9-0000-7000-8000-000000000000"); ev != nil || err != nil {
+		t.Fatalf("a window no session has = %+v %v, want gone", ev, err)
+	}
+	if err := os.WriteFile(dir+"/fail", nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if ev, err := rexEvidence("window:01a27fb9-0000-7000-8000-000000000000"); ev != nil || err == nil {
+		t.Fatalf("with a session unread = %+v %v, want no answer", ev, err)
+	}
+}
+
+// tmux saying no server runs is an answer; any other failure to name the
+// daemon's server is none (#1496 review).
+func TestTmuxServerUnread(t *testing.T) {
+	run := func(script string) ([]byte, error) { return exec.Command("sh", "-c", script).Output() }
+	out, err := run(`echo "no server running on /tmp/tmux-0/default" >&2; exit 1`)
+	if got := tmuxServerUnread(err, out); got != nil {
+		t.Fatalf("no server = %v, want an answer", got)
+	}
+	out, err = run(`echo "server exited unexpectedly" >&2; exit 1`)
+	if got := tmuxServerUnread(err, out); got == nil {
+		t.Fatal("a failure read as no server")
 	}
 }

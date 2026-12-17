@@ -280,17 +280,27 @@ func BlockOf(server, id string) (string, error) {
 	if err := json.Unmarshal(out, &list); err != nil {
 		return "", err
 	}
+	var unread error
 	for _, session := range list.Sessions {
 		view, err := Output(server, "session", "inspect", session.SessionID, "--json")
 		if err != nil {
+			unread = err
 			continue
 		}
 		if block := focusedBlock(view, id); block != "" {
 			return block, nil
 		}
 	}
-	return "", fmt.Errorf("rex window %s: not found", id)
+	if unread != nil {
+		// A session went unread: the window may be in it.
+		return "", fmt.Errorf("rex window %s: not in the sessions read: %w", id, unread)
+	}
+	return "", fmt.Errorf("rex window %s: %w", id, ErrPlaceNotFound)
 }
+
+// ErrPlaceNotFound is BlockOf's answer when rex listed every session and
+// none has the window: the window is gone, not unread.
+var ErrPlaceNotFound = errors.New("not found")
 
 // focusedBlock is window's focused block in a session view, or "".
 func focusedBlock(view []byte, window string) string {

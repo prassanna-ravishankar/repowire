@@ -75,12 +75,13 @@ func (realPaneProbe) HasRuntimeEvidence(p *proto.Peer) (bool, error) {
 		return false, nil
 	}
 	// The pane is read on its own recorded server. A peer that never named
-	// its server (an older hook) is taken to be on the daemon's, and with no
-	// daemon server identified its pane is no evidence, as before #1496.
+	// its server (an older hook) is taken to be on the daemon's: when tmux
+	// says no daemon server runs, its pane is gone; when tmux gave no answer,
+	// nothing is known.
 	pane := proto.PeerPane(p)
 	if pane.Socket == "" {
 		if pane = service.LocalPane(pane.ID); pane.Socket == "" && !proto.IsRexBlock(pane.ID) {
-			return false, nil
+			return false, service.LocalServerUnread()
 		}
 	}
 	ev, err := service.ProbePlace(pane)

@@ -427,7 +427,9 @@ func (o *fileOwnership) ValidateForPeer(p *proto.Peer) OwnershipValidation {
 	}
 	if p.PaneID != nil && *p.PaneID != "" {
 		v := o.validateDirect(p)
-		if v.OK {
+		if v.OK || v.Unanswered != nil {
+			// A pane whose server did not answer is not asked about again
+			// through the fallback: that would only stall as long again.
 			return v
 		}
 		direct = &v
@@ -436,7 +438,10 @@ func (o *fileOwnership) ValidateForPeer(p *proto.Peer) OwnershipValidation {
 	if adopted.OK {
 		o.BackfillPeerID(p, adopted)
 	}
-	if adopted.OK || direct == nil || adopted.Error == "ambiguous_ownership" {
+	// A candidate whose server did not answer may be the peer's live pane:
+	// that outweighs a failed direct read, or a stale pane read gone would
+	// let the peer be closed with its agent still running.
+	if adopted.OK || direct == nil || adopted.Error == "ambiguous_ownership" || adopted.Unanswered != nil {
 		return adopted
 	}
 	return *direct
