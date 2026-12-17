@@ -219,6 +219,9 @@ The hosted relay runs in `cloudflare-worker` mode.
 configured with it logs a warning and runs in `direct` mode, so client addresses
 come from the socket.
 Self-hosted defaults and local daemon MCP remain unchanged. Behind any other
-proxy or load balancer, use `direct`: the relay then limits by the proxy's
-address, since it believes no forwarding header it cannot verify. These addresses affect rate limiting
-only, never authentication or mesh identity.
+proxy or load balancer the relay believes no forwarding header, so `direct` sees
+only the proxy's address: every caller shares one registration and new-key
+bucket, and every pairing claim shows as on the owner's network (the
+`same_network` hint an owner reads before approving a device). Prefer exposing
+the relay directly. These addresses never decide authentication or mesh
+identity.

@@ -286,7 +286,8 @@ Each push names an environment per device (`sandbox` for development builds, `pr
 
 See [Relay MCP](../reference/relay-mcp.md) for the OAuth connection flow, remote tools, token refresh and revocation, and portable/Claude plugin installation. The remote surface is a scoped companion to the local daemon MCP tools.
 
-OAuth-enabled relay deployments run one relay process on a persistent database.
+OAuth-enabled relay deployments run one relay process on a database that
+outlives it (a volume, or on Cloudflare, Litestream's replica in R2).
 A restart briefly disconnects clients; durable grants survive, and daemons
 reconnect through their existing relay transport.
 
@@ -295,5 +296,4 @@ default) uses the socket address and ignores forwarding headers;
 `cloudflare-worker` believes the `CF-Connecting-IP` its Worker vouches for. Startup
 logs state the configured mode. Health checks, local daemon endpoints, and established MCP
 connections do not pass through the registration limiter. See the
-[relay MCP reference](../reference/relay-mcp.md) for header fallbacks and CIDR
-maintenance.
+[relay MCP reference](../reference/relay-mcp.md) for header fallbacks.

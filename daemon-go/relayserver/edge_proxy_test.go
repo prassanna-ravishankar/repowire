@@ -153,6 +153,15 @@ func TestWorkerProxyRegistrationBudgets(t *testing.T) {
 	if !limited {
 		t.Fatal("a rotating CF-Connecting-IP without the secret escaped the socket's budget")
 	}
+	// Exhausted registration buckets never touch health.
+	res, err := http.Get(server.URL + "/health")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("health after exhausted registration budgets: %d", res.StatusCode)
+	}
 }
 
 // TestUnusableProxyModeRefusesToStart: a proxy mode that is set but cannot
