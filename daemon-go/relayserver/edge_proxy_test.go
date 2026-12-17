@@ -167,7 +167,6 @@ func TestUnusableProxyModeRefusesToStart(t *testing.T) {
 		{"worker without secret", proxyWorker, ""},
 		{"worker with short secret", proxyWorker, testEdgeSecret[1:]},
 		{"worker with padded secret", proxyWorker, " " + testEdgeSecret},
-		{"the retired gclb mode", "gclb", ""},
 		{"unknown mode", "cloudflare", testEdgeSecret},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

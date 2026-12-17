@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"net/netip"
@@ -24,6 +25,10 @@ const (
 	// its own Worker, which vouches for the caller's CF-Connecting-IP with a
 	// shared secret (REPOWIRE_RELAY_EDGE_SECRET) in edgeSecretHeader.
 	proxyWorker = "cloudflare-worker"
+	// proxyRetiredGCLB was the Google load balancer mode, removed on
+	// 2026-12-17. An old config naming it runs in direct mode with a warning,
+	// never a refusal to start: optional config must not stop an upgrade.
+	proxyRetiredGCLB = "gclb"
 )
 
 // edgeSecretHeader carries the Worker's secret. The relay drops it at the
@@ -43,6 +48,9 @@ type clientProxy struct {
 func newClientProxy(mode, edgeSecret string) (clientProxy, error) {
 	switch mode {
 	case "", proxyDirect:
+		return clientProxy{mode: proxyDirect}, nil
+	case proxyRetiredGCLB:
+		log.Printf("relay: WARNING: gclb proxy mode was removed; using direct, so client IPs come from the socket (unset REPOWIRE_RELAY_OAUTH_PROXY_MODE and REPOWIRE_RELAY_OAUTH_GCLB_FORWARDING_IP)")
 		return clientProxy{mode: proxyDirect}, nil
 	case proxyWorker:
 		if len(edgeSecret) < minEdgeSecret || !headerToken(edgeSecret) {

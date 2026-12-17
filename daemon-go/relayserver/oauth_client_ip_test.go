@@ -3,7 +3,9 @@ package relayserver
 import (
 	"fmt"
 	"golang.org/x/time/rate"
+	"log"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 )
@@ -44,8 +46,6 @@ func TestOAuthProxyConfigurationAndIPv6Budgets(t *testing.T) {
 		mode, secret string
 		valid        bool
 	}{{"", "", true}, {"direct", "", true}, {"anything", "", false},
-		// The GCP load balancer mode is gone: it now refuses to start.
-		{"gclb", "", false},
 		{"cloudflare-worker", secret, true}, {"cloudflare-worker", "", false}, {"cloudflare-worker", secret[1:], false},
 		// A secret the header can't carry unchanged would never match.
 		{"cloudflare-worker", " " + secret, false}, {"cloudflare-worker", secret + "\n", false}, {"cloudflare-worker", secret[:10] + " " + secret[10:], false},
@@ -70,6 +70,25 @@ func TestOAuthProxyConfigurationAndIPv6Budgets(t *testing.T) {
 	}
 	if !l.allow(vouched("2001:db8:2::1")) {
 		t.Fatal("unrelated IPv6 network shared bucket")
+	}
+}
+
+// TestRetiredGCLBModeRunsDirect: a config from before the gclb mode's
+// removal still starts, in direct mode, and says so loudly. Forwarding
+// headers are then ignored.
+func TestRetiredGCLBModeRunsDirect(t *testing.T) {
+	var logged strings.Builder
+	log.SetOutput(&logged)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	p, err := newClientProxy("gclb", "")
+	if err != nil || p.mode != proxyDirect {
+		t.Fatalf("gclb: mode %q err %v, want direct and no error", p.mode, err)
+	}
+	if !strings.Contains(logged.String(), "gclb proxy mode was removed; using direct, so client IPs come from the socket") {
+		t.Fatalf("no warning logged: %q", logged.String())
+	}
+	if got := p.clientIP(proxyRequest("35.191.1.2:1234", []string{"172.64.1.2, 192.0.2.10"}, []string{"198.51.100.8"})); got != "35.191.1.2" {
+		t.Fatalf("retired gclb believed a forwarding header: %s", got)
 	}
 }
 

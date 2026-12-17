@@ -207,8 +207,7 @@ names a caller's address (`X-Forwarded-For`, `X-Forwarded-Proto`,
 daemon check reads an address the caller's side chose.
 
 A proxy mode that is set but unusable stops the relay from starting, with or
-without OAuth: an unknown mode (including `gclb`, the Google load balancer mode
-removed on 2026-12-17), or `cloudflare-worker` without a secret of at least 32 printable ASCII characters
+without OAuth: an unknown mode, or `cloudflare-worker` without a secret of at least 32 printable ASCII characters
 and no spaces. Falling back to socket addresses behind a proxy would put every
 caller in one rate-limit bucket. With no mode set the relay uses `direct`.
 
@@ -216,6 +215,9 @@ The same setting decides the address for the new-key limit, pairing claims and
 the network shown in refused-key logs.
 
 The hosted relay runs in `cloudflare-worker` mode.
+`gclb`, the Google load balancer mode, was removed on 2026-12-17: a relay still
+configured with it logs a warning and runs in `direct` mode, so client addresses
+come from the socket.
 Self-hosted defaults and local daemon MCP remain unchanged. Behind any other
 proxy or load balancer, use `direct`: the relay then limits by the proxy's
 address, since it believes no forwarding header it cannot verify. These addresses affect rate limiting
