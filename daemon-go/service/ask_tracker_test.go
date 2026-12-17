@@ -251,7 +251,7 @@ func TestWaitForAnswerInvalidDefaultFailsLoud(t *testing.T) {
 func TestWaitForResolutionTimeoutRecordsNothing(t *testing.T) {
 	tr := NewAskTracker(0)
 	cid := reg(t, tr, defaultAsk("alice", "bob"))
-	got, err := tr.WaitForResolution(context.Background(), cid, 20*time.Millisecond, true)
+	got, _, err := tr.WaitForResolution(context.Background(), cid, 20*time.Millisecond, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -274,7 +274,7 @@ func TestWaitForResolutionPullLastsAsLongAsAWaiter(t *testing.T) {
 	cid := reg(t, tr, defaultAsk("alice", "bob"))
 	long := make(chan struct{})
 	go func() {
-		_, _ = tr.WaitForResolution(context.Background(), cid, 2*time.Second, true)
+		_, _, _ = tr.WaitForResolution(context.Background(), cid, 2*time.Second, true)
 		close(long)
 	}()
 	deadline := time.Now().Add(time.Second)
@@ -287,7 +287,7 @@ func TestWaitForResolutionPullLastsAsLongAsAWaiter(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
-	if _, err := tr.WaitForResolution(context.Background(), cid, 10*time.Millisecond, true); err != nil {
+	if _, _, err := tr.WaitForResolution(context.Background(), cid, 10*time.Millisecond, true); err != nil {
 		t.Fatal(err)
 	}
 	if ask, _ := tr.Get(cid); ask.ReplyDelivery != "pull" {
@@ -299,7 +299,7 @@ func TestWaitForResolutionPullLastsAsLongAsAWaiter(t *testing.T) {
 	p := defaultAsk("alice", "bob")
 	p.ReplyDelivery = "pull"
 	pulled := reg(t, tr, p)
-	if _, err := tr.WaitForResolution(context.Background(), pulled, 10*time.Millisecond, true); err != nil {
+	if _, _, err := tr.WaitForResolution(context.Background(), pulled, 10*time.Millisecond, true); err != nil {
 		t.Fatal(err)
 	}
 	if ask, _ := tr.Get(pulled); ask.ReplyDelivery != "pull" {
@@ -312,7 +312,7 @@ func TestWaitForResolutionResolves(t *testing.T) {
 	cid := reg(t, tr, defaultAsk("alice", "bob"))
 	done := make(chan *Ask, 1)
 	go func() {
-		a, _ := tr.WaitForResolution(context.Background(), cid, 2*time.Second, true)
+		a, _, _ := tr.WaitForResolution(context.Background(), cid, 2*time.Second, true)
 		done <- a
 	}()
 	time.Sleep(10 * time.Millisecond)

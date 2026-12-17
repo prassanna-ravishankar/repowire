@@ -932,3 +932,33 @@ func TestALeadingAtNamesTheSameRemotePeer(t *testing.T) {
 	carol.quiet(t, 200*time.Millisecond)
 	bob.quiet(t, 200*time.Millisecond) // a machine before this one's never sends there
 }
+
+// A cross-machine asker hears its ask's undelivered warning: the target's
+// wait tells it once in its read receipt, and the source's wait returns it,
+// pending; a later wait waits as usual (Codex review of #1502).
+func TestRemoteWaitHearsAnUndeliveredWarning(t *testing.T) {
+	_, alpha, beta := twoMachines(t)
+	asker := alpha.agent(t, "asker", "proj", nil)
+	bob := beta.agent(t, "bob", "proj", nil)
+	_, sent := alpha.post(t, "/ask", map[string]any{"from_peer": string(asker.id), "to_peer": bob.name + "@beta", "text": "q"})
+	cid := sent["correlation_id"].(string)
+	bob.next(t, "q")
+	// Beta's copy for bob never reached him.
+	beta.h.ask.asks.SetUndelivered(service.Undelivered{Lost: func(_ context.Context, asks []*service.Ask) map[string]string {
+		out := map[string]string{}
+		for _, a := range asks {
+			out[a.CorrelationID] = state.QueueLost
+		}
+		return out
+	}})
+	start := time.Now()
+	_, wait := alpha.post(t, "/asks/"+cid+"/wait", map[string]any{"peer_id": string(asker.id), "timeout_seconds": 5})
+	msg, _ := wait["message"].(string)
+	if wait["status"] != "pending" || wait["undelivered"] != state.QueueLost || !strings.Contains(msg, "Not delivered") || time.Since(start) > 4*time.Second {
+		t.Fatalf("wait = %v after %v, want pending with the lost warning, early", wait, time.Since(start))
+	}
+	_, again := alpha.post(t, "/asks/"+cid+"/wait", map[string]any{"peer_id": string(asker.id), "timeout_seconds": 1})
+	if again["status"] != "pending" || again["undelivered"] != nil {
+		t.Fatalf("a later wait = %v, want pending with nothing told", again)
+	}
+}

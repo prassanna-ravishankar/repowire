@@ -415,10 +415,11 @@ func (h *Hub) remoteNoteRead(w http.ResponseWriter, r *http.Request, req remoteS
 
 // readOutbound reads a row back from its target, waiting up to wait. It
 // applies whatever the target answers for and leaves the row alone when the
-// target cannot be reached.
-func (h *Hub) readOutbound(ctx context.Context, row state.RemoteOutbound, wait time.Duration, push bool) {
+// target cannot be reached. It returns the undelivered warning the target's
+// wait told, if any (#1470).
+func (h *Hub) readOutbound(ctx context.Context, row state.RemoteOutbound, wait time.Duration, push bool) (undelivered string) {
 	if _, busy := h.remote.checking.LoadOrStore(row.ID, true); busy {
-		return
+		return ""
 	}
 	defer h.remote.checking.Delete(row.ID)
 	var receipt remoteReceipt
@@ -426,9 +427,11 @@ func (h *Hub) readOutbound(ctx context.Context, row state.RemoteOutbound, wait t
 	switch {
 	case err == nil:
 		h.applyReceipt(ctx, row, receipt, push)
+		return receipt.Undelivered
 	case status == http.StatusGone:
 		h.settleOutboundPush(ctx, row, "result_lost", nil, nil, push)
 	}
+	return ""
 }
 
 // reconcileRemote runs on the asker's own hook requests: it reads back a
@@ -496,11 +499,16 @@ func (h *Hub) waitRemote(ctx context.Context, row state.RemoteOutbound, caller s
 			return AskWaitResponse{CorrelationID: row.ID, Status: "pending"}, nil
 		}
 		callCtx, cancel := context.WithTimeout(ctx, min(remaining, remoteWaitCap)+5*time.Second)
-		h.readOutbound(callCtx, row, min(remaining, remoteWaitCap), false)
+		told := h.readOutbound(callCtx, row, min(remaining, remoteWaitCap), false)
 		cancel()
 		next, err := h.store.GetOutbound(ctx, row.ID)
 		if err != nil {
 			return AskWaitResponse{}, routeErr(http.StatusNotFound, "No ask with correlation_id: "+row.ID)
+		}
+		if told != "" && next.State != state.RemoteSettled {
+			// The target's wait ended on its agent's copy never reaching
+			// it: the asker hears it now, as a local wait would (#1470).
+			return AskWaitResponse{CorrelationID: row.ID, Status: "pending", Undelivered: told, Message: strPtr(undeliveredWarning(told))}, nil
 		}
 		if next.State != state.RemoteSettled && time.Until(deadline) > 0 {
 			// Unreachable target or still pending: do not spin on an offline machine.

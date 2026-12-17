@@ -443,4 +443,10 @@ func TestTheWaitRouteCarriesTheWarning(t *testing.T) {
 	if got["status"] != "pending" || got["undelivered"] != state.QueueLost || !strings.Contains(msg, "Not delivered") || !strings.Contains(msg, "a late reply arrives as mail") {
 		t.Fatalf("/wait = %+v", got)
 	}
+	// Told once: the next wait waits on and tells nothing (Codex review of
+	// #1502).
+	again := decodeBody(t, postJSON(t, s.srv.URL+"/wait", map[string]any{"from_peer": "repow-1-asker", "id": cid, "timeout_seconds": 1}))
+	if again["status"] != "pending" || again["undelivered"] != nil || again["message"] != nil {
+		t.Fatalf("a later /wait = %+v, want pending with nothing told", again)
+	}
 }

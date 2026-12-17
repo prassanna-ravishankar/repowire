@@ -538,15 +538,17 @@ func (a *Ask) undeliveredReason() string {
 }
 
 // NoteUndelivered warns each of cids' open asks whose holder's copy left the
-// queue undelivered (see Undelivered), waking its waiting asker. The queue's
-// own give-up calls it at once; a waiting asker and a fan-out's status call
-// it as they read, so a copy that expired unseen is noted by the next read.
+// queue undelivered (see Undelivered), waking its waiting asker, and clears
+// the warning of one its holder has since been shown to have (a reminder
+// reached it). The queue's own give-up calls it at once; a waiting asker and
+// a fan-out's status call it as they read, so a copy that expired unseen is
+// noted by the next read.
 func (t *AskTracker) NoteUndelivered(ctx context.Context, cids ...string) {
 	t.mu.Lock()
 	u := t.undelivered
 	var snaps []*Ask
 	for _, cid := range cids {
-		if ask, ok := t.asks[cid]; ok && !ask.Closed && ask.undeliveredReason() == "" {
+		if ask, ok := t.asks[cid]; ok && !ask.Closed {
 			snaps = append(snaps, ask.clone())
 		}
 	}
@@ -556,11 +558,24 @@ func (t *AskTracker) NoteUndelivered(ctx context.Context, cids ...string) {
 	}
 	lost := u.Lost(ctx, snaps)
 	for _, snap := range snaps {
-		if reason, ok := lost[snap.CorrelationID]; ok {
-			if warned := t.warn(snap, reason); warned != nil && u.Warned != nil {
-				u.Warned(ctx, warned, reason)
-			}
+		reason, ok := lost[snap.CorrelationID]
+		if !ok {
+			t.unwarn(snap)
+			continue
 		}
+		if warned := t.warn(snap, reason); warned != nil && u.Warned != nil {
+			u.Warned(ctx, warned, reason)
+		}
+	}
+}
+
+// unwarn clears snap's warning while it is still the assignment snap read:
+// its holder has the ask after all.
+func (t *AskTracker) unwarn(snap *Ask) {
+	t.mu.Lock()
+	defer t.unlock()
+	if ask, ok := t.asks[snap.CorrelationID]; ok && ask.Generation == snap.Generation {
+		ask.undelivered, ask.undeliveredTold = "", false
 	}
 }
 
@@ -1027,31 +1042,40 @@ func (t *AskTracker) WaitForAnswer(ctx context.Context, cid string, timeout time
 // injecting it into the blocked asker's pane. When the last waiter leaves an
 // ask still open, it goes back to the delivery it was opened with: nobody is
 // waiting any more, so a later reply must be pushed.
-func (t *AskTracker) WaitForResolution(ctx context.Context, cid string, timeout time.Duration, pull bool) (*Ask, error) {
-	t.NoteUndelivered(ctx, cid)
+//
+// undelivered is the warning this wait told its asker (#1470): the reason the
+// holder's copy never reached it, given once per warning, by the wait that
+// returns with it. The ask stays open; a later wait waits as usual.
+func (t *AskTracker) WaitForResolution(ctx context.Context, cid string, timeout time.Duration, pull bool) (ask *Ask, undelivered string, err error) {
 	t.mu.Lock()
 	ask, ok := t.asks[cid]
 	if !ok {
 		t.unlock()
-		return nil, ErrAskNotFound
+		return nil, "", ErrAskNotFound
 	}
 	if ask.Closed {
 		snap := ask.clone()
 		t.unlock()
-		return snap, nil
+		return snap, "", nil
 	}
 	if pull {
 		ask.ReplyDelivery = "pull"
 		ask.pullWaiters++
 	}
+	t.unlock()
+	// Checked once the wait is in pull, so a reply meanwhile comes to this
+	// wait and is not also pushed.
+	t.NoteUndelivered(ctx, cid)
+	t.mu.Lock()
 	// An undelivered warning the asker has not been told yet ends the wait
 	// at once; one it was told lets it wait on, for a late reply.
 	untold := ask.undeliveredReason() != "" && !ask.undeliveredTold
 	warned := t.warningLocked(cid)
 	t.unlock()
 	// leave ends this wait. An ask that closed while the wait was ending was
-	// resolved for this waiter (it was still in pull), so it is returned.
-	leave := func() *Ask {
+	// resolved for this waiter (it was still in pull), so it is returned. A
+	// wait that tells (any but a cancelled one) takes an untold warning.
+	leave := func(tell bool) (*Ask, string) {
 		t.mu.Lock()
 		defer t.unlock()
 		if pull {
@@ -1061,36 +1085,41 @@ func (t *AskTracker) WaitForResolution(ctx context.Context, cid string, timeout 
 			}
 		}
 		if ask.Closed {
-			return ask.clone()
+			return ask.clone(), ""
 		}
-		if ask.undeliveredReason() != "" {
+		if reason := ask.undeliveredReason(); tell && reason != "" && !ask.undeliveredTold {
 			ask.undeliveredTold = true
+			return nil, reason
 		}
-		return nil
+		return nil, ""
 	}
 
 	// A wait of zero or less only looks: it never blocks (#1017).
 	if timeout <= 0 || untold {
-		return leave(), nil
+		snap, told := leave(true)
+		return snap, told, nil
 	}
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 	select {
 	case <-ask.done:
 	case <-warned:
-		return leave(), nil
+		snap, told := leave(true)
+		return snap, told, nil
 	case <-ctx.Done():
-		if snap := leave(); snap != nil {
-			return snap, nil
+		if snap, _ := leave(false); snap != nil {
+			return snap, "", nil
 		}
-		return nil, ctx.Err()
+		return nil, "", ctx.Err()
 	case <-timer.C:
 		t.NoteUndelivered(ctx, cid)
-		return leave(), nil
+		snap, told := leave(true)
+		return snap, told, nil
 	}
 	// Resolved: the snapshot of this instance, even if it has since been
 	// evicted from the map.
-	return leave(), nil
+	snap, _ := leave(true)
+	return snap, "", nil
 }
 
 // PendingForPeer returns open asks for a peer, newest first, capped. direction ∈
