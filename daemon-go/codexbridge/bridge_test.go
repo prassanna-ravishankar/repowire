@@ -99,6 +99,38 @@ func TestThreadHelpers(t *testing.T) {
 	}
 }
 
+// A tmux pane's server is named only on the bridge's own scan placing the
+// thread in that pane on the hint's server: a hint alone, a scan of another
+// pane, a scan on another server, or one with no server leave it unnamed, so
+// kill cannot prove a pane for a thread that may not run there (#1497).
+func TestATmuxPanesServerIsNamedOnlyOnTheScansWord(t *testing.T) {
+	const sock = "/tmp/tmux-1/default"
+	hint := map[string]any{"pane_id": "%24", "tmux_socket": sock}
+	for _, tc := range []struct {
+		name string
+		scan tmuxPlacement
+		want string
+	}{
+		{"the scan places it there", tmuxPlacement{paneID: "%24", socket: sock}, sock},
+		{"no scan", tmuxPlacement{}, ""},
+		{"the scan places it in another pane", tmuxPlacement{paneID: "%25", socket: sock}, ""},
+		{"the scan reads another server", tmuxPlacement{paneID: "%24", socket: "/tmp/tmux-1/other"}, ""},
+		{"the scan names no server", tmuxPlacement{paneID: "%24"}, ""},
+	} {
+		if pane, server := hintedPlace(hint, tc.scan); pane != "%24" || server != tc.want {
+			t.Errorf("%s: %q on %q, want %%24 on %q", tc.name, pane, server, tc.want)
+		}
+	}
+	// A hint written before hints named their server: the scan's word names it.
+	if _, server := hintedPlace(map[string]any{"pane_id": "%24"}, tmuxPlacement{paneID: "%24", socket: sock}); server != sock {
+		t.Errorf("a server-less hint the scan places: %q, want the scan's", server)
+	}
+	out := "/work/repo\tmesh\t@7\t%1\t100\t" + sock + "\n"
+	if got := parseTmuxPlacement(out, "100 1 /opt/codex\n", "/work/repo", proto.CircleBoundarySession); got.paneID != "%1" || got.socket != proto.CanonicalSocket(sock) {
+		t.Fatalf("placement with its server = %+v", got)
+	}
+}
+
 func TestTmuxPlacementRequiresOneMatchingCircle(t *testing.T) {
 	out := "/work/repo\tmesh\t@7\t%1\t100\n/work/other\tother\t@8\t%2\t200\n"
 	processes := "100 1 zsh\n101 100 node /usr/local/bin/codex\n200 1 zsh\n"
@@ -1192,7 +1224,7 @@ func TestADiscoveredThreadTakesItsOwnPanesSpawnHint(t *testing.T) {
 	cwd := t.TempDir()
 	writeSpawnHint(t, cwd, "%22", "first", "/tmp/tmux-1/default")
 	writeSpawnHint(t, cwd, "%24", "second", "/tmp/tmux-1/default")
-	stubTmuxPlacement(t, tmuxPlacement{circle: "tmux-circle", source: "tmux", session: "1", windowID: "@9", paneID: "%24", panePID: 4242})
+	stubTmuxPlacement(t, tmuxPlacement{circle: "tmux-circle", source: "tmux", session: "1", windowID: "@9", paneID: "%24", panePID: 4242, socket: "/tmp/tmux-1/default"})
 
 	p := discoveredThread(t, "thread-rexmux", cwd)
 	p.mu.Lock()
@@ -1201,8 +1233,10 @@ func TestADiscoveredThreadTakesItsOwnPanesSpawnHint(t *testing.T) {
 	if pane != "%24" || circle != "second" || source != "spawn_hint" {
 		t.Fatalf("pane %q circle %q (%s), want %%24 from its own spawn's hint", pane, circle, source)
 	}
-	if server != "" {
-		t.Fatalf("a tmux pane registers on server %q; it names none until #1497", server)
+	// The scan found the thread in that pane on the hint's server, so it
+	// registers on that server, which kill can prove (#1497).
+	if server != "/tmp/tmux-1/default" {
+		t.Fatalf("a tmux pane its scan placed registers on server %q, want the scan's", server)
 	}
 	if left := hooks.ConsumeSpawnHint(cwd, "codex", proto.Pane{ID: "%22"}); stringValue(left, "circle") != "first" {
 		t.Fatalf("the other spawn's hint must stay queued, got %#v", left)
@@ -1253,5 +1287,25 @@ func TestADiscoveredThreadTakesARexHintTheScanCannotSee(t *testing.T) {
 	p.mu.Unlock()
 	if pane != block || server != rex || circle != "rex-circle" {
 		t.Fatalf("pane %q on %q circle %q, want the block on its server", pane, server, circle)
+	}
+}
+
+// The scan's pane on another tmux server than the hint's is not the hint's
+// pane, however its id reads: the hint stays queued for its own (#1497).
+func TestADiscoveredThreadSkipsAHintForTheSameIdOnAnotherServer(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	cwd := t.TempDir()
+	writeSpawnHint(t, cwd, "%24", "daemons", "/tmp/tmux-1/default")
+	stubTmuxPlacement(t, tmuxPlacement{circle: "tmux-circle", source: "tmux", session: "1", windowID: "@9", paneID: "%24", panePID: 4242, socket: "/tmp/tmux-1/other"})
+
+	p := discoveredThread(t, "thread-elsewhere", cwd)
+	p.mu.Lock()
+	pane, server := p.hintedPane, p.hintedServer
+	p.mu.Unlock()
+	if pane != "" || server != "" {
+		t.Fatalf("took pane %q on %q from another server's hint", pane, server)
+	}
+	if left := hooks.ConsumeSpawnHint(cwd, "codex", proto.Pane{ID: "%24"}); stringValue(left, "circle") != "daemons" {
+		t.Fatalf("the hint must stay queued, got %#v", left)
 	}
 }
