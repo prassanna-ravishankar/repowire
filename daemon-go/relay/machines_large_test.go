@@ -146,3 +146,46 @@ func TestOneLargeMachineRequestAtATime(t *testing.T) {
 		}
 	}
 }
+
+// TestACancelledLargeRequestKeepsItsTurnUntilTheRelayAnswers: its caller
+// returns at once, but the relay still holds the body, so the next large
+// request leaves only after the relay answered the first (#1533, Codex).
+func TestACancelledLargeRequestKeepsItsTurnUntilTheRelayAnswers(t *testing.T) {
+	c, h := startHeldRelay(t)
+	big := []byte(strings.Repeat("b", largeMachineBody+1))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	first := make(chan error, 1)
+	go func() {
+		_, _, err := c.MachineRequest(ctx, "other", http.MethodPost, "/remote/big-1", big)
+		first <- err
+	}()
+	waitArrived(t, h, []string{"/remote/big-1"})
+	cancel()
+	select {
+	case err := <-first:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("first: err %v, want context.Canceled", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("the cancelled caller did not return")
+	}
+
+	second := make(chan error, 1)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_, _, err := c.MachineRequest(ctx, "other", http.MethodPost, "/remote/big-2", big)
+		second <- err
+	}()
+	time.Sleep(200 * time.Millisecond)
+	if got := h.arrived(); len(got) != 1 {
+		t.Fatalf("the next large request left while the relay still held the first: %v", got)
+	}
+	close(h.gate("/remote/big-1")) // the relay answers the abandoned one
+	waitArrived(t, h, []string{"/remote/big-1", "/remote/big-2"})
+	close(h.gate("/remote/big-2"))
+	if err := <-second; err != nil {
+		t.Fatalf("second: %v", err)
+	}
+}

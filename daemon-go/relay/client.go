@@ -513,7 +513,7 @@ func (c *Client) Push(ctx context.Context, frame map[string]any) (PushResult, er
 		out[key] = value
 	}
 	out["type"] = proto.RelayPush
-	r, err := c.roundTrip(ctx, out)
+	r, err := c.roundTrip(ctx, out, nil)
 	if err == nil {
 		err = r.err
 	}
