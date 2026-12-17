@@ -79,11 +79,40 @@ func (s *SpawnService) provenBy(proc ProcessControl, p *proto.Peer, pane proto.P
 		}
 		return s.Container().Probe(place)
 	}
-	proof := s.placeProof(proc, p, s.Ownership().Seeing(pane.ID, ev), probe)
+	proof := s.placeProof(proc, p, s.Ownership().Seeing(pane.ID, ev, nil), probe)
 	if proof.PaneID == pane.ID {
 		proof.Evidence = ev
 	}
 	return proof
+}
+
+// Seeing is s with place id read once, as ev (nil: gone) or as err (its
+// server did not answer): the destructive proof, its ownership read and its
+// veto judge on that reading instead of asking the server again (#1510). A
+// control that has just read the place (adopting its ownership) proves on
+// that reading, so a silent tmux costs it one bounded wait, not two.
+func (s *SpawnService) Seeing(id string, ev *PlaceEvidence, err error) *SpawnService {
+	view := *s
+	view.container = seenContainer{Container: s.container, id: id, ev: ev, err: err}
+	if s.own != nil {
+		view.own = s.own.Seeing(id, ev, err)
+	}
+	return &view
+}
+
+// seenContainer answers a probe of place id with the reading it was given.
+type seenContainer struct {
+	Container
+	id  string
+	ev  *PlaceEvidence
+	err error
+}
+
+func (c seenContainer) Probe(place proto.Pane) (*PlaceEvidence, error) {
+	if place.ID == c.id {
+		return c.ev, c.err
+	}
+	return c.Container.Probe(place)
 }
 
 // UnansweredProof is the retryable refusal for p's place id when its server

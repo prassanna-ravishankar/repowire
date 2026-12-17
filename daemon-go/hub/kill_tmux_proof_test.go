@@ -193,3 +193,53 @@ func TestRestartNeverLaunchesOnAPaneThatStoppedAnswering(t *testing.T) {
 		t.Fatalf("last_known = %+v, want both panes unknown (null) once tmux stopped answering", lk)
 	}
 }
+
+// Kill reads a pane its ownership record names once: the proof judges on the
+// reading its ownership adoption took, so a silent tmux costs one bounded
+// wait, not two, and a live pane is read once too (#1510).
+func TestKillReadsAnOwnedPaneOnce(t *testing.T) {
+	for name, silent := range map[string]bool{"silent tmux": true, "live pane": false} {
+		t.Run(name, func(t *testing.T) {
+			f := newKillProofFixture(t, nil)
+			f.peer.AgentPID = &f.occupant
+			f.reg.unregistered = nil
+			if silent {
+				f.tmux.unanswered = errors.New("tmux did not answer for %109: signal: killed")
+			}
+			status, body := killOn(t, f, f.tmux)
+			want := http.StatusOK
+			if silent {
+				want = http.StatusServiceUnavailable
+			}
+			if status != want {
+				t.Fatalf("kill = %d %s, want %d", status, body, want)
+			}
+			if n := f.tmux.probes.Load(); n != 1 {
+				t.Fatalf("kill read the pane %d times, want once", n)
+			}
+		})
+	}
+}
+
+// Restart, too, reads a silent pane its ownership record names once: the
+// adoption's non-answer decides the proof (#1510).
+func TestRestartReadsAnOwnedSilentPaneOnce(t *testing.T) {
+	f := newRestartFixture(t, map[proto.AgentType]string{proto.AgentClaudeCode: "claude"})
+	owner := string(f.peer.PeerID)
+	f.h.spawn.svc.Ownership().Record(service.OwnershipRecord{PaneID: restartOldPane, PeerID: &owner, Machine: "test-host", Path: f.peer.Path,
+		Backend: string(proto.AgentClaudeCode), Circle: "mesh", Role: string(proto.RoleAgent), TmuxSession: "mesh:work"})
+	f.rt.unreadable = errors.New("tmux did not answer for %10: signal: killed")
+	f.rt.mu.Lock()
+	f.rt.probes = 0
+	f.rt.mu.Unlock()
+	out := f.restart(t, RestartPeerRequest{})
+	if out.Failed == nil || out.Failed.Reason != "tmux_unavailable" {
+		t.Fatalf("failed = %+v", out.Failed)
+	}
+	f.rt.mu.Lock()
+	n := f.rt.probes
+	f.rt.mu.Unlock()
+	if n != 1 {
+		t.Fatalf("restart read the silent pane %d times, want once", n)
+	}
+}
