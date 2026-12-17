@@ -243,6 +243,9 @@ type SpawnRequest struct {
 	// daemon.container, which it never changes (#1557). Empty: rex when the
 	// spawner sits in a proven rex block, else daemon.container.
 	Container string `json:"container,omitempty"`
+	// fork marks a backend fork: its SourcePane is the source peer's, not
+	// the caller's, so it is no evidence of where the caller sits.
+	fork bool
 	// FromPeer is the spawner's identity, used as the sender of the opening
 	// message once the new peer registers. Empty → the daemon's MCP identity.
 	FromPeer string `json:"from_peer,omitempty"`
@@ -823,6 +826,7 @@ func (h *Hub) handleForkBackend(w http.ResponseWriter, r *http.Request) {
 		sourcePane = *peerCopy.PaneID
 	}
 	spawnResp, spawnErr := h.spawnPeer(ctx, SpawnRequest{
+		fork:       true,
 		Path:       peerCopy.Path,
 		Backend:    &req.NewBackend,
 		Circle:     spawnCircle,
@@ -1211,7 +1215,7 @@ func (h *Hub) writeQuiesceError(w http.ResponseWriter, qerr error, ctx context.C
 // daemon.container (#1557).
 func (h *Hub) spawnContainer(req SpawnRequest, backend proto.AgentType, boundary proto.CircleBoundary) (string, error) {
 	if req.Container == "" {
-		if h.spawnerInRex(req.SourcePane, req.FromPeer) {
+		if !req.fork && h.spawnerInRex(req.SourcePane, req.FromPeer) {
 			return "rex", nil
 		}
 		return "", nil

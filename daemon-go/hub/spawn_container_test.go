@@ -54,6 +54,8 @@ func TestSpawnContainer(t *testing.T) {
 		{"block no peer holds (env only)", SpawnRequest{SourcePane: other}, claude, proto.CircleBoundarySession, "", ""},
 		{"spawner is another peer", SpawnRequest{SourcePane: block, FromPeer: "someone-else"}, claude, proto.CircleBoundarySession, "", ""},
 		{"spawner named by a display name", SpawnRequest{SourcePane: block, FromPeer: "lead"}, claude, proto.CircleBoundarySession, "", ""},
+		// A backend fork's source pane is the source peer's, not the caller's.
+		{"backend fork from a rex peer", SpawnRequest{SourcePane: block, fork: true}, claude, proto.CircleBoundarySession, "", ""},
 		{"from a tmux pane", SpawnRequest{SourcePane: "%3"}, claude, proto.CircleBoundarySession, "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
