@@ -597,7 +597,7 @@ func (h *Hub) flushQueuedDeliveries(ctx context.Context, conn *websocket.Conn, i
 				continue
 			}
 			if state.ReplayAttempts(d) >= state.MaxReplayAttempts {
-				h.loseQueued(ctx, id, d)
+				h.loseQueued(ctx, id, d, state.ReplayAttempts(d))
 				continue
 			}
 		}
@@ -740,7 +740,7 @@ func (h *Hub) settleHeld(ctx context.Context, key heldKey, conn *websocket.Conn,
 				lctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), flushWriteTimeout)
 				defer cancel()
 				if !h.dropSettledAskCopy(lctx, key.peer, d) {
-					h.loseQueued(lctx, key.peer, d)
+					h.loseQueued(lctx, key.peer, d, state.ReplayAttempts(d)+1) // this replay was the last
 				}
 			}
 		}()
@@ -786,7 +786,7 @@ func (h *Hub) finishTaken(ctx context.Context, key heldKey, conn *websocket.Conn
 // reads lost. A row's own expiry still removes it first when that comes
 // sooner, as expired. Only an exit recorded as lost is reported lost: a copy
 // of an ask settled meanwhile leaves as dropped (#1470).
-func (h *Hub) loseQueued(ctx context.Context, id proto.PeerID, d state.QueuedDelivery) {
+func (h *Hub) loseQueued(ctx context.Context, id proto.PeerID, d state.QueuedDelivery, attempts int) {
 	outcome, err := h.store.LoseDelivery(ctx, d.DeliveryID, time.Time{})
 	if err != nil {
 		log.Printf("ws: %v", err)
@@ -794,10 +794,10 @@ func (h *Hub) loseQueued(ctx context.Context, id proto.PeerID, d state.QueuedDel
 	// Only a loss is reported; past its TTL the row left as expired, and its
 	// ask settles all the same.
 	if outcome == state.QueueLost {
-		log.Printf("ws: gave up %s %s for %s after %d replays", d.Kind, d.DeliveryID, id, state.ReplayAttempts(d))
+		log.Printf("ws: gave up %s %s for %s after %d replays", d.Kind, d.DeliveryID, id, attempts)
 		h.reg.AddEvent(ctx, "delivery_lost", map[string]any{
 			"delivery_id": d.DeliveryID, "peer_id": string(id), "kind": string(d.Kind),
-			"from_peer_id": d.FromPeerID, "attempts": state.ReplayAttempts(d), "message_id": queuedMessageID(d),
+			"from_peer_id": d.FromPeerID, "attempts": attempts, "message_id": queuedMessageID(d),
 		})
 	}
 	if d.Kind == state.DeliveryAsk && d.CorrelationID != nil && h.ask != nil && h.ask.asks != nil {

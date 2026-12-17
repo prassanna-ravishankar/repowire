@@ -94,7 +94,8 @@ func lostCopy(rows []state.TraceRow, holder string) string {
 			continue
 		}
 		switch {
-		case askAccepted[r.Stage], r.Stage == "websocket_sent" && r.Detail["transport"] != "deferred":
+		case askAccepted[r.Stage], r.Stage == "websocket_sent" && r.Detail["transport"] != "deferred",
+			r.Stage == "reminded" && r.Status == "delivered": // its reminder reached it
 			return ""
 		case r.Stage == state.QueueExpired, r.Stage == state.QueueLost,
 			r.Stage == state.QueueDropped && r.Detail["reason"] == "queue_cap":

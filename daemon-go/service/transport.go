@@ -488,7 +488,14 @@ func (t *WebSocketTransport) ExpectDeliveryAck(id proto.PeerID, deliveryID strin
 		case <-timer.C:
 		case <-ctx.Done():
 		}
-		return nil
+		// A receipt already here wins over the timeout or cancellation that
+		// raced it: the runtime accepted, and that must not be lost.
+		select {
+		case data := <-ch:
+			return data
+		default:
+			return nil
+		}
 	}
 	return wait, cancel
 }

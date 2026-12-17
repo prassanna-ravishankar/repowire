@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"fmt"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -314,5 +315,30 @@ func TestAFanOutSettlesItsChildrenTogether(t *testing.T) {
 	_, _ = m.Status(ctx, p.ParentID, time.Time{})
 	if reads != 1 || len(closed) != 2 {
 		t.Fatalf("reads = %d, closed = %v, want one read closing both", reads, closed)
+	}
+}
+
+// A receipt already waiting wins over the timeout or cancellation that raced
+// it: the runtime's acceptance is never dropped (Codex review of #1502).
+func TestABufferedReceiptWinsOverCancellation(t *testing.T) {
+	tr := NewWebSocketTransport()
+	for name, run := range map[string]func(wait func(context.Context, time.Duration) map[string]any) map[string]any{
+		"cancelled": func(wait func(context.Context, time.Duration) map[string]any) map[string]any {
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			return wait(ctx, time.Hour)
+		},
+		"timed out": func(wait func(context.Context, time.Duration) map[string]any) map[string]any {
+			return wait(context.Background(), 0)
+		},
+	} {
+		for i := range 200 { // select picks among ready cases at random
+			id := fmt.Sprintf("d-%s-%d", name, i)
+			wait, _ := tr.ExpectDeliveryAck("repow-1-b", id)
+			tr.ResolveDeliveryAck("repow-1-b", id, map[string]any{"status": "accepted"})
+			if got := run(wait); got == nil || got["status"] != "accepted" {
+				t.Fatalf("%s: wait = %v, want the buffered receipt", name, got)
+			}
+		}
 	}
 }

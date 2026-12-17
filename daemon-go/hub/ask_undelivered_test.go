@@ -39,6 +39,8 @@ func TestLostCopyReadsOnlyTheHoldersOwnLoss(t *testing.T) {
 		"a former holder's loss":      {[]state.TraceRow{row("created", "a", nil), row("expired", "a", nil), row("delegated", "b", nil)}, ""},
 		"a former holder's late loss": {[]state.TraceRow{row("created", "a", nil), row("delegated", "b", nil), row("expired", "a", nil)}, ""},
 		"before its assignment":       {[]state.TraceRow{row("expired", "b", nil), row("delegated", "b", nil)}, ""},
+		"its reminder reached it":     {[]state.TraceRow{created, {Stage: "reminded", Status: "delivered", PeerID: "b"}, row("expired", "b", nil)}, ""},
+		"its reminder only queued":    {[]state.TraceRow{created, {Stage: "reminded", Status: "queued", PeerID: "b"}, row("expired", "b", nil)}, "expired"},
 	}
 	for name, c := range cases {
 		if got := lostCopy(c.rows, "b"); got != c.want {
@@ -177,7 +179,7 @@ func TestACloseRacingTheFinalReplayReportsNothingLost(t *testing.T) {
 		t.Fatal("close")
 	}
 	s.h.traceAsk(ctx, cid, "closed", "", closed, map[string]any{"close_reason": "reply_to"})
-	s.h.loseQueued(ctx, id, *row)
+	s.h.loseQueued(ctx, id, *row, state.MaxReplayAttempts)
 	for _, e := range s.h.reg.GetEvents() {
 		if e["type"] == "delivery_lost" {
 			t.Fatalf("a settled ask's copy was reported lost: %+v", e)
@@ -196,7 +198,7 @@ func TestAReplyThatFailsAfterTheFinalReplayLeavesTheAskUndelivered(t *testing.T)
 	if _, err := s.h.ask.asks.Claim(cid); err != nil {
 		t.Fatal(err)
 	}
-	s.h.loseQueued(ctx, id, *row)
+	s.h.loseQueued(ctx, id, *row, state.MaxReplayAttempts)
 	if ask, _ := s.h.ask.asks.Get(cid); ask == nil || ask.Closed {
 		t.Fatalf("closed under a reply's claim: %+v", ask)
 	}
@@ -436,7 +438,7 @@ func TestGivingUpARowAlreadyGoneReportsNothing(t *testing.T) {
 	if _, err := s.store.DeleteDelivery(ctx, row.DeliveryID); err != nil {
 		t.Fatal(err)
 	}
-	s.h.loseQueued(ctx, id, *row)
+	s.h.loseQueued(ctx, id, *row, state.MaxReplayAttempts)
 	for _, e := range s.h.reg.GetEvents() {
 		if e["type"] == "delivery_lost" {
 			t.Fatalf("a row already gone was reported lost: %+v", e)

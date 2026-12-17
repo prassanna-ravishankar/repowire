@@ -2,6 +2,7 @@ package hub
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"sync/atomic"
 	"testing"
@@ -193,6 +194,9 @@ func TestARowNeverTakenIsGivenUpAsLost(t *testing.T) {
 	for _, e := range s.h.reg.GetEvents() {
 		if e["type"] == "delivery_lost" {
 			lost++
+			if fmt.Sprint(e["attempts"]) != fmt.Sprint(state.MaxReplayAttempts) {
+				t.Fatalf("delivery_lost attempts = %v, want %d", e["attempts"], state.MaxReplayAttempts)
+			}
 		}
 	}
 	if lost != 1 {
@@ -231,7 +235,7 @@ func TestAnAskGivenUpRecordsItsClose(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.h.loseQueued(ctx, "repow-1-former", *former)
+	s.h.loseQueued(ctx, "repow-1-former", *former, state.MaxReplayAttempts)
 	if ask, _ := s.h.ask.asks.Get(cid); ask == nil || ask.Closed {
 		t.Fatalf("a former holder's lost copy closed the ask: %+v", ask)
 	}
@@ -244,12 +248,12 @@ func TestAnAskGivenUpRecordsItsClose(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.h.loseQueued(ctx, id, *claimed)
+	s.h.loseQueued(ctx, id, *claimed, state.MaxReplayAttempts)
 	if ask, _ := s.h.ask.asks.Get(cid); ask == nil || ask.Closed {
 		t.Fatalf("a lost copy closed an ask under a reply's claim: %+v", ask)
 	}
 	s.h.ask.asks.Release(cid)
-	s.h.loseQueued(ctx, id, *row)
+	s.h.loseQueued(ctx, id, *row, state.MaxReplayAttempts)
 	if ask, _ := s.h.ask.asks.Get(cid); ask == nil || ask.CloseReason != service.CloseUndelivered {
 		t.Fatalf("ask = %+v", ask)
 	}
