@@ -23,7 +23,9 @@ key, such as the iOS app's, cannot approve access, whether entered on the page
 or carried by a browser signed in with it.
 
 In Claude Code, add the relay as an HTTP server named `repowire-remote`, then
-sign in from `/mcp` or by asking Claude to authenticate it:
+sign in from `/mcp` or by asking Claude to authenticate it. Remove the retired
+`repowire-remote` plugin first, if it is installed: with both, each skill
+appears twice.
 
 ```bash
 claude mcp add --transport http repowire-remote https://relay.repowire.io/mcp
@@ -33,7 +35,7 @@ claude mcp add --transport http repowire-remote https://relay.repowire.io/mcp
 
 The relay serves four skills with its tools, through the MCP Skills extension
 (`io.modelcontextprotocol/skills`, protocol revision 2026-07-28), so a client
-needs no plugin for them:
+needs no plugin:
 
 | Skill | Use |
 | --- | --- |
@@ -50,32 +52,8 @@ for plan and setting requirements. The skills are the same for every user and
 change only with a relay deploy. A client on the 2025 protocol revisions gets
 the same tools and no skills.
 
-The `repowire-remote` plugin below is being retired in favour of the served
-skills. Its own MCP server is this relay, so a client that loads MCP skills
-gets the served skills through it as well as the plugin's bundled copies, and
-sees each skill twice. Uninstall the plugin and add the server as above. The
-portable package is under `plugins/repowire-remote`, and Claude Code users
-could install it with:
-
-```text
-/plugin marketplace add prassanna-ravishankar/repowire
-/plugin install repowire-remote@repowire
-```
-
-Authenticate the plugin server in Claude Code's `/mcp` UI. Client installation,
-authentication prompts, and write confirmations remain client-controlled.
-For a self-hosted relay, replace the URL in the canonical `mcp.json` and run
-`scripts/package-remote-plugin.py` to regenerate the Claude adapters.
-
-The existing `repowire` plugin remains the local CLI/MCP skill pack. The remote
-pack contains conversation, delegation, review, and planning skills that work
-without local shell access. Both portable and Claude formats share its `skills/`
-directory. Generated Claude JSON adapters are checked with:
-
-```bash
-python3 scripts/package-remote-plugin.py --check
-claude plugin validate ./plugins/repowire-remote
-```
+Client installation, authentication prompts, and write confirmations remain
+client-controlled. For a self-hosted relay, use its own `/mcp` URL.
 
 ## Tools
 
