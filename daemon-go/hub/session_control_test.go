@@ -48,8 +48,10 @@ func TestResumeDryRunReportsALiveExecutor(t *testing.T) {
 // pane the resume launched, as a restart's message is: ordinary mail, not a
 // brief.
 func TestAResumeHoldsItsMessageForTheResumedRuntime(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
+	t.Setenv("HOME", t.TempDir())
+	// Never a running daemon's ownership file or hint queue.
+	t.Setenv("REPOWIRE_CONFIG_DIR", t.TempDir())
+	t.Setenv("REPOWIRE_CACHE_DIR", t.TempDir())
 	s := newInboxStack(t)
 	tmux := &fakeTmux{spawnResult: service.SpawnResult{DisplayName: "worker", TmuxSession: "1:worker", PaneID: "%77"}}
 	root := t.TempDir()
