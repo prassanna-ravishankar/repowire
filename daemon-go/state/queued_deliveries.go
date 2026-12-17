@@ -571,8 +571,19 @@ func (s *Store) LoseDelivery(ctx context.Context, deliveryID string, now time.Ti
 		return "", fmt.Errorf("begin lose tx: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	exits, n, err := removeQueuedExitsTx(ctx, tx, QueueLost, "not taken after "+fmt.Sprint(MaxReplayAttempts)+" replays",
-		"delivery_id = ? AND NOT ("+freshClaim+")", deliveryID, claimCutoff(formatISO(now.UTC())))
+	// A row past its TTL left by expiry, whatever its replays: its exit
+	// says so, in the same transaction that decides it.
+	nowISO := formatISO(now.UTC())
+	outcome, reason := QueueLost, "not taken after "+fmt.Sprint(MaxReplayAttempts)+" replays"
+	var expired bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM queued_deliveries WHERE delivery_id = ? AND expires_at <= ?)`, deliveryID, nowISO).Scan(&expired); err != nil {
+		return "", fmt.Errorf("lose delivery %s: %w", deliveryID, err)
+	}
+	if expired {
+		outcome, reason = QueueExpired, ""
+	}
+	exits, n, err := removeQueuedExitsTx(ctx, tx, outcome, reason,
+		"delivery_id = ? AND NOT ("+freshClaim+")", deliveryID, claimCutoff(nowISO))
 	if err != nil {
 		return "", fmt.Errorf("lose delivery %s: %w", deliveryID, err)
 	}
@@ -585,7 +596,7 @@ func (s *Store) LoseDelivery(ctx context.Context, deliveryID string, now time.Ti
 	if len(exits) == 1 {
 		return exits[0].stage, nil
 	}
-	return QueueLost, nil // an untraced row: nothing settled it
+	return outcome, nil // an untraced row: nothing settled it
 }
 
 // removeQueued is removeQueuedTx in its own transaction.

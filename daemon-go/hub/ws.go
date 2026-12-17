@@ -733,11 +733,15 @@ func (h *Hub) settleHeld(ctx context.Context, key heldKey, conn *websocket.Conn,
 		defer func() {
 			h.releaseHeld(ctx, key, conn, token)
 			// The last replay allowed ended untaken: it is given up now, not
-			// at a replay that may never come (the peer may stay idle).
-			if state.ReplayAttempts(d)+1 >= state.MaxReplayAttempts && !h.held(key.peer, key.delivery) {
+			// at a replay that may never come (the peer may stay idle). Not
+			// when shutdown cut the wait short (nothing was decided), and
+			// a copy whose ask moved or closed is dropped, not lost.
+			if ctx.Err() == nil && state.ReplayAttempts(d)+1 >= state.MaxReplayAttempts && !h.held(key.peer, key.delivery) {
 				lctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), flushWriteTimeout)
 				defer cancel()
-				h.loseQueued(lctx, key.peer, d)
+				if !h.dropSettledAskCopy(lctx, key.peer, d) {
+					h.loseQueued(lctx, key.peer, d)
+				}
 			}
 		}()
 	} else {
@@ -787,14 +791,15 @@ func (h *Hub) loseQueued(ctx context.Context, id proto.PeerID, d state.QueuedDel
 	if err != nil {
 		log.Printf("ws: %v", err)
 	}
-	if outcome != state.QueueLost {
-		return
+	// Only a loss is reported; past its TTL the row left as expired, and its
+	// ask settles all the same.
+	if outcome == state.QueueLost {
+		log.Printf("ws: gave up %s %s for %s after %d replays", d.Kind, d.DeliveryID, id, state.ReplayAttempts(d))
+		h.reg.AddEvent(ctx, "delivery_lost", map[string]any{
+			"delivery_id": d.DeliveryID, "peer_id": string(id), "kind": string(d.Kind),
+			"from_peer_id": d.FromPeerID, "attempts": state.ReplayAttempts(d), "message_id": queuedMessageID(d),
+		})
 	}
-	log.Printf("ws: gave up %s %s for %s after %d replays", d.Kind, d.DeliveryID, id, state.ReplayAttempts(d))
-	h.reg.AddEvent(ctx, "delivery_lost", map[string]any{
-		"delivery_id": d.DeliveryID, "peer_id": string(id), "kind": string(d.Kind),
-		"from_peer_id": d.FromPeerID, "attempts": state.ReplayAttempts(d), "message_id": queuedMessageID(d),
-	})
 	if d.Kind == state.DeliveryAsk && d.CorrelationID != nil && h.ask != nil && h.ask.asks != nil {
 		// The loss is on the ask's trace; settlement closes it now if its
 		// holder still holds it unclaimed, else at the next read once a
@@ -804,7 +809,7 @@ func (h *Hub) loseQueued(ctx context.Context, id proto.PeerID, d state.QueuedDel
 		defer cancel()
 		h.ask.asks.SettleUndelivered(wctx, *d.CorrelationID)
 	}
-	if h.inbox == nil || h.messages == nil {
+	if outcome != state.QueueLost || h.inbox == nil || h.messages == nil {
 		return
 	}
 	if msg, _ := h.messages.Get(ctx, queuedMessageID(d)); msg != nil && msg.TraceID != "" && h.lookup().IsHuman(msg.FromPeerID) {

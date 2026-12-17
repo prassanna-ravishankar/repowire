@@ -327,3 +327,122 @@ func TestAnAskItsHolderReadStaysOpen(t *testing.T) {
 		t.Fatalf("an ask its holder read closed: %+v", ask)
 	}
 }
+
+// The last replay's hold ending untaken gives its copy up only when that is
+// what happened (Codex review of #1502): a wait shutdown cut short decides
+// nothing; a copy whose ask moved meanwhile is dropped, not lost; a copy
+// whose TTL passed under the hold leaves expired.
+func TestTheLastReplaysEndDecidesOnlyWhatHappened(t *testing.T) {
+	ctx := context.Background()
+	noReceipt := func(context.Context, time.Duration) map[string]any { return nil }
+	// lastHold queues a copy of a fresh ask for id at its last replay,
+	// created at born with ttl seconds, and holds it as a replay would.
+	lastHold := func(t *testing.T, s *inboxStack, id proto.PeerID, born time.Time, ttl float64) (string, heldKey, string, state.QueuedDelivery) {
+		cid := openTracedAsk(t, s, id)
+		row, err := s.store.EnqueueDelivery(ctx, state.QueuedDelivery{PeerID: string(id), Kind: state.DeliveryAsk, CorrelationID: &cid,
+			FromPeerName: "asker", ToPeerName: "beta", Text: "there?"}, ttl, 10, born)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for range state.MaxReplayAttempts - 1 {
+			if err := s.store.CountReplayAttempt(ctx, row.DeliveryID); err != nil {
+				t.Fatal(err)
+			}
+		}
+		token := "ws-replay-test"
+		if ok, err := s.store.HoldDelivery(ctx, row.DeliveryID, token, born); err != nil || !ok {
+			t.Fatalf("hold: %v %v", ok, err)
+		}
+		rows, err := s.store.ListDeliveries(ctx, string(id), 10, born) // as the replay read it
+		if err != nil || len(rows) != 1 || state.ReplayAttempts(rows[0]) != state.MaxReplayAttempts-1 {
+			t.Fatalf("rows = %+v %v", rows, err)
+		}
+		d := rows[0]
+		key := heldKey{id, row.DeliveryID}
+		s.h.holding.Store(key, (*websocket.Conn)(nil))
+		return cid, key, token, d
+	}
+	lostEvents := func(s *inboxStack) (n int) {
+		for _, e := range s.h.reg.GetEvents() {
+			if e["type"] == "delivery_lost" {
+				n++
+			}
+		}
+		return n
+	}
+
+	t.Run("shutdown", func(t *testing.T) {
+		s := newMailStack(t)
+		id, _ := receiptsAgent(t, s, "beta")
+		cid, key, token, d := lastHold(t, s, id, time.Now(), 3600)
+		cctx, cancel := context.WithCancel(ctx)
+		cancel()
+		s.h.settleHeld(cctx, key, nil, token, d, noReceipt)
+		if _, ok := queuedFor(t, s, id)[d.DeliveryID]; !ok || lostEvents(s) != 0 {
+			t.Fatal("a wait shutdown cut short gave its copy up")
+		}
+		if ask, _ := s.h.ask.asks.Get(cid); ask == nil || ask.Closed {
+			t.Fatalf("ask = %+v, want open", ask)
+		}
+	})
+	t.Run("moved", func(t *testing.T) {
+		s := newMailStack(t)
+		id, _ := receiptsAgent(t, s, "beta")
+		cid, key, token, d := lastHold(t, s, id, time.Now(), 3600)
+		if _, err := s.h.ask.asks.Claim(cid); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := s.h.ask.asks.Delegate(ctx, cid, service.DelegateParams{To: "repow-1-gamma", ToName: "gamma"}); err != nil {
+			t.Fatal(err)
+		}
+		s.h.ask.asks.Release(cid)
+		s.h.settleHeld(ctx, key, nil, token, d, noReceipt)
+		if _, ok := queuedFor(t, s, id)[d.DeliveryID]; ok || lostEvents(s) != 0 {
+			t.Fatal("a moved ask's copy was not dropped, or was reported lost")
+		}
+		if ask, _ := s.h.ask.asks.Get(cid); ask == nil || ask.Closed {
+			t.Fatalf("ask = %+v, want open with its new holder", ask)
+		}
+	})
+	t.Run("expired", func(t *testing.T) {
+		s := newMailStack(t)
+		id, _ := receiptsAgent(t, s, "beta")
+		cid, key, token, d := lastHold(t, s, id, time.Now().Add(-2*time.Minute), 60)
+		s.h.settleHeld(ctx, key, nil, token, d, noReceipt)
+		if _, ok := queuedFor(t, s, id)[d.DeliveryID]; ok || lostEvents(s) != 0 {
+			t.Fatal("an expired copy stayed queued, or was reported lost")
+		}
+		rows, err := s.store.StagesForMany(ctx, []string{cid})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := lostCopy(rows[cid], string(id)); got != state.QueueExpired {
+			t.Fatalf("the copy's exit reads %q, want expired", got)
+		}
+		if ask, _ := s.h.ask.asks.Get(cid); ask == nil || ask.CloseReason != service.CloseUndelivered {
+			t.Fatalf("ask = %+v, want undelivered", ask)
+		}
+	})
+}
+
+// Giving up a row that already left (taken, dropped or expired by another
+// path) reports nothing: only the exit the give-up itself records speaks.
+func TestGivingUpARowAlreadyGoneReportsNothing(t *testing.T) {
+	s := newMailStack(t)
+	ctx := context.Background()
+	id, _ := receiptsAgent(t, s, "beta")
+	cid := openTracedAsk(t, s, id)
+	row := askCopy(t, s, cid, id, 3600)
+	if _, err := s.store.DeleteDelivery(ctx, row.DeliveryID); err != nil {
+		t.Fatal(err)
+	}
+	s.h.loseQueued(ctx, id, *row)
+	for _, e := range s.h.reg.GetEvents() {
+		if e["type"] == "delivery_lost" {
+			t.Fatalf("a row already gone was reported lost: %+v", e)
+		}
+	}
+	if ask, _ := s.h.ask.asks.Get(cid); ask == nil || ask.Closed {
+		t.Fatalf("ask = %+v, want open", ask)
+	}
+}
