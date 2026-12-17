@@ -597,6 +597,10 @@ func (s *Store) unrepliedInboxAsks(ctx context.Context, where string, args ...an
 
 // MarkInboxRead sets read_at once; changed is false when it was already read.
 func (s *Store) MarkInboxRead(ctx context.Context, id, surface string) (changed bool, err error) {
+	if surface == ReadByRecipient {
+		// Only MarkOutboundRead writes the receipt (#1485).
+		return false, fmt.Errorf("mark inbox read: surface %q is reserved for the recipient's receipt", surface)
+	}
 	res, err := s.db.ExecContext(ctx, `UPDATE inbox_items SET read_at = ?, read_surface = ?
 		WHERE id = ? AND read_at IS NULL`, time.Now().UTC().Format(tsLayout), surface, id)
 	if err != nil {
