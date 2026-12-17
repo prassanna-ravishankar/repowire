@@ -25,7 +25,7 @@ func foreignFixture(t *testing.T, socket *string) (*SpawnService, *stopContainer
 		"%5": {PlaceID: "%5", SessionName: "1", Label: "1:work", CurrentPath: path, RootPID: 1},
 	}}
 	own := NewFileOwnership("test-host", ct.Probe)
-	own.MarkSpawned(LocalPane("%5"))
+	own.MarkSpawned(LocalPane("%5"), 0)
 	peerID := "repow-1-foreign"
 	own.Record(OwnershipRecord{PaneID: "%5", Path: path, Backend: string(proto.AgentClaudeCode), Circle: "1",
 		Role: string(proto.RoleAgent), TmuxSession: "1:work", PeerID: &peerID})
@@ -85,7 +85,7 @@ func TestOwnershipIsKeyedByServer(t *testing.T) {
 	if own.IsSpawned(foreign) {
 		t.Fatal("another server's %5 counts as spawned by this daemon")
 	}
-	own.MarkSpawned(proto.Pane{Socket: otherServer, ID: "%6"})
+	own.MarkSpawned(proto.Pane{Socket: otherServer, ID: "%6"}, 0)
 	if own.IsSpawned(LocalPane("%6")) {
 		t.Fatal("marking another server's %6 marked the daemon's own")
 	}

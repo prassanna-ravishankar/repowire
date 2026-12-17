@@ -2,7 +2,6 @@ package service
 
 import (
 	"testing"
-	"time"
 
 	"github.com/repowire/repowire/daemon-go/proto"
 )
@@ -97,28 +96,73 @@ func TestRexPlugRefusesWhatIsNotItsOwn(t *testing.T) {
 	}
 }
 
-// A spawned mark proves its place only within the server life it was made
-// in: once the server restarted (a rex server restores the block id with a
-// login shell, a tmux server reuses the pane id), the mark is dropped
-// (mutation: keep the mark whatever the epoch).
+// A tmux mark proves its pane by being there, as before rex, without a probe.
+// A rex block's mark proves it only on a conclusive probe under the server
+// instance it was spawned in: a restarted server restores the block under its
+// id with another process in it, and a probe rex did not answer cannot tell
+// the two apart (Codex review of #1487, round 5).
 func TestASpawnedMarkEndsWithItsServer(t *testing.T) {
-	var epoch float64
-	own := NewFileOwnership("test-host", func(string) *PlaceEvidence { return &PlaceEvidence{Kind: "tmux", PlaceID: "%7", Epoch: epoch} })
-	pane := LocalPane("%7")
-	own.MarkSpawned(pane)
-	if !own.IsSpawned(pane) {
-		t.Fatal("a fresh mark on an unknown epoch did not prove its place")
+	const block = "block:01a27fb9-8a0b-7afc-9340-08e7336abbac"
+	const spawnedUnder = 1797500000.25
+	probes := 0
+	var seen *PlaceEvidence
+	own := NewFileOwnership("test-host", func(string) *PlaceEvidence { probes++; return seen })
+	own.local = func(id string) proto.Pane { return proto.Pane{Socket: "test-server", ID: id} }
+
+	tmux := own.local("%7")
+	own.MarkSpawned(tmux, 0)
+	if !own.IsSpawned(tmux) || probes != 0 {
+		t.Fatalf("a tmux mark: spawned %v after %d probes, want proven without a probe", own.IsSpawned(tmux), probes)
 	}
-	epoch = float64(time.Now().Add(-time.Hour).Unix())
-	if !own.IsSpawned(pane) {
-		t.Fatal("a mark made after the server started did not prove its place")
+
+	rex := own.local(block)
+	own.MarkSpawned(rex, spawnedUnder)
+	for _, c := range []struct {
+		name string
+		ev   *PlaceEvidence
+		want bool
+	}{
+		{"the instance it was spawned under", &PlaceEvidence{Kind: "rex", PlaceID: block, Epoch: spawnedUnder}, true},
+		{"no answer from rex", nil, false},
+		{"a restarted server", &PlaceEvidence{Kind: "rex", PlaceID: block, Epoch: spawnedUnder + 60}, false},
+		{"no instance", &PlaceEvidence{Kind: "rex", PlaceID: block}, false},
+	} {
+		seen = c.ev
+		if got := own.IsSpawned(rex); got != c.want {
+			t.Errorf("%s: spawned %v, want %v", c.name, got, c.want)
+		}
 	}
-	epoch = float64(time.Now().Add(time.Second).Unix())
-	if own.IsSpawned(pane) {
-		t.Fatal("a mark from before the server restarted still proves the place")
+	seen = &PlaceEvidence{Kind: "rex", PlaceID: block}
+	own.MarkSpawned(rex, 0)
+	if own.IsSpawned(rex) {
+		t.Error("a rex mark without a server instance proves its block")
 	}
-	epoch = 0
-	if own.IsSpawned(pane) {
-		t.Fatal("a dropped mark came back")
+}
+
+// A rex block's ownership record proves it only under the server instance it
+// was written in; a tmux record still goes by when it was written.
+func TestARexRecordNeedsItsServerInstance(t *testing.T) {
+	const block = "block:01a27fb9-8a0b-7afc-9340-08e7336abbac"
+	rec := OwnershipRecord{PaneID: block, ServerEpoch: 1797500000.25, CreatedAt: 1797500001}
+	for _, c := range []struct {
+		name string
+		ev   *PlaceEvidence
+		want bool
+	}{
+		{"the same instance", &PlaceEvidence{Epoch: 1797500000.25}, false},
+		{"another instance", &PlaceEvidence{Epoch: 1797500100}, true},
+		{"an earlier instance", &PlaceEvidence{Epoch: 1797400000}, true},
+		{"no evidence", nil, true},
+	} {
+		if got := recordPredatesServer(rec, c.ev); got != c.want {
+			t.Errorf("%s: stale %v, want %v", c.name, got, c.want)
+		}
+	}
+	if !recordPredatesServer(OwnershipRecord{PaneID: block, CreatedAt: 1797500001}, &PlaceEvidence{Epoch: 1797500000.25}) {
+		t.Error("a rex record with no server instance proves its block")
+	}
+	tmux := OwnershipRecord{PaneID: "%7", CreatedAt: 1797500001}
+	if recordPredatesServer(tmux, &PlaceEvidence{Epoch: 1797500000}) || !recordPredatesServer(tmux, &PlaceEvidence{Epoch: 1797500002}) || recordPredatesServer(tmux, nil) {
+		t.Error("a tmux record is no longer judged by when it was written")
 	}
 }

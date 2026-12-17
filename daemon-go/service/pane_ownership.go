@@ -62,8 +62,13 @@ type OwnershipRecord struct {
 	TmuxSocket string `json:"tmux_socket,omitempty"`
 	// Profile is the spawn profile the pane was launched with, so restart can
 	// rebuild the same launch line.
-	Profile   string  `json:"profile,omitempty"`
-	CreatedAt float64 `json:"created_at"`
+	Profile string `json:"profile,omitempty"`
+	// ServerEpoch is the server instance the place was spawned under, for a
+	// plug whose server restores places under the same id (rex: the server's
+	// start). The record proves the place only while that instance holds it.
+	// Zero for tmux, whose records are judged by CreatedAt.
+	ServerEpoch float64 `json:"server_epoch,omitempty"`
+	CreatedAt   float64 `json:"created_at"`
 }
 
 // PeerAgentPIDs returns the agent pids known for p on paneID: its registered
@@ -123,10 +128,16 @@ func PaneRunsPeer(proc ProcessControl, ev *PlaceEvidence, p *proto.Peer) bool {
 	return false
 }
 
-// recordPredatesServer reports whether an ownership record was written before
-// the live tmux server started, i.e. it belongs to a pane id recycled by a new
-// server and is stale by construction.
+// recordPredatesServer reports whether an ownership record was written under
+// another server than the live one, i.e. it belongs to a pane id recycled by a
+// new server and is stale by construction. A tmux record is stale when it was
+// written before the live server started. A rex block's record names the
+// server instance it was written under, and anything else is stale: another
+// instance, none recorded, or no live evidence to compare.
 func recordPredatesServer(rec OwnershipRecord, ev *PlaceEvidence) bool {
+	if rec.ServerEpoch != 0 || proto.IsRexBlock(rec.PaneID) {
+		return ev == nil || ev.Epoch != rec.ServerEpoch
+	}
 	return ev != nil && ev.Epoch > 0 && rec.CreatedAt > 0 && rec.CreatedAt < ev.Epoch
 }
 
@@ -154,8 +165,11 @@ type PaneOwnership interface {
 	Record(rec OwnershipRecord)
 	Forget(pane proto.Pane)
 	UpdatePlacement(pane proto.Pane, tmuxSession, circle string)
-	MarkSpawned(pane proto.Pane)
+	MarkSpawned(pane proto.Pane, epoch float64)
 	IsSpawned(pane proto.Pane) bool
+	// Seeing is a view of the store that judges place id by ev (nil: gone)
+	// instead of probing it again, so one proof reads a place once.
+	Seeing(id string, ev *PlaceEvidence) PaneOwnership
 	ValidateBootstrap(pane proto.Pane) OwnershipValidation
 	ValidateForPeer(p *proto.Peer) OwnershipValidation
 	BackfillPeerID(p *proto.Peer, v OwnershipValidation)
@@ -167,15 +181,22 @@ type PaneOwnership interface {
 // guarded by a mutex, plus the in-memory spawned set. The tmux seam is injected
 // so tests can fake pane probing without a real tmux server.
 type fileOwnership struct {
-	mu          sync.Mutex
-	path        string
+	*ownershipStore
 	selfMachine string
 	probe       func(paneID string) *PlaceEvidence
 	proc        ProcessControl
-	spawned     map[string]float64 // pane id -> when it was marked (unix seconds)
 	// local is a pane id on the daemon's own tmux server (LocalPane; tests
 	// replace it).
 	local func(id string) proto.Pane
+}
+
+// ownershipStore is the state every view of a fileOwnership shares.
+type ownershipStore struct {
+	mu   sync.Mutex
+	path string
+	// spawned maps a pane id to the server instance it was spawned under
+	// (MarkSpawned's epoch; 0 for tmux).
+	spawned map[string]float64
 }
 
 // ownServer reports whether pane is on the daemon's own tmux server, the only
@@ -208,50 +229,57 @@ func NewFileOwnership(selfMachine string, probe func(paneID string) *PlaceEviden
 		probe = realProbeTmuxPane
 	}
 	return &fileOwnership{
-		path:        ownershipPath(),
-		selfMachine: selfMachine,
-		probe:       probe,
-		proc:        NewProcessControl(),
-		spawned:     make(map[string]float64),
-		local:       LocalPane,
+		ownershipStore: &ownershipStore{path: ownershipPath(), spawned: make(map[string]float64)},
+		selfMachine:    selfMachine,
+		probe:          probe,
+		proc:           NewProcessControl(),
+		local:          LocalPane,
 	}
 }
 
+// Seeing implements PaneOwnership.
+func (o *fileOwnership) Seeing(id string, ev *PlaceEvidence) PaneOwnership {
+	view := *o
+	probe := o.probe
+	view.probe = func(paneID string) *PlaceEvidence {
+		if paneID == id {
+			return ev
+		}
+		return probe(paneID)
+	}
+	return &view
+}
+
 // MarkSpawned adds a pane id to the in-process spawned set (the strongest, but
-// daemon-lifetime-only, destructive proof). Idempotent.
-func (o *fileOwnership) MarkSpawned(pane proto.Pane) {
+// daemon-lifetime-only, destructive proof), under the server instance it was
+// spawned in (SpawnResult.Epoch: 0 for tmux). Idempotent.
+func (o *fileOwnership) MarkSpawned(pane proto.Pane, epoch float64) {
 	if !o.ownServer(pane) {
 		return
 	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	o.spawned[pane.ID] = float64(time.Now().UnixNano()) / 1e9
+	o.spawned[pane.ID] = epoch
 }
 
 // IsSpawned reports whether pane, on the daemon's own server, is in the
-// in-process spawned set. A pane on another server never is, whatever its id;
-// nor is one whose server started after it was marked: a restarted server
-// (a rex server restores the block id, not its program) holds another
-// process there, and the mark is dropped.
+// in-process spawned set. A pane on another server never is, whatever its id.
+// A rex block is only while the server instance it was spawned under holds
+// it, which takes a conclusive probe: a restarted rex server restores the
+// block under its id with another process in it, and a probe rex did not
+// answer cannot tell the two apart.
 func (o *fileOwnership) IsSpawned(pane proto.Pane) bool {
 	if !o.ownServer(pane) {
 		return false
 	}
 	o.mu.Lock()
-	marked, ok := o.spawned[pane.ID]
+	epoch, ok := o.spawned[pane.ID]
 	o.mu.Unlock()
-	if !ok {
-		return false
+	if !ok || !proto.IsRexBlock(pane.ID) {
+		return ok
 	}
-	if ev := o.probe(pane.ID); ev != nil && ev.Epoch > marked {
-		o.mu.Lock()
-		if o.spawned[pane.ID] == marked {
-			delete(o.spawned, pane.ID)
-		}
-		o.mu.Unlock()
-		return false
-	}
-	return true
+	ev := o.probe(pane.ID)
+	return epoch != 0 && ev != nil && ev.Epoch == epoch
 }
 
 // Record persists proof that Repowire spawned rec.PaneID. Path is normalized and

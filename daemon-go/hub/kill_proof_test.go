@@ -4,7 +4,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"syscall"
 	"testing"
 
@@ -133,7 +136,7 @@ func TestDestructivePaneProofRejectsStalePaneMetadata(t *testing.T) {
 func TestDestructivePaneProofVetoesPaneWithoutThePeersAgent(t *testing.T) {
 	f := newKillProofFixture(t, nil)
 	f.svc.Ownership().Forget(service.LocalPane(f.pane))
-	f.svc.Ownership().MarkSpawned(service.LocalPane(f.pane))
+	f.svc.Ownership().MarkSpawned(service.LocalPane(f.pane), 0)
 	f.peer.PaneID, f.peer.TmuxSocket = &f.pane, daemonSocket()
 	elsewhere := startOccupant(t)
 	f.peer.AgentPID = &elsewhere
@@ -224,7 +227,7 @@ func TestPaneRunsPeerRejectsARecycledMetadataPID(t *testing.T) {
 func TestDestructivePaneProofVetoesARecycledMetadataPID(t *testing.T) {
 	f := newKillProofFixture(t, nil)
 	f.svc.Ownership().Forget(service.LocalPane(f.pane))
-	f.svc.Ownership().MarkSpawned(service.LocalPane(f.pane))
+	f.svc.Ownership().MarkSpawned(service.LocalPane(f.pane), 0)
 	f.peer.PaneID, f.peer.TmuxSocket = &f.pane, daemonSocket()
 	h := &Hub{}
 	h.WithSpawn(f.svc, f.reg, service.NewAskTracker(0), "test-host", proto.CircleBoundarySession)
@@ -253,5 +256,38 @@ func TestPaneRunsPeerNeedsAReadableStartTime(t *testing.T) {
 	t.Setenv("PATH", "")
 	if service.PaneRunsPeer(service.NewProcessControl(), ev, p) {
 		t.Fatal("with ps unavailable, a recorded start time must not count as confirmed")
+	}
+}
+
+// A rex block rex does not answer for decides nothing: kill refuses with a
+// retryable 503, stops nothing and keeps the peer registered, so the operator
+// retries once rex answers. Without it the no-proof branch would close the
+// identity of an agent that may still run (Codex review of #1487, round 5).
+// tmux's no-proof branch is unchanged (the other tests in this file).
+func TestKillKeepsAPeerWhoseRexBlockCannotBeRead(t *testing.T) {
+	f := newKillProofFixture(t, nil)
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "rex"), []byte("#!/bin/sh\necho 'Error: no Rex server is running' >&2\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("REX_BIN_DIR", dir)
+	block := "block:01a27fb9-8a0b-7afc-9340-08e7336abbac"
+	f.peer.Backend, f.peer.PaneID = proto.AgentCodex, &block
+	h := &Hub{}
+	h.WithSpawn(f.svc, f.reg, service.NewAskTracker(0), "test-host", proto.CircleBoundarySession)
+	mux := http.NewServeMux()
+	h.registerSpawnRoutes(mux)
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	resp := postSpawnJSON(t, srv, "/kill-peer", KillPeerRequest{PeerIdentifier: string(f.peer.PeerID)})
+	defer resp.Body.Close()
+	var body map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&body)
+	if resp.StatusCode != http.StatusServiceUnavailable || body["error"] != "rex_unavailable" || body["pane_id"] != block {
+		t.Fatalf("kill = %d %v, want 503 rex_unavailable for %s", resp.StatusCode, body, block)
+	}
+	if len(f.reg.unregistered) != 0 || len(f.reg.closed) != 0 || len(f.tmux.killed) != 0 {
+		t.Fatalf("unregistered %v, closed %v, killed %v: the peer must stay and nothing stop", f.reg.unregistered, f.reg.closed, f.tmux.killed)
 	}
 }

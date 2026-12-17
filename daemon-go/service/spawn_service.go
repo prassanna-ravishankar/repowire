@@ -71,6 +71,10 @@ type SpawnResult struct {
 	PaneID      string
 	Circle      string
 	Message     *string
+	// Epoch is the server instance the place was launched under, for a plug
+	// whose server restores places under the same id (rex): proof of the
+	// place holds only while that instance does. Zero for tmux.
+	Epoch float64
 }
 
 // SpawnError carries an HTTP status + structured detail so the routes can surface
@@ -581,7 +585,7 @@ func (s *SpawnService) Launch(cfg SpawnConfig) (SpawnResult, error) {
 	}
 
 	if result.PaneID != "" {
-		s.own.MarkSpawned(LocalPane(result.PaneID))
+		s.own.MarkSpawned(LocalPane(result.PaneID), result.Epoch)
 		var peerID *string
 		if cfg.PeerID != nil {
 			id := string(*cfg.PeerID)
@@ -597,6 +601,7 @@ func (s *SpawnService) Launch(cfg SpawnConfig) (SpawnResult, error) {
 			TmuxSession: result.TmuxSession,
 			PeerID:      peerID,
 			Profile:     cfg.Profile,
+			ServerEpoch: result.Epoch,
 		})
 	}
 	result.Circle = cfg.Circle
@@ -644,9 +649,10 @@ func writeHint(path, backend, circle, paneID string, role *string, peerID *proto
 	}
 	if paneID != "" {
 		payload["pane_id"] = paneID
-		// The server the place is on, so a registration from the hint (the
-		// Codex bridge) names it and destructive proof can find the place.
-		if server := LocalPane(paneID).Socket; server != "" {
+		// The rex server the block is on, so a registration from the hint
+		// (the Codex bridge) names it and destructive proof can find the
+		// block. A tmux hint stays as it was.
+		if server := LocalPane(paneID).Socket; proto.IsRexBlock(paneID) && server != "" {
 			payload["tmux_socket"] = server
 		}
 	}

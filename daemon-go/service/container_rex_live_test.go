@@ -75,7 +75,7 @@ func TestRexPlugLive(t *testing.T) {
 		}
 		return res
 	}
-	base := SpawnConfig{Path: project, Circle: circle, Backend: proto.AgentClaudeCode, Command: "exec sleep 300", CircleBoundary: proto.CircleBoundarySession}
+	base := SpawnConfig{Path: project, Circle: circle, Backend: proto.AgentClaudeCode, Command: "sleep 300", CircleBoundary: proto.CircleBoundarySession}
 
 	// 1. A new circle opens a session labelled with it, the agent in a tab.
 	first := launch(base)
@@ -237,14 +237,17 @@ func TestRexPlugLive(t *testing.T) {
 	}
 }
 
-// waitProbe probes id until command runs in its foreground.
+// waitProbe probes id until command runs in its foreground as the block's
+// root process: the launch execs it, so restart can signal the agent itself
+// (Codex review of #1487).
 func waitProbe(t *testing.T, plug Container, id, command string) *PlaceEvidence {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		ev := plug.Probe(id)
 		if ev != nil {
-			if b, _, err := rexcmd.Inspect("", id); err == nil && b.Command == command {
+			argv, _ := NewProcessControl().Args(ev.RootPID)
+			if b, _, err := rexcmd.Inspect("", id); err == nil && b.Command == command && len(argv) > 0 && filepath.Base(argv[0]) == command {
 				return ev
 			}
 		}
@@ -283,21 +286,24 @@ func TestRexPlugLiveRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	plug := NewRexContainer()
-	cfg := SpawnConfig{Path: project, Circle: "rw-restart-" + time.Now().Format("150405"), Backend: proto.AgentClaudeCode, Command: "exec sleep 300", CircleBoundary: proto.CircleBoundarySession}
+	cfg := SpawnConfig{Path: project, Circle: "rw-restart-" + time.Now().Format("150405"), Backend: proto.AgentClaudeCode, Command: "sleep 300", CircleBoundary: proto.CircleBoundarySession}
 	res, err := plug.Launch(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
 	before := waitProbe(t, plug, res.PaneID, "sleep")
 	agent := before.RootPID
-	rec := OwnershipRecord{PaneID: res.PaneID, CreatedAt: float64(time.Now().UnixNano()) / 1e9}
+	if res.Epoch == 0 || res.Epoch != before.Epoch {
+		t.Fatalf("the launch ran under server instance %v, the block is under %v", res.Epoch, before.Epoch)
+	}
+	rec := OwnershipRecord{PaneID: res.PaneID, ServerEpoch: res.Epoch, CreatedAt: float64(time.Now().UnixNano()) / 1e9}
 	proc := NewProcessControl()
 	peer := &proto.Peer{AgentPID: &agent}
 	if recordPredatesServer(rec, before) || !PaneRunsPeer(proc, before, peer) {
 		t.Fatalf("before the restart the record does not prove the agent: %+v", before)
 	}
 	own := NewFileOwnership("test-host", plug.Probe)
-	own.MarkSpawned(LocalPane(res.PaneID))
+	own.MarkSpawned(LocalPane(res.PaneID), res.Epoch)
 	if !own.IsSpawned(LocalPane(res.PaneID)) {
 		t.Fatal("before the restart the spawned mark does not prove the block")
 	}

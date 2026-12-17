@@ -118,13 +118,20 @@ func (c rexContainer) Launch(cfg SpawnConfig) (SpawnResult, error) {
 	}
 	writeHint(cfg.Path, string(cfg.Backend), cfg.Circle, placement.PaneID, rolePtr, cfg.PeerID, cfg.Message != nil)
 
+	// The server instance the block runs under keys its proof: the spawned
+	// mark and the ownership record prove the block only while the same
+	// instance holds it. Without one the agent could never be proven, so the
+	// launch fails before it starts.
+	epoch, err := rexcmd.Started("")
+	if err != nil {
+		return SpawnResult{}, fmt.Errorf("rex server identity unavailable: %w", err)
+	}
+
 	script, err := os.CreateTemp("", "repowire-rex-launch-*.sh")
 	if err != nil {
 		return SpawnResult{}, fmt.Errorf("rex launch script: %w", err)
 	}
-	// The script removes itself first: it holds the launch env, and only the
-	// placeholder that reads its path needs it.
-	_, err = script.WriteString("rm -f \"$0\"\n" + commandWithEnv(cfg.Command, cfg.Env) + "\n")
+	_, err = script.WriteString(rexLaunchScript(commandWithEnv(cfg.Command, cfg.Env)))
 	if closeErr := script.Close(); err == nil {
 		err = closeErr
 	}
@@ -137,7 +144,16 @@ func (c rexContainer) Launch(cfg SpawnConfig) (SpawnResult, error) {
 		return SpawnResult{}, fmt.Errorf("rex launch command: %w", err)
 	}
 	ensureRexWatch()
-	return SpawnResult{DisplayName: placement.DisplayName, TmuxSession: placement.TmuxSession, PaneID: placement.PaneID, Message: cfg.Message}, nil
+	return SpawnResult{DisplayName: placement.DisplayName, TmuxSession: placement.TmuxSession, PaneID: placement.PaneID, Message: cfg.Message, Epoch: epoch}, nil
+}
+
+// rexLaunchScript is the script the placeholder runs. It removes itself first
+// (it holds the launch env), then runs command as tmux's respawn-pane does,
+// through sh -c, with exec all the way: a simple command such as the agent's
+// launch line then replaces the shell and is the block's root process, which
+// restart signals when the peer reports no agent pid (Codex).
+func rexLaunchScript(command string) string {
+	return "rm -f \"$0\"\nexec sh -c " + ShellQuote(command) + "\n"
 }
 
 // Stop closes the block and ends what runs in it; true on success. Callers
@@ -155,24 +171,35 @@ func (rexContainer) Stop(id string) bool {
 
 // Probe reads the block's session, tab and processes; a window id probes the
 // tab's focused block. Its WindowID (window:<uuid>) names the window-boundary
-// circle window-<uuid>. Its Epoch is the rex server's start: a restarted
-// server restores the block under its id but not its program (rex 1.0.1
-// opens a login shell there), so a record from before it describes a process
-// that is gone, and proves nothing (#408's rule for tmux).
+// circle window-<uuid>. Its Epoch is the rex server's start, which names the
+// server instance: a restarted server restores the block under its id but not
+// its program (rex 1.0.1 opens a login shell there), so proof earned under
+// another instance proves nothing. Nil when the block is gone or rex did not
+// answer; rexEvidence tells the two apart.
 func (rexContainer) Probe(id string) *PlaceEvidence {
+	ev, _ := rexEvidence(id)
+	return ev
+}
+
+// rexEvidence is the block's evidence, nil when rex says the block is gone, or
+// an error when rex did not answer conclusively (no server, unreadable output,
+// no server instance): that says nothing about the block, and destructive
+// proof waits for an answer rather than reading it as gone.
+func rexEvidence(id string) (*PlaceEvidence, error) {
 	block, err := rexcmd.BlockOf("", id)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	b, found, err := rexcmd.Inspect("", block)
-	if err != nil || !found {
-		return nil
+	if err != nil {
+		return nil, err
 	}
-	// No verified server instance, no evidence: a restored block under an
-	// unknown epoch would let proof from before a restart through.
+	if !found {
+		return nil, nil
+	}
 	epoch, err := rexcmd.Started("")
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	ensureRexWatch()
 	return &PlaceEvidence{
@@ -184,7 +211,7 @@ func (rexContainer) Probe(id string) *PlaceEvidence {
 		Label:       b.SessionLabel + ":" + b.WindowLabel,
 		CurrentPath: b.Cwd,
 		RootPID:     b.RootPID,
-	}
+	}, nil
 }
 
 // rexSession is the id of the session labelled circle ("" when there is

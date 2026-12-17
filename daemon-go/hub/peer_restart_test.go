@@ -228,7 +228,7 @@ func newRestartFixture(t *testing.T, commands map[proto.AgentType]string) *resta
 	}
 	svc := service.NewSpawnService(rt, own, commands, []string{t.TempDir()}).
 		WithRuntimeConfig(nil, map[string]string{"PATH": bin, "SECRET_TOKEN": "s3cr3t"})
-	own.MarkSpawned(service.LocalPane(restartOldPane))
+	own.MarkSpawned(service.LocalPane(restartOldPane), 0)
 
 	pane, pid := restartOldPane, 101
 	p := &proto.Peer{

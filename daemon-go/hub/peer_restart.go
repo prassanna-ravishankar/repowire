@@ -492,8 +492,8 @@ func (h *Hub) planRestart(ctx context.Context, p *proto.Peer, req RestartPeerReq
 
 	// Destructive authority is not guessed: a live runtime needs pane proof.
 	plan.proof = h.spawn.svc.DestructivePaneProof(h.spawn.proc, p)
-	var oldPane *service.PlaceEvidence
-	if plan.proof.PaneID != "" {
+	oldPane := plan.proof.Evidence
+	if oldPane == nil && plan.proof.PaneID != "" {
 		oldPane = svc.Container().Probe(plan.proof.PaneID)
 	}
 	if p.AgentPID != nil {
