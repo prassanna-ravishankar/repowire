@@ -28,7 +28,19 @@ func TestSpawnContainer(t *testing.T) {
 	rt := &fakeRuntime{evidence: map[string]*service.PlaceEvidence{block: {Kind: "rex", PlaceID: block, RootPID: 900}}}
 	pane := block
 	spawner := &proto.Peer{PeerID: "repow-mesh-lead", DisplayName: "lead", Status: proto.StatusOnline, PaneID: &pane, TmuxSocket: &socket}
-	reg := &restartRegistry{fakeSpawnRegistry: fakeSpawnRegistry{peers: []*proto.Peer{spawner}}}
+	// Circles' live agents: all in tmux, all in rex, split across both,
+	// only offline, and one on another host.
+	member := func(id, circle, place string, status proto.PeerStatus, machine string) *proto.Peer {
+		return &proto.Peer{PeerID: proto.PeerID(id), Circle: circle, Status: status, PaneID: &place, Machine: machine}
+	}
+	reg := &restartRegistry{fakeSpawnRegistry: fakeSpawnRegistry{peers: []*proto.Peer{spawner,
+		member("t1", "tmuxc", "%5", proto.StatusOnline, "test-host"),
+		member("r1", "rexc", other, proto.StatusBusy, "test-host"),
+		member("m1", "mixed", "%6", proto.StatusOnline, "test-host"),
+		member("m2", "mixed", other, proto.StatusOnline, "test-host"),
+		member("g1", "gone", other, proto.StatusOffline, "test-host"),
+		member("f1", "far", other, proto.StatusOnline, "other-host"),
+	}}}
 	h := &Hub{}
 	h.WithSpawn(service.NewSpawnService(rt, service.NewFileOwnership("test-host", rt.Probe), nil, nil), reg, nil, "test-host", proto.CircleBoundarySession)
 
@@ -57,6 +69,16 @@ func TestSpawnContainer(t *testing.T) {
 		// A backend fork's source pane is the source peer's, not the caller's.
 		{"backend fork from a rex peer", SpawnRequest{SourcePane: block, fork: true}, claude, proto.CircleBoundarySession, "", ""},
 		{"from a tmux pane", SpawnRequest{SourcePane: "%3"}, claude, proto.CircleBoundarySession, "", ""},
+		// The circle's live agents decide when they agree, before the
+		// spawner's block; a split circle falls through to it.
+		{"tmux circle, spawner in rex", SpawnRequest{Circle: "tmuxc", SourcePane: block}, claude, proto.CircleBoundarySession, "tmux", ""},
+		{"rex circle", SpawnRequest{Circle: "rexc"}, claude, proto.CircleBoundarySession, "rex", ""},
+		{"explicit tmux into a rex circle", SpawnRequest{Circle: "rexc", Container: "tmux"}, claude, proto.CircleBoundarySession, "tmux", ""},
+		{"split circle, spawner in rex", SpawnRequest{Circle: "mixed", SourcePane: block}, claude, proto.CircleBoundarySession, "rex", ""},
+		{"split circle", SpawnRequest{Circle: "mixed"}, claude, proto.CircleBoundarySession, "", ""},
+		{"circle only offline", SpawnRequest{Circle: "gone"}, claude, proto.CircleBoundarySession, "", ""},
+		{"circle on another host", SpawnRequest{Circle: "far"}, claude, proto.CircleBoundarySession, "", ""},
+		{"rex circle, a backend rex cannot run", SpawnRequest{Circle: "rexc"}, proto.AgentPi, proto.CircleBoundarySession, "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := h.spawnContainer(tc.req, tc.backend, tc.boundary)

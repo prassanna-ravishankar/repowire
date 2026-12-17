@@ -45,6 +45,7 @@ type spawnRegistry interface {
 	AllocateAndRegister(ctx context.Context, p peer.AllocateParams) (proto.PeerID, proto.DisplayName, error)
 	GetPeer(id proto.PeerID) (*proto.Peer, bool)
 	GetPeerByPane(pane proto.Pane) (*proto.Peer, bool)
+	GetAllPeers() []*proto.Peer
 	UnregisterPeer(ctx context.Context, identifier string, circle *string) (bool, error)
 	ClosePeer(ctx context.Context, id proto.PeerID, reason string) (int, error)
 	MarkOffline(ctx context.Context, id proto.PeerID, terminal bool) (int, error)
@@ -1215,7 +1216,19 @@ func (h *Hub) writeQuiesceError(w http.ResponseWriter, qerr error, ctx context.C
 // daemon.container (#1557).
 func (h *Hub) spawnContainer(req SpawnRequest, backend proto.AgentType, boundary proto.CircleBoundary) (string, error) {
 	if req.Container == "" {
-		if !req.fork && h.spawnerInRex(req.SourcePane, req.FromPeer) {
+		// No choice: the container the circle's live agents run in, when
+		// they all agree; else rex beside a spawner in a proven rex block;
+		// else daemon.container (""). A backend fork's source pane is the
+		// source peer's, not the caller's, so a fork infers nothing, and
+		// rex is never inferred for a backend that cannot run there.
+		if req.fork || acpBackend(backend) {
+			return "", nil
+		}
+		runs := func(kind string) bool { return kind != "rex" || service.RexRefusal(backend, "") == nil }
+		if kind := h.circleContainer(req.Circle); kind != "" && runs(kind) {
+			return kind, nil
+		}
+		if h.spawnerInRex(req.SourcePane, req.FromPeer) && runs("rex") {
 			return "rex", nil
 		}
 		return "", nil
@@ -1248,6 +1261,30 @@ func (h *Hub) spawnContainer(req SpawnRequest, backend proto.AgentType, boundary
 // own evidence when it registered), that peer is the spawner when one is
 // named (by peer id), and rex reads the block live now. The spawner's environment alone
 // ($REX_BLOCK, sent as source_pane) is never enough.
+// circleContainer is the container every live pane-backed agent of circle
+// on this host runs in, or "" when it has none or they run in both: a
+// circle can span containers (same name, same circle), and only a circle
+// that agrees decides.
+func (h *Hub) circleContainer(circle string) string {
+	if circle == "" || h.spawn == nil || h.spawn.reg == nil {
+		return ""
+	}
+	kind := ""
+	for _, p := range h.spawn.reg.GetAllPeers() {
+		if p.Circle != circle || p.Status == proto.StatusOffline || p.PaneID == nil || *p.PaneID == "" ||
+			(p.Machine != "" && p.Machine != h.spawn.selfMachine) {
+			continue
+		}
+		switch k := service.PlugKind(*p.PaneID); {
+		case kind == "":
+			kind = k
+		case kind != k:
+			return ""
+		}
+	}
+	return kind
+}
+
 func (h *Hub) spawnerInRex(block, fromPeer string) bool {
 	if !proto.IsRexBlock(block) || h.spawn == nil || h.spawn.reg == nil || h.spawn.svc == nil {
 		return false
