@@ -409,7 +409,10 @@ func (w *Wire) reduceAsk(t *WireThread, rows []state.TraceRow, ask *Ask, tracked
 		if n := len(assigns); n > 0 {
 			cur := &assigns[n-1]
 			switch {
-			case wireDelivered[r.Stage]:
+			case wireDelivered[r.Stage] && (r.PeerID == "" || proto.PeerID(r.PeerID) == cur.holder):
+				// Only the holder's own copy: a former holder's receipt
+				// (a replay it took after a reassign) says nothing of
+				// this one's (#1488 review).
 				cur.delivery = "delivered"
 			case r.Stage == "websocket_sent" && r.Detail["transport"] == "deferred" && cur.delivery == "":
 				cur.delivery = "deferred" // a busy or unreachable holder; its Stop hook (or the replay on reconnect) surfaces the ask
