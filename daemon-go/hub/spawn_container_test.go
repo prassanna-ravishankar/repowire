@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"context"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -20,6 +21,8 @@ func TestSpawnContainer(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("REX_BIN_DIR", rexDir)
+	service.ResetRexServerAddress()
+	t.Cleanup(service.ResetRexServerAddress)
 	socket := service.RexServerAddress()
 	if socket != "unix:///run/rex/test-restart.sock" {
 		t.Fatalf("rex server %q", socket)
@@ -81,7 +84,7 @@ func TestSpawnContainer(t *testing.T) {
 		{"rex circle, a backend rex cannot run", SpawnRequest{Circle: "rexc"}, proto.AgentPi, proto.CircleBoundarySession, "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := h.spawnContainer(tc.req, tc.backend, tc.boundary)
+			got, err := h.spawnContainer(context.Background(), tc.req, tc.backend, tc.boundary)
 			if tc.refused != "" {
 				se, ok := err.(*service.SpawnError)
 				if !ok || se.Status != http.StatusUnprocessableEntity || se.Detail.(map[string]any)["error"] != tc.refused {
@@ -97,12 +100,12 @@ func TestSpawnContainer(t *testing.T) {
 
 	// An offline holder, or a block rex no longer reads, is no evidence.
 	spawner.Status = proto.StatusOffline
-	if got, _ := h.spawnContainer(SpawnRequest{SourcePane: block}, claude, proto.CircleBoundarySession); got != "" {
+	if got, _ := h.spawnContainer(context.Background(), SpawnRequest{SourcePane: block}, claude, proto.CircleBoundarySession); got != "" {
 		t.Fatalf("offline holder inferred %q", got)
 	}
 	spawner.Status = proto.StatusOnline
 	delete(rt.evidence, block)
-	if got, _ := h.spawnContainer(SpawnRequest{SourcePane: block}, claude, proto.CircleBoundarySession); got != "" {
+	if got, _ := h.spawnContainer(context.Background(), SpawnRequest{SourcePane: block}, claude, proto.CircleBoundarySession); got != "" {
 		t.Fatalf("a block rex does not read inferred %q", got)
 	}
 }

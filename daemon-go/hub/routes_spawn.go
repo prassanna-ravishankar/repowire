@@ -389,7 +389,7 @@ func (h *Hub) spawnPeer(ctx context.Context, req SpawnRequest) (SpawnResponse, e
 		}}
 	}
 
-	container, cerr := h.spawnContainer(req, backend, boundary)
+	container, cerr := h.spawnContainer(ctx, req, backend, boundary)
 	if cerr != nil {
 		return SpawnResponse{}, cerr
 	}
@@ -1214,7 +1214,7 @@ func (h *Hub) writeQuiesceError(w http.ResponseWriter, qerr error, ctx context.C
 // against a window-boundary source pane in the other plug); else "rex" when
 // the spawner sits in a rex block it proved at registration; else "" for
 // daemon.container (#1557).
-func (h *Hub) spawnContainer(req SpawnRequest, backend proto.AgentType, boundary proto.CircleBoundary) (string, error) {
+func (h *Hub) spawnContainer(ctx context.Context, req SpawnRequest, backend proto.AgentType, boundary proto.CircleBoundary) (string, error) {
 	if req.Container == "" {
 		// No choice: the container the circle's live agents run in, when
 		// they all agree; else rex beside a spawner in a proven rex block;
@@ -1224,7 +1224,16 @@ func (h *Hub) spawnContainer(req SpawnRequest, backend proto.AgentType, boundary
 		if req.fork || acpBackend(backend) {
 			return "", nil
 		}
-		runs := func(kind string) bool { return kind != "rex" || service.RexRefusal(backend, "") == nil }
+		// The command the spawn will launch: rex refuses some by their
+		// command (Claude in channel mode), not only by backend.
+		command := ""
+		if h.spawn != nil && h.spawn.svc != nil {
+			command, _ = h.spawn.svc.ResolveCommand(backend, req.Profile)
+		}
+		runs := func(kind string) bool { return kind != "rex" || service.RexRefusal(backend, command) == nil }
+		if h.spawn != nil && h.spawn.reg != nil {
+			h.spawn.reg.LazyRepair(ctx) // the circle's statuses, not a stale snapshot
+		}
 		if kind := h.circleContainer(req.Circle); kind != "" && runs(kind) {
 			return kind, nil
 		}
