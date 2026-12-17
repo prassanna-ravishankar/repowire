@@ -27,8 +27,11 @@ type placement struct {
 
 // detectPlacement finds the place this hook runs in: its own pane, a tmux
 // pane or else a rex block (ownPane), described by that place's plug.
-func detectPlacement() placement {
-	pane := ownPane()
+func detectPlacement() placement { return placementOf(ownPane()) }
+
+// placementOf describes pane, a tmux pane or rex block on its own server,
+// through its plug.
+func placementOf(pane proto.Pane) placement {
 	switch {
 	case pane.ID == "":
 		return placement{}
@@ -94,20 +97,14 @@ func placementCircle(p placement) (proto.CircleBoundary, string, string, error) 
 	return boundary, p.circle(boundary), source, err
 }
 
-// OwnPane is the place the calling process runs in, a tmux pane or else a
-// rex block, on its own server, or the zero Pane outside both. The CLI names
-// its agent by it, as the hooks do (#1491).
-func OwnPane() proto.Pane { return ownPane() }
-
-// OwnCircle is the circle of the calling process's place under the
-// configured boundary, or "" outside any place or when the config is
-// unreadable.
-func OwnCircle() string {
-	info := detectPlacement()
-	if info.Kind == "" {
+// CircleOf is the circle of pane, a tmux pane or rex block on its own
+// server, under the configured boundary, derived as the hooks derive their
+// own (#1491); "" for no place or an unreadable config.
+func CircleOf(pane proto.Pane) string {
+	if pane.ID == "" {
 		return ""
 	}
-	_, circle, _, err := placementCircle(info)
+	_, circle, _, err := placementCircle(placementOf(pane))
 	if err != nil {
 		return ""
 	}

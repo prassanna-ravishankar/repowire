@@ -182,12 +182,7 @@ func first(values ...string) string {
 
 // ownCircle is the circle of the place this CLI runs in, a tmux pane or
 // a rex block, as the hooks derive it (#1491).
-func ownCircle() string {
-	if callerPlace().ID == "" {
-		return ""
-	}
-	return hooks.OwnCircle()
-}
+func ownCircle() string { return hooks.CircleOf(callerPlace()) }
 
 func anySlice(value any) []any { items, _ := value.([]any); return items }
 func addQuery(q url.Values, key, value string) {
