@@ -179,8 +179,8 @@ func (h *Hub) registerPeerImpl(r *http.Request, req RegisterPeerRequest, persist
 	}
 	role, circle, circleSource := req.Role, "", derefString(req.CircleSource)
 	var verdict paneVerdict
+	claim := service.RuntimeClaim{Session: derefString(runtimeSessionIDFromMetadata(req.Metadata)), AgentPID: derefInt(req.AgentPID)}
 	if req.PaneID != nil && *req.PaneID != "" {
-		claim := service.RuntimeClaim{Session: derefString(runtimeSessionIDFromMetadata(req.Metadata)), AgentPID: derefInt(req.AgentPID)}
 		v := h.verifiedPaneIdentity(proto.PaneOf(derefString(req.TmuxSocket), *req.PaneID), backend, derefString(req.Path), derefString(req.Circle), req.Role, claim)
 		if v.status != http.StatusOK {
 			return RegisterResponse{}, v.status, v.detail
@@ -248,7 +248,7 @@ func (h *Hub) registerPeerImpl(r *http.Request, req RegisterPeerRequest, persist
 		return RegisterResponse{}, http.StatusConflict, err.Error()
 	}
 	if req.PaneID != nil && *req.PaneID != "" {
-		h.commitPlace(peerID, proto.PaneOf(derefString(req.TmuxSocket), *req.PaneID), verdict, derefString(runtimeSessionID), true)
+		h.commitPlace(peerID, proto.PaneOf(derefString(req.TmuxSocket), *req.PaneID), verdict, claim, true)
 	}
 	if req.NativeName != nil {
 		h.reg.ApplyNativeName(ctx, peerID, *req.NativeName)
@@ -341,16 +341,26 @@ type paneVerdict struct {
 // connect only carries a record to its live instance: its session comes from
 // pane metadata an older hook may still hold across a /clear, so it neither
 // rebinds the session nor forgets a record.
-func (h *Hub) commitPlace(peerID proto.PeerID, pane proto.Pane, v paneVerdict, session string, authoritative bool) {
+//
+// The SessionStart's change can lose a race to a connect that committed
+// first (the record moved under it): it is then judged again on the record
+// as stored, never dropped (#1570 review).
+func (h *Hub) commitPlace(peerID proto.PeerID, pane proto.Pane, v paneVerdict, claim service.RuntimeClaim, authoritative bool) {
 	if p, ok := h.reg.GetPeer(peerID); !ok || p.PaneID == nil || *p.PaneID != pane.ID {
 		return
 	}
 	own := h.spawn.svc.Ownership()
 	if v.carry != nil && (authoritative || v.carry.To != 0) {
-		own.CommitCarry(*v.carry)
+		if !own.CommitCarry(*v.carry) && authoritative {
+			again := own.ValidateBootstrapClaiming(pane, claim)
+			if again.Carry != nil {
+				own.CommitCarry(*again.Carry)
+			}
+			v.bind = again.OK && again.Record != nil
+		}
 	}
 	if v.bind && authoritative {
-		own.BindRuntimeSession(pane, session)
+		own.BindRuntimeSession(pane, claim.Session)
 	}
 }
 

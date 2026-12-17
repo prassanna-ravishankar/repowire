@@ -71,7 +71,7 @@ func TestPromptAddsNoContext(t *testing.T) {
 func TestReusablePaneRegistrationRequiresConfirmedLivePeer(t *testing.T) {
 	t.Setenv(claudeMessagingSocketEnv, "") // host Claude sessions export this; keep the test hermetic
 	prior := map[string]any{
-		"hook_session_id": "session-1", "cwd": "/project", "backend": "claude-code", "peer_id": "repow-1", "agent_pid": 41,
+		"hook_session_id": "session-1", "cwd": "/project", "backend": "claude-code", "peer_id": "repow-1", "agent_pid": 41, sessionAgentPIDKey: 41,
 	}
 	if !reusablePaneRegistration(prior, "session-1", "/project", "claude-code", "repow-1", "repow-1", 41) {
 		t.Fatal("confirmed matching pane registration was not reusable")

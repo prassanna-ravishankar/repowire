@@ -107,9 +107,14 @@ func TestConnectFrameCarriesTheBuild(t *testing.T) {
 func TestTheWSHookNamesItsAgentsSession(t *testing.T) {
 	hookTestEnvironment(t)
 	pane := testPane("%94")
-	_ = writeMetadata(pane, map[string]any{"peer_id": "repow-me", "hook_session_id": "s-1", "agent_pid": 41})
+	_ = writeMetadata(pane, map[string]any{"peer_id": "repow-me", "hook_session_id": "s-1", "agent_pid": 41, sessionAgentPIDKey: 41})
 	if got := agentRuntimeSession(pane, 41); got != "s-1" {
 		t.Fatalf("own agent: %q", got)
+	}
+	// A reconnect relabels agent_pid; the session stays its own process's.
+	_ = writeMetadata(pane, map[string]any{"peer_id": "repow-me", "hook_session_id": "s-1", "agent_pid": 42, sessionAgentPIDKey: 41})
+	if got := agentRuntimeSession(pane, 42); got != "" {
+		t.Fatalf("a relabelled agent_pid gave %q", got)
 	}
 	if got := agentRuntimeSession(pane, 42); got != "" {
 		t.Fatalf("another agent's metadata gave %q", got)

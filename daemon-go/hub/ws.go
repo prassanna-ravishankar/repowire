@@ -194,12 +194,12 @@ func (h *Hub) HandleWS(w http.ResponseWriter, r *http.Request) {
 	}
 	circleSource := derefString(cf.CircleSource)
 	var verdict paneVerdict
+	claim := service.RuntimeClaim{Session: derefString(cf.RuntimeSession), AgentPID: derefInt(cf.AgentPID)}
 	if cf.PaneID != nil && *cf.PaneID != "" {
 		// The hook names its agent's runtime session (absent from hooks
 		// before #1550): a resumed agent's record can be judged on either
 		// path, whichever registers first.
-		v := h.verifiedPaneIdentity(proto.PaneOf(derefString(cf.TmuxSocket), *cf.PaneID), backend, derefString(path), circle, requestedRole,
-			service.RuntimeClaim{Session: derefString(cf.RuntimeSession), AgentPID: derefInt(cf.AgentPID)})
+		v := h.verifiedPaneIdentity(proto.PaneOf(derefString(cf.TmuxSocket), *cf.PaneID), backend, derefString(path), circle, requestedRole, claim)
 		if v.status != http.StatusOK {
 			// A pane on another tmux server stays refused however often the
 			// client retries: final, so it stops and says so (#1399).
@@ -315,7 +315,7 @@ func (h *Hub) HandleWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if cf.PaneID != nil && *cf.PaneID != "" {
-		h.commitPlace(peerID, proto.PaneOf(derefString(cf.TmuxSocket), *cf.PaneID), verdict, derefString(cf.RuntimeSession), false)
+		h.commitPlace(peerID, proto.PaneOf(derefString(cf.TmuxSocket), *cf.PaneID), verdict, claim, false)
 	}
 	sessionID = peerID
 	registered = true

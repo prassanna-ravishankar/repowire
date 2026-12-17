@@ -33,6 +33,7 @@ func TestAResumedRexAgentKeepsItsPeerAndRole(t *testing.T) {
 		{"same conversation, its hook connects first", "conv-1", true, false, true},
 		{"same conversation, daemon restarted too", "conv-1", false, true, true},
 		{"another conversation", "conv-2", false, false, false},
+		{"race", "conv-2", false, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("HOME", t.TempDir())
@@ -112,6 +113,24 @@ func TestAResumedRexAgentKeepsItsPeerAndRole(t *testing.T) {
 			if v := h.verifiedPaneIdentity(proto.Pane{ID: block}, proto.AgentClaudeCode, path, "", "", service.RuntimeClaim{}); v.status != http.StatusOK || v.carry != nil || v.bind {
 				t.Fatalf("session-less verification: %+v", v)
 			}
+			if tc.name == "race" {
+				// SessionStart of another conversation judges (forget, staged),
+				// then a connect with the record's session carries it first.
+				claim := service.RuntimeClaim{Session: "conv-2", AgentPID: 2901}
+				start := h.verifiedPaneIdentity(proto.Pane{ID: block}, proto.AgentClaudeCode, path, "", "", claim)
+				ws := h.verifiedPaneIdentity(proto.Pane{ID: block}, proto.AgentClaudeCode, path, "", "", service.RuntimeClaim{Session: "conv-1", AgentPID: 2901})
+				if start.carry == nil || start.carry.To != 0 || ws.carry == nil || ws.carry.To != 2 {
+					t.Fatalf("verdicts: start %+v ws %+v", start.carry, ws.carry)
+				}
+				h.commitPlace(proto.PeerID(first.PeerID), proto.Pane{ID: block}, ws, service.RuntimeClaim{Session: "conv-1", AgentPID: 2901}, false)
+				h.commitPlace(proto.PeerID(first.PeerID), proto.Pane{ID: block}, start, claim, true)
+				// The SessionStart is judged again on the carried record: the
+				// block's record now describes its conversation.
+				if v := own.ValidateBootstrap(proto.Pane{ID: block}); v.Record == nil || v.Record.ServerEpoch != 2 || v.Record.RuntimeSession != "conv-2" {
+					t.Fatalf("after the race the record is %+v", v.Record)
+				}
+				return
+			}
 			if tc.wsFirst {
 				// The resumed agent's ws-hook names its session too.
 				v := h.verifiedPaneIdentity(proto.Pane{ID: block}, proto.AgentClaudeCode, path, "", "", service.RuntimeClaim{Session: tc.session, AgentPID: 2901})
@@ -121,7 +140,7 @@ func TestAResumedRexAgentKeepsItsPeerAndRole(t *testing.T) {
 				// What ws.go does once the connect is accepted for the peer
 				// holding the block (its peer id, after a restart, is the
 				// registry's; here the daemon stayed up).
-				h.commitPlace(proto.PeerID(first.PeerID), proto.Pane{ID: block}, v, tc.session, false)
+				h.commitPlace(proto.PeerID(first.PeerID), proto.Pane{ID: block}, v, service.RuntimeClaim{Session: tc.session, AgentPID: 2901}, false)
 			}
 			after := register(2901, tc.session)
 			// The peer id across a daemon restart is the registry's state
@@ -186,13 +205,13 @@ func TestCommitPlaceGuardsTheRecord(t *testing.T) {
 		t.Fatalf("pane-less register: %d %s", rec.Code, rec.Body.String())
 	}
 	bind := paneVerdict{bind: true}
-	h.commitPlace(proto.PeerID(other.PeerID), proto.Pane{ID: pane}, bind, "conv-x", true)
-	h.commitPlace(proto.PeerID(holder.PeerID), proto.Pane{ID: pane}, bind, "conv-old", false)
-	h.commitPlace(proto.PeerID(holder.PeerID), proto.Pane{ID: pane}, paneVerdict{carry: &service.RexCarry{PaneID: pane}}, "", false)
+	h.commitPlace(proto.PeerID(other.PeerID), proto.Pane{ID: pane}, bind, service.RuntimeClaim{Session: "conv-x"}, true)
+	h.commitPlace(proto.PeerID(holder.PeerID), proto.Pane{ID: pane}, bind, service.RuntimeClaim{Session: "conv-old"}, false)
+	h.commitPlace(proto.PeerID(holder.PeerID), proto.Pane{ID: pane}, paneVerdict{carry: &service.RexCarry{PaneID: pane}}, service.RuntimeClaim{Session: ""}, false)
 	if got := session(); got != "conv-1" {
 		t.Fatalf("after guarded commits the record holds %q, want conv-1", got)
 	}
-	h.commitPlace(proto.PeerID(holder.PeerID), proto.Pane{ID: pane}, bind, "conv-2", true)
+	h.commitPlace(proto.PeerID(holder.PeerID), proto.Pane{ID: pane}, bind, service.RuntimeClaim{Session: "conv-2"}, true)
 	if got := session(); got != "conv-2" {
 		t.Fatalf("SessionStart after /clear bound %q", got)
 	}

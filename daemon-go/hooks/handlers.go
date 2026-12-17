@@ -275,6 +275,9 @@ func handleSession(raw map[string]any, backend string, emitContext bool) int {
 		"backend": backend, "cwd": cwd, "display_name": displayName,
 		"hook_session_id": payload.SessionID, "peer_id": peerID,
 		"agent_pid": agentPID, "parent_pid": parentPID(agentPID),
+		// The process hook_session_id is that of: agent_pid is rewritten on
+		// reconnect, this never is (#1570 review).
+		sessionAgentPIDKey: agentPID,
 	}
 	if socket := os.Getenv(claudeMessagingSocketEnv); backend == "claude-code" && socket != "" {
 		meta["claude_messaging_socket"] = socket
@@ -309,7 +312,7 @@ func handleSession(raw map[string]any, backend string, emitContext bool) int {
 func reusablePaneRegistration(prior map[string]any, sessionID, cwd, backend, priorPeerID, livePeerID string, agentPID int) bool {
 	// The same agent too: a resumed conversation in a restored pane keeps
 	// its session under a new process, whose hook must register (#1550).
-	return sessionID != "" && priorPeerID != "" && livePeerID == priorPeerID && intFromAny(prior["agent_pid"]) == agentPID &&
+	return sessionID != "" && priorPeerID != "" && livePeerID == priorPeerID && intFromAny(prior[sessionAgentPIDKey]) == agentPID &&
 		stringValue(prior, "hook_session_id") == sessionID &&
 		stringValue(prior, "cwd") == cwd && stringValue(prior, "backend") == backend &&
 		!claudeInboxMetadataStale(prior, backend)
