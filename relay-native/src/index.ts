@@ -2,6 +2,7 @@
 // routes; this file only composes them. A surface not built yet answers 501
 // naming its lane, and conformance/*.expected is the ratchet.
 import { Bell } from "./api/bell";
+import { commit, dirty } from "./gen/build";
 import { apiRoutes } from "./api/routes";
 import { dashboardRoutes } from "./dashboard/routes";
 import { RegistryUnavailable } from "./keys";
@@ -24,7 +25,13 @@ import { holdsCapability, logRequest } from "./reqlog";
 export { Bell, Limiter, Tenant };
 
 const ROUTES: Route[] = [
-	{ method: "GET", pattern: new URLPattern({ pathname: "/health" }), handle: async () => Response.json({ status: "ok" }) },
+	// Which build answers (#1501): the commit it was built from, and the
+	// deploy's version id. Public, as the source is.
+	{
+		method: "GET",
+		pattern: new URLPattern({ pathname: "/health" }),
+		handle: async (_request, env) => Response.json({ status: "ok", commit, ...(dirty && { dirty }), version: env.CF_VERSION_METADATA?.id ?? "unknown" }),
+	},
 	...tunnelRoutes, // first: lane A's /api/v1/daemons and /machines precede lane B's /api/v1/*
 	...apiRoutes,
 	...mcpRoutes,

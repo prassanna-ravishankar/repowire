@@ -272,7 +272,7 @@ func peerCommand(c *client, argv []string) int {
 		if pane := callerPlace().ID; pane != "" && circle == currentCircle {
 			body["source_pane"] = pane
 		}
-		for _, key := range []string{"profile", "command", "message"} {
+		for _, key := range []string{"profile", "command", "message", "container"} {
 			if value := a.string(key, ""); value != "" {
 				body[key] = value
 			}
@@ -281,6 +281,13 @@ func peerCommand(c *client, argv []string) int {
 		// value), which no agy conversation id is: refused, never adopted.
 		if given := a.flags["session"]; len(given) > 0 && (given[len(given)-1] == "" || given[len(given)-1] == "true") {
 			return usage("--session needs the id of the conversation to adopt")
+		}
+		if container, ok := body["container"].(string); ok {
+			// A daemon without the choice would ignore container and spawn
+			// in its default: ask it first.
+			if err := daemonContainers(c, container); err != nil {
+				return fatal(err)
+			}
 		}
 		if session := a.string("session", ""); session != "" {
 			// A daemon without adoption would ignore session_id and start a
@@ -490,8 +497,17 @@ func peerCommand(c *client, argv []string) int {
 			if circle == "" {
 				return usage("peers whoami --register --backend BACKEND --circle CIRCLE")
 			}
-			body := map[string]any{"name": a.string("name", filepath.Base(path)), "path": path, "backend": backend, "circle": circle, "metadata": map[string]any{"repowire_cli_fallback": true}}
-			if pane := callerPlace(); pane.ID != "" {
+			metadata := map[string]any{"repowire_cli_fallback": true}
+			// A Codex thread registers itself by its thread, never by the
+			// pane it may have inherited from the agent that started it:
+			// claiming that pane could detach that agent (#1536). The thread
+			// is the peer's runtime session, which the daemon binds durably.
+			thread := os.Getenv("CODEX_THREAD_ID")
+			if thread != "" && backend == "codex" {
+				metadata["runtime_session_id"] = thread
+			}
+			body := map[string]any{"name": a.string("name", filepath.Base(path)), "path": path, "backend": backend, "circle": circle, "metadata": metadata}
+			if pane := callerPlace(); pane.ID != "" && thread == "" {
 				body["pane_id"] = pane.ID
 				if pane.Socket != "" {
 					body["tmux_socket"] = pane.Socket
@@ -502,6 +518,23 @@ func peerCommand(c *client, argv []string) int {
 				return fatal(err)
 			}
 			printJSON(result)
+			if thread != "" {
+				// The thread's shells find their peer as a bridged thread's
+				// do: by the certificate recorded under the thread.
+				cert, _ := result["birth_certificate"].(map[string]any)
+				recorded := false
+				if cert != nil && backend == "codex" {
+					if err := hooks.WriteRuntimeIdentity("codex", thread, map[string]any{"birth_certificate": cert, "mesh_closed": false}); err != nil {
+						fmt.Fprintf(os.Stderr, "could not record this thread's peer: %v\n", err)
+					} else {
+						recorded = true
+					}
+				}
+				if !recorded {
+					id := stringValue(result, "peer_id")
+					fmt.Fprintf(os.Stderr, "this Codex thread's shells do not find this peer by themselves: name it explicitly (--from-peer %s, --peer %s, --peer-id %s)\n", id, id, id)
+				}
+			}
 			return 0
 		}
 		id := first(a.string("peer-id", ""), a.string("name", ""))
@@ -527,6 +560,11 @@ func peerCommand(c *client, argv []string) int {
 		result, err := c.request(http.MethodGet, lookup, nil)
 		if err != nil {
 			return fatal(err)
+		}
+		if id == "" {
+			if err := checkThreadOwns(result, callerPlace().ID); err != nil {
+				return fatal(err)
+			}
 		}
 		printJSON(result)
 		return 0
@@ -662,7 +700,8 @@ func codexThreadPeer(c *client) (string, error) {
 // is the innermost place, so a shell in tmux ($TMUX) that lost $TMUX_PANE
 // names no place rather than the rex block outside it. A Codex thread's shell keeps to $TMUX_PANE alone:
 // its identity is the thread's (codexThreadPeer), and a block it inherited
-// may be another agent's; matching a thread to its place is #1536.
+// may be another agent's; a pane's agent counts only if it is the thread
+// (checkThreadOwns).
 func callerPlace() proto.Pane {
 	if pane := os.Getenv("TMUX_PANE"); pane != "" {
 		return proto.Pane{Socket: proto.EnvTmuxSocket(), ID: pane}
@@ -703,11 +742,44 @@ func cliPeerIdentity(c *client) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("no registered peer for pane %s; run `repowire peers whoami --register --backend BACKEND`: %w", pane, err)
 	}
+	if err := checkThreadOwns(peer, pane); err != nil {
+		return "", err
+	}
 	identity := first(stringValue(peer, "peer_id"), stringValue(peer, "display_name"), stringValue(peer, "name"))
 	if identity == "" {
 		return "", fmt.Errorf("registered peer for pane %s has no identity", pane)
 	}
 	return identity, nil
+}
+
+// checkThreadOwns refuses, in a Codex thread's shell, a place's agent that is
+// not the thread itself: a thread can inherit a pane from the agent that
+// started it, and must not read that agent's mail or answer as it (#1536).
+// The agent is the thread when it is a Codex peer whose runtime session is
+// $CODEX_THREAD_ID. Outside a Codex thread there is nothing to check.
+func checkThreadOwns(peer map[string]any, place string) error {
+	thread := os.Getenv("CODEX_THREAD_ID")
+	if thread == "" || threadOwns(peer, thread) {
+		return nil
+	}
+	agent := first(stringValue(peer, "peer_id"), stringValue(peer, "display_name"), "an agent")
+	return fmt.Errorf("this shell is Codex thread %s, and %s is registered to its pane %s, not this thread; name this thread's peer explicitly (--from-peer for send, reply, forward and wait; --peer for inbox and read; --peer-id for peers whoami), or register it with `repowire peers whoami --register --backend codex`", thread, agent, place)
+}
+
+// threadOwns says peer is Codex thread threadID: a Codex peer whose runtime
+// session (the first of hook_session_id, runtime_session_id, session_id, as
+// the daemon reads it) is the thread.
+func threadOwns(peer map[string]any, threadID string) bool {
+	if stringValue(peer, "backend") != "codex" {
+		return false
+	}
+	meta, _ := peer["metadata"].(map[string]any)
+	for _, key := range []string{"hook_session_id", "runtime_session_id", "session_id"} {
+		if v, _ := meta[key].(string); v != "" {
+			return v == threadID
+		}
+	}
+	return false
 }
 
 func runJobs(argv []string) int {
@@ -1421,6 +1493,25 @@ func printWhyStage(w io.Writer, stage map[string]any) {
 // daemonAdopts reports whether the daemon adopts an existing conversation
 // (spawn session_id) for backend, as GET /spawn/config's session_adoption
 // says. A daemon that predates adoption omits it.
+// daemonContainers refuses a container the daemon does not offer a spawn,
+// or any when it predates the choice (#1557).
+func daemonContainers(c *client, container string) error {
+	cfg, err := c.request(http.MethodGet, "/spawn/config", nil)
+	if err != nil {
+		return err
+	}
+	offered, _ := cfg["containers"].([]any)
+	for _, k := range offered {
+		if k == container {
+			return nil
+		}
+	}
+	if offered == nil {
+		return fmt.Errorf("this daemon cannot choose a spawn's container (--container): update it (repowire daemon restart after upgrading)")
+	}
+	return fmt.Errorf("--container is one of %v, not %s", offered, container)
+}
+
 func daemonAdopts(c *client, backend string) error {
 	cfg, err := c.request(http.MethodGet, "/spawn/config", nil)
 	if err != nil {

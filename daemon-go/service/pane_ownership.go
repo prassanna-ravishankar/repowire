@@ -187,9 +187,10 @@ type PaneOwnership interface {
 	UpdatePlacement(pane proto.Pane, tmuxSession, circle string)
 	MarkSpawned(pane proto.Pane, epoch float64)
 	IsSpawned(pane proto.Pane) bool
-	// Seeing is a view of the store that judges place id by ev (nil: gone)
-	// instead of probing it again, so one proof reads a place once.
-	Seeing(id string, ev *PlaceEvidence) PaneOwnership
+	// Probing is a view of the store that reads places through probe: a
+	// proof that has read a place passes a probe answering with that
+	// reading, so it reads the place once.
+	Probing(probe func(proto.Pane) (*PlaceEvidence, error)) PaneOwnership
 	ValidateBootstrap(pane proto.Pane) OwnershipValidation
 	// ValidateBootstrapClaiming is ValidateBootstrap for a registration that
 	// says which runtime it is, so a rex record from an earlier server
@@ -275,16 +276,10 @@ func (o *fileOwnership) WithProcessControl(proc ProcessControl) *fileOwnership {
 	return o
 }
 
-// Seeing implements PaneOwnership.
-func (o *fileOwnership) Seeing(id string, ev *PlaceEvidence) PaneOwnership {
+// Probing implements PaneOwnership.
+func (o *fileOwnership) Probing(probe func(proto.Pane) (*PlaceEvidence, error)) PaneOwnership {
 	view := *o
-	probe := o.probe
-	view.probe = func(place proto.Pane) (*PlaceEvidence, error) {
-		if place.ID == id {
-			return ev, nil
-		}
-		return probe(place)
-	}
+	view.probe = probe
 	return &view
 }
 

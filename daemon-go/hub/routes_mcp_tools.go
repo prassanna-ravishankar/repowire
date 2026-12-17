@@ -120,6 +120,8 @@ type mcpSpawnArgs struct {
 	Command string `json:"command,omitempty"`
 	Circle  string `json:"circle,omitempty"`
 	Message string `json:"message,omitempty"`
+	// Container places the agent per spawn (#1557).
+	Container string `json:"container,omitempty" jsonschema:"Where the agent's place opens: tmux or rex. Leave it out for the daemon's default (rex when you sit in a rex block)."`
 	// SessionID adopts an existing conversation (antigravity only, #1197).
 	// A plain string, so the published schema is a non-null string: the
 	// SDK refuses a null before the handler, and the handler tells a key
@@ -162,7 +164,7 @@ func registerMCPParityTools(srv *mcp.Server, h *Hub, cfg config.MCPHTTPConfig) {
 		if keys := map[string]json.RawMessage{}; json.Unmarshal(raw, &keys) == nil && keys["session_id"] != nil {
 			session = &a.SessionID // given, even empty: refused, never a fresh spawn
 		}
-		result, err := h.spawnPeer(ctx, SpawnRequest{Path: a.Path, Backend: backend, Profile: strPtr(a.Profile), Command: strPtr(a.Command), Circle: circle, Message: strPtr(a.Message), SourcePane: sourcePane, FromPeer: caller, SessionID: session})
+		result, err := h.spawnPeer(ctx, SpawnRequest{Path: a.Path, Backend: backend, Profile: strPtr(a.Profile), Command: strPtr(a.Command), Circle: circle, Message: strPtr(a.Message), SourcePane: sourcePane, FromPeer: caller, SessionID: session, Container: a.Container})
 		if err != nil {
 			return "", err
 		}

@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 
 	clienthooks "github.com/repowire/repowire/daemon-go/hooks"
@@ -50,6 +51,8 @@ func (r *fakeSpawnRegistry) ResolvePeerStrict(identifier string, circle *string)
 func (r *fakeSpawnRegistry) AllocateAndRegister(_ context.Context, _ peer.AllocateParams) (proto.PeerID, proto.DisplayName, error) {
 	return r.allocID, r.allocName, nil
 }
+
+func (r *fakeSpawnRegistry) GetAllPeers() []*proto.Peer { return r.peers }
 
 func (r *fakeSpawnRegistry) GetPeer(id proto.PeerID) (*proto.Peer, bool) {
 	for _, p := range r.peers {
@@ -98,7 +101,8 @@ type fakeTmux struct {
 	killed      []string
 	killOK      bool
 	evidence    map[string]*service.PlaceEvidence
-	unanswered  error // Probe's answer when set
+	unanswered  error        // Probe's answer when set
+	probes      atomic.Int32 // Probe calls
 }
 
 func (f *fakeTmux) Kind() string { return "tmux" }
@@ -117,6 +121,7 @@ func (f *fakeTmux) Stop(paneID string) bool {
 
 // Probe is the evidence for place, or unanswered when set: tmux gave no answer.
 func (f *fakeTmux) Probe(place proto.Pane) (*service.PlaceEvidence, error) {
+	f.probes.Add(1)
 	if f.unanswered != nil {
 		return nil, f.unanswered
 	}

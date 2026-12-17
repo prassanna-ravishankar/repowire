@@ -337,7 +337,7 @@ func (h *Hub) restartPeer(ctx context.Context, name string, req RestartPeerReque
 	if err != nil {
 		return RestartResult{}, err
 	}
-	p := h.peerWithAdoptedOwnership(resolved)
+	p, svc := h.adoptOwnership(resolved)
 	if run := h.spawn.restarts.get(p.PeerID); run != nil && run.active() {
 		return run.snapshot(), nil
 	}
@@ -345,7 +345,7 @@ func (h *Hub) restartPeer(ctx context.Context, name string, req RestartPeerReque
 		return h.restartACP(ctx, p, req), nil
 	}
 
-	plan, result := h.prepareRestart(ctx, p, req)
+	plan, result := h.prepareRestart(ctx, p, svc, req)
 	if req.DryRun {
 		return result, nil
 	}
@@ -381,13 +381,15 @@ func (h *Hub) restartPeer(ctx context.Context, name string, req RestartPeerReque
 
 // prepareRestart builds the plan and the planned (or prepare-failed) result.
 // A dry run also previews whether the resume id validates now.
-func (h *Hub) prepareRestart(ctx context.Context, p *proto.Peer, req RestartPeerRequest) (*restartPlan, RestartResult) {
+// svc proves p's pane: one seeing p's place as its adoption read it
+// (adoptOwnership).
+func (h *Hub) prepareRestart(ctx context.Context, p *proto.Peer, svc *service.SpawnService, req RestartPeerRequest) (*restartPlan, RestartResult) {
 	result := RestartResult{
 		Outcome: restartOutcomePlanned, RestartID: newRestartID(), Stage: restartStagePrepare,
 		OldPeerID: string(p.PeerID), DisplayName: string(p.DisplayName), Circle: p.Circle, Role: p.Role,
 		OldPaneID: derefString(p.PaneID), Defaulted: []string{}, Warnings: []string{}, StartedAt: nowISO(),
 	}
-	plan, failure := h.planRestart(ctx, p, req, &result)
+	plan, failure := h.planRestart(ctx, p, svc, req, &result)
 	if failure != nil {
 		h.failPrepare(plan, &result, failure)
 	} else if req.DryRun {
@@ -414,8 +416,8 @@ func (h *Hub) restartInfo(ctx context.Context, p *proto.Peer) *PeerRestartInfo {
 	if h.spawn == nil || h.spawn.svc == nil || h.spawn.reg == nil {
 		return nil
 	}
-	p = h.peerWithAdoptedOwnership(p)
-	_, preview := h.prepareRestart(ctx, p, RestartPeerRequest{DryRun: true})
+	p, svc := h.adoptOwnership(p)
+	_, preview := h.prepareRestart(ctx, p, svc, RestartPeerRequest{DryRun: true})
 	info := &PeerRestartInfo{Restartable: preview.Failed == nil, Preview: preview}
 	if run := h.spawn.restarts.get(p.PeerID); run != nil {
 		last := run.snapshot()
@@ -464,8 +466,7 @@ func (h *Hub) restartRunFor(name string, circle *string) (*restartRun, error) {
 }
 
 // planRestart is the prepare stage minus the pane reservation.
-func (h *Hub) planRestart(ctx context.Context, p *proto.Peer, req RestartPeerRequest, result *RestartResult) (*restartPlan, *RestartFailure) {
-	svc := h.spawn.svc
+func (h *Hub) planRestart(ctx context.Context, p *proto.Peer, svc *service.SpawnService, req RestartPeerRequest, result *RestartResult) (*restartPlan, *RestartFailure) {
 	plan := &restartPlan{peer: p, message: req.Message, from: restartSender}
 	if req.FromPeer != nil && *req.FromPeer != "" {
 		plan.from = *req.FromPeer
@@ -491,7 +492,7 @@ func (h *Hub) planRestart(ctx context.Context, p *proto.Peer, req RestartPeerReq
 	}
 
 	// Destructive authority is not guessed: a live runtime needs pane proof.
-	plan.proof = h.spawn.svc.DestructivePaneProof(h.spawn.proc, p)
+	plan.proof = svc.DestructivePaneProof(h.spawn.proc, p)
 	oldPane := plan.proof.Evidence
 	paneGone := plan.proof.ErrCode == "missing_pane" || plan.proof.ErrCode == "pane_not_live"
 	// The pane is read again only where its state decides the plan; any
@@ -641,7 +642,14 @@ func (h *Hub) planRestart(ctx context.Context, p *proto.Peer, req RestartPeerReq
 	// The replacement goes beside the old place when it is visible, else
 	// where the configured plug puts it. In rex, refuse a relaunch that
 	// could not register there before touching the old runtime.
-	if inRex := svc.Container().Kind() == "rex"; (oldPane != nil && proto.IsRexBlock(plan.proof.PaneID)) || (oldPane == nil && inRex) {
+	// A relaunch with no old place to go beside goes to the plug the peer
+	// ran in, which a spawn may have chosen apart from daemon.container
+	// (#1557); the default only when the peer had no place.
+	container := ""
+	if p.PaneID != nil && *p.PaneID != "" {
+		container = service.PlugKind(*p.PaneID)
+	}
+	if inRex := firstNonEmptyString(container, svc.Container().Kind()) == "rex"; (oldPane != nil && proto.IsRexBlock(plan.proof.PaneID)) || (oldPane == nil && inRex) {
 		if refusal := service.RexRefusal(p.Backend, plan.command); refusal != nil {
 			return plan, &RestartFailure{Reason: "rex_unsupported", Hint: fmt.Sprint(refusal.Detail)}
 		}
@@ -652,7 +660,7 @@ func (h *Hub) planRestart(ctx context.Context, p *proto.Peer, req RestartPeerReq
 		TargetPane: plan.proof.PaneID, SameWindow: oldPane != nil, Message: req.Message, Profile: derefString(profile),
 	}
 	if oldPane == nil {
-		plan.spawn.TargetPane = ""
+		plan.spawn.TargetPane, plan.spawn.Container = "", container
 	}
 	if plan.exitMode != "none" {
 		if failure := h.executionIdentityGate(p); failure != nil {
