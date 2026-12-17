@@ -42,14 +42,16 @@ func detectPlacement() placement {
 // detectTmux describes a tmux pane on its own server.
 func detectTmux(pane proto.Pane) placement {
 	p := placement{Kind: "tmux", PaneID: pane.ID, Pane: pane}
-	out, err := tmuxCmd(pane.Socket, "display-message", "-t", pane.ID, "-p", "#{session_name}\t#{window_name}\t#{window_id}").Output()
+	// The window title goes last, so a tab in it stays in the title and
+	// cannot cost the circle.
+	out, err := tmuxCmd(pane.Socket, "display-message", "-t", pane.ID, "-p", "#{session_name}\t#{window_id}\t#{window_name}").Output()
 	if err != nil {
 		return p
 	}
-	if parts := strings.Split(strings.TrimSpace(string(out)), "\t"); len(parts) == 3 {
-		p.SessionName, p.WindowID = parts[0], parts[2]
-		if parts[0] != "" && parts[1] != "" {
-			p.Label = parts[0] + ":" + parts[1]
+	if parts := strings.SplitN(strings.TrimRight(string(out), "\n"), "\t", 3); len(parts) == 3 {
+		p.SessionName, p.WindowID = parts[0], parts[1]
+		if parts[0] != "" && parts[2] != "" {
+			p.Label = parts[0] + ":" + parts[2]
 		}
 	}
 	return p

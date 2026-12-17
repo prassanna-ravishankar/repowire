@@ -1,9 +1,12 @@
 package hooks
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/repowire/repowire/daemon-go/internal/tmuxtest"
+	"github.com/repowire/repowire/daemon-go/proto"
 )
 
 // A hook with $TMUX set but no TMUX_PANE, outside every pane's process tree,
@@ -45,5 +48,22 @@ func TestGetPaneIDNamesARexBlockAfterTmux(t *testing.T) {
 	t.Setenv("REX_BLOCK", "not-a-block")
 	if pane := getPaneID(); pane != "" {
 		t.Fatalf("getPaneID() = %q for a malformed REX_BLOCK, want none", pane)
+	}
+}
+
+// A tab in a tmux window title stays in the title: the circle comes from the
+// session and window id, which tmux prints first (#1491 review).
+func TestDetectTmuxKeepsTheCircleWhenTheTitleHasATab(t *testing.T) {
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "tmux"), []byte("#!/bin/sh\nprintf 'mesh\\t@9\\tbuild\\tlogs\\n'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	p := detectTmux(proto.Pane{Socket: "/no/such/rwsock", ID: "%3"})
+	if p.SessionName != "mesh" || p.WindowID != "@9" || p.Label != "mesh:build\tlogs" {
+		t.Fatalf("detectTmux = %+v", p)
+	}
+	if got := p.circle(proto.CircleBoundaryWindow); got != "window-9" {
+		t.Fatalf("window circle = %q", got)
 	}
 }

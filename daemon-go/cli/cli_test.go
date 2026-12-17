@@ -120,7 +120,13 @@ func TestCLIPeerIdentityNamesTheRexBlock(t *testing.T) {
 // spawn and whoami --register default to it.
 func TestOwnCircleInARexBlock(t *testing.T) {
 	inRexBlock(t)
-	t.Setenv("HOME", t.TempDir())
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	config := filepath.Join(home, "config.yaml")
+	if err := os.WriteFile(config, []byte("daemon:\n  circle_boundary: session\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("REPOWIRE_CONFIG", config)
 	if got := ownCircle(); got != "mesh" {
 		t.Fatalf("ownCircle() = %q, want the rex session's circle", got)
 	}
@@ -155,7 +161,7 @@ func TestOrchestratorStartOnlyIncludesSourcePaneForCurrentCircle(t *testing.T) {
 	if err := os.Mkdir(bin, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(bin, "tmux"), []byte("#!/bin/sh\nprintf 'mesh\\tmain\\t@9\\n'\n"), 0o700); err != nil {
+	if err := os.WriteFile(filepath.Join(bin, "tmux"), []byte("#!/bin/sh\nprintf 'mesh\\t@9\\tmain\\n'\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
