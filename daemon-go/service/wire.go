@@ -407,6 +407,10 @@ func (w *Wire) reduceAsk(t *WireThread, rows []state.TraceRow, ask *Ask, tracked
 				cur.delivery = "delivered"
 			case r.Stage == "websocket_sent" && r.Detail["transport"] == "deferred" && cur.delivery == "":
 				cur.delivery = "deferred" // a busy or unreachable holder; its Stop hook (or the replay on reconnect) surfaces the ask
+			case r.Stage == "undelivered" && proto.PeerID(r.PeerID) == cur.holder:
+				cur.delivery = "undelivered" // its queued copy never reached the holder; still open (#1470)
+			case r.Stage == "reminded" && r.Status == "delivered" && proto.PeerID(r.PeerID) == cur.holder:
+				cur.delivery = "delivered" // a reminder reached it after all
 			case r.Stage == "acp_queued" && cur.delivery == "" && proto.PeerID(r.PeerID) == cur.holder:
 				// Waiting behind an ACP holder's turn, in its inbox: its
 				// prompt is written at the next turn (thread_input_accepted)

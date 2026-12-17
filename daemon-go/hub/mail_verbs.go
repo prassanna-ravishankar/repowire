@@ -666,7 +666,7 @@ func (h *Hub) waitMail(ctx context.Context, req WaitRequest) (any, error) {
 		}
 		id = msg.CorrelationID
 	}
-	if _, ok := h.ask.askMany.Status(id, time.Time{}); ok {
+	if h.ask.askMany.Exists(id) {
 		return h.waitFanOut(ctx, id, req)
 	}
 	return h.waitOnAck(ctx, id, AskWaitRequest{PeerID: req.FromPeer, TimeoutSeconds: req.TimeoutSeconds})
@@ -675,7 +675,7 @@ func (h *Hub) waitMail(ctx context.Context, req WaitRequest) (any, error) {
 // waitFanOut waits on each child of a fan-out in turn, all within the one
 // timeout, then returns the fan-out's result.
 func (h *Hub) waitFanOut(ctx context.Context, parentID string, req WaitRequest) (map[string]any, error) {
-	status, _ := h.ask.askMany.Status(parentID, time.Time{})
+	status, _ := h.ask.askMany.Status(ctx, parentID, time.Time{})
 	if asker, _ := status["from_peer"].(string); asker != "" && !h.samePeer(asker, req.FromPeer) {
 		return nil, routeErr(http.StatusForbidden, map[string]any{"error": "not_the_asker", "correlation_id": parentID, "asker": asker})
 	}
@@ -698,7 +698,7 @@ func (h *Hub) waitFanOut(ctx context.Context, parentID string, req WaitRequest) 
 			return nil, routeErr(http.StatusInternalServerError, err.Error())
 		}
 	}
-	return h.askManyResult(parentID)
+	return h.askManyResult(ctx, parentID)
 }
 
 // samePeer reports whether a and b name one peer.

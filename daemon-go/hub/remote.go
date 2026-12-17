@@ -145,6 +145,10 @@ type remoteReceipt struct {
 	// stage keeps it, so an identical repeat create of the still-open ask
 	// says so too (#1435).
 	DeliveryUncertain bool `json:"delivery_uncertain,omitempty"`
+	// Undelivered: the open ask's agent's copy never reached it (expired,
+	// lost or dropped); "" when it did or nothing says. State, as a local
+	// ask's is: every read carries it. The ask stays open (#1470).
+	Undelivered string `json:"undelivered,omitempty"`
 }
 
 // dispatchOutcome is what a dispatch learned besides the committed record.
@@ -646,7 +650,12 @@ func (h *Hub) remoteRead(w http.ResponseWriter, r *http.Request) {
 		if p, ok := h.reg.GetPeer(proto.PeerID(record.ToPeerID)); ok {
 			responder = string(p.DisplayName)
 		}
-		writeJSON(w, http.StatusOK, h.remote.receipt(record, responder))
+		receipt := h.remote.receipt(record, responder)
+		if record.State != state.RemoteSettled && record.Kind == "ask" {
+			h.ask.asks.NoteUndelivered(ctx, id)
+			receipt.Undelivered = h.ask.asks.UndeliveredReason(id)
+		}
+		writeJSON(w, http.StatusOK, receipt)
 	}
 }
 

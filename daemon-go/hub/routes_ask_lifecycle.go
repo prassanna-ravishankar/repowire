@@ -33,6 +33,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -91,6 +92,9 @@ type askLifecycleDeps struct {
 // lands; until then a test/fake registry is passed. Returns the receiver.
 func (h *Hub) WithAskLifecycle(asks *service.AskTracker, delivery *service.PeerDelivery, reg askRoutesRegistry) *Hub {
 	h.ask = &askLifecycleDeps{asks: asks, askMany: service.NewAskManyTracker(asks), questions: service.NewBlockingQuestions(asks, reg, &h.grants), delivery: delivery, reg: reg}
+	if asks != nil {
+		asks.SetUndelivered(h.undeliveredAsks())
+	}
 	if delivery != nil {
 		delivery.OnAskClosed(func(ctx context.Context, ask *service.Ask, reason, reply string, delivered bool) {
 			h.recordAskClosed(ctx, ask, reason, reply, delivered, false)
@@ -1701,7 +1705,7 @@ func (h *Hub) handleAskManyResult(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusNotFound, "not found")
 		return
 	}
-	out, err := h.askManyResult(parentID)
+	out, err := h.askManyResult(r.Context(), parentID)
 	if err != nil {
 		writeRouteError(w, err)
 		return
@@ -1710,14 +1714,14 @@ func (h *Hub) handleAskManyResult(w http.ResponseWriter, r *http.Request) {
 }
 
 // askManyResult returns the typed fan-out status for HTTP and MCP callers.
-func (h *Hub) askManyResult(parentID string) (map[string]any, error) {
+func (h *Hub) askManyResult(ctx context.Context, parentID string) (map[string]any, error) {
 	if err := h.askOperationReady(); err != nil {
 		return nil, err
 	}
 	if parentID == "" || strings.Contains(parentID, "/") {
 		return nil, routeErr(http.StatusNotFound, "not found")
 	}
-	out, ok := h.ask.askMany.Status(parentID, time.Time{})
+	out, ok := h.ask.askMany.Status(ctx, parentID, time.Time{})
 	if !ok {
 		return nil, routeErr(http.StatusNotFound, "ask-many "+parentID+" not found")
 	}
@@ -1958,6 +1962,24 @@ type AskWaitResponse struct {
 	Responder     *string          `json:"responder,omitempty"`
 	Attachments   []map[string]any `json:"attachments,omitempty"`
 	Delegations   []DelegationView `json:"delegations,omitempty"`
+	// Undelivered, on a pending ask, is how its holder's queued copy left
+	// the queue without reaching it: expired, lost (given up after its
+	// replays) or dropped (the queue was full). The ask stays open (#1470).
+	Undelivered string `json:"undelivered,omitempty"`
+}
+
+// undeliveredWarning is the message a pending wait carries for an ask whose
+// holder's copy never reached it.
+func undeliveredWarning(reason string) string {
+	why := map[string]string{
+		state.QueueExpired: "it expired in the queue",
+		state.QueueLost:    "it was given up after " + strconv.Itoa(state.MaxReplayAttempts) + " replays",
+		state.QueueDropped: "the agent's queue was full",
+	}[reason]
+	if why == "" {
+		why = reason
+	}
+	return "Not delivered: the agent's copy never reached it (" + why + "). The ask stays open: the agent may still have it another way, and a late reply arrives as mail."
 }
 
 // handleAskWait blocks (bounded) until the ask resolves; pending on timeout. Only
@@ -2027,6 +2049,9 @@ func (h *Hub) waitOnAck(ctx context.Context, cid string, req AskWaitRequest) (As
 		resp := AskWaitResponse{CorrelationID: cid, Status: "pending"}
 		if current, ok := h.ask.asks.Get(cid); ok {
 			resp.Delegations = delegationViews(current.Delegations)
+		}
+		if reason := h.ask.asks.UndeliveredReason(cid); reason != "" {
+			resp.Undelivered, resp.Message = reason, strPtr(undeliveredWarning(reason))
 		}
 		return resp, nil
 	}

@@ -10,6 +10,7 @@ package service
 // as not found meanwhile.
 
 import (
+	"context"
 	"sync"
 	"time"
 )
@@ -81,7 +82,16 @@ func (t *AskManyTracker) AddChild(parentID string, child AskManyChild) {
 	}
 }
 
-func (t *AskManyTracker) Status(parentID string, now time.Time) (map[string]any, bool) {
+// Exists reports whether parentID is a fan-out still open to status, with
+// no other effect.
+func (t *AskManyTracker) Exists(parentID string) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	parent := t.parents[parentID]
+	return parent != nil && !t.expired(parent, time.Now().UTC())
+}
+
+func (t *AskManyTracker) Status(ctx context.Context, parentID string, now time.Time) (map[string]any, bool) {
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
@@ -97,6 +107,14 @@ func (t *AskManyTracker) Status(parentID string, now time.Time) (map[string]any,
 
 	counts := map[string]int{"acked": 0, "replied": 0, "pending": 0, "failed": 0}
 	children := make([]map[string]any, 0, len(cp.Children))
+	// One undelivered check for every child, not one per child.
+	var cids []string
+	for _, child := range cp.Children {
+		if child.CorrelationID != nil {
+			cids = append(cids, *child.CorrelationID)
+		}
+	}
+	t.asks.NoteUndelivered(ctx, cids...)
 	for _, child := range cp.Children {
 		var ask *Ask
 		if child.CorrelationID != nil {
@@ -106,10 +124,16 @@ func (t *AskManyTracker) Status(parentID string, now time.Time) (map[string]any,
 		}
 		status := askManyChildStatus(ask)
 		counts[status]++
-		var reply, closeReason any
+		var reply, closeReason, undelivered any
 		if ask != nil {
 			reply = ask.ReplyText
 			closeReason = ask.CloseReason
+			// Still pending, and open to a late reply: the warning only says
+			// its copy never reached the agent (#1470).
+			if reason := ask.undeliveredReason(); reason != "" {
+				undelivered = reason
+				counts["undelivered"]++
+			}
 		}
 		children = append(children, map[string]any{
 			"peer":           child.PeerName,
@@ -118,6 +142,7 @@ func (t *AskManyTracker) Status(parentID string, now time.Time) (map[string]any,
 			"status":         status,
 			"reply":          reply,
 			"close_reason":   closeReason,
+			"undelivered":    undelivered,
 			"error":          child.DeliveryError,
 		})
 	}
@@ -145,6 +170,8 @@ func (t *AskManyTracker) Status(parentID string, now time.Time) (map[string]any,
 			"replied": counts["replied"],
 			"pending": counts["pending"],
 			"failed":  counts["failed"],
+			// Pending children whose copy never reached their agent (#1470).
+			"undelivered": counts["undelivered"],
 		},
 		"children": children,
 	}, true

@@ -337,6 +337,42 @@ func TestWireReadsTheStagesTheDaemonWrites(t *testing.T) {
 		t.Fatalf("busy holder: state %q, want deferred", got.State)
 	}
 
+	// An open ask whose holder's queued copy never reached it reads
+	// undelivered, and a stage for another peer says nothing of it (#1470).
+	warned := func(peer string) string {
+		cid, err := w.asks.Register(ctx, RegisterAskParams{FromPeerID: "repow-a", ToPeerID: "repow-b", SkipHistory: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ledger.add(cid, "ask", "created", "ok", "repow-b", "repow-a", time.Now(), nil)
+		ledger.add(cid, "ask", "pending", "ok", "repow-b", "repow-a", time.Now(), map[string]any{"reason": "offline"})
+		ledger.add(cid, "ask", "undelivered", "fail", peer, "repow-a", time.Now(), map[string]any{"queue_outcome": state.QueueLost})
+		got, _, _ := w.Thread(ctx, cid)
+		return got.State
+	}
+	if got := warned("repow-b"); got != "undelivered" {
+		t.Fatalf("warned ask: state %q, want undelivered", got)
+	}
+	if got := warned("repow-c"); got == "undelivered" {
+		t.Fatal("another peer's undelivered stage marked the holder's ask")
+	}
+	// A reminder that reaches the holder afterwards shows it has the ask
+	// (Codex review of #1502).
+	reminded := func() string {
+		cid, err := w.asks.Register(ctx, RegisterAskParams{FromPeerID: "repow-a", ToPeerID: "repow-b", SkipHistory: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ledger.add(cid, "ask", "created", "ok", "repow-b", "repow-a", time.Now(), nil)
+		ledger.add(cid, "ask", "undelivered", "fail", "repow-b", "repow-a", time.Now(), map[string]any{"queue_outcome": state.QueueLost})
+		ledger.add(cid, "ask", "reminded", "delivered", "repow-b", "repow-a", time.Now(), nil)
+		got, _, _ := w.Thread(ctx, cid)
+		return got.State
+	}
+	if got := reminded(); got != "delivered" {
+		t.Fatalf("a reminder reached the holder: state %q, want delivered", got)
+	}
+
 	// An ask queued behind an ACP holder's turn is deferred until its
 	// prompt is written, then delivered (#1450).
 	acp := func() string {

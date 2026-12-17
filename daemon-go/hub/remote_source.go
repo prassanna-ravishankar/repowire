@@ -258,6 +258,15 @@ func (h *Hub) applyReceipt(ctx context.Context, row state.RemoteOutbound, receip
 	}
 	if receipt.State == state.RemoteSettled {
 		h.settleOutboundPush(ctx, row, receipt.CloseReason, receipt.Reply, refIDs(receipt.ReplyAttachments), push)
+		return
+	}
+	// Open there: its warning state is the target's, on this machine's
+	// projection and on an ask delegated to the row while it still is.
+	h.ask.asks.MirrorUndelivered(row.ID, receipt.Undelivered)
+	for _, ask := range h.ask.asks.OpenAsks() {
+		if ask.RemoteRow() == row.ID {
+			h.ask.asks.MirrorUndelivered(ask.CorrelationID, receipt.Undelivered)
+		}
 	}
 }
 
@@ -483,9 +492,13 @@ func (h *Hub) waitRemote(ctx context.Context, row state.RemoteOutbound, caller s
 	leave := h.remote.wait(row.ID)
 	defer leave()
 	deadline := time.Now().Add(timeout)
+	// A warning that arrives during this wait ends it early, as a local
+	// wait's does (#1470); one already standing does not.
+	standing := h.ask.asks.UndeliveredReason(row.ID) != ""
 	for row.State != state.RemoteSettled {
 		remaining := time.Until(deadline)
-		if remaining <= 0 || ctx.Err() != nil {
+		arrived := !standing && h.ask.asks.UndeliveredReason(row.ID) != ""
+		if remaining <= 0 || ctx.Err() != nil || arrived {
 			// A settlement that landed while this still counted as
 			// waiting was left for it: return that, not pending.
 			leave()
@@ -493,7 +506,11 @@ func (h *Hub) waitRemote(ctx context.Context, row state.RemoteOutbound, caller s
 				row = next
 				break
 			}
-			return AskWaitResponse{CorrelationID: row.ID, Status: "pending"}, nil
+			resp := AskWaitResponse{CorrelationID: row.ID, Status: "pending"}
+			if reason := h.ask.asks.UndeliveredReason(row.ID); reason != "" {
+				resp.Undelivered, resp.Message = reason, strPtr(undeliveredWarning(reason))
+			}
+			return resp, nil
 		}
 		callCtx, cancel := context.WithTimeout(ctx, min(remaining, remoteWaitCap)+5*time.Second)
 		h.readOutbound(callCtx, row, min(remaining, remoteWaitCap), false)

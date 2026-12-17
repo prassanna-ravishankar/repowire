@@ -249,3 +249,16 @@ func TestHumanInboxShowsAnUncertainDelivery(t *testing.T) {
 		}
 	}
 }
+
+// A wait that ends on an undelivered warning prints the warning (#1470).
+func TestWaitPrintsAnUndeliveredWarning(t *testing.T) {
+	const warning = "Not delivered: the agent's copy never reached it (given up after 5 tries). The ask stays open: the agent may still have it another way, and a late reply arrives as mail."
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"status": "pending", "undelivered": "lost", "message": warning})
+	}))
+	defer server.Close()
+	c := &client{base: server.URL, http: server.Client()}
+	if out := captureStdout(t, func() { waitAndPrint(c, "alpha", "ask-1", 5) }); !strings.Contains(out, warning) {
+		t.Fatalf("wait printed %q", out)
+	}
+}

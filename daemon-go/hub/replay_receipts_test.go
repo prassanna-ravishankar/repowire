@@ -2,6 +2,7 @@ package hub
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"sync/atomic"
 	"testing"
@@ -159,8 +160,9 @@ func TestAHeldRowIsNotSentTwice(t *testing.T) {
 }
 
 // A row its client never takes is replayed state.MaxReplayAttempts times,
-// then given up: the next replay sends nothing, the row leaves as lost and
-// is journaled, and the human's own mail reads lost.
+// then given up as its last replay ends untaken (not at a replay that may
+// never come): the row leaves as lost and is journaled, the human's own mail
+// reads lost, and the next replay sends nothing.
 func TestARowNeverTakenIsGivenUpAsLost(t *testing.T) {
 	s := newMailStack(t)
 	s.h.replayAckTimeout = 200 * time.Millisecond
@@ -179,11 +181,9 @@ func TestARowNeverTakenIsGivenUpAsLost(t *testing.T) {
 		}
 		until(t, "replay settles", func() bool { return framesOf(beta, mid) == n && settledAt(t, s, id, n) })
 	}
-	if len(queuedFor(t, s, id)) != 1 {
-		t.Fatal("the row left before its last replay")
-	}
+	until(t, "the last replay's row is given up", func() bool { return len(queuedFor(t, s, id)) == 0 })
 
-	s.h.replayQueue(ctx, id) // the 6th: given up, not sent
+	s.h.replayQueue(ctx, id) // nothing left to send
 	if n := framesOf(beta, mid); n != state.MaxReplayAttempts {
 		t.Fatalf("frames = %d, want %d", n, state.MaxReplayAttempts)
 	}
@@ -194,6 +194,9 @@ func TestARowNeverTakenIsGivenUpAsLost(t *testing.T) {
 	for _, e := range s.h.reg.GetEvents() {
 		if e["type"] == "delivery_lost" {
 			lost++
+			if fmt.Sprint(e["attempts"]) != fmt.Sprint(state.MaxReplayAttempts) {
+				t.Fatalf("delivery_lost attempts = %v, want %d", e["attempts"], state.MaxReplayAttempts)
+			}
 		}
 	}
 	if lost != 1 {
@@ -205,12 +208,11 @@ func TestARowNeverTakenIsGivenUpAsLost(t *testing.T) {
 	}
 }
 
-// An agent's ask whose queued copy is given up closes undelivered (only its
-// holder's copy closes it), and its
-// trace keeps how: the queue's lost stage for the holder, and the closed
-// stage with queue_outcome lost, so its history outlives the tracker
-// (#1438).
-func TestAnAskGivenUpRecordsItsClose(t *testing.T) {
+// An agent's ask whose queued copy is given up warns its asker (only its
+// holder's copy does) and stays open, and its trace keeps how: the queue's
+// lost stage for the holder, and an undelivered stage with queue_outcome
+// lost, so its history outlives the tracker (#1438, #1470).
+func TestAnAskGivenUpRecordsItsWarning(t *testing.T) {
 	s := newMailStack(t)
 	ctx := context.Background()
 	id, _ := receiptsAgent(t, s, "beta")
@@ -226,49 +228,37 @@ func TestAnAskGivenUpRecordsItsClose(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A copy left for a former holder never closes the ask.
+	// A copy left for a former holder never warns the ask.
 	former, err := s.store.EnqueueDelivery(ctx, state.QueuedDelivery{PeerID: "repow-1-former", Kind: state.DeliveryAsk, CorrelationID: &cid,
 		FromPeerName: "asker", ToPeerName: "former", Text: "there?"}, 3600, 10, time.Time{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.h.loseQueued(ctx, "repow-1-former", *former)
-	if ask, _ := s.h.ask.asks.Get(cid); ask == nil || ask.Closed {
-		t.Fatalf("a former holder's lost copy closed the ask: %+v", ask)
+	s.h.loseQueued(ctx, "repow-1-former", *former, state.MaxReplayAttempts)
+	if s.h.ask.asks.UndeliveredReason(cid) != "" {
+		t.Fatal("a former holder's lost copy warned the ask")
 	}
-	// Nor while a reply holds its claim: the reply decides.
-	if _, err := s.h.ask.asks.Claim(cid); err != nil {
-		t.Fatal(err)
-	}
-	claimed, err := s.store.EnqueueDelivery(ctx, state.QueuedDelivery{PeerID: string(id), Kind: state.DeliveryAsk, CorrelationID: &cid,
-		FromPeerName: "asker", ToPeerName: "beta", Text: "there?"}, 3600, 10, time.Time{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	s.h.loseQueued(ctx, id, *claimed)
-	if ask, _ := s.h.ask.asks.Get(cid); ask == nil || ask.Closed {
-		t.Fatalf("a lost copy closed an ask under a reply's claim: %+v", ask)
-	}
-	s.h.ask.asks.Release(cid)
-	s.h.loseQueued(ctx, id, *row)
-	if ask, _ := s.h.ask.asks.Get(cid); ask == nil || ask.CloseReason != service.CloseUndelivered {
-		t.Fatalf("ask = %+v", ask)
+	s.h.loseQueued(ctx, id, *row, state.MaxReplayAttempts)
+	if ask, _ := s.h.ask.asks.Get(cid); ask == nil || ask.Closed || s.h.ask.asks.UndeliveredReason(cid) != state.QueueLost {
+		t.Fatalf("ask = %+v, want open and warned lost", ask)
 	}
 	rows, _ := s.store.StagesFor(ctx, cid)
-	var lost, closed *state.TraceRow
+	var lost, warned *state.TraceRow
 	for i := range rows {
 		switch rows[i].Stage {
 		case state.QueueLost:
 			lost = &rows[i]
+		case "undelivered":
+			warned = &rows[i]
 		case "closed":
-			closed = &rows[i]
+			t.Fatalf("the ask was closed: %+v", rows[i])
 		}
 	}
 	if lost == nil || lost.PeerID != string(id) || lost.DeliveryID != row.DeliveryID {
 		t.Fatalf("lost stage = %+v in %+v", lost, rows)
 	}
-	if closed == nil || closed.Status != "fail" || closed.Detail["close_reason"] != service.CloseUndelivered || closed.Detail["queue_outcome"] != state.QueueLost {
-		t.Fatalf("closed stage = %+v", closed)
+	if warned == nil || warned.Status != "fail" || warned.PeerID != string(id) || warned.Detail["queue_outcome"] != state.QueueLost {
+		t.Fatalf("undelivered stage = %+v", warned)
 	}
 }
 
