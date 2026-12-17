@@ -525,6 +525,13 @@ func runDaemon() {
 	for _, warning := range routingWarnings {
 		log.Printf("WARNING %s", warning)
 	}
+	// forgetSpawnedPane drops a dead pane from the spawn-ownership store so
+	// destructivePaneProof can't authorize kill/restart against a reused pane id.
+	// clearPaneRuntimeState is nil here because NewLifecycleHandler defaults
+	// it to hooks.ClearPaneRuntimeState.
+	lifecycle := hub.NewLifecycleHandler(reg, transport, hub.TmuxPaneLister{}, spawnService.Ownership().Forget, nil, cfg.Daemon.CircleBoundary).
+		WithPlacementUpdater(spawnService.Ownership().UpdatePlacement).
+		WithExitWatch(exitWatch)
 	h.WithReadDeps(asks, store).
 		WithMessages(messages).
 		StartRoutingHistory(ctx).
@@ -547,13 +554,18 @@ func runDaemon() {
 		// same delivery service the notify/broadcast routes use. No-op route when
 		// disabled, so /mcp falls through to the dashboard catch-all as before.
 		WithMCP(cfg.Daemon.MCPHTTP, delivery).
-		// forgetSpawnedPane drops a dead pane from the spawn-ownership store so
-		// destructivePaneProof can't authorize kill/restart against a reused pane id.
-		// clearPaneRuntimeState is nil here because NewLifecycleHandler defaults
-		// it to hooks.ClearPaneRuntimeState.
-		WithLifecycle(hub.NewLifecycleHandler(reg, transport, hub.TmuxPaneLister{}, spawnService.Ownership().Forget, nil, cfg.Daemon.CircleBoundary).
-			WithPlacementUpdater(spawnService.Ownership().UpdatePlacement).
-			WithExitWatch(exitWatch))
+		WithLifecycle(lifecycle)
+	// A closed rex block is its pane-died (rex has no tmux hooks). A circle's
+	// rex session is closed with Repowire's last block in it; whether the
+	// block was Repowire's is read before the death forgets it.
+	service.OnRexBlockClosed(ctx, func(block, session string) {
+		pane := service.LocalPane(block)
+		spawned := spawnService.Ownership().IsSpawned(pane)
+		lifecycle.HandlePaneDied(ctx, pane.Socket, block)
+		if spawned {
+			service.CloseRexSessionIfEmpty(session)
+		}
+	})
 	// Reviews defaults its JSON store at Routes() time if unset; leave it.
 
 	// Runtimes the daemon runs itself over ACP (agy): no pane and no hooks.

@@ -439,10 +439,14 @@ func (s *SpawnService) PrepareSpawn(cfg SpawnConfig) (SpawnConfig, error) {
 	}
 	if cfg.TargetPane == "" {
 		id := strings.TrimPrefix(cfg.Circle, "window-")
-		if id == "" || strings.Trim(id, "0123456789") != "" {
-			return SpawnConfig{}, &SpawnError{Status: 422, Detail: "window-boundary circle must be a stable window-N id"}
+		switch {
+		case proto.RexWindowOfCircle(cfg.Circle) != "":
+			cfg.TargetPane = proto.RexWindowOfCircle(cfg.Circle)
+		case id == "" || strings.Trim(id, "0123456789") != "":
+			return SpawnConfig{}, &SpawnError{Status: 422, Detail: "window-boundary circle must be a stable window id"}
+		default:
+			cfg.TargetPane = "@" + id
 		}
-		cfg.TargetPane = "@" + id
 	}
 	evidence := s.container.Probe(cfg.TargetPane)
 	if evidence == nil {
@@ -450,7 +454,7 @@ func (s *SpawnService) PrepareSpawn(cfg SpawnConfig) (SpawnConfig, error) {
 	}
 	circle := evidence.Circle(proto.CircleBoundaryWindow)
 	if circle == "" {
-		return SpawnConfig{}, &SpawnError{Status: 409, Detail: "window-boundary spawn target has invalid tmux evidence"}
+		return SpawnConfig{}, &SpawnError{Status: 409, Detail: "window-boundary spawn target has invalid window evidence"}
 	}
 	if cfg.Circle == "" {
 		cfg.Circle = circle

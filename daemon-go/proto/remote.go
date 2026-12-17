@@ -9,13 +9,16 @@ import (
 
 // SharedCircle reports whether a circle spans the owner's machines. Circles a
 // machine generates for itself stay local: empty, "*", "default", an all-digit
-// name (an unnamed tmux session) and window-<digits>. The rule is lexical, so
+// name (an unnamed tmux session), window-<digits> and a rex window's
+// window-<uuid>. The rule is lexical, so
 // a circle deliberately named "7" is local too.
 func SharedCircle(circle string) bool {
 	switch {
 	case circle == "", circle == "*", circle == "default", allDigits(circle):
 		return false
 	case strings.HasPrefix(circle, "window-") && allDigits(strings.TrimPrefix(circle, "window-")):
+		return false
+	case RexWindowOfCircle(circle) != "": // a rex window's circle (window-<uuid>)
 		return false
 	}
 	return true

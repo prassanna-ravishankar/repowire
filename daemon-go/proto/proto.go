@@ -46,6 +46,12 @@ func TmuxCircle(boundary CircleBoundary, sessionName, windowID string) string {
 	case CircleBoundarySession:
 		return sessionName
 	case CircleBoundaryWindow:
+		if uuid, ok := strings.CutPrefix(windowID, RexWindowPrefix); ok {
+			if !isUUID(uuid) {
+				return ""
+			}
+			return "window-" + uuid // a rex window (window:<uuid>)
+		}
 		id := strings.TrimPrefix(windowID, "@")
 		if id == "" || strings.Trim(id, "0123456789") != "" {
 			return ""

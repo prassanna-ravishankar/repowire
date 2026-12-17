@@ -108,3 +108,23 @@ func TestGetPeerByPaneNamesTheServer(t *testing.T) {
 		t.Fatalf("a third server's %%3: status %d, want 404", resp.StatusCode)
 	}
 }
+
+// A closed rex block (the rex events watch reports it as a pane death) takes
+// its peer offline and clears its state, like a tmux pane of the daemon's
+// own server.
+func TestPaneDiedForARexBlock(t *testing.T) {
+	h := newTestHub(t)
+	var forgotten, cleared []string
+	lh := NewLifecycleHandler(h.reg, h.transport, fakePaneLister{},
+		func(pane proto.Pane) { forgotten = append(forgotten, pane.ID) },
+		func(pane proto.Pane) { cleared = append(cleared, pane.ID) }, proto.CircleBoundarySession)
+	const block, server = "block:01a27fc1-1ac3-7c5c-8a72-f44b5339a6d0", "unix:///home/dev/rex/server.sock"
+	id := registerSocketPeer(t, h.reg, "/w/rex", server, block)
+	lh.HandlePaneDied(context.Background(), server, block)
+	if p, _ := h.reg.GetPeer(id); p.Status != proto.StatusOffline {
+		t.Fatalf("rex peer status %s, want OFFLINE", p.Status)
+	}
+	if len(forgotten) != 1 || forgotten[0] != block || len(cleared) != 1 || cleared[0] != block {
+		t.Fatalf("rex block state: forgot %v, cleared %v", forgotten, cleared)
+	}
+}

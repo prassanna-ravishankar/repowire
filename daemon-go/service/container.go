@@ -51,7 +51,7 @@ func NewContainer(kind string) Container {
 type routedContainer struct{ spawn, tmux, rex Container }
 
 func (r routedContainer) plugFor(id string) Container {
-	if proto.IsRexBlock(id) {
+	if proto.IsRexPlace(id) {
 		return r.rex
 	}
 	return r.tmux
@@ -60,10 +60,10 @@ func (r routedContainer) plugFor(id string) Container {
 func (r routedContainer) Kind() string { return r.spawn.Kind() }
 
 // Reserve places beside TargetPane in TargetPane's own plug when SameWindow
-// asks for it (restart keeps an agent in the plug it ran in), else in the
-// configured one.
+// or the window boundary asks for it (restart keeps an agent in the plug it
+// ran in, a window circle is the plug's own window), else in the configured one.
 func (r routedContainer) Reserve(cfg SpawnConfig) (PanePlacement, error) {
-	if cfg.SameWindow && cfg.TargetPane != "" {
+	if (cfg.SameWindow || cfg.CircleBoundary == proto.CircleBoundaryWindow) && cfg.TargetPane != "" {
 		return r.plugFor(cfg.TargetPane).Reserve(cfg)
 	}
 	return r.spawn.Reserve(cfg)

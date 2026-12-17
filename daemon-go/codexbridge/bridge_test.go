@@ -20,6 +20,7 @@ import (
 	"github.com/coder/websocket/wsjson"
 	"github.com/repowire/repowire/daemon-go/hooks"
 	"github.com/repowire/repowire/daemon-go/proto"
+	"github.com/repowire/repowire/daemon-go/rexcmd"
 )
 
 func TestDeliveryUsesNativeThreadState(t *testing.T) {
@@ -114,6 +115,20 @@ func TestTmuxPlacementRequiresOneMatchingCircle(t *testing.T) {
 	processes += "400 1 /opt/codex\n"
 	if got := parseTmuxPlacement(out, processes, "/work/repo", proto.CircleBoundarySession); got.circle != "" {
 		t.Fatalf("ambiguous placement should fail loud, got %+v", got)
+	}
+}
+
+// A Codex started by hand in a rex tab is placed by its block as one in a
+// tmux pane is by its pane: its rex session's label is the circle.
+func TestRexBlockPlacesAHandStartedCodex(t *testing.T) {
+	blocks := []rexcmd.Block{
+		{ID: "block:01a27fc1-1ac3-7c5c-8a72-f44b5339a6d0", SessionLabel: "mesh", WindowID: "window:01a27fb9-8a2d-7ed8-9da4-aa8b12a6e85c", RootPID: 100, Cwd: "/work/repo"},
+		{ID: "block:01a27fc1-0000-7000-8000-000000000002", SessionLabel: "other", RootPID: 200, Cwd: "/work/other"},
+	}
+	processes := "100 1 login\n101 100 node /usr/local/bin/codex\n200 1 zsh\n"
+	got := parseTmuxPlacement(rexPlacementLines(blocks), processes, "/work/repo", proto.CircleBoundarySession)
+	if got.circle != "mesh" || got.paneID != blocks[0].ID || got.panePID != 100 {
+		t.Fatalf("placement = %+v", got)
 	}
 }
 

@@ -148,3 +148,31 @@ func TestPaneTokenNamesARexBlock(t *testing.T) {
 		}
 	}
 }
+
+func TestRexWindowNamesItsCircle(t *testing.T) {
+	const w = "window:01a27fb9-8a2d-7ed8-9da4-aa8b12a6e85c"
+	circle := TmuxCircle(CircleBoundaryWindow, "", w)
+	if circle != "window-01a27fb9-8a2d-7ed8-9da4-aa8b12a6e85c" {
+		t.Fatalf("circle = %q", circle)
+	}
+	if RexWindowOfCircle(circle) != w || !IsRexPlace(w) || IsRexPlace("@3") {
+		t.Fatal("a rex window circle does not round-trip to its window")
+	}
+	if SharedCircle(circle) {
+		t.Fatal("a rex window circle is shared off the machine")
+	}
+	if TmuxCircle(CircleBoundaryWindow, "", "window:nope") != "" || RexWindowOfCircle("window-12") != "" {
+		t.Fatal("a malformed window id named a circle")
+	}
+}
+
+func TestPaneLookupPathNamesTheServerByPlug(t *testing.T) {
+	t.Setenv("TMUX", "/tmp/tmux-1/default,1,0")
+	t.Setenv("REX_SERVER", "unix:///tmp/rex.sock")
+	if got := PaneLookupPath("block:01a27fb9-8a0b-7afc-9340-08e7336abbac"); !strings.Contains(got, "tmux_socket=unix%3A%2F%2F%2Ftmp%2Frex.sock") {
+		t.Fatalf("rex block lookup = %q", got)
+	}
+	if got := PaneLookupPath("%3"); strings.Contains(got, "rex.sock") {
+		t.Fatalf("tmux pane lookup named the rex server: %q", got)
+	}
+}

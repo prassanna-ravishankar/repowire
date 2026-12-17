@@ -62,13 +62,15 @@ func TestRoutedContainerSendsEachPlaceToItsPlug(t *testing.T) {
 	const block = "block:01a27fb9-8a0b-7afc-9340-08e7336abbac"
 	_, _ = r.Reserve(SpawnConfig{})
 	_, _ = r.Reserve(SpawnConfig{SameWindow: true, TargetPane: "%3"})
+	_, _ = r.Reserve(SpawnConfig{CircleBoundary: proto.CircleBoundaryWindow, TargetPane: "@7"})
 	_, _ = r.Launch(SpawnConfig{})
 	_, _ = r.Launch(SpawnConfig{Reserved: &PanePlacement{PaneID: "%3"}})
 	r.Stop("%3")
 	r.Stop(block)
 	r.Probe("%3")
 	r.Probe(block)
-	want := []string{"rex.reserve", "tmux.reserve", "rex.launch", "tmux.launch", "tmux.stop", "rex.stop", "tmux.probe", "rex.probe"}
+	r.Probe("window:01a27fb9-8a2d-7ed8-9da4-aa8b12a6e85c")
+	want := []string{"rex.reserve", "tmux.reserve", "tmux.reserve", "rex.launch", "tmux.launch", "tmux.stop", "rex.stop", "tmux.probe", "rex.probe", "rex.probe"}
 	if len(calls) != len(want) {
 		t.Fatalf("calls %v, want %v", calls, want)
 	}
@@ -82,11 +84,11 @@ func TestRoutedContainerSendsEachPlaceToItsPlug(t *testing.T) {
 	}
 }
 
-// The rex plug refuses the window boundary (its circles name tmux windows)
-// and never touches a tmux id, so a misrouted call fails closed.
+// The rex plug never touches a tmux id, so a misrouted call fails closed: a
+// window circle with a tmux target is refused, not opened as a new tab.
 func TestRexPlugRefusesWhatIsNotItsOwn(t *testing.T) {
-	if _, err := (rexContainer{}).Reserve(SpawnConfig{CircleBoundary: proto.CircleBoundaryWindow}); err == nil {
-		t.Fatal("rex reserved under the window boundary")
+	if _, err := (rexContainer{}).Reserve(SpawnConfig{CircleBoundary: proto.CircleBoundaryWindow, TargetPane: "@7"}); err == nil {
+		t.Fatal("rex reserved a tmux window's circle")
 	}
 	if (rexContainer{}).Stop("%3") || (rexContainer{}).Probe("%3") != nil {
 		t.Fatal("rex acted on a tmux pane id")

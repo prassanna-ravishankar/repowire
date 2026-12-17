@@ -7,9 +7,13 @@ package service
 // routedContainer sends each id to its own plug.
 
 import (
+	"bufio"
+	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -35,24 +39,32 @@ func NewRexContainer() Container { return rexContainer{} }
 // Kind names the plug.
 func (rexContainer) Kind() string { return "rex" }
 
-// Reserve opens a placeholder block: beside TargetPane when SameWindow asks
-// for it (restart keeps the replacement beside the block it replaces), else
-// in a new tab of the circle's session. Window-boundary circles name tmux
-// windows (window-N), so the rex plug declares them unsupported.
+// Reserve opens a placeholder block: beside TargetPane when SameWindow or the
+// window boundary asks for it (restart keeps the replacement beside the block
+// it replaces; a window circle is one rex tab, window-<uuid>), else in a new
+// tab of the circle's session.
 func (rexContainer) Reserve(cfg SpawnConfig) (PanePlacement, error) {
-	if cfg.CircleBoundary == proto.CircleBoundaryWindow {
-		return PanePlacement{}, fmt.Errorf("the rex container supports daemon.circle_boundary session only")
-	}
 	name := filepath.Base(cfg.Path)
-	if cfg.SameWindow && proto.IsRexBlock(cfg.TargetPane) {
-		id, err := rexBlockID(rexcmd.Output("", "run", "-s", cfg.TargetPane, "-b", cfg.TargetPane, "--split", "right",
-			"--focus=false", "-c", cfg.Path, "--json", "--", "sh", "-c", rexPlaceholder))
+	window := cfg.CircleBoundary == proto.CircleBoundaryWindow
+	if window && !proto.IsRexPlace(cfg.TargetPane) {
+		return PanePlacement{}, fmt.Errorf("a rex window circle needs a rex target, not %q", cfg.TargetPane)
+	}
+	if (cfg.SameWindow || window) && proto.IsRexPlace(cfg.TargetPane) {
+		target, err := rexcmd.BlockOf("", cfg.TargetPane)
 		if err == nil {
-			b, _, err := rexcmd.Inspect("", id)
-			if err != nil {
-				return PanePlacement{}, fmt.Errorf("rex could not resolve the tab of %s: %w", id, err)
+			var id string
+			id, err = rexBlockID(rexcmd.Output("", "run", "-s", target, "-b", target, "--split", "right",
+				"--focus=false", "-c", cfg.Path, "--json", "--", "sh", "-c", rexPlaceholder))
+			if err == nil {
+				b, _, err := rexcmd.Inspect("", id)
+				if err != nil {
+					return PanePlacement{}, fmt.Errorf("rex could not resolve the tab of %s: %w", id, err)
+				}
+				return PanePlacement{PaneID: id, TmuxSession: b.SessionLabel + ":" + b.WindowLabel, DisplayName: name}, nil
 			}
-			return PanePlacement{PaneID: id, TmuxSession: b.SessionLabel + ":" + b.WindowLabel, DisplayName: name}, nil
+		}
+		if window { // a window circle has no other tab to fall back to
+			return PanePlacement{}, fmt.Errorf("rex split beside %s: %w", cfg.TargetPane, err)
 		}
 		// A failed split falls back to a new tab, as for tmux.
 	}
@@ -110,33 +122,64 @@ func (c rexContainer) Launch(cfg SpawnConfig) (SpawnResult, error) {
 		_ = os.Remove(script.Name())
 		return SpawnResult{}, fmt.Errorf("rex launch command: %w", err)
 	}
+	ensureRexWatch()
 	return SpawnResult{DisplayName: placement.DisplayName, TmuxSession: placement.TmuxSession, PaneID: placement.PaneID, Message: cfg.Message}, nil
 }
 
-// Stop closes the block and ends what runs in it; true on success.
+// Stop closes the block and ends what runs in it; true on success. A
+// circle's session the block leaves empty is closed too, as tmux drops a
+// session with its last window. Callers prove ownership first, so the
+// block, and so its session's last tab, was Repowire's.
 func (rexContainer) Stop(id string) bool {
 	if !proto.IsRexBlock(id) {
 		return false
 	}
-	_, err := rexcmd.Output("", "api", "call", "-s", id, "block.close", `{"block_id":"`+id+`"}`)
-	return err == nil
+	b, _, _ := rexcmd.Inspect("", id)
+	if _, err := rexcmd.Output("", "api", "call", "-s", id, "block.close", `{"block_id":"`+id+`"}`); err != nil {
+		return false
+	}
+	CloseRexSessionIfEmpty(b.SessionID)
+	return true
 }
 
-// Probe reads the block's session, tab and processes. Its WindowID is rex's
-// own (window:<uuid>), which names no window-boundary circle. Block ids are never
-// reused, so the evidence has no epoch: a record from before a rex server
-// restart still names the block rex restored.
+// CloseRexSessionIfEmpty closes rex session id when no tab is left in it.
+// Best-effort: a session that is gone already, or that rex cannot read, is
+// left alone.
+func CloseRexSessionIfEmpty(id string) {
+	if id == "" {
+		return
+	}
+	out, err := rexcmd.Output("", "session", "inspect", id, "--json")
+	if err != nil {
+		return
+	}
+	var view struct {
+		Windows []json.RawMessage `json:"windows"`
+	}
+	if json.Unmarshal(out, &view) != nil || len(view.Windows) > 0 {
+		return
+	}
+	_, _ = rexcmd.Output("", "api", "call", "-s", id, "session.destroy", "{}")
+}
+
+// Probe reads the block's session, tab and processes; a window id probes the
+// tab's focused block. Its WindowID (window:<uuid>) names the window-boundary
+// circle window-<uuid>. Block ids are never reused, so the evidence has no
+// epoch: a record from before a rex server restart still names the block rex
+// restored.
 func (rexContainer) Probe(id string) *PlaceEvidence {
-	if !proto.IsRexBlock(id) {
+	block, err := rexcmd.BlockOf("", id)
+	if err != nil {
 		return nil
 	}
-	b, found, err := rexcmd.Inspect("", id)
+	b, found, err := rexcmd.Inspect("", block)
 	if err != nil || !found {
 		return nil
 	}
+	ensureRexWatch()
 	return &PlaceEvidence{
 		Kind:        "rex",
-		PlaceID:     id,
+		PlaceID:     block,
 		SessionName: b.SessionLabel,
 		WindowID:    b.WindowID,
 		Label:       b.SessionLabel + ":" + b.WindowLabel,
@@ -233,4 +276,65 @@ func RexServerAddress() string {
 		rexServer.address = who.Endpoint
 	}
 	return rexServer.address
+}
+
+// rexWatch follows `rex events` while the daemon has rex places: a closed
+// block is its pane-died, as tmux's pane-exited hook reports a pane's. It
+// starts on the rex plug's first use (a launch, or a probe that found a
+// block, as every rex peer's registration does) and is never restarted on a
+// timer: when the stream ends, because the rex server stopped, the next use
+// starts it again.
+var rexWatch struct {
+	sync.Mutex
+	ctx      context.Context
+	onClosed func(block, session string)
+	running  bool
+}
+
+// OnRexBlockClosed sets what a closed rex block reports to, for as long as
+// ctx lives (main: the lifecycle handler, for the daemon's life).
+func OnRexBlockClosed(ctx context.Context, f func(block, session string)) {
+	rexWatch.Lock()
+	defer rexWatch.Unlock()
+	rexWatch.ctx, rexWatch.onClosed = ctx, f
+}
+
+func ensureRexWatch() {
+	rexWatch.Lock()
+	defer rexWatch.Unlock()
+	if rexWatch.running || rexWatch.onClosed == nil || rexWatch.ctx.Err() != nil {
+		return
+	}
+	rexWatch.running = true
+	go func(ctx context.Context, f func(block, session string)) {
+		defer func() {
+			rexWatch.Lock()
+			rexWatch.running = false
+			rexWatch.Unlock()
+		}()
+		if err := followRexEvents(ctx, f); err != nil && ctx.Err() == nil {
+			log.Printf("rex events: the stream ended (%v); the next rex place starts it again", err)
+		}
+	}(rexWatch.ctx, rexWatch.onClosed)
+}
+
+// followRexEvents streams every session's events from the rex server until
+// it stops or ctx ends, reporting each closed block.
+func followRexEvents(ctx context.Context, f func(block, session string)) error {
+	cmd := exec.CommandContext(ctx, "rex", "--autostart=false", "events", "--json")
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	lines := bufio.NewScanner(out)
+	lines.Buffer(make([]byte, 64*1024), 4*1024*1024) // events carry process and port lists
+	for lines.Scan() {
+		if block, session, ok := rexcmd.BlockClosed(lines.Bytes()); ok {
+			f(block, session)
+		}
+	}
+	return cmd.Wait()
 }

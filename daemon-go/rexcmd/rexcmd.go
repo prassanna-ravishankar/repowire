@@ -12,6 +12,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os/exec"
 	"strings"
 	"time"
@@ -70,6 +71,27 @@ func Gone(server, id string) (gone, sure bool, err error) {
 	return false, false, err
 }
 
+// BlockClosed reads one line of `rex events --json`: the block and session
+// of a block_closed event, ok false for any other event.
+func BlockClosed(line []byte) (block, session string, ok bool) {
+	var ev struct {
+		Type    string `json:"type"`
+		Payload struct {
+			SessionID string `json:"session_id"`
+			Event     struct {
+				Type    string `json:"type"`
+				Payload struct {
+					BlockID string `json:"block_id"`
+				} `json:"payload"`
+			} `json:"event"`
+		} `json:"payload"`
+	}
+	if json.Unmarshal(line, &ev) != nil || ev.Type != "session_event" || ev.Payload.Event.Type != "block_closed" || ev.Payload.Event.Payload.BlockID == "" {
+		return "", "", false
+	}
+	return ev.Payload.Event.Payload.BlockID, ev.Payload.SessionID, true
+}
+
 // Block is what rex reports, live, about one block.
 type Block struct {
 	ID           string
@@ -102,13 +124,105 @@ func Inspect(server, id string) (b Block, found bool, err error) {
 	return b, err == nil, err
 }
 
+// ListBlocks reads every block on server, each as Inspect would: one
+// listing, one inspect per session and one process read per block. Blocks
+// rex stops answering for in between are left out.
+func ListBlocks(server string) ([]Block, error) {
+	out, err := Output(server, "ls", "--json")
+	if err != nil {
+		return nil, err
+	}
+	var list struct {
+		Sessions []struct {
+			SessionID string `json:"session_id"`
+		} `json:"sessions"`
+	}
+	if err := json.Unmarshal(out, &list); err != nil {
+		return nil, err
+	}
+	var blocks []Block
+	for _, session := range list.Sessions {
+		view, err := Output(server, "session", "inspect", session.SessionID, "--json")
+		if err != nil {
+			continue
+		}
+		var s sessionView
+		if json.Unmarshal(view, &s) != nil {
+			continue
+		}
+		for _, w := range s.Windows {
+			for _, layer := range w.Layers {
+				for _, blk := range layer.Blocks {
+					proc, err := Output(server, "block", "call", "-s", blk.BlockID, "-b", blk.BlockID, "process", "{}")
+					if err != nil {
+						continue
+					}
+					if b, err := parseBlock(blk.BlockID, view, proc); err == nil {
+						blocks = append(blocks, b)
+					}
+				}
+			}
+		}
+	}
+	return blocks, nil
+}
+
+// BlockOf names the block a rex place stands for: a block itself, or a
+// window's focused block (rex takes no window id as a target, so the window
+// is found by listing sessions). An id that is no rex place is an error.
+func BlockOf(server, id string) (string, error) {
+	if strings.HasPrefix(id, "block:") {
+		return id, nil
+	}
+	if !strings.HasPrefix(id, "window:") {
+		return "", fmt.Errorf("%q is no rex place", id)
+	}
+	out, err := Output(server, "ls", "--json")
+	if err != nil {
+		return "", err
+	}
+	var list struct {
+		Sessions []struct {
+			SessionID string `json:"session_id"`
+		} `json:"sessions"`
+	}
+	if err := json.Unmarshal(out, &list); err != nil {
+		return "", err
+	}
+	for _, session := range list.Sessions {
+		view, err := Output(server, "session", "inspect", session.SessionID, "--json")
+		if err != nil {
+			continue
+		}
+		if block := focusedBlock(view, id); block != "" {
+			return block, nil
+		}
+	}
+	return "", fmt.Errorf("rex window %s: not found", id)
+}
+
+// focusedBlock is window's focused block in a session view, or "".
+func focusedBlock(view []byte, window string) string {
+	var s sessionView
+	if json.Unmarshal(view, &s) != nil {
+		return ""
+	}
+	for _, w := range s.Windows {
+		if w.WindowID == window {
+			return w.FocusedBlockID
+		}
+	}
+	return ""
+}
+
 type sessionView struct {
 	SessionID string `json:"session_id"`
 	Label     string `json:"label"`
 	Windows   []struct {
-		WindowID string `json:"window_id"`
-		Label    string `json:"label"`
-		Layers   []struct {
+		WindowID       string `json:"window_id"`
+		Label          string `json:"label"`
+		FocusedBlockID string `json:"focused_block_id"`
+		Layers         []struct {
 			Blocks []struct {
 				BlockID string `json:"block_id"`
 			} `json:"blocks"`

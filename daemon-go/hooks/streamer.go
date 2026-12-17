@@ -90,10 +90,13 @@ func RunChatStream(args []string) int {
 			_ = os.Remove(pidPath)
 		}
 	}()
-	return tailTranscript(*transcript, *peer, *paneID, *sessionID, pidPath)
+	return tailTranscript(*transcript, *peer, pane, *sessionID, pidPath)
 }
 
-func tailTranscript(path, peer, paneID, sessionID, pidPath string) int {
+// tailTranscript posts the turns appended to path as chat deltas from pane,
+// naming the server it was handed rather than re-deriving it from env.
+func tailTranscript(path, peer string, pane proto.Pane, sessionID, pidPath string) int {
+	paneID := pane.ID
 	file, err := os.Open(path)
 	if err != nil {
 		return 0
@@ -135,7 +138,9 @@ func tailTranscript(path, peer, paneID, sessionID, pidPath string) int {
 				"peer": peer, "role": "assistant", "turn_id": turnID,
 				"chunk_index": chunkIndex, "kind": kind, "is_final": false, "pane_id": paneID,
 			}
-			setTmuxSocket(payload)
+			if pane.Socket != "" {
+				payload["tmux_socket"] = pane.Socket
+			}
 			switch kind {
 			case "text":
 				text = stringValue(block, "text")

@@ -176,7 +176,7 @@ cannot honour is declared unsupported, not faked.
 | Launch | `respawn-pane -k` with the command | type a launch script's path into the placeholder (`block write`) | spawn with its own process group, lazily on first prompt (today) | `thread/start` through the bridge | `Hosted.Spawn`: allocate, then `CreateAgent` (a reclaimed peer reattaches to its agent and conversation) |
 | Bind | the hook's `agent_pid` and start time | the hook's `agent_pid` and start time | the child pid | the thread id | the hosted agent id, which is the peer id |
 | Stop | proof, SIGTERM or `kill-pane` | proof, SIGTERM or `block.close` | signal its own group, close stdio | `thread/interrupt`, `thread/unsubscribe` | `Hosted.Retire`: `RetireAgent` (a 404 counts as done), then `MarkOffline(retire)`: a soft retirement, final for input; the transcript stays. The Worker's `/abort` (one operation or all) is the non-final control, and the daemon does not expose it |
-| Watch | pid exit (pidfd or kqueue) | `child_exited` / `block_closed` events (not watched yet) | child exit | the bridge's thread-closed event | none: no process. Inbound `Submit` fails loudly if the runtime refuses, reports replay from the Worker outbox, and the gateway socket gates only the agent's outbound mesh tools |
+| Watch | pid exit (pidfd or kqueue) | `block_closed` from one `rex events` stream, started on the plug's first use (a server stop sends none: rex restores the blocks) | child exit | the bridge's thread-closed event | none: no process. Inbound `Submit` fails loudly if the runtime refuses, reports replay from the Worker outbox, and the gateway socket gates only the agent's outbound mesh tools |
 | Sleep and wake | none | none | none | none | the Worker's own concern (idle, working, parked, failed and retired live in its Gateway). The daemon sees only addressable plus busy: BUSY while a submission is in flight |
 | Attach | `switch-client` or `attach`, then window and pane | the rex app (Mac, iOS), opening the tab | none | to verify (open question) | none; the transcript is observe-only |
 | Adopt | pid and start time reconcile | block ids are never reused, and rex restores blocks across its own restarts | none: does not survive a daemon restart | the bridge resubscribes | `Hosted.Restore`: mappings, plus unsettled operations resubmitted by id |
@@ -292,8 +292,14 @@ Two consequences for the socket's shape:
   spawns go. Pane runtime metadata needed no plug either:
   `proto.PaneToken` keys it by a block's uuid on its rex server's address.
   `circle_source` stays `tmux`/`tmux_window`, the wire's name for pane
-  evidence. Rex supports the session boundary only, and its exit events
-  are not watched yet (step 2).
+  evidence. A window circle is one rex tab, `window-<uuid>` from its
+  `window:<uuid>` id (`proto.IsRexPlace` routes window ids too). The rex
+  plug follows `rex events` for `block_closed`, which runs the pane-died
+  path and closes a circle's session once its last spawned tab is gone:
+  an observation, as step 2 asks, not the bound-identity watch.
+  Rex's own Program Resume restores blocks under the same ids after a rex
+  server restart, so a resumed agent re-registers against its ownership
+  record unchanged; a server stop sends no `block_closed`.
 - **Not yet:** ownership records do not carry the bound runtime identity.
   Step 2's exit watch binds it in memory at registration and adoption.
 

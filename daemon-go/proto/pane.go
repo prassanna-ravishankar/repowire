@@ -73,7 +73,7 @@ func PaneToken(p Pane) string {
 	n, ok := strings.CutPrefix(p.ID, "%")
 	if !ok {
 		n, ok = strings.CutPrefix(p.ID, RexBlockPrefix)
-		if !ok || n == "" || strings.Trim(strings.ToLower(n), "0123456789abcdef-") != "" {
+		if !ok || !isUUID(n) {
 			return ""
 		}
 	} else if n == "" || strings.Trim(n, "0123456789") != "" {
@@ -89,6 +89,40 @@ const RexBlockPrefix = "block:"
 
 // IsRexBlock reports whether id names a rex block rather than a tmux pane.
 func IsRexBlock(id string) bool { return strings.HasPrefix(id, RexBlockPrefix) }
+
+// RexWindowPrefix starts every rex window id; tmux window ids start with "@".
+const RexWindowPrefix = "window:"
+
+// IsRexPlace reports whether id names a rex block or a rex window: a place
+// the rex Container plug owns.
+func IsRexPlace(id string) bool { return IsRexBlock(id) || strings.HasPrefix(id, RexWindowPrefix) }
+
+// RexWindowOfCircle is the rex window a window-boundary circle names
+// (window-<uuid>), or "" for any other circle.
+func RexWindowOfCircle(circle string) string {
+	if uuid, ok := strings.CutPrefix(circle, "window-"); ok && isUUID(uuid) {
+		return RexWindowPrefix + uuid
+	}
+	return ""
+}
+
+// isUUID reports whether s is a canonical uuid (8-4-4-4-12 hex digits).
+func isUUID(s string) bool {
+	if len(s) != 36 {
+		return false
+	}
+	for i, c := range s {
+		switch {
+		case i == 8 || i == 13 || i == 18 || i == 23:
+			if c != '-' {
+				return false
+			}
+		case !strings.ContainsRune("0123456789abcdef", c):
+			return false
+		}
+	}
+	return true
+}
 
 // CanonicalSocket makes a tmux socket path comparable across the ways it is
 // spelled: symlinks resolved (on macOS /tmp is /private/tmp, and $TMUX and
@@ -126,10 +160,14 @@ func SocketFromTMUX(tmux string) string {
 func EnvTmuxSocket() string { return SocketFromTMUX(os.Getenv("TMUX")) }
 
 // PaneLookupPath is the daemon path that resolves pane id, in this process's
-// tmux server, to its peer.
+// tmux server (for a rex block, its $REX_SERVER), to its peer.
 func PaneLookupPath(id string) string {
 	path := "/peers/by-pane/" + url.PathEscape(id)
-	if socket := EnvTmuxSocket(); socket != "" {
+	socket := EnvTmuxSocket()
+	if IsRexBlock(id) {
+		socket = os.Getenv("REX_SERVER")
+	}
+	if socket != "" {
 		path += "?tmux_socket=" + url.QueryEscape(socket)
 	}
 	return path

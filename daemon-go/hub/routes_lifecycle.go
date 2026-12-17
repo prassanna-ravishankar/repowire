@@ -165,6 +165,9 @@ func NewLifecycleHandler(
 func (h *LifecycleHandler) HandlePaneDied(ctx context.Context, socket, paneID string) {
 	pane := proto.PaneOf(socket, paneID)
 	own := service.TmuxServerSocket()
+	if proto.IsRexBlock(paneID) {
+		own = service.RexServerAddress() // a closed rex block, from the rex events watch
+	}
 	local := pane.Socket == "" || own == "" || pane.Socket == own
 	if local {
 		h.forgetSpawnedPane(service.LocalPane(paneID))

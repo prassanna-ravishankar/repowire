@@ -29,6 +29,7 @@ import (
 	"github.com/repowire/repowire/daemon-go/config"
 	"github.com/repowire/repowire/daemon-go/hooks"
 	"github.com/repowire/repowire/daemon-go/proto"
+	"github.com/repowire/repowire/daemon-go/rexcmd"
 	"github.com/repowire/repowire/daemon-go/tmuxcmd"
 )
 
@@ -1649,16 +1650,35 @@ func (p *threadPeer) movePane(pane string) {
 }
 
 // threadTmuxPlacement is a seam so tests do not read the host tmux server.
+// It looks for the thread's TUI in tmux panes first, then in rex blocks: a
+// Codex started by hand in a rex tab takes its rex session's circle, as one
+// in a tmux pane takes its tmux session's.
 var threadTmuxPlacement = func(cwd string, boundary proto.CircleBoundary) tmuxPlacement {
-	out, err := tmuxcmd.Command("list-panes", "-a", "-F", "#{pane_current_path}\t#{session_name}\t#{window_id}\t#{pane_id}\t#{pane_pid}").Output()
-	if err != nil {
-		return tmuxPlacement{}
-	}
 	processes, err := exec.Command("ps", "-axo", "pid=,ppid=,command=").Output()
 	if err != nil {
 		return tmuxPlacement{}
 	}
-	return parseTmuxPlacement(string(out), string(processes), cwd, boundary)
+	if out, err := tmuxcmd.Command("list-panes", "-a", "-F", "#{pane_current_path}\t#{session_name}\t#{window_id}\t#{pane_id}\t#{pane_pid}").Output(); err == nil {
+		if placement := parseTmuxPlacement(string(out), string(processes), cwd, boundary); placement.circle != "" {
+			return placement
+		}
+	}
+	blocks, err := rexcmd.ListBlocks("")
+	if err != nil {
+		return tmuxPlacement{}
+	}
+	return parseTmuxPlacement(rexPlacementLines(blocks), string(processes), cwd, boundary)
+}
+
+// rexPlacementLines writes rex blocks as the list-panes lines
+// parseTmuxPlacement reads: cwd, session (the label, a circle), window,
+// place id and root pid.
+func rexPlacementLines(blocks []rexcmd.Block) string {
+	var lines []string
+	for _, b := range blocks {
+		lines = append(lines, strings.Join([]string{b.Cwd, b.SessionLabel, b.WindowID, b.ID, strconv.Itoa(b.RootPID)}, "\t"))
+	}
+	return strings.Join(lines, "\n")
 }
 
 func parseTmuxPlacement(output, processes, cwd string, boundary proto.CircleBoundary) tmuxPlacement {
