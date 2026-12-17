@@ -10,6 +10,7 @@ package service
 // as not found meanwhile.
 
 import (
+	"context"
 	"sync"
 	"time"
 )
@@ -81,7 +82,7 @@ func (t *AskManyTracker) AddChild(parentID string, child AskManyChild) {
 	}
 }
 
-func (t *AskManyTracker) Status(parentID string, now time.Time) (map[string]any, bool) {
+func (t *AskManyTracker) Status(ctx context.Context, parentID string, now time.Time) (map[string]any, bool) {
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
@@ -97,6 +98,11 @@ func (t *AskManyTracker) Status(parentID string, now time.Time) (map[string]any,
 
 	counts := map[string]int{"acked": 0, "replied": 0, "pending": 0, "failed": 0}
 	children := make([]map[string]any, 0, len(cp.Children))
+	for _, child := range cp.Children {
+		if child.CorrelationID != nil {
+			t.asks.SettleUndelivered(ctx, *child.CorrelationID)
+		}
+	}
 	for _, child := range cp.Children {
 		var ask *Ask
 		if child.CorrelationID != nil {

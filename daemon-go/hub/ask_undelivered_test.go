@@ -1,0 +1,208 @@
+package hub
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/repowire/repowire/daemon-go/proto"
+	"github.com/repowire/repowire/daemon-go/service"
+	"github.com/repowire/repowire/daemon-go/state"
+)
+
+// lostCopy reads only the holder's own stages since its assignment: a queue
+// exit that failed to deliver ends its copy, anything that shows the copy
+// reached it keeps the ask open, and hook_received alone is not delivery
+// (#1470).
+func TestLostCopyReadsOnlyTheHoldersOwnLoss(t *testing.T) {
+	row := func(stage, peer string, detail map[string]any) state.TraceRow {
+		return state.TraceRow{Stage: stage, PeerID: peer, Detail: detail}
+	}
+	created := row("created", "b", nil)
+	cases := map[string]struct {
+		rows []state.TraceRow
+		want string
+	}{
+		"expired":                     {[]state.TraceRow{created, row("expired", "b", nil)}, "expired"},
+		"lost":                        {[]state.TraceRow{created, row("lost", "b", nil)}, "lost"},
+		"dropped by the cap":          {[]state.TraceRow{created, row("dropped", "b", map[string]any{"reason": "queue_cap"})}, "dropped"},
+		"hook received is not taken":  {[]state.TraceRow{created, row("hook_received", "b", nil), row("expired", "b", nil)}, "expired"},
+		"deferred send is not taken":  {[]state.TraceRow{created, row("websocket_sent", "b", map[string]any{"transport": "deferred"}), row("expired", "b", nil)}, "expired"},
+		"injected, then removed":      {[]state.TraceRow{created, row("pane_injected", "b", nil), row("expired", "b", nil)}, ""},
+		"dequeued, then expired":      {[]state.TraceRow{created, row("dequeued", "b", nil), row("expired", "b", nil)}, ""},
+		"live send":                   {[]state.TraceRow{created, row("websocket_sent", "b", map[string]any{"transport": "ws"}), row("expired", "b", nil)}, ""},
+		"dropped as delegated":        {[]state.TraceRow{created, row("dropped", "b", map[string]any{"reason": "delegated"})}, ""},
+		"dropped as reassigned":       {[]state.TraceRow{created, row("dropped", "b", map[string]any{"reason": "reassigned"})}, ""},
+		"dropped as cancelled":        {[]state.TraceRow{created, row("dropped", "b", map[string]any{"reason": "cancelled"})}, ""},
+		"a former holder's loss":      {[]state.TraceRow{row("created", "a", nil), row("expired", "a", nil), row("delegated", "b", nil)}, ""},
+		"a former holder's late loss": {[]state.TraceRow{row("created", "a", nil), row("delegated", "b", nil), row("expired", "a", nil)}, ""},
+		"before its assignment":       {[]state.TraceRow{row("expired", "b", nil), row("delegated", "b", nil)}, ""},
+	}
+	for name, c := range cases {
+		if got := lostCopy(c.rows, "b"); got != c.want {
+			t.Errorf("%s: lostCopy = %q, want %q", name, got, c.want)
+		}
+	}
+}
+
+// openTracedAsk opens an ask from asker to id with its created stage.
+func openTracedAsk(t *testing.T, s *inboxStack, id proto.PeerID) string {
+	t.Helper()
+	ctx := context.Background()
+	cid, err := s.h.ask.asks.Register(ctx, service.RegisterAskParams{FromPeerID: "repow-1-asker", FromPeerName: "asker", ToPeerID: id, ToPeerName: "beta", Text: "there?"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.store.RecordTrace(ctx, cid, "ask", "created", "", cid, string(id), "repow-1-asker", nil); err != nil {
+		t.Fatal(err)
+	}
+	return cid
+}
+
+// askCopy queues a copy of ask cid for id, with ttl seconds.
+func askCopy(t *testing.T, s *inboxStack, cid string, id proto.PeerID, ttl float64) *state.QueuedDelivery {
+	t.Helper()
+	row, err := s.store.EnqueueDelivery(context.Background(), state.QueuedDelivery{PeerID: string(id), Kind: state.DeliveryAsk, CorrelationID: &cid,
+		FromPeerName: "asker", ToPeerName: "beta", Text: "there?"}, ttl, 10, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return row
+}
+
+// With the queue's TTL shorter than the ask's, a copy that expires unseen
+// closes the ask undelivered: a waiting asker hears it, the holder's Stop
+// reminder no longer shows it, and the trace says how the copy left.
+func TestAnAskWhoseCopyExpiresClosesUndelivered(t *testing.T) {
+	s := newMailStack(t)
+	ctx := context.Background()
+	id, _ := receiptsAgent(t, s, "beta")
+	cid := openTracedAsk(t, s, id)
+	askCopy(t, s, cid, id, 1)
+	waited := make(chan *service.Ask, 1)
+	go func() {
+		ask, _ := s.h.ask.asks.WaitForResolution(ctx, cid, 3*time.Second, true)
+		waited <- ask
+	}()
+	if _, err := s.store.ListDeliveries(ctx, string(id), 10, time.Now().Add(2*time.Second)); err != nil {
+		t.Fatal(err) // the sweep expires the copy
+	}
+	if open, _ := s.h.ask.asks.PendingForPeer(ctx, id, -1, "inbound"); len(open) != 0 {
+		t.Fatalf("the holder is reminded of an ask it never got: %+v", open)
+	}
+	select {
+	case ask := <-waited:
+		if ask == nil || ask.CloseReason != service.CloseUndelivered {
+			t.Fatalf("the asker heard %+v", ask)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the asker never heard")
+	}
+	rows, _ := s.store.StagesFor(ctx, cid)
+	last := rows[len(rows)-1]
+	if last.Stage != "closed" || last.Detail["close_reason"] != service.CloseUndelivered || last.Detail["queue_outcome"] != state.QueueExpired {
+		t.Fatalf("last stage = %+v", last)
+	}
+}
+
+// A delegation and a cancel each drop the old holder's copy, and neither
+// closes the ask: only a copy that failed to deliver does.
+func TestDroppingAMovedCopyLeavesTheAskOpen(t *testing.T) {
+	s := newMailStack(t)
+	ctx := context.Background()
+	id, _ := receiptsAgent(t, s, "beta")
+	for _, reason := range []string{"delegated", "reassigned", "cancelled"} {
+		cid := openTracedAsk(t, s, id)
+		askCopy(t, s, cid, id, 3600)
+		if n, err := s.store.DropQueuedForAsk(ctx, cid, string(id), reason); err != nil || n != 1 {
+			t.Fatalf("%s: drop %d %v", reason, n, err)
+		}
+		s.h.ask.asks.SettleUndelivered(ctx, cid)
+		if ask, _ := s.h.ask.asks.Get(cid); ask == nil || ask.Closed {
+			t.Fatalf("%s: dropping the copy closed the ask: %+v", reason, ask)
+		}
+	}
+}
+
+// A replay hold keeps its row in the queue until its decision: while the
+// frame awaits its receipt the row is claimed, so it cannot expire under
+// it; with no receipt the hold is released and the row expires normally.
+func TestAReceiptlessHoldReleasesItsRow(t *testing.T) {
+	s := newMailStack(t)
+	s.h.replayAckTimeout = 300 * time.Millisecond
+	ctx := context.Background()
+	id, connect := receiptsAgent(t, s, "beta")
+	cid := openTracedAsk(t, s, id)
+	row := askCopy(t, s, cid, id, 3600)
+	claimed := func() bool {
+		d, ok := queuedFor(t, s, id)[row.DeliveryID]
+		return ok && d.Metadata["claim"] != nil
+	}
+	beta := connect(func(map[string]any) string { return "" })
+	beta.waitFrame(func(f map[string]any) bool { return f["correlation_id"] == cid })
+	if !claimed() {
+		t.Fatal("a row in flight is not held in the queue")
+	}
+	until(t, "the wait runs out", func() bool { return settledAt(t, s, id, 1) })
+	if claimed() {
+		t.Fatal("a hold with no receipt kept its claim")
+	}
+	if _, err := s.store.ListDeliveries(ctx, string(id), 10, time.Now().Add(2*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	rows, _ := s.store.StagesFor(ctx, cid)
+	exits := 0
+	for _, r := range rows {
+		if r.Stage == state.QueueExpired || r.Stage == state.QueueDequeued || r.Stage == state.QueueLost || r.Stage == state.QueueDropped {
+			exits++
+		}
+	}
+	if exits != 1 {
+		t.Fatalf("exits = %d in %+v, want one", exits, rows)
+	}
+}
+
+// A close that races the final replay: the copy leaves as dropped
+// (ask_settled), so nothing is reported lost (#1469 review).
+func TestACloseRacingTheFinalReplayReportsNothingLost(t *testing.T) {
+	s := newMailStack(t)
+	ctx := context.Background()
+	id, _ := receiptsAgent(t, s, "beta")
+	cid := openTracedAsk(t, s, id)
+	row := askCopy(t, s, cid, id, 3600)
+	closed, ok := s.h.ask.asks.Close(ctx, cid, "reply_to")
+	if !ok {
+		t.Fatal("close")
+	}
+	s.h.traceAsk(ctx, cid, "closed", "", closed, map[string]any{"close_reason": "reply_to"})
+	s.h.loseQueued(ctx, id, *row)
+	for _, e := range s.h.reg.GetEvents() {
+		if e["type"] == "delivery_lost" {
+			t.Fatalf("a settled ask's copy was reported lost: %+v", e)
+		}
+	}
+}
+
+// A reply that holds the ask while its copy is given up, then fails, leaves
+// the ask to close undelivered at the next read (#1469 review).
+func TestAReplyThatFailsAfterTheFinalReplayLeavesTheAskUndelivered(t *testing.T) {
+	s := newMailStack(t)
+	ctx := context.Background()
+	id, _ := receiptsAgent(t, s, "beta")
+	cid := openTracedAsk(t, s, id)
+	row := askCopy(t, s, cid, id, 3600)
+	if _, err := s.h.ask.asks.Claim(cid); err != nil {
+		t.Fatal(err)
+	}
+	s.h.loseQueued(ctx, id, *row)
+	if ask, _ := s.h.ask.asks.Get(cid); ask == nil || ask.Closed {
+		t.Fatalf("closed under a reply's claim: %+v", ask)
+	}
+	s.h.ask.asks.Release(cid) // the reply failed
+	if open, _ := s.h.ask.asks.PendingForPeer(ctx, id, -1, "inbound"); len(open) != 0 {
+		t.Fatalf("still reminded: %+v", open)
+	}
+	if ask, _ := s.h.ask.asks.Get(cid); ask == nil || ask.CloseReason != service.CloseUndelivered {
+		t.Fatalf("ask = %+v", ask)
+	}
+}

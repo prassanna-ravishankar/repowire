@@ -91,6 +91,9 @@ type askLifecycleDeps struct {
 // lands; until then a test/fake registry is passed. Returns the receiver.
 func (h *Hub) WithAskLifecycle(asks *service.AskTracker, delivery *service.PeerDelivery, reg askRoutesRegistry) *Hub {
 	h.ask = &askLifecycleDeps{asks: asks, askMany: service.NewAskManyTracker(asks), questions: service.NewBlockingQuestions(asks, reg, &h.grants), delivery: delivery, reg: reg}
+	if asks != nil {
+		asks.SetUndelivered(h.undeliveredAsks())
+	}
 	if delivery != nil {
 		delivery.OnAskClosed(func(ctx context.Context, ask *service.Ask, reason, reply string, delivered bool) {
 			h.recordAskClosed(ctx, ask, reason, reply, delivered, false)
@@ -1701,7 +1704,7 @@ func (h *Hub) handleAskManyResult(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusNotFound, "not found")
 		return
 	}
-	out, err := h.askManyResult(parentID)
+	out, err := h.askManyResult(r.Context(), parentID)
 	if err != nil {
 		writeRouteError(w, err)
 		return
@@ -1710,14 +1713,14 @@ func (h *Hub) handleAskManyResult(w http.ResponseWriter, r *http.Request) {
 }
 
 // askManyResult returns the typed fan-out status for HTTP and MCP callers.
-func (h *Hub) askManyResult(parentID string) (map[string]any, error) {
+func (h *Hub) askManyResult(ctx context.Context, parentID string) (map[string]any, error) {
 	if err := h.askOperationReady(); err != nil {
 		return nil, err
 	}
 	if parentID == "" || strings.Contains(parentID, "/") {
 		return nil, routeErr(http.StatusNotFound, "not found")
 	}
-	out, ok := h.ask.askMany.Status(parentID, time.Time{})
+	out, ok := h.ask.askMany.Status(ctx, parentID, time.Time{})
 	if !ok {
 		return nil, routeErr(http.StatusNotFound, "ask-many "+parentID+" not found")
 	}

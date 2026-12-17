@@ -166,6 +166,7 @@ type AskTracker struct {
 	settledQ     []AskSettled // reported by unlock, after t.mu is released
 	settleSeq    uint64
 	closeGuard   func(ask *Ask, reason string) error
+	undelivered  Undelivered
 	// Durability (#718, ask_persist.go): changed marks open-ask state as
 	// changed under t.mu; unlock then hands persist a snapshot numbered
 	// persistSeq. persist is nil until Restore.
@@ -489,20 +490,89 @@ func (t *AskTracker) Close(ctx context.Context, cid, reason string, cancellation
 	return ask.clone(), true
 }
 
-// CloseHeldBy closes cid for reason only while holder still holds it and no
-// reply or hand-off holds its claim, checked under the same lock as the
-// close: a copy queued for a former holder never closes an ask that has
-// moved on, nor one being answered.
-func (t *AskTracker) CloseHeldBy(ctx context.Context, cid string, holder proto.PeerID, reason string) (*Ask, bool) {
+// Undelivered is the socket by which open asks whose copy never reached
+// their holder are closed (#1470). The queue decides each copy's fate once
+// and records it on the ask's trace; Lost reads those traces and names, per
+// ask, the queue exit (expired, lost, or dropped for the cap) that ended its
+// current holder's copy since the assignment, when nothing accepted it.
+// Closed records the close it led to. Both run outside the tracker's lock.
+type Undelivered struct {
+	Lost   func(ctx context.Context, asks []*Ask) map[string]string
+	Closed func(ctx context.Context, ask *Ask, queueOutcome string)
+}
+
+// SetUndelivered installs the socket settleUndelivered reads.
+func (t *AskTracker) SetUndelivered(u Undelivered) {
+	t.mu.Lock()
+	defer t.unlock()
+	t.undelivered = u
+}
+
+// SettleUndelivered closes cid as undelivered if its holder's copy left the
+// queue without reaching it (see Undelivered). The queue's own loss calls it
+// at once; every tracker read that would show or wait on an open ask runs
+// the same settlement lazily, so a copy that expired unseen is settled by
+// the next read.
+func (t *AskTracker) SettleUndelivered(ctx context.Context, cid string) {
+	t.mu.Lock()
+	ask, ok := t.asks[cid]
+	var open []*Ask
+	if ok && !ask.Closed {
+		open = []*Ask{ask.clone()}
+	}
+	t.unlock()
+	t.settleUndelivered(ctx, open)
+}
+
+// settleUndelivered settles snaps, snapshots of open asks taken by the
+// caller. Each closes only the assignment it was read under: the same
+// holder and generation, still open, and no reply or hand-off holding its
+// claim (one that then fails leaves it for the next read).
+func (t *AskTracker) settleUndelivered(ctx context.Context, snaps []*Ask) {
+	t.mu.Lock()
+	u := t.undelivered
+	t.unlock()
+	if u.Lost == nil || len(snaps) == 0 {
+		return
+	}
+	lost := u.Lost(ctx, snaps)
+	for _, snap := range snaps {
+		outcome, ok := lost[snap.CorrelationID]
+		if !ok {
+			continue
+		}
+		if closed := t.closeAssignment(snap, CloseUndelivered); closed != nil && u.Closed != nil {
+			u.Closed(ctx, closed, outcome)
+		}
+	}
+}
+
+// closeAssignment closes snap's ask with reason only while it is still the
+// assignment snap read. It returns the closed snapshot, or nil.
+func (t *AskTracker) closeAssignment(snap *Ask, reason string) *Ask {
 	t.mu.Lock()
 	t.markChanged()
 	defer t.unlock()
-	ask, ok := t.asks[cid]
-	if !ok || ask.Closed || ask.ToPeerID != holder || t.claimedLocked(cid) || !t.guardLocked(ask, reason) {
-		return nil, false
+	ask, ok := t.asks[snap.CorrelationID]
+	if !ok || ask.Closed || ask.ToPeerID != snap.ToPeerID || ask.Generation != snap.Generation ||
+		t.claimedLocked(snap.CorrelationID) || !t.guardLocked(ask, reason) {
+		return nil
 	}
 	t.closeLocked(ask, reason)
-	return ask.clone(), true
+	return ask.clone()
+}
+
+// openSnapshots returns snapshots of the open asks keep selects.
+func (t *AskTracker) openSnapshots(keep func(*Ask) bool) []*Ask {
+	t.mu.Lock()
+	defer t.unlock()
+	var out []*Ask
+	for _, ask := range t.asks {
+		if !ask.Closed && keep(ask) {
+			out = append(out, ask.clone())
+		}
+	}
+	return out
 }
 
 // Resolve closes an ask with its reply in one step: the guard sees the
@@ -880,6 +950,7 @@ func (t *AskTracker) WaitForAnswer(ctx context.Context, cid string, timeout time
 	if defaultAnswer != nil {
 		resolvedDefault = *defaultAnswer
 	}
+	t.SettleUndelivered(ctx, cid)
 	t.mu.Lock()
 	t.markChanged()
 	ask, ok := t.asks[cid]
@@ -917,6 +988,9 @@ func (t *AskTracker) WaitForAnswer(ctx context.Context, cid string, timeout time
 	case <-ctx.Done():
 		return Answer{}, ctx.Err()
 	case <-timer:
+		// An ask whose copy never reached its holder closes undelivered,
+		// not with the default.
+		t.SettleUndelivered(ctx, cid)
 		// Commit the default under this ask's claim, after any reply or
 		// hand-off holding it. Whatever closes the ask first (this default,
 		// a real answer, another waiter's default, a close or an eviction)
@@ -938,6 +1012,7 @@ func (t *AskTracker) WaitForAnswer(ctx context.Context, cid string, timeout time
 // ask still open, it goes back to the delivery it was opened with: nobody is
 // waiting any more, so a later reply must be pushed.
 func (t *AskTracker) WaitForResolution(ctx context.Context, cid string, timeout time.Duration, pull bool) (*Ask, error) {
+	t.SettleUndelivered(ctx, cid)
 	t.mu.Lock()
 	ask, ok := t.asks[cid]
 	if !ok {
@@ -985,6 +1060,7 @@ func (t *AskTracker) WaitForResolution(ctx context.Context, cid string, timeout 
 		}
 		return nil, ctx.Err()
 	case <-timer.C:
+		t.SettleUndelivered(ctx, cid)
 		return leave(), nil
 	}
 	// Resolved: the snapshot of this instance, even if it has since been
@@ -1003,8 +1079,6 @@ func (t *AskTracker) PendingForPeer(ctx context.Context, id proto.PeerID, maxRes
 		return nil, fmt.Errorf("invalid direction: %q", direction)
 	}
 	t.maybeEvictExpired(ctx)
-	t.mu.Lock()
-	defer t.unlock()
 	matches := func(ask *Ask) bool {
 		switch direction {
 		case "inbound":
@@ -1015,6 +1089,11 @@ func (t *AskTracker) PendingForPeer(ctx context.Context, id proto.PeerID, maxRes
 			return ask.ToPeerID == id || ask.FromPeerID == id
 		}
 	}
+	// What a Stop reminder or a listing shows never includes an ask its
+	// holder was never handed.
+	t.settleUndelivered(ctx, t.openSnapshots(matches))
+	t.mu.Lock()
+	defer t.unlock()
 	var candidates []*Ask
 	for _, ask := range t.asks {
 		if matches(ask) && !ask.Closed {
@@ -1122,6 +1201,9 @@ func (t *AskTracker) ForgetPeer(ctx context.Context, id proto.PeerID) int {
 // removal so any holder of a reference sees why they vanished. Returns count.
 func (t *AskTracker) EvictExpired(ctx context.Context) int {
 	cutoff := time.Now().UTC().Add(-t.ttl)
+	// One whose copy never reached its holder closes as undelivered first,
+	// so its record says why, not just that it aged out.
+	t.settleUndelivered(ctx, t.openSnapshots(func(a *Ask) bool { return a.CreatedAt.Before(cutoff) }))
 	t.mu.Lock()
 	t.markChanged()
 	defer t.unlock()

@@ -18,6 +18,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
+	"github.com/google/uuid"
 
 	"github.com/repowire/repowire/daemon-go/peer"
 	"github.com/repowire/repowire/daemon-go/proto"
@@ -624,8 +625,20 @@ func (h *Hub) flushQueuedDeliveries(ctx context.Context, conn *websocket.Conn, i
 		// A row whose receipt will be awaited is held before its frame can
 		// arrive, so no other consumer sees it unheld while it is in flight.
 		key := heldKey{id, d.DeliveryID}
+		token := ""
 		if receipts {
 			h.holding.Store(key, conn)
+			// The row is held in the queue too, so the expiry sweep, the
+			// cap and a loss leave it to this hold's decision (#1470).
+			token = "ws-replay-" + uuid.NewString()
+			if queued, err := h.store.HoldDelivery(ctx, d.DeliveryID, token, time.Time{}); err != nil || !queued {
+				if err != nil {
+					log.Printf("ws: %v", err)
+				}
+				cancelAck()
+				h.holding.CompareAndDelete(key, conn)
+				continue // gone meanwhile, or not held: not sent
+			}
 		}
 		writeCtx, cancel := context.WithTimeout(ctx, flushWriteTimeout)
 		err = h.transport.WriteOn(writeCtx, id, conn, raw)
@@ -633,7 +646,7 @@ func (h *Hub) flushQueuedDeliveries(ctx context.Context, conn *websocket.Conn, i
 		if err != nil {
 			cancelAck()
 			if receipts {
-				h.holding.CompareAndDelete(key, conn)
+				h.releaseHeld(ctx, key, conn, token)
 			}
 			log.Printf("ws: flush-on-connect replay to %s stopped after write failure (%s): %v", id, d.DeliveryID, err)
 			return // row NOT deleted — a later reconnect retries it
@@ -648,9 +661,9 @@ func (h *Hub) flushQueuedDeliveries(ctx context.Context, conn *websocket.Conn, i
 			if err != nil {
 				log.Printf("ws: %v", err)
 			}
-			if !h.bg.start(func(ctx context.Context) { h.settleHeld(ctx, key, conn, d, awaitAck) }) {
+			if !h.bg.start(func(ctx context.Context) { h.settleHeld(ctx, key, conn, token, d, awaitAck) }) {
 				cancelAck()
-				h.holding.CompareAndDelete(key, conn) // kept for the next start
+				h.releaseHeld(ctx, key, conn, token) // kept for the next start
 			}
 			continue
 		}
@@ -695,13 +708,29 @@ func (h *Hub) heldOn(id proto.PeerID, deliveryID string, conn *websocket.Conn) b
 	return ok && c == conn
 }
 
-// settleHeld settles a replayed row once its receipt comes. Taken: the row is
-// deleted and the mail read. Refused, or no receipt in time: the row stays
-// for the next replay or the Stop drain, and a refusal is journaled as
-// injection_failed, as a refused live send is.
-func (h *Hub) settleHeld(ctx context.Context, key heldKey, conn *websocket.Conn, d state.QueuedDelivery, awaitAck func(context.Context, time.Duration) map[string]any) {
-	defer h.holding.CompareAndDelete(key, conn)
+// releaseHeld ends a hold that did not hand its row over: the row is given
+// back in the queue, to go again or expire, and is no longer held here.
+func (h *Hub) releaseHeld(ctx context.Context, key heldKey, conn *websocket.Conn, token string) {
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), flushWriteTimeout)
+	defer cancel()
+	if err := h.store.ReleaseClaim(rctx, key.delivery, token); err != nil {
+		log.Printf("ws: %v", err)
+	}
+	h.holding.CompareAndDelete(key, conn)
+}
+
+// settleHeld settles a replayed row once its receipt comes, deciding once
+// how it leaves the queue. Taken: the row is deleted (dequeued) and the mail
+// read. Refused, or no receipt in time: the hold is released and the row
+// stays for the next replay or the Stop drain, or expires; a refusal is
+// journaled as injection_failed, as a refused live send is.
+func (h *Hub) settleHeld(ctx context.Context, key heldKey, conn *websocket.Conn, token string, d state.QueuedDelivery, awaitAck func(context.Context, time.Duration) map[string]any) {
 	ack := awaitAck(ctx, cmp.Or(h.replayAckTimeout, defaultHeldAckTimeout))
+	if ack == nil || service.ReceiptFailed(ack) {
+		defer h.releaseHeld(ctx, key, conn, token)
+	} else {
+		defer h.holding.CompareAndDelete(key, conn)
+	}
 	if ack == nil {
 		log.Printf("ws: no receipt for replayed %s %s from %s on that connection; it goes again on the next replay unless taken meanwhile", d.Kind, d.DeliveryID, key.peer)
 		return
@@ -722,13 +751,14 @@ func (h *Hub) settleHeld(ctx context.Context, key heldKey, conn *websocket.Conn,
 // taken: it leaves the queue as lost, is journaled (delivery_lost), and its
 // sender learns it: an ask closes as undelivered, and the human's own mail
 // reads lost. A row's own expiry still removes it first when that comes
-// sooner, as expired.
+// sooner, as expired. Only an exit recorded as lost is reported lost: a copy
+// of an ask settled meanwhile leaves as dropped (#1470).
 func (h *Hub) loseQueued(ctx context.Context, id proto.PeerID, d state.QueuedDelivery) {
-	lost, err := h.store.LoseDelivery(ctx, d.DeliveryID)
-	if err != nil || !lost {
-		if err != nil {
-			log.Printf("ws: %v", err)
-		}
+	outcome, err := h.store.LoseDelivery(ctx, d.DeliveryID, time.Time{})
+	if err != nil {
+		log.Printf("ws: %v", err)
+	}
+	if outcome != state.QueueLost {
 		return
 	}
 	log.Printf("ws: gave up %s %s for %s after %d replays", d.Kind, d.DeliveryID, id, state.ReplayAttempts(d))
@@ -737,18 +767,13 @@ func (h *Hub) loseQueued(ctx context.Context, id proto.PeerID, d state.QueuedDel
 		"from_peer_id": d.FromPeerID, "attempts": state.ReplayAttempts(d), "message_id": queuedMessageID(d),
 	})
 	if d.Kind == state.DeliveryAsk && d.CorrelationID != nil && h.ask != nil && h.ask.asks != nil {
-		// Only the holder's own copy closes it: one left for a former holder
-		// does not. Its terminal stage, as every close records, names how
-		// the copy left the queue (#1438), so its history outlives the tracker.
-		// The row is gone already, so the close and its record finish even
-		// when the replay is cancelled (shutdown) meanwhile.
+		// The loss is on the ask's trace; settlement closes it now if its
+		// holder still holds it unclaimed, else at the next read once a
+		// reply holding it has failed. The row is gone, so this finishes
+		// even when the replay is cancelled (shutdown) meanwhile.
 		wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		if closed, ok := h.ask.asks.CloseHeldBy(wctx, *d.CorrelationID, id, service.CloseUndelivered); ok {
-			detail := map[string]any{"close_reason": service.CloseUndelivered, "queue_outcome": state.QueueLost}
-			h.closeOutcome(wctx, closed, detail)
-			h.traceAsk(wctx, closed.CorrelationID, "closed", "fail", closed, detail)
-		}
+		h.ask.asks.SettleUndelivered(wctx, *d.CorrelationID)
 	}
 	if h.inbox == nil || h.messages == nil {
 		return
