@@ -11,7 +11,7 @@
   // /mcp's server is its own module (build-mcp.mjs), uploaded beside the
   // Worker and loaded on the first /mcp call, so the Worker's startup (which
   // every WebSocket upgrade waits for) never compiles the MCP SDK and zod.
-  "build": { "command": "node build-mcp.mjs", "watch_dir": "src/mcp" },
+  "build": { "command": "node build-mcp.mjs && node stamp-build.mjs", "watch_dir": "src/mcp" },
   "find_additional_modules": true,
   "rules": [{ "type": "ESModule", "globs": ["**/gen/*.mjs"] }],
   "assets": {
