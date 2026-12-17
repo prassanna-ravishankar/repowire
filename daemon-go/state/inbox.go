@@ -615,18 +615,49 @@ const ReadByRecipient = "recipient"
 // false when it was already read by its agent or there is no such item. A
 // read the human's own surface recorded on it is replaced: that is not the
 // receipt.
+//
+// The receipt is also the send's delivery: its trace records
+// StageRecipientRead, in the same transaction, from the human to the
+// item's recipient, so a trace reader (the Wire) settles a doubted send
+// exactly when the item does (#1442).
 func (s *Store) MarkOutboundRead(ctx context.Context, traceID string) (id string, changed bool, err error) {
-	err = s.db.QueryRowContext(ctx, `UPDATE inbox_items SET read_at = ?, read_surface = ?
-		WHERE trace_id = ? AND direction = ? AND COALESCE(read_surface, '') != ? RETURNING id`,
-		time.Now().UTC().Format(tsLayout), ReadByRecipient, traceID, InboxOut, ReadByRecipient).Scan(&id)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return "", false, fmt.Errorf("mark outbound %s read: %w", traceID, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	var kind string
+	var to, from sql.NullString
+	err = tx.QueryRowContext(ctx, `UPDATE inbox_items SET read_at = ?, read_surface = ?
+		WHERE trace_id = ? AND direction = ? AND COALESCE(read_surface, '') != ? RETURNING id, trace_kind, to_peer_id, from_peer_id`,
+		time.Now().UTC().Format(tsLayout), ReadByRecipient, traceID, InboxOut, ReadByRecipient).Scan(&id, &kind, &to, &from)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", false, nil
 	}
 	if err != nil {
 		return "", false, fmt.Errorf("mark outbound %s read: %w", traceID, err)
 	}
+	// The trace keeps the kind it began as: an ask turned into mail
+	// (OutboundAskToMail) still reads as its ask on the Wire.
+	var first sql.NullString
+	if err := tx.QueryRowContext(ctx, `SELECT kind FROM delivery_traces WHERE trace_id = ? ORDER BY seq LIMIT 1`, traceID).Scan(&first); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return "", false, fmt.Errorf("mark outbound %s read: %w", traceID, err)
+	}
+	if first.String != "" {
+		kind = first.String
+	}
+	if err := recordTrace(ctx, tx, traceID, kind, StageRecipientRead, "ok", traceID, to.String, from.String, map[string]any{"item_id": id}); err != nil {
+		return "", false, fmt.Errorf("mark outbound %s read: %w", traceID, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return "", false, fmt.Errorf("mark outbound %s read: %w", traceID, err)
+	}
 	return id, true, nil
 }
+
+// StageRecipientRead is the delivery-trace stage of a read receipt on the
+// human's own send: its recipient read it, so it was delivered.
+const StageRecipientRead = "recipient_read"
 
 // OutboundAskToMail turns the human's own unresolved send of ask cid into
 // mail (the mail model's one-time step): it stays on its thread, and reads

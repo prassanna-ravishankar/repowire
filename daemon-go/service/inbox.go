@@ -909,7 +909,14 @@ func (i *Inbox) MarkSentUncertain(ctx context.Context, itemID, warning string) {
 		log.Printf("inbox: mark %s uncertain: %v", itemID, err)
 		return
 	}
-	i.trace(ctx, item, state.StageDeliveryUncertain, "uncertain", map[string]any{"item_id": item.ID, "warning": warning})
+	detail := map[string]any{"item_id": item.ID, "warning": warning}
+	if item.Direction == state.InboxOut {
+		// The human's own send: to_peer names its recipient, since the
+		// stage's peer is the human (#1442). A held ask passed on keeps its
+		// trace's own hops.
+		detail["to_peer"] = item.ToPeerID
+	}
+	i.trace(ctx, item, state.StageDeliveryUncertain, "uncertain", detail)
 	i.reg.AddEvent(ctx, "inbox_updated", map[string]any{"item_id": item.ID, "delivery": state.DeliveryUncertain})
 }
 
