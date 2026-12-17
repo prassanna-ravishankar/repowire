@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/repowire/repowire/daemon-go/proto"
 	"github.com/repowire/repowire/daemon-go/rexcmd"
@@ -418,7 +419,15 @@ func rexBlockID(out []byte, err error) (string, error) {
 var rexServer struct {
 	sync.Mutex
 	address string
+	// failedAt is when discovery last got no answer: callers within
+	// rexDiscoveryRetry take "" at once rather than each waiting out
+	// another timeout (#1586 review). A failure is not a timer: the next
+	// call after the window asks again.
+	failedAt time.Time
 }
+
+// rexDiscoveryRetry is how long an unanswered discovery stands.
+const rexDiscoveryRetry = 10 * time.Second
 
 // RexServerAddress is the address of the rex server the daemon's rex calls
 // reach, as rex reports it ($REX_SERVER in its blocks), so a hook's pane and
@@ -430,8 +439,12 @@ func RexServerAddress() string {
 	if rexServer.address != "" {
 		return rexServer.address
 	}
+	if !rexServer.failedAt.IsZero() && time.Since(rexServer.failedAt) < rexDiscoveryRetry {
+		return ""
+	}
 	out, err := rexcmd.Output("", "whoami", "--json")
 	if err != nil {
+		rexServer.failedAt = time.Now()
 		return ""
 	}
 	var who struct {
@@ -447,7 +460,7 @@ func RexServerAddress() string {
 // its next call asks rex again (a test that faked one restores it).
 func ResetRexServerAddress() {
 	rexServer.Lock()
-	rexServer.address = ""
+	rexServer.address, rexServer.failedAt = "", time.Time{}
 	rexServer.Unlock()
 }
 

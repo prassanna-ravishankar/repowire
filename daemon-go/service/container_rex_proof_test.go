@@ -78,10 +78,8 @@ func TestARexBlockRexDoesNotAnswerForIsARetryableRefusal(t *testing.T) {
 	const who = `{"endpoint":"` + server + `","started_at":"2026-12-17T00:28:32.321815Z"}`
 	rex := fakeRexBin(t)
 	rex.set(t, rex.who, who)
-	rexServer.Lock()
-	rexServer.address = ""
-	rexServer.Unlock()
-	t.Cleanup(func() { rexServer.Lock(); rexServer.address = ""; rexServer.Unlock() })
+	ResetRexServerAddress()
+	t.Cleanup(ResetRexServerAddress)
 	plug := NewRexContainer()
 	ev := rexProbe(plug, block)
 	if ev == nil || ev.Epoch == 0 || ev.RootPID == 0 {
@@ -383,7 +381,7 @@ func TestARexLaunchKeysItsProofOnItsServerInstance(t *testing.T) {
 	rexServer.Lock()
 	rexServer.address = "unix:///run/rex/server.sock"
 	rexServer.Unlock()
-	t.Cleanup(func() { rexServer.Lock(); rexServer.address = ""; rexServer.Unlock() })
+	t.Cleanup(ResetRexServerAddress)
 	ct := &launchContainer{stopContainer: stopContainer{evidence: map[string]*PlaceEvidence{}}, result: SpawnResult{PaneID: block, Epoch: epoch}}
 	own := NewFileOwnership("test-host", ct.Probe)
 	svc := NewSpawnService(ct, own, nil, nil)
@@ -408,7 +406,7 @@ func TestASpawnHintNamesItsPlacesServer(t *testing.T) {
 	rexServer.Lock()
 	rexServer.address = server
 	rexServer.Unlock()
-	t.Cleanup(func() { rexServer.Lock(); rexServer.address = ""; rexServer.Unlock() })
+	t.Cleanup(ResetRexServerAddress)
 	for pane, want := range map[string]any{block: server, "%5": LocalPane("%5").Socket} {
 		path := t.TempDir()
 		writeHint(path, string(proto.AgentCodex), "c", pane, nil, nil, false)
@@ -643,7 +641,7 @@ func pinRexServer(t *testing.T) {
 	rexServer.Lock()
 	rexServer.address = "unix:///run/rex/server.sock"
 	rexServer.Unlock()
-	t.Cleanup(func() { rexServer.Lock(); rexServer.address = ""; rexServer.Unlock() })
+	t.Cleanup(ResetRexServerAddress)
 }
 
 // A pending old-instance record proves nothing, and blocks nothing either:
@@ -782,5 +780,28 @@ func TestAKillRefusesARexBlockOnAnotherServer(t *testing.T) {
 	stop := svc.StopProven(agentInTree{pid: pid, root: 44306}, peer, "")
 	if stop.Stopped || stop.Proof.OK || stop.Proof.ErrCode != "foreign_tmux_server" || rex.closed() {
 		t.Fatalf("a block on another rex server: %+v, closed %v", stop, rex.closed())
+	}
+}
+
+// A rex server that does not answer discovery is asked once per window, not
+// once per caller: probes of many peers leave them undecided at once (#1586
+// review).
+func TestAnUnansweredRexDiscoveryIsNotRepeatedAtOnce(t *testing.T) {
+	ResetRexServerAddress()
+	t.Cleanup(ResetRexServerAddress)
+	rex := fakeRexBin(t) // who.json empty: whoami fails
+	for i := 0; i < 3; i++ {
+		if got := RexServerAddress(); got != "" {
+			t.Fatalf("address %q", got)
+		}
+	}
+	calls, _ := os.ReadFile(rex.calls)
+	if n := strings.Count(string(calls), "whoami"); n != 1 {
+		t.Fatalf("whoami asked %d times, want once", n)
+	}
+	ResetRexServerAddress()
+	rex.set(t, rex.who, `{"endpoint":"unix:///run/rex/server.sock"}`)
+	if got := RexServerAddress(); got != "unix:///run/rex/server.sock" {
+		t.Fatalf("after a reset: %q", got)
 	}
 }
