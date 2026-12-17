@@ -3,6 +3,7 @@ package hub
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
 	"net/http"
@@ -29,6 +30,7 @@ type fakeRuntime struct {
 	mu         sync.Mutex
 	evidence   map[string]*service.PlaceEvidence
 	unreadable error // set: its place gave no conclusive answer
+	silentStop bool  // set: tmux stops answering once a place is stopped
 	probes     int   // Probe calls
 	nextPane   string
 	created    []service.SpawnConfig
@@ -75,24 +77,29 @@ func (f *fakeRuntime) Stop(paneID string) bool {
 	defer f.mu.Unlock()
 	f.killed = append(f.killed, paneID)
 	delete(f.evidence, paneID)
+	if f.silentStop {
+		f.unreadable = errors.New("tmux did not answer: signal: killed")
+	}
 	return true
 }
 
-func (f *fakeRuntime) Probe(paneID string) *service.PlaceEvidence {
+// Probe is the evidence for place, or unreadable when set: tmux gave no
+// answer.
+func (f *fakeRuntime) Probe(place proto.Pane) (*service.PlaceEvidence, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.probes++
-	return f.evidence[paneID]
-}
-
-// ProbeConclusive is Probe, or unreadable when set: tmux gave no answer.
-func (f *fakeRuntime) ProbeConclusive(pane proto.Pane) (*service.PlaceEvidence, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
 	if f.unreadable != nil {
 		return nil, f.unreadable
 	}
-	return f.evidence[pane.ID], nil
+	return f.evidence[place.ID], nil
+}
+
+// has reports whether the fake holds place id, without counting a probe.
+func (f *fakeRuntime) has(id string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.evidence[id] != nil
 }
 
 func (f *fakeRuntime) Args(pid int) ([]string, bool) {
@@ -445,7 +452,7 @@ func TestRestartWaitTimeoutLeavesOldRuntimeAndRelaunchesNothing(t *testing.T) {
 	if !slices.Equal(f.rt.killed, []string{"%11"}) {
 		t.Fatalf("killed = %v, want only the reserved pane", f.rt.killed)
 	}
-	if lk := out.Failed.LastKnown; lk.PIDAlive == nil || !*lk.PIDAlive || lk.OldPaneExists == nil || !*lk.OldPaneExists || lk.NewPaneExists {
+	if lk := out.Failed.LastKnown; lk.PIDAlive == nil || !*lk.PIDAlive || lk.OldPaneExists == nil || !*lk.OldPaneExists || lk.NewPaneExists == nil || *lk.NewPaneExists {
 		t.Fatalf("last_known = %+v", lk)
 	}
 }
@@ -461,7 +468,7 @@ func TestRestartRegisterTimeoutIsNotAManualRelaunch(t *testing.T) {
 	if out.Failed == nil || out.Failed.Stage != restartStageRegister || out.Failed.Reason != "registration_timeout" || out.NeedsManualRelaunch {
 		t.Fatalf("failed = %+v manual=%v", out.Failed, out.NeedsManualRelaunch)
 	}
-	if out.WouldRun.Command == "" || out.WouldRun.CWD != f.project || !out.Failed.LastKnown.NewPaneExists {
+	if out.WouldRun.Command == "" || out.WouldRun.CWD != f.project || out.Failed.LastKnown.NewPaneExists == nil || !*out.Failed.LastKnown.NewPaneExists {
 		t.Fatalf("failure must carry the exact command and evidence: %+v", out)
 	}
 	if len(f.launchedCommands()) != 1 {
@@ -1036,11 +1043,11 @@ func TestRestartCancelAfterSignalKeepsTheWindowAndReportsTheEndState(t *testing.
 	if out.Failed == nil || out.Failed.Stage != restartStageWait || out.Failed.Reason != "cancelled" || !out.NeedsManualRelaunch || !out.CancelRequested {
 		t.Fatalf("result = %+v manual=%v", out.Failed, out.NeedsManualRelaunch)
 	}
-	if f.rt.Probe("%11") == nil || slices.Contains(f.rt.killed, "%11") {
+	if !f.rt.has("%11") || slices.Contains(f.rt.killed, "%11") {
 		t.Fatalf("the reserved pane must survive as the window's shell; killed=%v", f.rt.killed)
 	}
 	lk := out.Failed.LastKnown
-	if lk.PIDAlive == nil || *lk.PIDAlive != f.rt.Alive(101) || lk.OldPaneExists == nil || *lk.OldPaneExists != (f.rt.Probe(restartOldPane) != nil) || !lk.NewPaneExists {
+	if lk.PIDAlive == nil || *lk.PIDAlive != f.rt.Alive(101) || lk.OldPaneExists == nil || *lk.OldPaneExists != (f.rt.has(restartOldPane)) || lk.NewPaneExists == nil || !*lk.NewPaneExists {
 		t.Fatalf("last_known %+v does not match the end state (pid alive=%v)", lk, f.rt.Alive(101))
 	}
 	if *lk.PIDAlive || *lk.OldPaneExists {

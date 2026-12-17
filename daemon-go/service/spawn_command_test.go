@@ -123,7 +123,10 @@ func TestTmuxSpawnUsesExactCircle(t *testing.T) {
 	}
 }
 
-type placementTmux struct{ evidence map[string]*PlaceEvidence }
+type placementTmux struct {
+	evidence   map[string]*PlaceEvidence
+	unanswered error // Probe's answer when set
+}
 
 func (placementTmux) Kind() string                              { return "tmux" }
 func (t placementTmux) Launch(SpawnConfig) (SpawnResult, error) { return SpawnResult{}, nil }
@@ -131,8 +134,11 @@ func (t placementTmux) Reserve(SpawnConfig) (PanePlacement, error) {
 	return PanePlacement{}, nil
 }
 func (t placementTmux) Stop(string) bool { return true }
-func (t placementTmux) Probe(target string) *PlaceEvidence {
-	return t.evidence[target]
+func (t placementTmux) Probe(target proto.Pane) (*PlaceEvidence, error) {
+	if t.unanswered != nil {
+		return nil, t.unanswered
+	}
+	return t.evidence[target.ID], nil
 }
 
 func TestPrepareSpawnDerivesAndValidatesWindowTarget(t *testing.T) {

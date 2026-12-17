@@ -77,7 +77,7 @@ func TestARexBlockRexDoesNotAnswerForIsARetryableRefusal(t *testing.T) {
 	rexServer.Unlock()
 	t.Cleanup(func() { rexServer.Lock(); rexServer.address = ""; rexServer.Unlock() })
 	plug := NewRexContainer()
-	ev := plug.Probe(block)
+	ev := rexProbe(plug, block)
 	if ev == nil || ev.Epoch == 0 || ev.RootPID == 0 {
 		t.Fatalf("a block rex answers for: %+v", ev)
 	}
@@ -240,7 +240,7 @@ func TestARexBlockIsClosedOnlyUnderItsProvenInstance(t *testing.T) {
 	rex.set(t, rex.who, `{"endpoint":"unix:///run/rex/server.sock","started_at":"2026-12-17T00:28:32Z"}`)
 	plug := NewRexContainer()
 	svc := NewSpawnService(plug, NewFileOwnership("test-host", plug.Probe), nil, nil)
-	proven := plug.Probe(block)
+	proven := rexProbe(plug, block)
 	if proven == nil {
 		t.Fatal("no evidence for the block")
 	}
@@ -410,4 +410,10 @@ func TestOnlyARexHintNamesItsServer(t *testing.T) {
 			t.Errorf("%s: hint %v, want tmux_socket %v", pane, hint, want)
 		}
 	}
+}
+
+// rexProbe is plug's evidence for block id; nil when gone or unanswered.
+func rexProbe(plug Container, id string) *PlaceEvidence {
+	ev, _ := plug.Probe(proto.Pane{ID: id})
+	return ev
 }

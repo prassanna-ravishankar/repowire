@@ -5,7 +5,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
 
@@ -69,31 +68,35 @@ func TestTmuxProbeConclusiveOnASandboxServer(t *testing.T) {
 	}
 	own := proto.PaneOf(srv.Socket, pane)
 	c := tmuxContainer{}
-	ev, err := c.ProbeConclusive(own)
-	if err != nil || ev == nil || !reflect.DeepEqual(ev, realProbeTmuxPane(pane)) {
-		t.Fatalf("live pane: %+v %v, want Probe's %+v", ev, err, realProbeTmuxPane(pane))
+	ev, err := c.Probe(own)
+	if err != nil || ev == nil || ev.Kind != "tmux" || ev.PlaceID != pane || ev.SessionName != "work" || ev.RootPID <= 0 || ev.WindowID == "" {
+		t.Fatalf("live pane: %+v %v", ev, err)
+	}
+	// A window is read by its own id.
+	if win, err := c.Probe(proto.PaneOf(srv.Socket, ev.WindowID)); err != nil || win == nil || win.WindowID != ev.WindowID {
+		t.Fatalf("live window %s: %+v %v", ev.WindowID, win, err)
 	}
 	// tmux 3.5a answers a missing pane with its socket and no pane id (gone);
 	// older tmux (3.1c) fails "can't find pane", which names no server and so
 	// is inconclusive. Either way, never evidence.
-	if ev, err := c.ProbeConclusive(proto.PaneOf(srv.Socket, "%999")); ev != nil || (err != nil && !strings.Contains(err.Error(), "can't find pane")) {
+	if ev, err := c.Probe(proto.PaneOf(srv.Socket, "%999")); ev != nil || (err != nil && !strings.Contains(err.Error(), "can't find pane")) {
 		t.Fatalf("missing pane: %+v %v, want gone, or inconclusive on an older tmux", ev, err)
 	}
 	other := filepath.Join(srv.Dir, "other")
-	if _, err := c.ProbeConclusive(proto.Pane{Socket: other, ID: pane}); !errors.Is(err, ErrOtherTmuxServer) {
+	if _, err := c.Probe(proto.Pane{Socket: other, ID: pane}); !errors.Is(err, ErrOtherTmuxServer) {
 		t.Fatalf("a pane recorded on another server: %v, want ErrOtherTmuxServer", err)
 	}
-	if _, err := c.ProbeConclusive(proto.Pane{ID: pane}); err == nil || errors.Is(err, ErrOtherTmuxServer) {
+	if _, err := c.Probe(proto.Pane{ID: pane}); err == nil || errors.Is(err, ErrOtherTmuxServer) {
 		t.Fatalf("a pane with no recorded server: %v, want inconclusive", err)
 	}
 	if _, err := srv.Run("kill-server"); err != nil && !strings.Contains(err.Error(), "server exited") {
 		t.Fatal(err)
 	}
-	if ev, err := c.ProbeConclusive(own); ev != nil || err != nil {
+	if ev, err := c.Probe(own); ev != nil || err != nil {
 		t.Fatalf("killed server, own socket: %+v %v, want gone", ev, err)
 	}
 	for name, socket := range map[string]string{"never recorded": "", "another socket": filepath.Join(srv.Dir, "other")} {
-		if _, err := c.ProbeConclusive(proto.Pane{Socket: socket, ID: pane}); err == nil {
+		if _, err := c.Probe(proto.Pane{Socket: socket, ID: pane}); err == nil {
 			t.Errorf("killed server, socket %s: read as gone", name)
 		}
 	}
@@ -126,7 +129,7 @@ func TestTmuxProbeConclusiveRefusesAnUnclearAnswer(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-			ev, err := tmuxContainer{}.ProbeConclusive(proto.Pane{Socket: "/tmp/rw-own/sock", ID: "%7"})
+			ev, err := tmuxContainer{}.Probe(proto.Pane{Socket: "/tmp/rw-own/sock", ID: "%7"})
 			if err == nil {
 				t.Fatalf("%s read as %+v, not an error", name, ev)
 			}
@@ -188,7 +191,7 @@ func TestTmuxProbeConclusiveReadsANewlineInAPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	ev, err := tmuxContainer{}.ProbeConclusive(proto.Pane{Socket: "/tmp/rw-own/sock", ID: "%7"})
+	ev, err := tmuxContainer{}.Probe(proto.Pane{Socket: "/tmp/rw-own/sock", ID: "%7"})
 	if err != nil || ev == nil || ev.CurrentPath != "/tmp/a\nb" || ev.RootPID != 42 {
 		t.Fatalf("ProbeConclusive = %+v %v, want the pane with its two-line path", ev, err)
 	}
@@ -204,10 +207,10 @@ func TestTmuxProbeConclusiveAsksAnOlderTmuxWhichServerItIs(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	if ev, err := (tmuxContainer{}).ProbeConclusive(proto.Pane{Socket: "/tmp/rw-own/sock", ID: "%7"}); ev != nil || err != nil {
+	if ev, err := (tmuxContainer{}).Probe(proto.Pane{Socket: "/tmp/rw-own/sock", ID: "%7"}); ev != nil || err != nil {
 		t.Fatalf("ProbeConclusive = %+v %v, want gone", ev, err)
 	}
-	if _, err := (tmuxContainer{}).ProbeConclusive(proto.Pane{Socket: "/tmp/rw-else/sock", ID: "%7"}); !errors.Is(err, ErrOtherTmuxServer) {
+	if _, err := (tmuxContainer{}).Probe(proto.Pane{Socket: "/tmp/rw-else/sock", ID: "%7"}); !errors.Is(err, ErrOtherTmuxServer) {
 		t.Fatalf("another server's can't-find: %v, want ErrOtherTmuxServer", err)
 	}
 }
@@ -229,7 +232,7 @@ func TestATabInAFieldReadsUnclearNeverGoneOrForeign(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-			ev, err := tmuxContainer{}.ProbeConclusive(proto.Pane{Socket: c.socket, ID: "%7"})
+			ev, err := tmuxContainer{}.Probe(proto.Pane{Socket: c.socket, ID: "%7"})
 			if err == nil || errors.Is(err, ErrOtherTmuxServer) {
 				t.Fatalf("read as %+v, %v: want an unclear answer", ev, err)
 			}

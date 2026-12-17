@@ -67,16 +67,27 @@ func (realLiveness) PIDAlive(pid int) bool {
 // signal (syscall.Kill(pid,0)); a leftover pane must not keep a dead pid alive.
 type realPaneProbe struct{}
 
-func (realPaneProbe) HasRuntimeEvidence(p *proto.Peer) bool {
+func (realPaneProbe) HasRuntimeEvidence(p *proto.Peer) (bool, error) {
 	if p.AgentPID != nil && *p.AgentPID > 0 {
-		return syscall.Kill(*p.AgentPID, 0) == nil
+		return syscall.Kill(*p.AgentPID, 0) == nil, nil
 	}
 	if p.PaneID == nil || *p.PaneID == "" {
-		return false
+		return false, nil
 	}
-	// The place's plug answers no root pid once it is gone. Best-effort: any
-	// error means "no evidence".
-	return service.PlacePID(*p.PaneID) > 0
+	// The pane is read on its own recorded server. A peer that never named
+	// its server (an older hook) is taken to be on the daemon's, and with no
+	// daemon server identified its pane is no evidence, as before #1496.
+	pane := proto.PeerPane(p)
+	if pane.Socket == "" {
+		if pane = service.LocalPane(pane.ID); pane.Socket == "" && !proto.IsRexBlock(pane.ID) {
+			return false, nil
+		}
+	}
+	ev, err := service.ProbePlace(pane)
+	if err != nil {
+		return false, err
+	}
+	return ev != nil, nil
 }
 
 // realProcessProbe implements peer.ProcessProbe for the destructive pane-claim
@@ -121,8 +132,11 @@ func (realProcessProbe) Ancestors(pid int) (map[int]struct{}, bool) {
 }
 
 func (realProcessProbe) PaneRootPID(paneID string) (int, bool) {
-	pid := service.PlacePID(paneID)
-	return pid, pid > 0
+	ev, err := service.ProbePlace(service.LocalPane(paneID))
+	if err != nil || ev == nil {
+		return 0, false
+	}
+	return ev.RootPID, ev.RootPID > 0
 }
 
 // ----------------------------------------------------------------------------

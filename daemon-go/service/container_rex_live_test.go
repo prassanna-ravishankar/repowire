@@ -199,17 +199,17 @@ func TestRexPlugLive(t *testing.T) {
 	// the events watch hears the close. The emptied session stays, and the
 	// circle's next spawn opens its tab there.
 	for _, id := range []string{first.PaneID, second.PaneID, beside.PaneID} {
-		if gone, sure, err := PlaceGone(id); gone || !sure || err != nil {
-			t.Fatalf("live block %s: gone %v sure %v err %v", id, gone, sure, err)
+		if ev, err := ProbePlace(LocalPane(id)); ev == nil || err != nil {
+			t.Fatalf("live block %s: evidence %+v err %v", id, ev, err)
 		}
 		if plug.Stop(id) {
 			t.Fatalf("rex closed %s by id alone", id)
 		}
-		if !rexClose(id, plug.Probe(id)) {
+		if !rexClose(id, rexProbe(plug, id)) {
 			t.Fatalf("close %s failed", id)
 		}
-		if gone, sure, _ := PlaceGone(id); !gone || !sure {
-			t.Fatalf("stopped block %s: gone %v sure %v", id, gone, sure)
+		if ev, err := ProbePlace(LocalPane(id)); ev != nil || err != nil {
+			t.Fatalf("stopped block %s: evidence %+v err %v", id, ev, err)
 		}
 	}
 	deadline = time.Now().Add(5 * time.Second)
@@ -233,7 +233,7 @@ func TestRexPlugLive(t *testing.T) {
 	if ev3 := waitProbe(t, plug, again.PaneID, "sleep"); ev3.SessionName != circle {
 		t.Fatalf("reuse of the empty session: %+v", ev3)
 	}
-	if !rexClose(again.PaneID, plug.Probe(again.PaneID)) {
+	if !rexClose(again.PaneID, rexProbe(plug, again.PaneID)) {
 		t.Fatal("close after reuse failed")
 	}
 	if s2, _, _ := rexSession(circle); s2 != session {
@@ -248,7 +248,7 @@ func waitProbe(t *testing.T, plug Container, id, command string) *PlaceEvidence 
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		ev := plug.Probe(id)
+		ev := rexProbe(plug, id)
 		if ev != nil {
 			argv, _ := NewProcessControl().Args(ev.RootPID)
 			if b, _, err := rexcmd.Inspect("", id); err == nil && b.Command == command && len(argv) > 0 && filepath.Base(argv[0]) == command {
@@ -322,7 +322,7 @@ func TestRexPlugLiveRestart(t *testing.T) {
 			t.Fatalf("rex %v: %v %s", args, err, out)
 		}
 	}
-	after := plug.Probe(res.PaneID)
+	after := rexProbe(plug, res.PaneID)
 	if after == nil {
 		t.Fatal("rex did not restore the block under its id")
 	}

@@ -130,11 +130,6 @@ func (tmuxContainer) Stop(paneID string) bool {
 	return cmd.Run() == nil
 }
 
-// Probe wraps `tmux display-message` (delegates to realProbeTmuxPane).
-func (tmuxContainer) Probe(paneID string) *PlaceEvidence {
-	return realProbeTmuxPane(paneID)
-}
-
 // ensureSession returns the first pane of a new session, or an empty string
 // when the exact session already exists.
 func ensureSession(session, dir, windowName string) (string, error) {
@@ -178,23 +173,6 @@ func uniqueLabel(base string, taken map[string]struct{}) string {
 	}
 }
 
-// realProbeTmuxPane ports probe_tmux_pane: `tmux display-message` for one pane,
-// returning nil when tmux is unavailable, the pane is gone, or the fields are
-// incomplete. This is the default probe seam for NewFileOwnership and the tmux plug's
-// Probe.
-func realProbeTmuxPane(paneID string) *PlaceEvidence {
-	if paneID == "" {
-		return nil
-	}
-	cmd, cancel := TmuxCommand("display-message", "-t", paneID, "-p", tmuxEvidenceFormat)
-	defer cancel()
-	out, err := cmd.Output()
-	if err != nil {
-		return nil
-	}
-	return tmuxEvidenceFrom(paneID, strings.TrimRight(string(out), "\n"))
-}
-
 // tmuxEvidenceFormat is the pane evidence display-message prints.
 const tmuxEvidenceFormat = "#{session_name}\t#{window_id}\t#{window_name}\t#{pane_current_path}\t#{pane_pid}\t#{window_panes}\t#{start_time}"
 
@@ -227,7 +205,7 @@ func tmuxEvidenceFrom(paneID, line string) *PlaceEvidence {
 	}
 }
 
-// ErrOtherTmuxServer is ProbeConclusive's answer when the tmux server that
+// ErrOtherTmuxServer is Probe's answer when the tmux server that
 // answered is not the pane's own: the pane is on another server. The error
 // is an *OtherTmuxServerError naming the server that answered.
 var ErrOtherTmuxServer = errors.New("another tmux server answered")
@@ -241,15 +219,15 @@ func (e *OtherTmuxServerError) Error() string {
 
 func (e *OtherTmuxServerError) Unwrap() error { return ErrOtherTmuxServer }
 
-// ProbeConclusive is Probe for a destructive proof (#1496): it tells a pane
-// tmux says is gone (nil, nil) from one tmux did not answer for (an error),
-// which Probe reads alike as nil. The answering server names its socket, so
+// Probe reads a pane, or a window (@id), once (#1496): it tells a place tmux
+// says is gone (nil, nil) from one tmux did not answer for (an error). The
+// answering server names its socket, so
 // gone is only what the pane's own recorded server says: it has no such pane
 // (tmux prints the socket and an empty pane id), or no server listens at that
 // socket. A server at another socket is ErrOtherTmuxServer. No server at any
 // other path, an unrecorded socket, or any other answer is an error: a wrong
 // path or an unclear answer never reads as gone.
-func (tmuxContainer) ProbeConclusive(pane proto.Pane) (*PlaceEvidence, error) {
+func (tmuxContainer) Probe(pane proto.Pane) (*PlaceEvidence, error) {
 	if pane.Socket == "" {
 		return nil, fmt.Errorf("the tmux server of %s is not recorded", pane.ID)
 	}
@@ -280,14 +258,21 @@ func (tmuxContainer) ProbeConclusive(pane proto.Pane) (*PlaceEvidence, error) {
 		return nil, &OtherTmuxServerError{Pane: pane.ID, Socket: socket}
 	case id == "":
 		return nil, nil // the pane's own server has no such pane: tmux prints no pane id
-
-	case id != pane.ID:
+	}
+	ev := tmuxEvidenceFrom(pane.ID, line)
+	if ev == nil || ev.RootPID <= 0 {
+		return nil, fmt.Errorf("tmux gave unreadable evidence for %s: %q", pane.ID, line)
+	}
+	// A window is named by its window id, a pane by its pane id: another
+	// means tmux answered for something else.
+	named := id
+	if strings.HasPrefix(pane.ID, "@") {
+		named = ev.WindowID
+	}
+	if named != pane.ID {
 		return nil, fmt.Errorf("tmux gave an unreadable answer for %s: %q", pane.ID, answer)
 	}
-	if ev := tmuxEvidenceFrom(pane.ID, line); ev != nil && ev.RootPID > 0 {
-		return ev, nil
-	}
-	return nil, fmt.Errorf("tmux gave unreadable evidence for %s: %q", pane.ID, line)
+	return ev, nil
 }
 
 // tmuxCannotFind reports whether tmux's failure is its diagnostic for a pane
@@ -378,50 +363,6 @@ func tmuxQuery(args ...string) (string, error) {
 		return "", err
 	}
 	return strings.TrimSpace(string(out)), nil
-}
-
-// TmuxPaneGone asks the daemon's tmux server whether paneID is gone. Only
-// tmux's own answer counts (tmuxPaneGoneFrom); sure is false otherwise, with
-// the error that left it unsure.
-func TmuxPaneGone(paneID string) (gone, sure bool, err error) {
-	// One field, so no separator a locale could rewrite (#1402).
-	cmd, cancel := TmuxCommand("display-message", "-t", paneID, "-p", "#{pane_id}")
-	defer cancel()
-	out, err := cmd.Output()
-	gone, sure = tmuxPaneGoneFrom(paneID, out, err)
-	return gone, sure, err
-}
-
-// tmuxPaneGoneFrom reads tmux's answer for paneID. Only what tmux positively
-// reports is gone: no such pane, or no server on the socket. Any other
-// failure (a timeout, a busy server, an exec error) is not evidence, and
-// sure is false.
-func tmuxPaneGoneFrom(paneID string, out []byte, err error) (gone, sure bool) {
-	if err == nil {
-		return strings.TrimSpace(string(out)) != paneID, true
-	}
-	var exit *exec.ExitError
-	if errors.As(err, &exit) {
-		stderr := string(exit.Stderr)
-		for _, said := range []string{"can't find pane", "no server running", "error connecting to"} {
-			if strings.Contains(stderr, said) {
-				return true, true
-			}
-		}
-	}
-	return false, false
-}
-
-// TmuxPanePID is #{pane_pid} for paneID on the daemon's tmux server, or ""
-// when tmux does not answer (the pane is gone, or no server runs).
-func TmuxPanePID(paneID string) string {
-	cmd, cancel := TmuxCommand("display-message", "-t", paneID, "-p", "#{pane_pid}")
-	defer cancel()
-	out, err := cmd.Output()
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(string(out))
 }
 
 // TmuxPane is one pane of the daemon's tmux server, as list-panes shows it.

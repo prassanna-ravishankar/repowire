@@ -99,8 +99,8 @@ type ResumeCheck struct {
 // RestartLastKnown is the evidence captured when a stage fails.
 type RestartLastKnown struct {
 	PIDAlive      *bool  `json:"pid_alive"`
-	OldPaneExists *bool  `json:"old_pane_exists"` // null: the place did not answer
-	NewPaneExists bool   `json:"new_pane_exists"`
+	OldPaneExists *bool  `json:"old_pane_exists"` // null: unknown, its server did not answer
+	NewPaneExists *bool  `json:"new_pane_exists"` // null: unknown, its server did not answer
 	PeerStatus    string `json:"peer_status,omitempty"`
 	BindingStatus string `json:"binding_status,omitempty"`
 }
@@ -500,7 +500,12 @@ func (h *Hub) planRestart(ctx context.Context, p *proto.Peer, req RestartPeerReq
 	}
 	oldPane := plan.proof.Evidence
 	if oldPane == nil && plan.proof.PaneID != "" {
-		oldPane = svc.Container().Probe(plan.proof.PaneID)
+		ev, err := svc.Container().Probe(service.LocalPane(plan.proof.PaneID))
+		if err != nil {
+			detail := h.paneControlErrorDetail(p, service.UnansweredProof(p, plan.proof.PaneID, err))
+			return plan, &RestartFailure{Reason: fmt.Sprint(detail["error"]), Hint: fmt.Sprint(detail["hint"])}
+		}
+		oldPane = ev
 	}
 	if p.AgentPID != nil {
 		plan.pid = *p.AgentPID
@@ -793,7 +798,10 @@ func (h *Hub) runRestart(ctx context.Context, run *restartRun, plan *restartPlan
 			if plan.pid > 0 {
 				return !h.spawn.proc.Alive(plan.pid)
 			}
-			return svc.Container().Probe(plan.proof.PaneID) == nil
+			// Only the pane's own server saying it is gone counts: a
+			// non-answer waits on, to the bound, and never launches.
+			ev, err := svc.Container().Probe(service.LocalPane(plan.proof.PaneID))
+			return err == nil && ev == nil
 		}
 		started := time.Now()
 		err := pollUntil(ctx, restartExitTimeout, gone)
@@ -1009,17 +1017,27 @@ func (h *Hub) restartEvidence(plan *restartPlan, r *RestartResult) RestartLastKn
 	}
 	lk.BindingStatus = plan.bindingStatus
 	container := h.spawn.svc.Container()
+	// exists reads place once; nil (unknown) when its server did not answer,
+	// or answered as another server.
+	exists := func(place proto.Pane) *bool {
+		if place.ID == "" {
+			return new(bool)
+		}
+		ev, err := container.Probe(place)
+		if err != nil {
+			return nil
+		}
+		there := ev != nil
+		return &there
+	}
 	// A place that did not answer the proof is not asked again: it can only
-	// stall as long once more, and its existence stays unknown (null).
-	if r.OldPaneID != "" && !plan.proof.Retryable {
-		exists := container.Probe(r.OldPaneID) != nil
-		lk.OldPaneExists = &exists
-	} else if r.OldPaneID == "" {
-		lk.OldPaneExists = new(bool)
+	// stall as long once more. The old pane is read on the peer's own
+	// server, so one on another server reads unknown, not a same-numbered
+	// pane here.
+	if !plan.proof.Retryable {
+		lk.OldPaneExists = exists(proto.Pane{Socket: proto.PeerPane(plan.peer).Socket, ID: r.OldPaneID})
 	}
-	if r.NewPaneID != "" {
-		lk.NewPaneExists = container.Probe(r.NewPaneID) != nil
-	}
+	lk.NewPaneExists = exists(service.LocalPane(r.NewPaneID))
 	if plan.peer.AgentPID != nil && *plan.peer.AgentPID > 0 {
 		alive := h.spawn.proc.Alive(*plan.peer.AgentPID)
 		lk.PIDAlive = &alive

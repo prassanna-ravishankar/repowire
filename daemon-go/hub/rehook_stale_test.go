@@ -3,6 +3,8 @@ package hub
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -99,6 +101,27 @@ func TestRehookFindsHooksOnAnotherBuild(t *testing.T) {
 	}
 	if got := strings.Join(*replaced, ","); got != "%2,%1" && got != "%1,%2" {
 		t.Fatalf("replaced panes %q, want the two stale ones", got)
+	}
+}
+
+// A stale hook whose pane tmux did not answer for is reported, never
+// replaced; one the spawned set proves needs no tmux reading (#1496).
+func TestRehookStaleReplacesNothingTmuxDidNotAnswerFor(t *testing.T) {
+	s, replaced := staleStack(t, map[string]string{"%7": "/work/a", "%8": "/work/b"}, "%8")
+	s.connect(t, hookFrame("a", "%7", "0.23.7"), nil)
+	s.connect(t, hookFrame("b", "%8", "0.23.7"), nil)
+	s.h.spawn.svc.Container().(*fakeTmux).unanswered = errors.New("tmux did not answer: signal: killed")
+	w := httptest.NewRecorder()
+	s.h.handleRehookStale(w, httptest.NewRequest(http.MethodPost, "/peers/rehook", strings.NewReader(`{"apply":true}`)))
+	var out RehookStaleResponse
+	_ = json.Unmarshal(w.Body.Bytes(), &out)
+	if len(out.Peers) != 2 || len(*replaced) != 1 || (*replaced)[0] != "%8" {
+		t.Fatalf("stale = %+v, replaced %v: want only the spawned %%8", out, *replaced)
+	}
+	for _, p := range out.Peers {
+		if strings.HasPrefix(p.DisplayName, "a-") && (p.OK || p.Acted || p.Error == nil || !strings.Contains(fmt.Sprint(p.Error), "tmux_unavailable")) {
+			t.Fatalf("%s = %+v, want tmux_unavailable and no action", p.DisplayName, p)
+		}
 	}
 }
 

@@ -65,3 +65,55 @@ func TestLazyRepairSparesAPeerWhoseSocketIsAttaching(t *testing.T) {
 		t.Fatalf("attached without a socket: status = %s, want offline", p.Status)
 	}
 }
+
+// A peer whose pane's server did not answer is left as it is by every lazy
+// repair pass (#1496): a disconnected online peer is not demoted, and an
+// offline one past the reap TTL is neither reaped nor reported as having
+// evidence. Once the server answers that the pane is gone, both proceed.
+func TestLazyRepairLeavesAPeerWhosePaneDidNotAnswer(t *testing.T) {
+	ctx := context.Background()
+	transport := &pingTransport{connected: map[proto.PeerID]bool{}, pongs: map[proto.PeerID][]map[string]any{}}
+	r, store := newRegistryWith(t, transport, fakeLive{alive: map[int]bool{}})
+	paneA, paneB := "%7", "%8"
+	online, _, err := r.AllocateAndRegister(ctx, AllocateParams{Circle: "c", Backend: proto.AgentClaudeCode, Path: ptr("/w"), PaneID: &paneA, Machine: "m", Role: proto.RoleAgent})
+	if err != nil {
+		t.Fatal(err)
+	}
+	offline, _, err := r.AllocateAndRegister(ctx, AllocateParams{Circle: "c", Backend: proto.AgentClaudeCode, Path: ptr("/v"), PaneID: &paneB, Machine: "m", Role: proto.RoleAgent})
+	if err != nil {
+		t.Fatal(err)
+	}
+	probe := fakeProbe{evidence: map[proto.PeerID]bool{}, unanswered: map[proto.PeerID]bool{online: true, offline: true}}
+	r.WithReconciliation(newFakeAsks(), &fakeDelivery{}, probe, 0, 0)
+	r.ConfigureDurations(0, 30*time.Minute)
+	if _, err := r.MarkOffline(ctx, offline, false); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().UTC().Add(-time.Hour)
+	r.mu.Lock()
+	r.peers[offline].peer.LastSeen = &old
+	r.mu.Unlock()
+
+	r.demoteDisconnected(ctx)
+	r.reapDangling(ctx)
+	if p, _ := r.GetPeer(online); p.Status != proto.StatusOnline {
+		t.Fatalf("a peer whose pane did not answer was demoted: %s", p.Status)
+	}
+	if p, ok := r.GetPeer(offline); !ok || p.Status != proto.StatusOffline {
+		t.Fatalf("a peer whose pane did not answer was reaped: %+v", p)
+	}
+	if n := len(eventsOfType(store, "offline_peer_still_has_runtime_evidence")); n != 0 {
+		t.Fatalf("a non-answer was reported as evidence %d times", n)
+	}
+
+	delete(probe.unanswered, online) // its server answers: no pane
+	delete(probe.unanswered, offline)
+	r.demoteDisconnected(ctx)
+	r.reapDangling(ctx)
+	if p, _ := r.GetPeer(online); p.Status != proto.StatusOffline {
+		t.Fatalf("an answered dead pane was not demoted: %s", p.Status)
+	}
+	if _, ok := r.GetPeer(offline); ok {
+		t.Fatal("an answered dead pane was not reaped")
+	}
+}

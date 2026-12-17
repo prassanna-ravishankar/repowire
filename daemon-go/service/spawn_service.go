@@ -456,7 +456,10 @@ func (s *SpawnService) PrepareSpawn(cfg SpawnConfig) (SpawnConfig, error) {
 			cfg.TargetPane = "@" + id
 		}
 	}
-	evidence := s.container.Probe(cfg.TargetPane)
+	evidence, err := s.container.Probe(LocalPane(cfg.TargetPane))
+	if err != nil {
+		return SpawnConfig{}, &SpawnError{Status: 503, Detail: "the window-boundary spawn target's server did not answer (" + err.Error() + "); retry once it answers"}
+	}
 	if evidence == nil {
 		return SpawnConfig{}, &SpawnError{Status: 409, Detail: "window-boundary spawn target is not live"}
 	}

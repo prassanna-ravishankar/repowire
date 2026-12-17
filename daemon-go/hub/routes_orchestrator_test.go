@@ -111,11 +111,11 @@ func TestClaimRoleSurvivesPaneReRegistration(t *testing.T) {
 	t.Setenv("REPOWIRE_CONFIG_DIR", t.TempDir())
 	path, pane := t.TempDir(), "%14"
 	evidence := &service.PlaceEvidence{PlaceID: pane, Label: "repowire:orch", CurrentPath: path}
-	ownership := service.NewFileOwnership("test-host", func(id string) *service.PlaceEvidence {
-		if id == pane {
-			return evidence
+	ownership := service.NewFileOwnership("test-host", func(place proto.Pane) (*service.PlaceEvidence, error) {
+		if place.ID == pane {
+			return evidence, nil
 		}
-		return nil
+		return nil, nil
 	})
 	spawnRecord := service.OwnershipRecord{
 		PaneID: pane, Path: path, Backend: string(proto.AgentClaudeCode), Circle: "repowire",

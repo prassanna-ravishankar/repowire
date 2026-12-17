@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"github.com/repowire/repowire/daemon-go/proto"
 	"path/filepath"
 	"testing"
 
@@ -25,7 +26,7 @@ func newRenameRig(t *testing.T, names ...string) renameRig {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	own := NewFileOwnership("unused", func(string) *PlaceEvidence { return nil })
+	own := NewFileOwnership("unused", func(place proto.Pane) (*PlaceEvidence, error) { return nil, nil })
 	records := map[string]OwnershipRecord{}
 	for i, name := range names {
 		id := "%" + string(rune('1'+i))

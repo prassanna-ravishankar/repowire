@@ -1878,9 +1878,9 @@ func (r *Registry) demoteDisconnected(ctx context.Context) {
 
 	// Pane-backed sub-pass: probe runtime evidence off the lock; a pane with no
 	// evidence joins the demote set.
-	evidence := r.runtimeEvidenceIDs(paneCandidates)
+	evidence, unanswered := r.runtimeEvidenceIDs(paneCandidates)
 	paneDead := make(map[proto.PeerID]struct{})
-	for _, p := range paneCandidates {
+	for _, p := range answered(paneCandidates, unanswered) {
 		if _, ok := evidence[p.PeerID]; ok {
 			continue
 		}
@@ -1961,7 +1961,8 @@ func (r *Registry) reapDangling(ctx context.Context) {
 	r.mu.RUnlock()
 
 	r.forgetFreshSpares()
-	evidence := r.runtimeEvidenceIDs(stale)
+	evidence, unanswered := r.runtimeEvidenceIDs(stale)
+	stale = answered(stale, unanswered)
 
 	now := time.Now().UTC()
 	type reaped struct {

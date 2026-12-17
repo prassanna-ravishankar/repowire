@@ -15,20 +15,6 @@ import (
 	"github.com/repowire/repowire/daemon-go/service"
 )
 
-// conclusiveTmux is fakeTmux with the tmux plug's conclusive probe: the
-// evidence Probe gives, or unreadable when set (tmux gave no answer).
-type conclusiveTmux struct {
-	*fakeTmux
-	unreadable error
-}
-
-func (c *conclusiveTmux) ProbeConclusive(pane proto.Pane) (*service.PlaceEvidence, error) {
-	if c.unreadable != nil {
-		return nil, c.unreadable
-	}
-	return c.evidence[pane.ID], nil
-}
-
 // killOn kills the fixture's peer over c and returns the status and body.
 func killOn(t *testing.T, f *killProofFixture, c service.Container) (int, string) {
 	t.Helper()
@@ -42,33 +28,24 @@ func killOn(t *testing.T, f *killProofFixture, c service.Container) (int, string
 }
 
 // Kill on a pane tmux answers for is exactly as on main (#1496): a live pane
-// running the peer is stopped, a gone pane retires the peer, with the same
-// answer and the same stops whether the plug's probe is conclusive or not.
+// running the peer is stopped and the peer retired; a gone pane stops
+// nothing and retires the peer. Both answer 200.
 func TestKillOnAnAnsweredPaneIsAsOnMain(t *testing.T) {
 	for name, live := range map[string]bool{"live pane": true, "gone pane": false} {
 		t.Run(name, func(t *testing.T) {
-			run := func(conclusive bool) (int, string, []string, []string) {
-				f := newKillProofFixture(t, nil)
-				f.peer.AgentPID = &f.occupant
-				f.reg.unregistered = nil
-				if !live {
-					delete(f.tmux.evidence, f.pane)
-				}
-				var c service.Container = f.tmux
-				if conclusive {
-					c = &conclusiveTmux{fakeTmux: f.tmux}
-				}
-				status, body := killOn(t, f, c)
-				return status, body, f.tmux.killed, f.reg.unregistered
+			f := newKillProofFixture(t, nil)
+			f.peer.AgentPID = &f.occupant
+			f.reg.unregistered = nil
+			if !live {
+				delete(f.tmux.evidence, f.pane)
 			}
-			mainStatus, mainBody, mainKilled, mainGone := run(false)
-			status, body, killed, gone := run(true)
-			if status != mainStatus || body != mainBody || len(killed) != len(mainKilled) || len(gone) != len(mainGone) {
-				t.Fatalf("conclusive: %d %s killed %v unregistered %v\nmain: %d %s killed %v unregistered %v",
-					status, body, killed, gone, mainStatus, mainBody, mainKilled, mainGone)
+			status, body := killOn(t, f, f.tmux)
+			wantKilled := 0
+			if live {
+				wantKilled = 1
 			}
-			if live && len(killed) != 1 {
-				t.Fatalf("a live pane running the peer was not stopped: %v", killed)
+			if status != http.StatusOK || len(f.tmux.killed) != wantKilled || len(f.reg.unregistered) != 1 {
+				t.Fatalf("kill = %d %s, killed %v, unregistered %v", status, body, f.tmux.killed, f.reg.unregistered)
 			}
 		})
 	}
@@ -79,7 +56,10 @@ func TestKillOnAnAnsweredPaneIsAsOnMain(t *testing.T) {
 func TestKillKeepsAPeerWhosePaneTmuxDidNotAnswerFor(t *testing.T) {
 	f := newKillProofFixture(t, nil)
 	f.peer.AgentPID = &f.occupant
-	status, raw := killOn(t, f, &conclusiveTmux{fakeTmux: f.tmux, unreadable: errors.New("tmux did not answer for %109: signal: killed")})
+	status, raw := killOn(t, f, func() *fakeTmux {
+		f.tmux.unanswered = errors.New("tmux did not answer for %109: signal: killed")
+		return f.tmux
+	}())
 	var body map[string]any
 	_ = json.Unmarshal([]byte(raw), &body)
 	if status != http.StatusServiceUnavailable || body["error"] != "tmux_unavailable" || body["pane_id"] != f.pane {
@@ -108,8 +88,8 @@ func TestUnregisterClosesAPeerKillCouldNotProve(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 
 	h := newTestHub(t)
-	tmux := &conclusiveTmux{fakeTmux: &fakeTmux{killOK: true, evidence: map[string]*service.PlaceEvidence{}},
-		unreadable: errors.New("tmux did not answer for %109: signal: killed")}
+	tmux := &fakeTmux{killOK: true, evidence: map[string]*service.PlaceEvidence{},
+		unanswered: errors.New("tmux did not answer for %109: signal: killed")}
 	svc := newHermeticSpawnService(t, tmux, service.NewFileOwnership("test-host", tmux.Probe),
 		map[proto.AgentType]string{proto.AgentClaudeCode: "claude"}, []string{t.TempDir()})
 	h.WithSpawn(svc, h.reg, service.NewAskTracker(0), "test-host", proto.CircleBoundarySession)
@@ -166,10 +146,37 @@ func TestRestartRefusesAPaneTmuxDidNotAnswerFor(t *testing.T) {
 	if len(f.rt.created) != 0 || len(f.launchedCommands()) != 0 || len(f.rt.killed) != 0 {
 		t.Fatal("nothing may be reserved, launched or stopped")
 	}
-	if f.rt.probes != 0 {
-		t.Fatalf("restart probed the unanswering place again %d times", f.rt.probes)
+	if f.rt.probes != 1 {
+		t.Fatalf("restart read the unanswering place %d times, want once (the proof's)", f.rt.probes)
 	}
 	if lk := out.Failed.LastKnown; lk.OldPaneExists != nil {
 		t.Fatalf("old_pane_exists = %v, want unknown (null)", *lk.OldPaneExists)
+	}
+}
+
+// Restart's wait for the old pane to go ends only on its own server's word
+// that it is gone: a server that stops answering after the kill-pane leaves
+// the wait to its bound, and nothing is launched (#1496).
+func TestRestartNeverLaunchesOnAPaneThatStoppedAnswering(t *testing.T) {
+	f := newRestartFixture(t, map[proto.AgentType]string{proto.AgentClaudeCode: "claude"})
+	f.peer.AgentPID = nil // no recorded pid (as codex app-server peers): the old pane itself is waited on
+	f.rt.mu.Lock()
+	f.rt.silentStop = true
+	f.rt.mu.Unlock()
+	out := f.restart(t, RestartPeerRequest{})
+	f.rt.mu.Lock()
+	killed := append([]string(nil), f.rt.killed...)
+	f.rt.mu.Unlock()
+	if len(killed) == 0 {
+		t.Fatalf("the old pane was never stopped, so its wait was not reached: %+v", out.Failed)
+	}
+	if out.Outcome == "restarted" || len(f.launchedCommands()) != 0 {
+		t.Fatalf("restart launched after tmux stopped answering: outcome %q launched %v", out.Outcome, f.launchedCommands())
+	}
+	if out.Failed == nil || out.Failed.Stage != restartStageWait {
+		t.Fatalf("failed = %+v, want the wait stage", out.Failed)
+	}
+	if lk := out.Failed.LastKnown; lk.OldPaneExists != nil || lk.NewPaneExists != nil {
+		t.Fatalf("last_known = %+v, want both panes unknown (null) once tmux stopped answering", lk)
 	}
 }

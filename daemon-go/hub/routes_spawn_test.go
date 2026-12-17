@@ -98,6 +98,7 @@ type fakeTmux struct {
 	killed      []string
 	killOK      bool
 	evidence    map[string]*service.PlaceEvidence
+	unanswered  error // Probe's answer when set
 }
 
 func (f *fakeTmux) Kind() string { return "tmux" }
@@ -113,7 +114,14 @@ func (f *fakeTmux) Stop(paneID string) bool {
 	f.killed = append(f.killed, paneID)
 	return f.killOK
 }
-func (f *fakeTmux) Probe(paneID string) *service.PlaceEvidence { return f.evidence[paneID] }
+
+// Probe is the evidence for place, or unanswered when set: tmux gave no answer.
+func (f *fakeTmux) Probe(place proto.Pane) (*service.PlaceEvidence, error) {
+	if f.unanswered != nil {
+		return nil, f.unanswered
+	}
+	return f.evidence[place.ID], nil
+}
 
 func newHermeticSpawnService(t *testing.T, tmux service.Container, own service.PaneOwnership, commands map[proto.AgentType]string, allowedPaths []string) *service.SpawnService {
 	t.Helper()

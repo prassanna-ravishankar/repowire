@@ -46,9 +46,9 @@ func (f fakePlug) Stop(string) bool {
 	*f.calls = append(*f.calls, f.kind+".stop")
 	return true
 }
-func (f fakePlug) Probe(string) *PlaceEvidence {
+func (f fakePlug) Probe(proto.Pane) (*PlaceEvidence, error) {
 	*f.calls = append(*f.calls, f.kind+".probe")
-	return nil
+	return nil, nil
 }
 
 // New places go to the configured plug; an existing place, a restart's
@@ -68,9 +68,9 @@ func TestRoutedContainerSendsEachPlaceToItsPlug(t *testing.T) {
 	_, _ = r.Launch(SpawnConfig{CircleBoundary: proto.CircleBoundaryWindow, TargetPane: "@7"})
 	r.Stop("%3")
 	r.Stop(block)
-	r.Probe("%3")
-	r.Probe(block)
-	r.Probe("window:01a27fb9-8a2d-7ed8-9da4-aa8b12a6e85c")
+	_, _ = r.Probe(proto.Pane{ID: "%3"})
+	_, _ = r.Probe(proto.Pane{ID: block})
+	_, _ = r.Probe(proto.Pane{ID: "window:01a27fb9-8a2d-7ed8-9da4-aa8b12a6e85c"})
 	want := []string{"rex.reserve", "tmux.reserve", "tmux.reserve", "rex.launch", "tmux.launch", "tmux.launch", "tmux.stop", "rex.stop", "tmux.probe", "rex.probe", "rex.probe"}
 	if len(calls) != len(want) {
 		t.Fatalf("calls %v, want %v", calls, want)
@@ -91,7 +91,7 @@ func TestRexPlugRefusesWhatIsNotItsOwn(t *testing.T) {
 	if _, err := (rexContainer{}).Reserve(SpawnConfig{CircleBoundary: proto.CircleBoundaryWindow, TargetPane: "@7"}); err == nil {
 		t.Fatal("rex reserved a tmux window's circle")
 	}
-	if (rexContainer{}).Stop("%3") || (rexContainer{}).Probe("%3") != nil {
+	if ev, _ := (rexContainer{}).Probe(proto.Pane{ID: "%3"}); (rexContainer{}).Stop("%3") || ev != nil {
 		t.Fatal("rex acted on a tmux pane id")
 	}
 }
@@ -106,7 +106,7 @@ func TestASpawnedMarkEndsWithItsServer(t *testing.T) {
 	const spawnedUnder = 1797500000.25
 	probes := 0
 	var seen *PlaceEvidence
-	own := NewFileOwnership("test-host", func(string) *PlaceEvidence { probes++; return seen })
+	own := NewFileOwnership("test-host", func(place proto.Pane) (*PlaceEvidence, error) { probes++; return seen, nil })
 	own.local = func(id string) proto.Pane { return proto.Pane{Socket: "test-server", ID: id} }
 
 	tmux := own.local("%7")

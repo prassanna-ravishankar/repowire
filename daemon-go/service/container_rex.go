@@ -286,9 +286,8 @@ func rexClose(id string, proven *PlaceEvidence) bool {
 // its program (rex 1.0.1 opens a login shell there), so proof earned under
 // another instance proves nothing. Nil when the block is gone or rex did not
 // answer; rexEvidence tells the two apart.
-func (rexContainer) Probe(id string) *PlaceEvidence {
-	ev, _ := rexEvidence(id)
-	return ev
+func (rexContainer) Probe(place proto.Pane) (*PlaceEvidence, error) {
+	return rexEvidence(place.ID)
 }
 
 // rexEvidence is the block's evidence, nil when rex says the block is gone, or

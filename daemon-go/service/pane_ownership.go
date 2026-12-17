@@ -151,6 +151,16 @@ type OwnershipValidation struct {
 	Evidence *PlaceEvidence
 	Error    string
 	Hint     string
+	// Unanswered is why the place's server did not answer: nothing was
+	// decided about the place, and a caller retries (#1496).
+	Unanswered error
+}
+
+// unanswered is the validation of rec's place (or a bare place, when rec is
+// nil) whose server did not answer.
+func unanswered(rec *OwnershipRecord, err error) OwnershipValidation {
+	return OwnershipValidation{Record: rec, Error: "tmux_unavailable", Unanswered: err,
+		Hint: "tmux did not answer (" + err.Error() + "); nothing was decided about the pane. Retry once tmux answers."}
 }
 
 // PaneOwnership is the durable spawn-proof store plus the in-memory spawned-pane
@@ -183,7 +193,7 @@ type PaneOwnership interface {
 type fileOwnership struct {
 	*ownershipStore
 	selfMachine string
-	probe       func(paneID string) *PlaceEvidence
+	probe       func(place proto.Pane) (*PlaceEvidence, error)
 	proc        ProcessControl
 	// local is a pane id on the daemon's own tmux server (LocalPane; tests
 	// replace it).
@@ -222,11 +232,11 @@ func foreignPane(pane proto.Pane, local proto.Pane) OwnershipValidation {
 
 // NewFileOwnership constructs the file-backed ownership store. selfMachine is the
 // daemon's hostname (records written on another host are rejected). probe is the
-// tmux pane-evidence seam (the tmux Container's Probe in main; a fake in
-// tests). A nil probe defaults to the real `tmux display-message` shell-out.
-func NewFileOwnership(selfMachine string, probe func(paneID string) *PlaceEvidence) *fileOwnership {
+// place-evidence seam (the Container's Probe in main; a fake in tests). A
+// nil probe defaults to ProbePlace.
+func NewFileOwnership(selfMachine string, probe func(place proto.Pane) (*PlaceEvidence, error)) *fileOwnership {
 	if probe == nil {
-		probe = realProbeTmuxPane
+		probe = ProbePlace
 	}
 	return &fileOwnership{
 		ownershipStore: &ownershipStore{path: ownershipPath(), spawned: make(map[string]float64)},
@@ -241,11 +251,11 @@ func NewFileOwnership(selfMachine string, probe func(paneID string) *PlaceEviden
 func (o *fileOwnership) Seeing(id string, ev *PlaceEvidence) PaneOwnership {
 	view := *o
 	probe := o.probe
-	view.probe = func(paneID string) *PlaceEvidence {
-		if paneID == id {
-			return ev
+	view.probe = func(place proto.Pane) (*PlaceEvidence, error) {
+		if place.ID == id {
+			return ev, nil
 		}
-		return probe(paneID)
+		return probe(place)
 	}
 	return &view
 }
@@ -278,8 +288,8 @@ func (o *fileOwnership) IsSpawned(pane proto.Pane) bool {
 	if !ok || !proto.IsRexBlock(pane.ID) {
 		return ok
 	}
-	ev := o.probe(pane.ID)
-	return epoch != 0 && ev != nil && ev.Epoch == epoch
+	ev, err := o.probe(pane)
+	return err == nil && epoch != 0 && ev != nil && ev.Epoch == epoch
 }
 
 // Record persists proof that Repowire spawned rec.PaneID. Path is normalized and
@@ -364,7 +374,10 @@ func (o *fileOwnership) ValidateBootstrap(pane proto.Pane) OwnershipValidation {
 		return refusal
 	}
 	paneID := pane.ID
-	ev := o.probe(paneID)
+	ev, err := o.probe(o.local(paneID))
+	if err != nil {
+		return unanswered(nil, err)
+	}
 	if ev == nil {
 		return OwnershipValidation{Error: "pane_not_live", Hint: "The pane is not visible in tmux."}
 	}
@@ -461,7 +474,10 @@ func (o *fileOwnership) validateDirect(p *proto.Peer) OwnershipValidation {
 		return OwnershipValidation{Record: &rec, Error: "ownership_identity_mismatch",
 			Hint: "Ownership proof no longer matches the peer backend/path/circle (or role, for a record not bound to this peer)."}
 	}
-	ev := o.probe(paneID)
+	ev, err := o.probe(o.local(paneID))
+	if err != nil {
+		return unanswered(&rec, err)
+	}
 	if ev == nil || recordPredatesServer(rec, ev) {
 		return OwnershipValidation{Record: &rec, Error: "pane_not_live",
 			Hint: "The recorded pane is not visible in tmux (or predates the running tmux server); refusing to use stale proof."}
@@ -486,7 +502,7 @@ func (o *fileOwnership) findForPeer(p *proto.Peer) OwnershipValidation {
 	records := o.loadLocked()
 	o.mu.Unlock()
 
-	var matches []OwnershipValidation
+	var matches, unread []OwnershipValidation
 	sawIdentity, sawDead, sawMismatch, sawUnbound := false, false, false, false
 	for _, rec := range records {
 		if (rec.Machine != "" && rec.Machine != o.selfMachine) || !o.recordOwn(rec) {
@@ -499,7 +515,14 @@ func (o *fileOwnership) findForPeer(p *proto.Peer) OwnershipValidation {
 			continue
 		}
 		sawIdentity = true
-		ev := o.probe(rec.PaneID)
+		ev, err := o.probe(o.local(rec.PaneID))
+		if err != nil {
+			// A candidate whose server did not answer may be the match: no
+			// other candidate is chosen, and none is called dead.
+			r := rec
+			unread = append(unread, unanswered(&r, err))
+			continue
+		}
 		if ev == nil || recordPredatesServer(rec, ev) {
 			sawDead = true
 			continue
@@ -520,6 +543,8 @@ func (o *fileOwnership) findForPeer(p *proto.Peer) OwnershipValidation {
 	}
 
 	switch {
+	case len(unread) > 0:
+		return unread[0]
 	case len(matches) == 1:
 		return matches[0]
 	case len(matches) > 1:
@@ -611,7 +636,9 @@ func (o *fileOwnership) PruneDead() int {
 	records := o.loadLocked()
 	var dead []string
 	for paneID, rec := range records {
-		if o.recordOwn(rec) && o.probe(rec.PaneID) == nil {
+		// A record whose server did not answer is kept: only its own
+		// server's word that the pane is gone prunes it.
+		if ev, err := o.probe(o.local(rec.PaneID)); o.recordOwn(rec) && err == nil && ev == nil {
 			dead = append(dead, paneID)
 		}
 	}
