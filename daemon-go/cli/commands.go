@@ -358,8 +358,8 @@ func peerCommand(c *client, argv []string) int {
 				body["circle"] = value
 			}
 			from, ferr := senderForMessage(c)
-			if ferr != nil && body["message"] != nil {
-				return fatal(ferr) // a message is never sent misattributed
+			if ferr != nil && body["message"] != nil && !a.bool("dry-run") {
+				return fatal(ferr) // a message is never sent misattributed; a preview sends none
 			}
 			if ferr == nil && from != "" {
 				body["from_peer"] = from
