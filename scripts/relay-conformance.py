@@ -1540,14 +1540,16 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
                 again, _ = await mcp_rpc(http, bearer, "tools/call", {"name": "send", "arguments": {"machine": "mcp-desk", "to": "repow-mcp-1", "message": "conformance note 2"}})
                 notes = [json.loads(b) for m, p, b in got if m == "POST" and p == "/notify"]
                 senders = {n.get("from_peer") for n in notes}
-                # The sender is the connection's (Go's "relay-mcp-" + grant
-                # id; under test auth, "test-" + the key's hash prefix), the
-                # same on every call, and never the key itself.
+                # The sender is the connection's ("relay-mcp-" + grant id;
+                # under test auth, "test-" + the key's hash prefix), the same
+                # on every call, and never the key itself. The grant id's form
+                # is the OAuth provider's own: Go mints "rwg_" ids, native's
+                # library mints its own, and the daemon reads it as opaque.
                 if bearer == owner:
                     want_sender = "test-" + hashlib.sha256(owner.encode()).hexdigest()[:16]
                     sender_ok = senders == {want_sender}
                 else:
-                    sender_ok = len(senders) == 1 and re.fullmatch(r"relay-mcp-rwg_[A-Za-z0-9_-]+", next(iter(senders)) or "") is not None
+                    sender_ok = len(senders) == 1 and re.fullmatch(r"relay-mcp-[A-Za-z0-9_-]{8,}", next(iter(senders)) or "") is not None
                 check("mcp send delivers a note through the daemon, from this connection", status == 200 and again == 200 and sent_out.get("delivery_state") == "delivered" and len(notes) == 2 and notes[0].get("to_peer") == "repow-mcp-1" and sender_ok and not any(owner in (x or "") for x in senders),
                       f"{status} {sent_out} notes={len(notes)} senders={sorted(x or '' for x in senders)}")
                 desk.handler = None
