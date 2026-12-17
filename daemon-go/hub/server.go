@@ -84,6 +84,8 @@ type Hub struct {
 	beforeReplayWrite func(state.QueuedDelivery)
 	// seeds are spawn opening messages waiting for their peers (spawn_seed.go).
 	seeds spawnSeeds
+	// codexSpawns lets one Codex spawn per path start at a time (#1560).
+	codexSpawns codexSpawnGate
 
 	// Read-path deps for the HTTP route groups. Optional and nil-safe: the
 	// peer-read handlers degrade gracefully (no inbound-health probe) when these

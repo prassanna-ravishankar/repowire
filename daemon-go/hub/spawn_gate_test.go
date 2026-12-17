@@ -1,0 +1,175 @@
+package hub
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/repowire/repowire/daemon-go/proto"
+	"github.com/repowire/repowire/daemon-go/service"
+)
+
+func withCodexSpawnWait(t *testing.T, d time.Duration) {
+	t.Helper()
+	previous := codexSpawnWait
+	codexSpawnWait = d
+	t.Cleanup(func() { codexSpawnWait = previous })
+}
+
+func neverSettled(string) (bool, bool) { return false, false }
+
+// enterAsync runs enter in the background and reports when it returns.
+func enterAsync(g *codexSpawnGate, ctx context.Context, path string, settled func(string) (bool, bool)) <-chan error {
+	done := make(chan error, 1)
+	go func() {
+		release, err := g.enter(ctx, path, settled)
+		if release != nil {
+			release("%99")
+		}
+		done <- err
+	}()
+	return done
+}
+
+func notYet(t *testing.T, done <-chan error) {
+	t.Helper()
+	select {
+	case err := <-done:
+		t.Fatalf("the second Codex spawn went ahead (%v) while the first had not registered", err)
+	case <-time.After(150 * time.Millisecond):
+	}
+}
+
+func within(t *testing.T, done <-chan error) error {
+	t.Helper()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(3 * time.Second):
+		t.Fatal("the second Codex spawn is still waiting")
+		return nil
+	}
+}
+
+// #1560: a second Codex spawn into a path waits while the first is still
+// launching, and while its runtime has not registered on its pane; the
+// registration lets it go. Another path never waits.
+func TestASecondCodexSpawnIntoAPathWaitsForTheFirstToRegister(t *testing.T) {
+	withCodexSpawnWait(t, 5*time.Second)
+	var g codexSpawnGate
+	release, err := g.enter(context.Background(), "/work/b", neverSettled)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second := enterAsync(&g, context.Background(), "/work/b", neverSettled)
+	notYet(t, second) // the first is launching
+	if _, err := g.enter(context.Background(), "/work/other", neverSettled); err != nil {
+		t.Fatalf("another path waited: %v", err)
+	}
+	release("%5")
+	notYet(t, second)  // launched, not registered
+	g.registered("%6") // another pane's registration changes nothing
+	notYet(t, second)
+	g.registered("%5")
+	if err := within(t, second); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A first spawn whose pane is gone (or whose runtime registered before the
+// wait began) does not hold the next one; a failed launch frees the path.
+func TestACodexSpawnDoesNotWaitOnAGonePaneOrAFailedLaunch(t *testing.T) {
+	withCodexSpawnWait(t, 5*time.Second)
+	var g codexSpawnGate
+	release, _ := g.enter(context.Background(), "/work/b", neverSettled)
+	release("%5")
+	gone := func(pane string) (bool, bool) { return false, pane == "%5" }
+	if err := within(t, enterAsync(&g, context.Background(), "/work/b", gone)); err != nil {
+		t.Fatal(err)
+	}
+
+	release, _ = g.enter(context.Background(), "/work/c", neverSettled)
+	second := enterAsync(&g, context.Background(), "/work/c", neverSettled)
+	notYet(t, second)
+	release("") // the launch failed: no runtime is coming
+	if err := within(t, second); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A first runtime that never registers (stuck at a first-run prompt) makes
+// the next spawn fail with an actionable 409 at the deadline, not wait for
+// ever; the pane is asked once more first. A cancelled request returns.
+func TestACodexSpawnBehindAStuckOneIsRefusedAtTheDeadline(t *testing.T) {
+	withCodexSpawnWait(t, 200*time.Millisecond)
+	var g codexSpawnGate
+	release, _ := g.enter(context.Background(), "/work/b", neverSettled)
+	release("%5")
+	var asked atomic.Int32
+	settled := func(string) (bool, bool) { asked.Add(1); return false, false }
+	err := within(t, enterAsync(&g, context.Background(), "/work/b", settled))
+	var spawnErr *service.SpawnError
+	if !errors.As(err, &spawnErr) || spawnErr.Status != http.StatusConflict {
+		t.Fatalf("err = %v, want a 409", err)
+	}
+	detail, _ := spawnErr.Detail.(map[string]any)
+	hint, _ := detail["hint"].(string)
+	if detail["error"] != "codex_spawn_pending" || !strings.Contains(hint, "An earlier Codex spawn into /work/b hasn't registered yet") ||
+		!strings.Contains(hint, "retry, or check its pane") || detail["pane_id"] != "%5" {
+		t.Fatalf("detail = %#v", detail)
+	}
+	if asked.Load() != 2 {
+		t.Fatalf("the pane was asked %d times, want 2 (at the start of the wait and at its deadline)", asked.Load())
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := within(t, enterAsync(&g, ctx, "/work/b", neverSettled)); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled: err = %v", err)
+	}
+}
+
+// Through the spawn route: the second Codex spawn into a path launches only
+// after the first's runtime registered on its pane; a Claude spawn there does
+// not wait.
+func TestCodexSpawnsIntoOnePathLaunchOneAtATime(t *testing.T) {
+	withCodexSpawnWait(t, 5*time.Second)
+	t.Setenv("REPOWIRE_CONFIG_DIR", t.TempDir())
+	t.Setenv("REPOWIRE_CACHE_DIR", t.TempDir())
+	root := t.TempDir()
+	tmux := &fakeTmux{
+		spawnResult: service.SpawnResult{DisplayName: "b-codex", TmuxSession: "mesh:b", PaneID: "%5"},
+		evidence:    map[string]*service.PlaceEvidence{"%5": {PlaceID: "%5"}, "%6": {PlaceID: "%6"}},
+	}
+	reg := &fakeSpawnRegistry{}
+	own := service.NewFileOwnership("test-host", tmux.Probe)
+	svc := newHermeticSpawnService(t, tmux, own, map[proto.AgentType]string{proto.AgentClaudeCode: "claude", proto.AgentCodex: "codex"}, []string{root})
+	h := &Hub{}
+	h.WithSpawn(svc, reg, service.NewAskTracker(0), "test-host", proto.CircleBoundarySession)
+	codex, claude := proto.AgentCodex, proto.AgentClaudeCode
+	spawn := func(backend *proto.AgentType) <-chan error {
+		done := make(chan error, 1)
+		go func() {
+			_, err := h.spawnPeer(context.Background(), SpawnRequest{Path: root, Backend: backend, Circle: "mesh"})
+			done <- err
+		}()
+		return done
+	}
+
+	if err := within(t, spawn(&codex)); err != nil {
+		t.Fatal(err)
+	}
+	second := spawn(&codex)
+	notYet(t, second)
+	if err := within(t, spawn(&claude)); err != nil {
+		t.Fatalf("a Claude spawn waited: %v", err)
+	}
+	h.codexSpawns.registered("%5") // the first Codex runtime's POST /peers
+	if err := within(t, second); err != nil {
+		t.Fatal(err)
+	}
+}

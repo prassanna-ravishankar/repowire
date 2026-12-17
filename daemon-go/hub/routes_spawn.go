@@ -382,10 +382,23 @@ func (h *Hub) spawnPeer(ctx context.Context, req SpawnRequest) (SpawnResponse, e
 	if acpBackend(backend) {
 		return h.spawnACP(ctx, req, backend, command)
 	}
+	var released func(pane string)
+	if backend == proto.AgentCodex {
+		if released, err = h.codexSpawns.enter(ctx, service.NormPath(req.Path), h.codexSpawnSettled); err != nil {
+			return SpawnResponse{}, err
+		}
+	}
 	result, err := svc.Spawn(service.SpawnConfig{
 		Path: req.Path, Circle: req.Circle, TargetPane: req.SourcePane,
 		Backend: backend, Command: command, Message: req.Message, Role: req.Role, Profile: derefString(req.Profile),
 	})
+	if released != nil {
+		pane := ""
+		if err == nil {
+			pane = result.PaneID
+		}
+		released(pane)
+	}
 	if err != nil {
 		return SpawnResponse{}, err
 	}
