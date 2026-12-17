@@ -159,8 +159,8 @@ plain `wrangler deploy` deploys the shadow (`repowire-relay-native-shadow`), and
 (`repowire-relay-native`) on its own D1 database and OAuth KV namespace, with
 `OAUTH_ISSUER=https://relay.repowire.io`. Its secrets (`OAUTH_KEY`, `APNS_*`) are
 set with `--env production`. It keeps no invocation logs, since some request
-URLs carry a secret. Its workers.dev host stays on until the native switch's
-canaries have run, then a deploy turns it off.
+URLs carry a secret. Its workers.dev host is off: `relay.repowire.io` is its
+only hostname (since the native switch, 2026-12-17).
 
 
 The hosted relay is being moved to a Cloudflare-native build (`relay-native/`), which answers as the Go relay does. Its conformance suite (`scripts/relay-conformance.py`) checks that. Where it differs on purpose, the difference is listed here. On Cloudflare every stored row is billed, and any well-formed key is an account, so the native relay bounds what one account can store:
