@@ -61,6 +61,15 @@ Only the runner's own `dispatching` phase is lease-bounded. A `delivered`
 fire belongs to the executor and is never reaped by a wall clock — executor
 death is the liveness signal.
 
+A fire whose executor is busy, or is an ACP agent mid-turn, is `deferred`
+rather than `delivered`: its prompt waits in the executor's queue or inbox,
+and the turn that starts with it moves the fire to `running`. Executor death
+and the fire's deadline end a `deferred` fire as they end a `delivered` one.
+If the waiting copy expires, is lost or is dropped first, the fire's status
+gives that as its `state_reason` (`ask_copy_expired`, `ask_copy_lost`,
+`ask_copy_dropped`), and only then can it be retried: a retry while the
+prompt still waits would send the executor a second one.
+
 ## Observability
 
 Every work state transition emits a `job_state_changed` event. Terminal

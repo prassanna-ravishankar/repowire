@@ -283,7 +283,7 @@ func TestJobAskOfAnUnreadableFrameToABusyPeerFails(t *testing.T) {
 	f := &fakeTransport{ackFrame: map[string]any{"status": "accepted"}}
 	asks := NewAskTracker(0)
 	d := NewPeerDelivery(reg, newRouterWithFake(f), f, asks, nil)
-	cid, err := d.OpenScheduledAsk(context.Background(), "jobs", "beta", strings.Repeat("<", 3<<20), nil, "pull")
+	cid, _, err := d.OpenScheduledAsk(context.Background(), "jobs", "beta", strings.Repeat("<", 3<<20), nil, "pull")
 	if askDeliveryFailure(err) != "frame_too_large" || cid != "" || f.lastFrame != nil {
 		t.Fatalf("cid %q, err %v, frame sent %v", cid, err, f.lastFrame != nil)
 	}

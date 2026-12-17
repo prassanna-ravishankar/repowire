@@ -32,6 +32,7 @@ type WorkState = string
 var workStates = map[string]struct{}{
 	"queued":         {},
 	"dispatching":    {},
+	"deferred":       {},
 	"delivered":      {},
 	"running":        {},
 	"awaiting_input": {},
@@ -729,7 +730,9 @@ func (s *Store) AcquireForDispatch(ctx context.Context, workID string, opt Acqui
 	}
 	allowed := map[string]struct{}{"queued": {}, "failed": {}, "unavailable": {}}
 	if opt.Retry {
-		allowed = map[string]struct{}{"failed": {}, "unavailable": {}, "delivered": {}}
+		// deferred: the retry route allows it only once the prompt's queued
+		// copy is gone (#1447).
+		allowed = map[string]struct{}{"failed": {}, "unavailable": {}, "delivered": {}, "deferred": {}}
 	}
 	if _, ok := allowed[existing.State]; !ok {
 		return nil, nil

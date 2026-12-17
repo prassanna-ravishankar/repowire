@@ -31,7 +31,7 @@ const (
 // satisfies it. Kept as a seam so the runner test can supply a fake that records
 // the (from,to,text) without a live transport.
 type scheduledAskOpener interface {
-	OpenScheduledAsk(ctx context.Context, fromPeer, toPeer, text string, circle *string, replyDelivery string) (string, error)
+	OpenScheduledAsk(ctx context.Context, fromPeer, toPeer, text string, circle *string, replyDelivery string) (cid string, deferred bool, err error)
 }
 
 // JobRunner acquires queued jobs and dispatches each exactly once per attempt.
@@ -325,7 +325,7 @@ func (r *JobRunner) dispatch(ctx context.Context, work *state.TrackedWork, attem
 		from = jobRunnerOwnerID
 	}
 	circle := peer.Circle
-	cid, err := r.delivery.OpenScheduledAsk(ctx, from, string(peer.PeerID), text, &circle, "pull")
+	cid, deferred, err := r.delivery.OpenScheduledAsk(ctx, from, string(peer.PeerID), text, &circle, "pull")
 	if err != nil {
 		return r.store.UpdateAttempt(ctx, work.WorkID, attemptID, state.AttemptUpdate{
 			Status:        strPtr("failed"),
@@ -334,10 +334,18 @@ func (r *JobRunner) dispatch(ctx context.Context, work *state.TrackedWork, attem
 			Error:         map[string]any{"reason": askDeliveryFailure(err), "message": err.Error()},
 		})
 	}
+	// A deferred ask waits in the executor's queue or inbox (it is busy, or
+	// an ACP agent's turn is running): not delivered until its turn starts
+	// with the prompt, which moves the work to running (JobCompletion.arm,
+	// #1447).
+	outcome := "delivered"
+	if deferred {
+		outcome = "deferred"
+	}
 	return r.store.UpdateAttempt(ctx, work.WorkID, attemptID, state.AttemptUpdate{
-		Status:        strPtr("delivered"),
-		Phase:         strPtr("delivered"),
-		DeliveryState: strPtr("delivered"),
+		Status:        &outcome,
+		Phase:         &outcome,
+		DeliveryState: &outcome,
 		CorrelationID: &cid,
 	})
 }

@@ -133,6 +133,7 @@ The daemon should expose these states as the canonical tracked-work lifecycle:
 | --- | --- | --- |
 | `queued` | The daemon accepted the work, stored it, and has not yet selected or reached an executor. | No |
 | `dispatching` | A runner atomically acquired the work and is within its visible dispatch lease. | No |
+| `deferred` | The work request waits in the selected executor's queue or inbox (it was busy, or an ACP agent's turn was running) and has not been handed over. The turn that starts with it moves the work to `running`. | No |
 | `delivered` | The daemon delivered the work request to the selected peer/session/transport, but the executor has not reported active execution. | No |
 | `running` | The executor has accepted the work and is actively working. | No |
 | `awaiting_input` | Execution is paused waiting for user, peer, approval, credential, or external input. | No |
@@ -221,7 +222,7 @@ Expected behavior:
 - Cancel-requested work cannot be moved back to `queued` through a state
   update (`409`): dispatch never acquires cancel-requested work, so it would
   stay queued forever.
-- If work is `delivered`, `running`, `awaiting_input`, or a dispatched `blocked`, the daemon
+- If work is `deferred`, `delivered`, `running`, `awaiting_input`, or a dispatched `blocked`, the daemon
   should send the runtime/backend cancel instruction when the transport exposes
   one. The current implementation attempts this only for an already-live
   daemon-owned ACP client for `assigned_peer_id`; it does not spawn a client or

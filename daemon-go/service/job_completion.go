@@ -64,12 +64,22 @@ func (c *JobCompletion) arm(ctx context.Context, peerID proto.PeerID, text strin
 			}
 			continue
 		}
-		if work.State != "delivered" {
+		// Delivered, or deferred in its queue or inbox until this turn
+		// handed the prompt over (#1447).
+		if work.State != "delivered" && work.State != "deferred" {
 			continue
+		}
+		if work.State == "deferred" {
+			// This turn is the handoff: the attempt reads delivered too.
+			delivered := "delivered"
+			if _, err := c.store.UpdateAttempt(ctx, workID, attemptID, state.AttemptUpdate{Status: &delivered, Phase: &delivered, DeliveryState: &delivered}); err != nil {
+				log.Printf("job completion: record handoff %s: %v", workID, err)
+				continue
+			}
 		}
 		reason, phase := "turn_started", "turn_started"
 		if updated, err := c.store.UpdateWorkState(ctx, workID, state.WorkUpdate{State: "running", StateReason: &reason, Phase: &phase, AttemptID: &attemptID}); err == nil && updated != nil {
-			c.emit(updated, "delivered")
+			c.emit(updated, work.State)
 		}
 	}
 }
@@ -127,7 +137,7 @@ func (c *JobCompletion) OnPeerTerminalOffline(peerID proto.PeerID, detail string
 		return
 	}
 	ctx := context.Background()
-	for _, activeState := range []string{"delivered", "running"} {
+	for _, activeState := range []string{"deferred", "delivered", "running"} {
 		works, err := c.store.ListWork(ctx, state.WorkFilter{State: &activeState})
 		if err != nil {
 			log.Printf("job completion: list %s after terminal offline: %v", activeState, err)
@@ -243,7 +253,7 @@ func (c *JobCompletion) ReconcileInflight(ctx context.Context) {
 		return
 	}
 	dead := map[proto.PeerID]bool{}
-	for _, activeState := range []string{"delivered", "running"} {
+	for _, activeState := range []string{"deferred", "delivered", "running"} {
 		works, err := c.store.ListWork(ctx, state.WorkFilter{State: &activeState})
 		if err != nil {
 			log.Printf("job completion: reconcile list %s: %v", activeState, err)

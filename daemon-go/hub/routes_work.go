@@ -511,7 +511,26 @@ func (h *Hub) jobStatus(ctx context.Context, workID string) (map[string]any, err
 	if work == nil {
 		return nil, routeErr(http.StatusNotFound, "No work: "+workID)
 	}
-	return map[string]any{"status": work.Status()}, nil
+	status := work.Status()
+	if reason := h.deferredCopyLost(ctx, work); reason != "" {
+		status["state_reason"] = reason
+	}
+	return map[string]any{"status": status}, nil
+}
+
+// deferredCopyLost explains a deferred fire whose prompt will not be taken:
+// "ask_copy_<exit>" when its executor's queued copy expired, was lost or was
+// dropped, read by the reducer that warns an ask's asker (#1502, #1447).
+func (h *Hub) deferredCopyLost(ctx context.Context, work *state.TrackedWork) string {
+	if h.store == nil || work.State != "deferred" || work.CorrelationID == nil || work.AssignedPeerID == nil {
+		return ""
+	}
+	cid := *work.CorrelationID
+	lost, err := h.lostAskCopies(ctx, []*service.Ask{{CorrelationID: cid, ToPeerID: proto.PeerID(*work.AssignedPeerID)}})
+	if outcome := lost[cid]; err == nil && outcome != "" && outcome != service.AskTaken {
+		return "ask_copy_" + outcome
+	}
+	return ""
 }
 
 func (h *Hub) handleWorkResult(w http.ResponseWriter, r *http.Request) {
@@ -649,7 +668,9 @@ func (h *Hub) handleWorkRetry(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "No work: "+workID)
 		return
 	}
-	if !retryableState(existing.State) {
+	// A deferred fire is retried only once its prompt can no longer be taken:
+	// a retry while it still waits would send the executor a second (#1447).
+	if !retryableState(existing.State) && h.deferredCopyLost(ctx, existing) == "" {
 		writeError(w, http.StatusConflict, "Job cannot be retried from state "+existing.State)
 		return
 	}

@@ -992,9 +992,9 @@ func (d *PeerDelivery) reportClosed(ctx context.Context, ask *Ask, closed bool, 
 // AskTracker entry on send failure. Job dispatch passes replyDelivery="pull":
 // the @jobs sender has no transport, so the executor's ack reply is retained on
 // the ask instead of attempting a notify back to a peer that cannot receive it.
-func (d *PeerDelivery) OpenScheduledAsk(ctx context.Context, fromPeer, toPeer, text string, circle *string, replyDelivery string) (string, error) {
+func (d *PeerDelivery) OpenScheduledAsk(ctx context.Context, fromPeer, toPeer, text string, circle *string, replyDelivery string) (cid string, deferred bool, err error) {
 	if d.asks == nil {
-		return "", errors.New("delivery: AskTracker is required to open scheduled asks")
+		return "", false, errors.New("delivery: AskTracker is required to open scheduled asks")
 	}
 	// A schedule names its ends by peer_id when it could resolve them; the
 	// ask records the peer's current name beside it.
@@ -1006,7 +1006,7 @@ func (d *PeerDelivery) OpenScheduledAsk(ctx context.Context, fromPeer, toPeer, t
 	}
 	fromID, fromName := identity(fromPeer)
 	toID, toName := identity(toPeer)
-	cid, err := d.asks.Register(ctx, RegisterAskParams{
+	cid, err = d.asks.Register(ctx, RegisterAskParams{
 		FromPeerID:    fromID,
 		FromPeerName:  fromName,
 		ToPeerID:      toID,
@@ -1015,7 +1015,7 @@ func (d *PeerDelivery) OpenScheduledAsk(ctx context.Context, fromPeer, toPeer, t
 		ReplyDelivery: replyDelivery,
 	})
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	// The human's scheduled ask waits for an offline agent, as every other
 	// send from the human does (#762 item 2).
@@ -1028,7 +1028,7 @@ func (d *PeerDelivery) OpenScheduledAsk(ctx context.Context, fromPeer, toPeer, t
 			fromHuman = fromID == human || (from != nil && from.PeerID == human)
 		}
 	}
-	if _, err := d.DeliverAsk(ctx, DeliverAskParams{
+	res, err := d.DeliverAsk(ctx, DeliverAskParams{
 		FromPeer:         fromPeer,
 		ToPeer:           toPeer,
 		Text:             text,
@@ -1036,11 +1036,14 @@ func (d *PeerDelivery) OpenScheduledAsk(ctx context.Context, fromPeer, toPeer, t
 		Circle:           circle,
 		Scheduled:        true,
 		DeferUnreachable: fromHuman,
-	}); err != nil {
+	})
+	if err != nil {
 		_, _ = d.asks.Close(ctx, cid, "send_failed")
-		return "", err
+		return "", false, err
 	}
-	return cid, nil
+	// Deferred: waiting in the holder's queue or inbox (it was busy, or an
+	// ACP agent's turn is running), not handed over yet (#1447).
+	return cid, res.Transport == "deferred", nil
 }
 
 // ----------------------------------------------------------------------------

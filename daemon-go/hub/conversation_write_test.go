@@ -451,7 +451,7 @@ func TestEveryHumanSendWaitsForAnOfflineAgent(t *testing.T) {
 		t.Fatalf("/inbox/{id}/reply to an offline agent = %+v", replied)
 	}
 	// A schedule the human set fires while the agent is away: it waits too.
-	scheduled, err := s.mcpDel.OpenScheduledAsk(context.Background(), "prass", string(gone.id), "scheduled: rebase", nil, "push")
+	scheduled, _, err := s.mcpDel.OpenScheduledAsk(context.Background(), "prass", string(gone.id), "scheduled: rebase", nil, "push")
 	if err != nil {
 		t.Fatalf("the human's scheduled ask to an offline agent failed: %v", err)
 	}

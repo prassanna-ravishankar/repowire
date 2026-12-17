@@ -118,6 +118,9 @@ func (s *Store) UpdateAttempt(ctx context.Context, workID, attemptID string, u A
 		case "delivered":
 			st = "delivered"
 			reason = ptrStr("ask_delivered")
+		case "deferred":
+			st = "deferred"
+			reason = ptrStr("ask_deferred")
 		case "failed":
 			st = "failed"
 			reason = ptrStr(errReason(u.Error, "dispatch_failed"))
