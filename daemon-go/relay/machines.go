@@ -51,10 +51,29 @@ func WithRemoteMachine(ctx context.Context, machine string) context.Context {
 	return context.WithValue(ctx, remoteMachineKey{}, machine)
 }
 
+// largeMachineBody is the body size past which a machine request is large:
+// one at a time leaves this daemon (MachineRequest).
+const largeMachineBody = 1 << 20
+
 // MachineRequest sends one request to another machine and waits for its
 // answer. A transport error after the frame left means the outcome is
 // unknown; ErrRelayDown means it was never sent.
+//
+// A large body waits until the previous large one has its answer. The
+// native relay holds every frame of an account in one isolate, and a
+// burst of large frames arriving at once can reset it before its body
+// budget can refuse them (#1507, #1533); only the sender can bound what
+// arrives. Small requests never wait. A large one whose ctx ends while it
+// waits was never sent, and returns ctx's error.
 func (c *Client) MachineRequest(ctx context.Context, machine, method, path string, body []byte) (int, []byte, error) {
+	if len(body) > largeMachineBody {
+		select {
+		case c.large <- struct{}{}:
+			defer func() { <-c.large }()
+		case <-ctx.Done():
+			return 0, nil, ctx.Err()
+		}
+	}
 	return c.machineFrame(ctx, map[string]any{"type": proto.RelayMachineRequest, "machine": machine, "method": method, "path": path, "body": base64.StdEncoding.EncodeToString(body)})
 }
 

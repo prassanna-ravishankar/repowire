@@ -62,6 +62,12 @@ An ask or notify to a peer on another machine (`name@machine`) carries attachmen
 
 Each file crosses the relay as one request, and a relay request has at most 90 seconds. A 10 MiB file therefore needs a link of about 150 KB/s (roughly 1.2 Mbit/s) end to end. On a slower link a large file fails with 504 ("machine did not respond in time") and, by the rule above, nothing is sent. It is not retried automatically. Send smaller files, or put the file somewhere both machines can read and send its location as text.
 
+### Known limit: two large files in flight per account
+
+The hosted relay carries at most 32 MiB of request bodies in flight for one account, which is two 10 MiB files at once. Past that, a file is refused at once with 429 ("The relay is carrying too much for this account right now; try again shortly"), and by the rule above nothing is sent. It is not retried automatically: send it again shortly.
+
+To keep within that limit, each daemon sends large files (over 1 MiB) to other machines one at a time: a large file waits for the previous one's answer, and the wait counts toward the send's own deadline. Smaller files and messages never wait. Two machines of one account sending large files at the same moment can still meet the relay's 429.
+
 ## Troubleshooting
 
 - Uploads fail from the remote dashboard: confirm relay access is connected and the local daemon is reachable.

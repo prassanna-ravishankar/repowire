@@ -91,6 +91,9 @@ type Client struct {
 	cancel        context.CancelFunc
 	done          chan struct{}
 	session       *relaySession // the live connection, for outbound machine requests
+	// large is the one slot a large machine request holds while it is in
+	// flight (MachineRequest).
+	large chan struct{}
 	// home is the relay's last answer to machine_hello: whether this
 	// machine is the owner's home, and which machine is.
 	homeKnown bool
@@ -430,6 +433,7 @@ func NewClient(relayURL, apiKey, daemonID, localBaseURL string) *Client {
 		// Each request carries its own deadline (tunnelDeadline); this is
 		// only the backstop.
 		httpc: &http.Client{Timeout: maxTunnelTimeout},
+		large: make(chan struct{}, 1),
 	}
 }
 
