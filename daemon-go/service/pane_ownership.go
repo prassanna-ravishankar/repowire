@@ -222,6 +222,19 @@ type fileOwnership struct {
 	local func(id string) proto.Pane
 }
 
+// probeOwn reads place id on the daemon's own server. While tmux says no
+// server runs there, the daemon's server has no panes: id is gone, not
+// unanswered, so a record from before #1399 (no server named) does not hold
+// a kill retryable until a server starts (#1513). A discovery that got no
+// answer still probes, and so reads unanswered.
+func (o *fileOwnership) probeOwn(id string) (*PlaceEvidence, error) {
+	pane := o.local(id)
+	if pane.Socket == "" && !proto.IsRexBlock(id) && LocalServerUnread() == nil {
+		return nil, nil
+	}
+	return o.probe(pane)
+}
+
 // ownershipStore is the state every view of a fileOwnership shares.
 type ownershipStore struct {
 	mu   sync.Mutex
@@ -430,7 +443,7 @@ func (o *fileOwnership) ValidateBootstrapClaiming(pane proto.Pane, claim Runtime
 		return refusal
 	}
 	paneID := pane.ID
-	ev, err := o.probe(o.local(paneID))
+	ev, err := o.probeOwn(paneID)
 	if err != nil {
 		return unanswered(nil, err)
 	}
@@ -558,7 +571,7 @@ func (o *fileOwnership) validateDirect(p *proto.Peer) OwnershipValidation {
 	// one is stale whoever it names, and must not veto the block's live
 	// proof by its identity (#1546 review). It is read first, as stale.
 	if proto.IsRexBlock(paneID) && rec.ServerEpoch != 0 {
-		ev, err := o.probe(o.local(paneID))
+		ev, err := o.probeOwn(paneID)
 		if err != nil {
 			return unanswered(&rec, err)
 		}
@@ -575,7 +588,7 @@ func (o *fileOwnership) validateDirect(p *proto.Peer) OwnershipValidation {
 		return OwnershipValidation{Record: &rec, Error: "ownership_identity_mismatch",
 			Hint: "Ownership proof no longer matches the peer backend/path/circle (or role, for a record not bound to this peer)."}
 	}
-	ev, err := o.probe(o.local(paneID))
+	ev, err := o.probeOwn(paneID)
 	if err != nil {
 		return unanswered(&rec, err)
 	}
@@ -628,7 +641,7 @@ func (o *fileOwnership) findForPeer(p *proto.Peer) OwnershipValidation {
 			continue
 		}
 		sawIdentity = true
-		ev, err := o.probe(o.local(rec.PaneID))
+		ev, err := o.probeOwn(rec.PaneID)
 		if err != nil {
 			// A candidate whose server did not answer may be the match: no
 			// other candidate is chosen, and none is called dead.
@@ -751,7 +764,7 @@ func (o *fileOwnership) PruneDead() int {
 	for paneID, rec := range records {
 		// A record whose server did not answer is kept: only its own
 		// server's word that the pane is gone prunes it.
-		if ev, err := o.probe(o.local(rec.PaneID)); o.recordOwn(rec) && err == nil && ev == nil {
+		if ev, err := o.probeOwn(rec.PaneID); o.recordOwn(rec) && err == nil && ev == nil {
 			dead = append(dead, paneID)
 		}
 	}

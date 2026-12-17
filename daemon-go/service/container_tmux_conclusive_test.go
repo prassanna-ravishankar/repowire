@@ -43,6 +43,11 @@ func TestTmuxSaysGoneOnlyForThePanesOwnSocket(t *testing.T) {
 		{"not a socket", "error connecting to " + sock + " (Socket operation on non-socket)", sock, false},
 		{"no permission", "error connecting to " + sock + " (Permission denied)", sock, false},
 		{"anything else", "server exited unexpectedly", sock, false},
+		// tmux prints a socket path's newline as it is (#1513).
+		{"a newline in its socket (Linux)", "no server running on /tmp/rw\nown/sock", "/tmp/rw\nown/sock", true},
+		{"a newline in its socket (macOS)", "error connecting to /tmp/rw\nown/sock (Connection refused)", "/tmp/rw\nown/sock", true},
+		{"the first line of a newline socket", "no server running on /tmp/rw\nown/sock", "/tmp/rw", false},
+		{"a line after a warning", "warning: something\nno server running on " + sock, sock, true},
 	}
 	for _, c := range cases {
 		if got := tmuxSaysGone(exitWith(t, c.stderr), c.socket); got != c.want {

@@ -21,10 +21,13 @@ type DestructiveProof struct {
 	// caller keeps the peer and reports the refusal for a retry; it never
 	// closes the identity as it does for a place proven not to be the peer's.
 	Retryable bool
-	// Evidence is the place evidence a rex block's proof was judged on, read
-	// once: anything later in the same control uses it rather than probing
-	// again. Nil for tmux.
+	// Evidence is the place evidence the proof was judged on, read once:
+	// anything later in the same control uses it rather than probing again.
 	Evidence *PlaceEvidence
+	// Read says the place was read conclusively for this proof, so Evidence
+	// is that reading: nil then means its own server said it is gone, not
+	// that it was not read (#1513).
+	Read bool
 }
 
 // DestructivePaneProof ports _destructive_pane_proof: the only accepted proofs
@@ -83,7 +86,7 @@ func (s *SpawnService) provenBy(proc ProcessControl, p *proto.Peer, pane proto.P
 	}
 	proof := s.placeProof(proc, p, s.Ownership().Probing(probe), probe)
 	if proof.PaneID == pane.ID {
-		proof.Evidence = ev
+		proof.Evidence, proof.Read = ev, true
 	}
 	return proof
 }

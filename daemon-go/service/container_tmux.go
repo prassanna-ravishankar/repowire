@@ -345,18 +345,31 @@ func tmuxSaysGone(err error, socket string) bool {
 // with no server). Any other connect error (a path that is not a socket, no
 // permission) is not one.
 func tmuxNoServerAt(stderr string) (string, bool) {
+	// tmux prints a socket path's newline as it is, so the whole diagnostic
+	// is read as one when it is one; a line only of a longer diagnostic whose
+	// whole is not (#1513). A newline path is then never cut at a line.
+	if path, ok := noServerLine(strings.TrimSpace(stderr)); ok {
+		return path, true
+	}
 	for _, line := range strings.Split(stderr, "\n") {
-		if path, ok := strings.CutPrefix(line, "no server running on "); ok {
-			return strings.TrimSpace(path), true
+		if path, ok := noServerLine(line); ok {
+			return path, true
 		}
-		rest, ok := strings.CutPrefix(line, "error connecting to ")
-		if !ok {
-			continue
-		}
-		for _, why := range []string{" (No such file or directory)", " (Connection refused)"} {
-			if path, ok := strings.CutSuffix(strings.TrimSpace(rest), why); ok {
-				return path, true
-			}
+	}
+	return "", false
+}
+
+func noServerLine(line string) (string, bool) {
+	if path, ok := strings.CutPrefix(line, "no server running on "); ok {
+		return strings.TrimSpace(path), true
+	}
+	rest, ok := strings.CutPrefix(line, "error connecting to ")
+	if !ok {
+		return "", false
+	}
+	for _, why := range []string{" (No such file or directory)", " (Connection refused)"} {
+		if path, ok := strings.CutSuffix(strings.TrimSpace(rest), why); ok {
+			return path, true
 		}
 	}
 	return "", false
