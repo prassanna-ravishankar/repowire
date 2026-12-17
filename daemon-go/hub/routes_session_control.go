@@ -124,6 +124,14 @@ func (h *Hub) resumeSession(w http.ResponseWriter, r *http.Request, id string, r
 		h.writeSpawnError(w, err)
 		return
 	}
+	// The message is ordinary mail for the resumed runtime, not a brief: it
+	// was started for the conversation it resumes (#1581).
+	if state, warning := h.holdOpeningMessage(spawned.PaneID, spawned.DisplayName, backend, binding.ProjectPath, req.FromPeer, req.Message, false); state != "" {
+		response["seed_state"] = state
+		if warning != "" {
+			response["warnings"] = []string{warning}
+		}
+	}
 	response["action"] = "spawned"
 	response["spawned_display_name"] = spawned.DisplayName
 	response["tmux_session"] = spawned.TmuxSession

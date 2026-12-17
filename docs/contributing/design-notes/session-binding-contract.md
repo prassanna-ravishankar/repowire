@@ -266,7 +266,8 @@ Current compatible slice:
 - `POST /sessions/{repowire_session_id}/controls/resume` reports
   `active_executor`, `resume_available`, or `unsupported` capability status.
   Passing `dry_run=false` executes backend-specific resume through the daemon
-  spawn service when the binding is resumable.
+  spawn service when the binding is resumable; a `message` is held for the
+  resumed runtime and delivered when it registers (`seed_state`).
 
 Peer-targeted controls remain the compatibility surface while session-targeted
 routes harden.
