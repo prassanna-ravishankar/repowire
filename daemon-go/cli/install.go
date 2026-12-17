@@ -150,8 +150,9 @@ func runSetup(argv []string) int {
 // (#1407): it leaves the request beside the database at dbPath for that
 // database's daemon, which applies it at its next start (it is the
 // database's only writer). The request is bound to this machine and to the
-// install dbPath holds now, read without writing. The service is restarted
-// only when its own definition says it serves dbPath.
+// install dbPath holds now, read without writing. It restarts nothing: from
+// outside, which daemon serves dbPath cannot be told for sure, and a restart
+// of the wrong one bounces the mesh for nothing.
 func adoptThisMachine(mode, dbPath string) int {
 	install, err := installID(dbPath)
 	if err != nil {
@@ -173,20 +174,7 @@ func adoptThisMachine(mode, dbPath string) int {
 	} else {
 		fmt.Println("this machine takes over the install it was copied from on its daemon's next start; stop the daemon on the old machine")
 	}
-	served, known := serviceStateDB()
-	switch {
-	case !known:
-		fmt.Printf("the service's database could not be confirmed, so nothing was restarted: restart the daemon that serves %s to apply it (repowire daemon restart, if that is the service)\n", dbPath)
-		return 0
-	case !sameDB(served, dbPath):
-		fmt.Printf("the service serves %s, so it was not restarted: restart the daemon that serves %s to apply it\n", served, dbPath)
-		return 0
-	}
-	if err := restartService(); err != nil {
-		fmt.Fprintln(os.Stderr, "repowire: restart the daemon to apply it (repowire daemon restart):", err)
-		return 1
-	}
-	fmt.Println("daemon restarted; check the relay link with: repowire status --check")
+	fmt.Printf("restart the daemon that serves %s to apply it (repowire daemon restart, for the service), then check the relay link: repowire status --check\n", dbPath)
 	return 0
 }
 
@@ -200,7 +188,7 @@ func installID(dbPath string) (string, error) {
 	defer func() { _ = store.Close() }()
 	id, err := store.InstallID(context.Background())
 	if err == nil && id == "" {
-		err = fmt.Errorf("%s has no install id yet, so it is not a copy to settle", dbPath)
+		err = fmt.Errorf("%s has no install id yet: start its daemon once on this version, which gives it one, then run setup again", dbPath)
 	}
 	return id, err
 }

@@ -259,3 +259,24 @@ func TestARequestForAnotherInstallIsNotApplied(t *testing.T) {
 		})
 	}
 }
+
+// A database that never joined the relay has no install id until the guard
+// gives it one, so a copy of a local-only daemon can be settled too.
+func TestALocalOnlyCopyGetsAnInstallIDToSettle(t *testing.T) {
+	ctx := context.Background()
+	store, db := guardStore(t)
+	if id, _ := store.InstallID(ctx); id != "" {
+		t.Fatalf("a fresh database already has install id %q", id)
+	}
+	onMachine(t, "machine-a", nil)
+	hostGuard(ctx, store, db)
+	id, _ := store.InstallID(ctx)
+	if id == "" {
+		t.Fatal("the guard left the database without an install id")
+	}
+	// Created once (INSERT OR IGNORE): every later start keeps it.
+	hostGuard(ctx, store, db)
+	if again, _ := store.InstallID(ctx); again != id {
+		t.Fatalf("a later start changed the install id: %s -> %s", id, again)
+	}
+}

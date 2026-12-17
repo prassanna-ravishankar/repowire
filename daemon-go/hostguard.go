@@ -30,6 +30,7 @@ type hostStore interface {
 	SetHostFingerprint(ctx context.Context, sealed string) error
 	AdoptHost(ctx context.Context, sealed string, newInstall bool) error
 	InstallID(ctx context.Context) (string, error)
+	StoreEpoch(ctx context.Context) (string, error)
 }
 
 // hostGuard tells whether the state database at dbPath was copied from
@@ -45,6 +46,11 @@ func hostGuard(ctx context.Context, store hostStore, dbPath string) string {
 	id, err := hostid.Raw()
 	if err != nil {
 		return ""
+	}
+	// Every guarded database has an install id, relay or not, so a copy of
+	// a local-only one can be settled too: setup binds its request to it.
+	if _, err := store.StoreEpoch(ctx); err != nil {
+		log.Printf("host: create the install id: %v", err)
 	}
 	owner, err := store.HostFingerprint(ctx)
 	if err != nil {
