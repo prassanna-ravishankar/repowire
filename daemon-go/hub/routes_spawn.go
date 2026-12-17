@@ -247,6 +247,9 @@ type SpawnRequest struct {
 	// fork marks a backend fork: its SourcePane is the source peer's, not
 	// the caller's, so it is no evidence of where the caller sits.
 	fork bool
+	// briefFrom is who the opening message is delivered from, as briefSender
+	// checked it. FromPeer stays as sent: placement reads it.
+	briefFrom string
 	// FromPeer is the spawner's identity, used as the sender of the opening
 	// message once the new peer registers. Empty → the daemon's MCP identity.
 	FromPeer string `json:"from_peer,omitempty"`
@@ -340,6 +343,13 @@ func (h *Hub) spawnPeer(ctx context.Context, req SpawnRequest) (SpawnResponse, e
 	}
 	if req.Role == "" {
 		req.Role = proto.RoleAgent
+	}
+	if req.Message != nil && strings.TrimSpace(*req.Message) != "" {
+		from, err := h.briefSender(req.FromPeer)
+		if err != nil {
+			return SpawnResponse{}, err
+		}
+		req.briefFrom = from
 	}
 
 	// Single runtime selector (mirrors SpawnRequest._single_runtime_selector).
@@ -497,7 +507,7 @@ func (h *Hub) spawnPeer(ctx context.Context, req SpawnRequest) (SpawnResponse, e
 			resp.Warnings = append(resp.Warnings, "opening message not delivered: spawn returned no pane to await")
 		default:
 			resp.SeedState = "awaiting_registration"
-			from := firstNonempty(req.FromPeer, mcpDefaultIdentity)
+			from := firstNonempty(req.briefFrom, mcpDefaultIdentity)
 			h.holdSpawnSeed(h.spawn.ctx, result.PaneID, result.DisplayName, backend, req.Path, from, *req.Message, true)
 		}
 	}
@@ -1337,4 +1347,51 @@ func (h *Hub) spawnerInRex(block, fromPeer string) bool {
 	}
 	ev, err := h.spawn.svc.Container().Probe(pane)
 	return err == nil && ev != nil
+}
+
+// briefSenders are the names a brief may come from without being a peer: the
+// human (and the surfaces that speak for them), the daemon, and an
+// unidentified MCP or CLI caller (the CLI outside tmux or rex).
+var briefSenders = map[string]bool{"human": true, "dashboard": true, "telegram": true, "slack": true, "system": true, mcpDefaultIdentity: true, "repowire-cli": true}
+
+// humanSenders are the brief senders that speak for the human: the registry
+// reserves them, so they resolve to the human peer, never a squatter.
+var humanSenders = map[string]bool{"human": true, "dashboard": true, "telegram": true, "slack": true}
+
+// briefSender is the sender a spawn's opening message is delivered from: a
+// reserved name, or the one peer from names, as its peer_id. The brief is the
+// worker's task, so it never carries free text that would read as another
+// peer's name.
+func (h *Hub) briefSender(from string) (string, error) {
+	from = strings.TrimPrefix(strings.TrimSpace(from), "@")
+	if from == "" {
+		return mcpDefaultIdentity, nil
+	}
+	peers := h.spawn.reg.ResolvePeerStrict(from, nil)
+	if name := strings.ToLower(from); briefSenders[name] {
+		// The registry reserves the human's names (they resolve to the human
+		// peer); a peer may hold the others, and Notify would then deliver
+		// from it unchecked.
+		if len(peers) > 0 && !humanSenders[name] {
+			return "", &service.SpawnError{Status: http.StatusUnprocessableEntity, Detail: map[string]any{
+				"error": "ambiguous_sender", "from_peer": from,
+				"hint": "A peer holds that reserved name; give the sender's peer_id.",
+			}}
+		}
+		return name, nil
+	}
+	switch len(peers) {
+	case 1:
+		return string(peers[0].PeerID), nil
+	case 0:
+		return "", &service.SpawnError{Status: http.StatusUnprocessableEntity, Detail: map[string]any{
+			"error": "unknown_sender", "from_peer": from,
+			"hint": "from_peer names who the opening message is from: an existing peer, or human or system.",
+		}}
+	default:
+		return "", &service.SpawnError{Status: http.StatusUnprocessableEntity, Detail: map[string]any{
+			"error": "ambiguous_sender", "from_peer": from,
+			"hint": "Several peers have that name; give the sender's peer_id.",
+		}}
+	}
 }
