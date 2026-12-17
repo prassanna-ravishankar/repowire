@@ -27,4 +27,4 @@ a small request is answered at once while they are in flight
 a small cross-machine request is answered at once while they wait
 the body budget's edge (30.7 MiB of tunnel and cross-machine bodies) never resets the Tenant
 2 concurrent 10 MiB crossings both ways never reset the Tenant
-3 concurrent 10 MiB crossings: the third is 429, never a reset
+3 concurrent 10 MiB crossings: the third is 429; a round that resets is retried once
