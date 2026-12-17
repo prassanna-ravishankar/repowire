@@ -1021,7 +1021,8 @@ func TestACloseThatCannotArchiveFailsAndKeepsThePeer(t *testing.T) {
 	s := newACPStack(t)
 	ctx := context.Background()
 	id := s.spawnAgy(t)
-	db, err := sql.Open("sqlite", "file:"+s.db)
+	// A busy_timeout waits out the live store's writes (#1524).
+	db, err := sql.Open("sqlite", "file:"+s.db+"?_pragma=busy_timeout(5000)")
 	if err != nil {
 		t.Fatal(err)
 	}
