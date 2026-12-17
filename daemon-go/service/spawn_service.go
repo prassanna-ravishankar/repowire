@@ -260,12 +260,36 @@ func (s *SpawnService) ValidatePath(path string) (string, error) {
 		return "", &SpawnError{Status: 404, Detail: "Path does not exist: " + path}
 	}
 	for _, root := range s.allowedPaths {
-		r := NormPath(root)
-		if resolved == r || strings.HasPrefix(resolved, r+string(os.PathSeparator)) {
+		if underRoot(resolved, NormPath(root)) {
 			return resolved, nil
 		}
 	}
 	return "", &SpawnError{Status: 403, Detail: "Path not under any allowed_paths: " + path}
+}
+
+// underRoot reports whether path (resolved) is root or inside it: by
+// spelling, else by directory identity, so a root spelled in another case on
+// a case-insensitive volume still holds its paths (#1458). Identity compares
+// the root with path and each of its ancestors (os.SameFile); it folds no
+// names, so on a case-sensitive volume two spellings stay two directories.
+func underRoot(path, root string) bool {
+	if path == root || strings.HasPrefix(path, root+string(os.PathSeparator)) {
+		return true
+	}
+	rootInfo, err := os.Stat(root)
+	if err != nil || !rootInfo.IsDir() {
+		return false
+	}
+	for dir := path; ; {
+		if info, err := os.Stat(dir); err == nil && os.SameFile(info, rootInfo) {
+			return true
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return false
+		}
+		dir = parent
+	}
 }
 
 // ResolveCommand ports SpawnService.resolve_command: 422 command_unavailable when
