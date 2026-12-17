@@ -190,7 +190,11 @@ func TestSpawningAgyOutsideTheAllowedPathsIsRefused(t *testing.T) {
 func TestAnAgySeedTheTransportMissedWaitsInItsInbox(t *testing.T) {
 	s := newACPStack(t)
 	// A plug the delivery path does not carry: the seed finds no transport.
-	stray := service.NewACPPeers(s.reg, s.store, s.h.ask.asks, s.h.BlockingQuestions(), s.h.RecordChatTurn, "/usr/bin/true")
+	// Set in place of WithACPPeers, so its inbox is held (#1562): otherwise
+	// its worker, with no renderer for a row the delivery path queued, drops
+	// the seed as unrenderable, and under load before the read below.
+	stray := service.NewACPPeers(s.reg, s.store, s.h.ask.asks, s.h.BlockingQuestions(), s.h.RecordChatTurn, "/usr/bin/true").
+		WithInbox(func(context.Context, proto.PeerID) bool { return true }, nil, nil)
 	t.Cleanup(func() { stray.Close(context.Background()) })
 	s.h.acp = stray
 	backend, message := proto.AgentAntigravity, "write the tests"
@@ -201,9 +205,9 @@ func TestAnAgySeedTheTransportMissedWaitsInItsInbox(t *testing.T) {
 	if resp.SeedState != "queued" || len(resp.Warnings) != 0 {
 		t.Fatalf("spawn answered %+v, want the seed reported queued", resp)
 	}
-	rows, _ := s.store.ListDeliveries(context.Background(), string(*resp.PeerID), 5, time.Time{})
-	if len(rows) != 1 || rows[0].Text != message {
-		t.Fatalf("inbox %+v, want the seed waiting", rows)
+	rows, err := s.store.ListDeliveries(context.Background(), string(*resp.PeerID), 5, time.Time{})
+	if err != nil || len(rows) != 1 || rows[0].Text != message {
+		t.Fatalf("inbox %+v (%v), want the seed waiting", rows, err)
 	}
 }
 
