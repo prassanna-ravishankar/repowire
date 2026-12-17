@@ -62,12 +62,18 @@ func Run(args []string) int {
 // runSpawnHint claims this runtime's spawn hint, by ConsumeSpawnHint from its
 // own place, and prints it as JSON ("null" for none). It is how a runtime
 // whose integration is not written in Go (Pi) claims one, so the claim rule
-// lives only here (#1542).
+// lives only here (#1542). A spawn always launches in a pane or rex block, so
+// a runtime outside one is not a spawn's: it leaves the hints queued for the
+// runtimes they address, as SessionStart does.
 func runSpawnHint(project, backend string) int {
 	if project == "" {
 		project = mustGetwd()
 	}
-	raw, err := json.Marshal(ConsumeSpawnHint(project, backend, ownPane()))
+	var hint map[string]any
+	if place := ownPane(); place.ID != "" {
+		hint = ConsumeSpawnHint(project, backend, place)
+	}
+	raw, err := json.Marshal(hint)
 	if err != nil {
 		errf("spawn-hint: %v", err)
 		return 1

@@ -733,12 +733,12 @@ func takeSpawnHint(path, backend string, choose func(map[string]any) hintVerdict
 	// The daemon keys a hint by the path with its symlinks resolved
 	// (service.NormPath); a runtime's working directory may name it through
 	// a symlink (/tmp on macOS).
-	abs, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		abs, err = filepath.Abs(path)
-	}
+	abs, err := filepath.Abs(path)
 	if err != nil {
 		abs = path
+	}
+	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+		abs = resolved
 	}
 	hash := sha256.Sum256([]byte(abs + "::" + backend))
 	key := hex.EncodeToString(hash[:])[:16]
@@ -779,7 +779,7 @@ func takeSpawnHint(path, backend string, choose func(map[string]any) hintVerdict
 		if len(fresh) == 0 {
 			_ = os.Remove(target)
 		} else if raw, err := json.Marshal(fresh); err == nil {
-			_ = os.WriteFile(target, raw, 0o600)
+			_ = fsutil.WriteFileAtomic(target, raw, 0o600)
 		}
 	})
 	return selected

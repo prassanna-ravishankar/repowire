@@ -329,3 +329,34 @@ func TestASpawnHintMatchesThePanesServerToo(t *testing.T) {
 		t.Fatal("%24 on its own server did not take its hint")
 	}
 }
+
+// A Pi outside any pane is not a spawn's runtime: it prints null and leaves
+// the hints queued for the spawned runtimes they address.
+func TestTheSpawnHintCommandOutsideAPaneTakesNothing(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("TMUX", "")
+	t.Setenv("TMUX_PANE", "")
+	t.Setenv("REX_BLOCK", "")
+	noTmux := t.TempDir()
+	if err := os.WriteFile(filepath.Join(noTmux, "tmux"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", noTmux+string(os.PathListSeparator)+os.Getenv("PATH"))
+	cwd := t.TempDir()
+	sum := sha256.Sum256([]byte(resolvedPath(t, cwd) + "::pi"))
+	target := cachePath("spawn-hints", hex.EncodeToString(sum[:])[:16]+".json")
+	if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal([]map[string]any{{"circle": "spawned", "role": "orchestrator", "pane_id": "%24", "ts": float64(time.Now().Unix())}})
+	if err := os.WriteFile(target, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stubGone(t)
+	if out := captureStdout(t, func() { Run([]string{"spawn-hint", "--backend", "pi", "--path", cwd}) }); strings.TrimSpace(out) != "null" {
+		t.Fatalf("outside a pane it printed %q, want null", out)
+	}
+	if left, _ := os.ReadFile(target); !strings.Contains(string(left), "orchestrator") {
+		t.Fatalf("the spawned runtime's hint was taken: %s", left)
+	}
+}
