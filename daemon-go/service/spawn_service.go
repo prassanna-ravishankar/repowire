@@ -60,6 +60,10 @@ type PanePlacement struct {
 	PaneID      string
 	TmuxSession string
 	DisplayName string
+	// Epoch is the server instance the place was reserved under, for a plug
+	// whose server restores places under the same id (rex): a launch under
+	// another instance would fill a restored place. Zero for tmux.
+	Epoch float64
 }
 
 // SpawnResult is the outcome of a spawn: the (possibly suffixed) display name, the

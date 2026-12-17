@@ -1,6 +1,7 @@
 package service
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,17 +13,18 @@ import (
 )
 
 // fakeRex is a rex on $REX_BIN_DIR answering from files a test rewrites:
-// block inspection from rexcmd's fixtures, block processes from proc (empty:
-// the call fails), whoami from who (empty: no server). Every call is logged.
-type fakeRex struct{ dir, proc, who, calls string }
+// block inspection from view (empty: rex says the block is not found), block
+// processes from proc (empty: the call fails), whoami from who (empty: no
+// server). block.close succeeds. Every call is logged.
+type fakeRex struct{ dir, view, proc, who, calls string }
 
 func fakeRexBin(t *testing.T) fakeRex {
 	t.Helper()
 	dir := t.TempDir()
-	f := fakeRex{dir: dir, proc: filepath.Join(dir, "proc.json"), who: filepath.Join(dir, "who.json"), calls: filepath.Join(dir, "calls.log")}
+	f := fakeRex{dir: dir, view: filepath.Join(dir, "view.json"), proc: filepath.Join(dir, "proc.json"), who: filepath.Join(dir, "who.json"), calls: filepath.Join(dir, "calls.log")}
 	view, _ := os.ReadFile("../rexcmd/testdata/session.json")
 	proc, _ := os.ReadFile("../rexcmd/testdata/process.json")
-	for path, body := range map[string][]byte{filepath.Join(dir, "view.json"): view, f.proc: proc, f.who: nil} {
+	for path, body := range map[string][]byte{f.view: view, f.proc: proc, f.who: nil} {
 		if err := os.WriteFile(path, body, 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -33,7 +35,8 @@ echo "$*" >> "$d/calls.log"
 for a in "$@"; do
   case "$a" in
     whoami) [ -s "$d/who.json" ] || { echo "Error: no Rex server is running" >&2; exit 1; }; cat "$d/who.json"; exit 0;;
-    inspect) cat "$d/view.json"; exit 0;;
+    inspect) [ -s "$d/view.json" ] || { echo "Error: block not found" >&2; exit 1; }; cat "$d/view.json"; exit 0;;
+    block.close) exit 0;;
     process) [ -s "$d/proc.json" ] || { echo "Error: request timed out" >&2; exit 1; }; cat "$d/proc.json"; exit 0;;
   esac
 done
@@ -107,31 +110,183 @@ func TestARexBlockRexDoesNotAnswerForIsARetryableRefusal(t *testing.T) {
 	}
 }
 
-// The rex launch script execs its command through sh -c, as tmux's
-// respawn-pane runs it: a simple launch line replaces the shell, so the agent
-// is the block's root process and restart can signal it (Codex review of
-// #1487, round 5).
+// The rex launch script execs a simple launch line itself, so the agent is
+// the block's root process on every sh (dash does not exec the last command
+// of sh -c: CI's Ubuntu failed the r5 script) and restart can signal it
+// (Codex review of #1487, rounds 5 and 6). A compound line still runs,
+// through sh -c.
 func TestTheRexLaunchScriptMakesTheAgentTheRoot(t *testing.T) {
-	script := filepath.Join(t.TempDir(), "repowire-rex-launch-test.sh")
-	if err := os.WriteFile(script, []byte(rexLaunchScript(commandWithEnv("sleep 30", map[string]string{"REPOWIRE_X": "a b"}))), 0o600); err != nil {
-		t.Fatal(err)
+	// Whether a shell execs the last command of sh -c varies (macOS's dash
+	// does, Ubuntu's does not), so the script's own line is pinned too.
+	if got, want := rexLaunchScript("env A=b sleep 30"), "rm -f \"$0\"\nexec env A=b sleep 30\n"; got != want {
+		t.Fatalf("launch script %q, want %q", got, want)
 	}
-	cmd := exec.Command("sh", script)
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
+	if got, want := rexLaunchScript("true && sleep 30"), "rm -f \"$0\"\nexec sh -c 'true && sleep 30'\n"; got != want {
+		t.Fatalf("launch script %q, want %q", got, want)
 	}
-	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
-	var argv []string
-	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
-		if argv, _ = NewProcessControl().Args(cmd.Process.Pid); len(argv) > 0 && filepath.Base(argv[0]) == "sleep" {
-			break
+	var shells []string
+	for _, sh := range []string{"/bin/sh", "/bin/dash", "/bin/bash"} {
+		if _, err := os.Stat(sh); err == nil {
+			shells = append(shells, sh)
 		}
 	}
-	if len(argv) == 0 || filepath.Base(argv[0]) != "sleep" {
-		t.Fatalf("the launched process runs %q, want the command itself", argv)
+	for _, sh := range shells {
+		for _, c := range []struct {
+			command  string
+			rootIsIt bool
+		}{
+			{commandWithEnv("sleep 30", map[string]string{"REPOWIRE_X": "a b"}), true},
+			{"sleep 30", true},
+			{"true && sleep 30", false},
+		} {
+			script := filepath.Join(t.TempDir(), "repowire-rex-launch-test.sh")
+			if err := os.WriteFile(script, []byte(rexLaunchScript(c.command)), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command(sh, script)
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			proc := NewProcessControl()
+			var argv []string
+			for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+				if argv, _ = proc.Args(cmd.Process.Pid); len(argv) > 0 && filepath.Base(argv[0]) == "sleep" {
+					break
+				}
+				if !c.rootIsIt && len(argv) > 0 && strings.Contains(strings.Join(argv, " "), "sleep 30") {
+					break // the shell running the compound line
+				}
+			}
+			isIt := len(argv) > 0 && filepath.Base(argv[0]) == "sleep"
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+			if isIt != c.rootIsIt {
+				t.Errorf("%s %q: the launched process runs %q, root is the command: %v, want %v", sh, c.command, argv, isIt, c.rootIsIt)
+			}
+			if _, err := os.Stat(script); !os.IsNotExist(err) {
+				t.Errorf("%s %q: the script holding the launch env is still there: %v", sh, c.command, err)
+			}
+		}
 	}
-	if _, err := os.Stat(script); !os.IsNotExist(err) {
-		t.Fatalf("the script holding the launch env is still there: %v", err)
+}
+
+// Only a line that is certainly one simple command is exec'd directly;
+// anything that cannot be classified for certain goes through sh -c.
+func TestOnlyACertainlySimpleLineIsExecdDirectly(t *testing.T) {
+	for command, simple := range map[string]bool{
+		"codex --yolo":                             true,
+		"/opt/bin/claude --model opus-4":           true,
+		"env REPOWIRE_X='a b' codex":               true,
+		"claude --append-system-prompt 'be terse'": true,
+		"env A=1 B=x/y:z@w%v+u,t codex resume a-b": true,
+		"FOO=1 codex":                              false, // an assignment first
+		`codex "a b"`:                              false, // double quotes
+		"codex $HOME":                              false,
+		"codex ${X}":                               false,
+		"codex *.md":                               false, // a glob
+		"codex file?":                              false,
+		"codex [ab]":                               false,
+		"codex &":                                  false, // a trailing &
+		"codex\nrm -rf x":                          false, // a newline
+		"codex 'a\nb'":                             false,
+		"cd x && codex":                            false,
+		"codex; true":                              false,
+		"codex | tee log":                          false,
+		"codex > log":                              false,
+		"codex `id`":                               false,
+		"codex $(id)":                              false,
+		`codex a\ b`:                               false,
+		"'codex' x":                                false, // a quoted program
+		"codex 'unterminated":                      false,
+		"exec codex":                               false, // a shell word
+		"cd /tmp":                                  false,
+		"{ codex; }":                               false,
+		"":                                         false,
+		"   ":                                      false,
+		"codex ~/x":                                false, // tilde expansion
+	} {
+		if got := simpleCommand(command); got != simple {
+			t.Errorf("simpleCommand(%q) = %v, want %v", command, got, simple)
+		}
+	}
+}
+
+// A block rex says does not exist is gone, not unreadable: kill closes the
+// identity and restart takes its gone path (Codex review of #1487, round 6).
+func TestABlockRexSaysIsGoneIsGone(t *testing.T) {
+	const block, server = "block:01a27fb9-8a0b-7afc-9340-08e7336abbac", "unix:///run/rex/server.sock"
+	rex := fakeRexBin(t)
+	rex.set(t, rex.who, `{"endpoint":"`+server+`","started_at":"2026-12-17T00:28:32.321815Z"}`)
+	rex.set(t, rex.view, "")
+	if ev, err := rexEvidence(block); ev != nil || err != nil {
+		t.Fatalf("a block rex says is not found: %+v %v, want gone", ev, err)
+	}
+	socket := server
+	peer := &proto.Peer{PeerID: "repow-x", Backend: proto.AgentCodex, PaneID: &[]string{block}[0], TmuxSocket: &socket}
+	plug := NewRexContainer()
+	svc := NewSpawnService(plug, NewFileOwnership("test-host", plug.Probe), nil, nil)
+	if proof := svc.DestructivePaneProof(NewProcessControl(), peer); proof.OK || proof.Retryable {
+		t.Fatalf("proof for a gone block: %+v, want a plain refusal", proof)
+	}
+}
+
+// A proven rex block is closed only while the server instance its proof was
+// judged under still holds it, read again at the close (Codex review of
+// #1487, round 6).
+func TestARexBlockIsClosedOnlyUnderItsProvenInstance(t *testing.T) {
+	const block = "block:01a27fb9-8a0b-7afc-9340-08e7336abbac"
+	rex := fakeRexBin(t)
+	rex.set(t, rex.who, `{"endpoint":"unix:///run/rex/server.sock","started_at":"2026-12-17T00:28:32Z"}`)
+	plug := NewRexContainer()
+	svc := NewSpawnService(plug, NewFileOwnership("test-host", plug.Probe), nil, nil)
+	proven := plug.Probe(block)
+	if proven == nil {
+		t.Fatal("no evidence for the block")
+	}
+	rex.set(t, rex.who, `{"endpoint":"unix:///run/rex/server.sock","started_at":"2026-12-17T03:00:00Z"}`)
+	if svc.StopPlace(block, proven) || rex.closed() {
+		t.Fatal("closed a block a restarted server restored")
+	}
+	if svc.StopPlace(block, nil) || rex.closed() {
+		t.Fatal("closed a rex block with no proven instance")
+	}
+	rex.set(t, rex.who, `{"endpoint":"unix:///run/rex/server.sock","started_at":"2026-12-17T00:28:32Z"}`)
+	if !svc.StopPlace(block, proven) || !rex.closed() {
+		t.Fatal("did not close the block under the instance it was proven in")
+	}
+}
+
+// A reservation remembers the rex server instance it was made under, and a
+// launch under another one (rex restarted in between and restored a login
+// shell where the placeholder was) fails before writing anything into it
+// (Codex review of #1487, round 6).
+func TestARexLaunchRefusesABlockReservedUnderAnotherInstance(t *testing.T) {
+	t.Setenv("REPOWIRE_CACHE_DIR", t.TempDir())
+	const block = "block:01a27fb9-8a0b-7afc-9340-08e7336abbac"
+	rex := fakeRexBin(t)
+	rex.set(t, rex.who, `{"endpoint":"unix:///run/rex/server.sock","started_at":"2026-12-17T03:00:00Z"}`)
+	reserved := &PanePlacement{PaneID: block, Epoch: 1797500000}
+	_, err := NewRexContainer().Launch(SpawnConfig{Path: t.TempDir(), Circle: "c", Backend: proto.AgentCodex, Command: "codex", Reserved: reserved})
+	calls, _ := os.ReadFile(rex.calls)
+	if err == nil || !strings.Contains(err.Error(), "restarted") || strings.Contains(string(calls), "write") {
+		t.Fatalf("launch into a block reserved under another instance: %v; calls:\n%s", err, calls)
+	}
+}
+
+// Claude in channel mode registers only through the channel server, which
+// knows tmux panes only: a rex spawn of it is refused, as pi's is (Codex
+// review of #1487, round 6).
+func TestRexRefusesBackendsThatCannotRegisterABlock(t *testing.T) {
+	for _, cfg := range []SpawnConfig{
+		{Backend: proto.AgentClaudeCode, Command: "claude --dangerously-load-development-channels " + ClaudeChannelServer},
+		{Backend: proto.AgentPi, Command: "pi"},
+		{Backend: proto.AgentOpenCode, Command: "opencode"},
+	} {
+		_, err := NewRexContainer().Reserve(cfg)
+		var refusal *SpawnError
+		if !errors.As(err, &refusal) || refusal.Status != 422 {
+			t.Errorf("%s %q: %v, want 422", cfg.Backend, cfg.Command, err)
+		}
 	}
 }
 

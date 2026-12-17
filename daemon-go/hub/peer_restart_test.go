@@ -18,6 +18,7 @@ import (
 	"github.com/repowire/repowire/daemon-go/internal/statetest"
 	"github.com/repowire/repowire/daemon-go/peer"
 	"github.com/repowire/repowire/daemon-go/proto"
+	"github.com/repowire/repowire/daemon-go/rexcmd"
 	"github.com/repowire/repowire/daemon-go/service"
 	"github.com/repowire/repowire/daemon-go/state"
 )
@@ -40,6 +41,7 @@ type fakeRuntime struct {
 	dieAfter   time.Duration // >0: the runtime exits this long after SIGTERM
 	onTerm     func(pid int)
 	onLaunch   func(cfg service.SpawnConfig)
+	onReserve  func()
 }
 
 func (f *fakeRuntime) Kind() string { return "tmux" }
@@ -59,6 +61,9 @@ func (f *fakeRuntime) Reserve(cfg service.SpawnConfig) (service.PanePlacement, e
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.created = append(f.created, cfg)
+	if f.onReserve != nil {
+		f.onReserve()
+	}
 	f.evidence[f.nextPane] = &service.PlaceEvidence{PlaceID: f.nextPane, SessionName: "mesh", WindowID: "@3", Label: "mesh:work", RootPID: 900}
 	return service.PanePlacement{PaneID: f.nextPane, TmuxSession: "mesh:work", DisplayName: "proj"}, nil
 }
@@ -1129,5 +1134,62 @@ func TestRestartClosesTheBridgeSocketOnlyAfterLaunch(t *testing.T) {
 	}
 	if !connectedAtLaunch || tr.IsConnected(f.peer.PeerID) {
 		t.Fatalf("bridge socket connected at launch=%v after=%v; want open through exit, closed after launch", connectedAtLaunch, tr.IsConnected(f.peer.PeerID))
+	}
+}
+
+// A rex server restart between restart's proof and its close restores the
+// old block id with another process in it: restart re-reads the block's
+// server instance at the close and refuses, closing nothing (Codex review of
+// #1487, round 6). The proof's instance is the one the block was spawned in.
+func TestRestartDoesNotCloseARexBlockARestartedServerRestored(t *testing.T) {
+	f := newRestartFixture(t, nil)
+	const block, server = "block:01a27fb9-8a0b-7afc-9340-08e7336abbac", "unix:///run/rex/test-restart.sock"
+	dir := t.TempDir()
+	view, _ := os.ReadFile("../rexcmd/testdata/session.json")
+	proc, _ := os.ReadFile("../rexcmd/testdata/process.json")
+	who := filepath.Join(dir, "who.json")
+	writeWho := func(started string) {
+		if err := os.WriteFile(who, []byte(`{"endpoint":"`+server+`","started_at":"`+started+`"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeWho("2026-12-17T00:28:32Z")
+	for name, body := range map[string][]byte{"view.json": view, "proc.json": proc} {
+		if err := os.WriteFile(filepath.Join(dir, name), body, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	script := "#!/bin/sh\nd=" + dir + "\necho \"$*\" >> $d/calls.log\nfor a in \"$@\"; do case \"$a\" in\n whoami) cat $d/who.json; exit 0;;\n inspect) cat $d/view.json; exit 0;;\n process) cat $d/proc.json; exit 0;;\n block.close) exit 0;;\nesac; done\nexit 2\n"
+	if err := os.WriteFile(filepath.Join(dir, "rex"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("REX_BIN_DIR", dir)
+
+	// A Codex peer (no agent pid) the daemon spawned into the block.
+	socket := service.RexServerAddress()
+	if socket != server {
+		t.Fatalf("rex server %q, want the fake's", socket)
+	}
+	pane := block
+	f.peer.PaneID, f.peer.TmuxSocket, f.peer.AgentPID = &pane, &socket, nil
+	f.peer.Backend = proto.AgentCodex
+	f.writeCodexSession(t, "5e1f0c2a-0000-4000-8000-000000000001")
+	spawnedUnder, err := rexcmd.Started("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.h.spawn.svc.Ownership().MarkSpawned(service.LocalPane(block), spawnedUnder)
+	f.rt.onReserve = func() { writeWho("2026-12-17T03:00:00Z") } // rex restarts mid-restart
+
+	out := f.restart(t, RestartPeerRequest{})
+	f.rt.mu.Lock()
+	killed := append([]string(nil), f.rt.killed...)
+	f.rt.mu.Unlock()
+	calls, _ := os.ReadFile(filepath.Join(dir, "calls.log"))
+	if out.Outcome == "restarted" || strings.Contains(string(calls), "block.close") || slices.Contains(killed, block) {
+		t.Fatalf("restart closed the restored block: outcome %q failed %+v, killed %v", out.Outcome, out.Failed, killed)
+	}
+	if out.Failed == nil || out.Failed.Reason != "kill_pane_failed" {
+		t.Fatalf("restart = %+v, want it refused at the close (kill_pane_failed)", out)
 	}
 }

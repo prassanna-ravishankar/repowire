@@ -22,6 +22,10 @@ import (
 	"github.com/repowire/repowire/daemon-go/rexcmd"
 )
 
+// ClaudeChannelServer names the channel server in Claude's launch line when
+// setup's experimental channel transport is on.
+const ClaudeChannelServer = "server:repowire-channel"
+
 // rexPlaceholder is what a reserved block runs until Launch: it reads one
 // line, the path of a launch script, and runs it. A launch command can hold
 // a multi-kilobyte captured PATH, more than a terminal's line discipline
@@ -48,12 +52,29 @@ func (rexContainer) Kind() string { return "rex" }
 // window boundary asks for it (restart keeps the replacement beside the block
 // it replaces; a window circle is one rex tab, window-<uuid>), else in a new
 // tab of the circle's session.
-func (rexContainer) Reserve(cfg SpawnConfig) (PanePlacement, error) {
+func (c rexContainer) Reserve(cfg SpawnConfig) (PanePlacement, error) {
 	if cfg.Backend == proto.AgentPi || cfg.Backend == proto.AgentOpenCode {
 		// Their plugins name their place by $TMUX_PANE only, so in a rex
 		// block they would never register against it.
 		return PanePlacement{}, &SpawnError{Status: 422, Detail: string(cfg.Backend) + " cannot run in a rex block yet: its plugin knows only tmux panes. Spawn it with daemon.container: tmux."}
 	}
+	if cfg.Backend == proto.AgentClaudeCode && strings.Contains(cfg.Command, ClaudeChannelServer) {
+		// The channel server registers by $TMUX_PANE only, and in channel
+		// mode it is Claude's only registration.
+		return PanePlacement{}, &SpawnError{Status: 422, Detail: "Claude in channel mode (repowire setup --experimental-channels) cannot run in a rex block yet: the channel server knows only tmux panes. Spawn it with daemon.container: tmux."}
+	}
+	// Read before the block exists: a launch that later reads the same
+	// instance knows no restart replaced the placeholder in between.
+	epoch, err := rexcmd.Started("")
+	if err != nil {
+		return PanePlacement{}, fmt.Errorf("rex server identity unavailable: %w", err)
+	}
+	placement, err := c.reserve(cfg)
+	placement.Epoch = epoch
+	return placement, err
+}
+
+func (rexContainer) reserve(cfg SpawnConfig) (PanePlacement, error) {
 	name := filepath.Base(cfg.Path)
 	window := cfg.CircleBoundary == proto.CircleBoundaryWindow
 	if window && !proto.IsRexPlace(cfg.TargetPane) {
@@ -126,6 +147,11 @@ func (c rexContainer) Launch(cfg SpawnConfig) (SpawnResult, error) {
 	if err != nil {
 		return SpawnResult{}, fmt.Errorf("rex server identity unavailable: %w", err)
 	}
+	if epoch != placement.Epoch {
+		// The server restarted since the block was reserved: what holds its id
+		// now is a restored login shell, not the placeholder.
+		return SpawnResult{}, fmt.Errorf("the rex server restarted since block %s was reserved; not launching into the restored block", placement.PaneID)
+	}
 
 	script, err := os.CreateTemp("", "repowire-rex-launch-*.sh")
 	if err != nil {
@@ -148,13 +174,72 @@ func (c rexContainer) Launch(cfg SpawnConfig) (SpawnResult, error) {
 }
 
 // rexLaunchScript is the script the placeholder runs. It removes itself first
-// (it holds the launch env), then runs command as tmux's respawn-pane does,
-// through sh -c, with exec all the way: a simple command such as the agent's
-// launch line then replaces the shell and is the block's root process, which
-// restart signals when the peer reports no agent pid (Codex).
+// (it holds the launch env), then execs command, so the agent replaces the
+// script's shell and is the block's root process, which restart signals when
+// the peer reports no agent pid (Codex). Only a command that is certainly one
+// simple command is exec'd directly: no sh exec's the last command of sh -c
+// for certain (dash does not). Anything else runs as tmux's respawn-pane runs
+// it, through exec sh -c, where the agent may stay the shell's child.
 func rexLaunchScript(command string) string {
-	return "rm -f \"$0\"\nexec sh -c " + ShellQuote(command) + "\n"
+	line := "exec sh -c " + ShellQuote(command)
+	if simpleCommand(command) {
+		line = "exec " + command
+	}
+	return "rm -f \"$0\"\n" + line + "\n"
 }
+
+// simpleCommand reports whether command is certainly one simple command that
+// exec can run: words of plain characters (letters, digits and _./:@%+,=-)
+// or complete single-quoted strings, the first a plain program name, not an
+// assignment and not a shell word exec cannot run. Anything else (double
+// quotes, $, globs, backslashes, operators, redirections, newlines) is not.
+func simpleCommand(command string) bool {
+	var words []string
+	word, quoted, inQuote := "", false, false
+	for _, r := range command {
+		switch {
+		case inQuote:
+			if r == '\'' {
+				inQuote = false
+			} else if r == '\n' {
+				return false
+			}
+			word += string(r)
+		case r == '\'':
+			inQuote, quoted = true, true
+			word += string(r)
+		case r == ' ' || r == '\t':
+			if word != "" {
+				words = append(words, word)
+			}
+			word = ""
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', strings.ContainsRune("_./:@%+,=-", r):
+			word += string(r)
+		default:
+			return false
+		}
+		if len(words) == 0 && quoted {
+			return false // a quoted program name
+		}
+	}
+	if inQuote {
+		return false
+	}
+	if word != "" {
+		words = append(words, word)
+	}
+	return len(words) > 0 && !strings.Contains(words[0], "=") && !shellWords[words[0]]
+}
+
+// shellWords are the first words exec cannot run as a program: shell
+// keywords and builtins.
+var shellWords = func() map[string]bool {
+	m := map[string]bool{}
+	for _, w := range strings.Fields(". : [ ! { } alias bg break case cd command continue declare do done elif else esac eval exec exit export false fc fg fi for function getopts hash if in jobs kill let local newgrp printf pwd read readonly return select set shift source test then time times trap true type typeset ulimit umask unalias unset until wait while echo") {
+		m[w] = true
+	}
+	return m
+}()
 
 // Stop closes the block and ends what runs in it; true on success. Callers
 // prove ownership first. A circle's session the block leaves empty stays:
@@ -191,11 +276,11 @@ func rexEvidence(id string) (*PlaceEvidence, error) {
 		return nil, err
 	}
 	b, found, err := rexcmd.Inspect("", block)
+	if !found {
+		return nil, nil // rex says the block does not exist (with an error)
+	}
 	if err != nil {
 		return nil, err
-	}
-	if !found {
-		return nil, nil
 	}
 	epoch, err := rexcmd.Started("")
 	if err != nil {

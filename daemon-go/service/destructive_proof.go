@@ -168,6 +168,21 @@ func derefStr(s *string) string {
 	return *s
 }
 
+// StopPlace stops proven place id. A rex block is stopped only while the
+// server instance its proof was judged under (proven, the proof's Evidence)
+// still holds it, read again conclusively just before the close: a rex
+// restart since the proof restored another process under the id. Without
+// that reading it is not stopped. A tmux place stops as before.
+func (s *SpawnService) StopPlace(id string, proven *PlaceEvidence) bool {
+	if proto.IsRexBlock(id) {
+		ev, err := rexEvidence(id)
+		if err != nil || ev == nil || proven == nil || ev.Epoch != proven.Epoch {
+			return false
+		}
+	}
+	return s.Container().Stop(id)
+}
+
 // StopOutcome is what StopProven did: the proof it acted on, and whether the
 // proven place was stopped and forgotten.
 type StopOutcome struct {
@@ -188,7 +203,7 @@ func (s *SpawnService) StopProven(proc ProcessControl, p *proto.Peer, want strin
 		return StopOutcome{Proof: DestructiveProof{PaneID: proof.PaneID, TmuxSession: proof.TmuxSession, ErrCode: "pane_mismatch",
 			Hint: "The proven pane is not the one this stop was for; refusing."}}
 	}
-	if !proof.OK || proof.PaneID == "" || !s.Container().Stop(proof.PaneID) {
+	if !proof.OK || proof.PaneID == "" || !s.StopPlace(proof.PaneID, proof.Evidence) {
 		return StopOutcome{Proof: proof}
 	}
 	s.Ownership().Forget(LocalPane(proof.PaneID))

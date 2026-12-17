@@ -38,7 +38,7 @@ var execLookPath = exec.LookPath
 
 var claudeDefaultSpawnCommand = service.DefaultSpawnCommands[proto.AgentClaudeCode]
 
-const claudeChannelOptIn = "--dangerously-load-development-channels server:repowire-channel"
+const claudeChannelOptIn = "--dangerously-load-development-channels " + service.ClaudeChannelServer
 
 //go:embed assets/opencode.ts
 var opencodePlugin string

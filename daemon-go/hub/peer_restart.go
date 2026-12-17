@@ -763,7 +763,7 @@ func (h *Hub) runRestart(ctx context.Context, run *restartRun, plan *restartPlan
 			return
 		}
 	case "kill_pane":
-		if !svc.Container().Stop(plan.proof.PaneID) {
+		if !svc.StopPlace(plan.proof.PaneID, plan.proof.Evidence) {
 			unfence()
 			abandonReservation()
 			fail(restartStageExit, "kill_pane_failed", "tmux kill-pane failed for the verified pane "+plan.proof.PaneID, false)
@@ -800,7 +800,7 @@ func (h *Hub) runRestart(ctx context.Context, run *restartRun, plan *restartPlan
 			return
 		}
 		if plan.proof.PaneID != "" {
-			svc.Container().Stop(plan.proof.PaneID)                      // the runtime is gone; clear its leftover shell
+			svc.StopPlace(plan.proof.PaneID, plan.proof.Evidence)        // the runtime is gone; clear its leftover shell
 			svc.Ownership().Forget(service.LocalPane(plan.proof.PaneID)) // a proof is always the daemon's own server's
 			clienthooks.ClearPaneRuntimeState(service.LocalPane(plan.proof.PaneID))
 		}
