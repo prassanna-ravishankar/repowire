@@ -91,6 +91,14 @@ func TestMCPServesTheSkillsCatalog(t *testing.T) {
 	if _, ok := discover.Capabilities.Extensions[skills.Extension]; !ok || discover.Capabilities.Resources == nil || discover.Capabilities.Tools == nil {
 		t.Fatalf("discover capabilities = %+v", discover.Capabilities)
 	}
+	// tools/list_changed is sent (inline, on a stale-tool answer); resources
+	// never change (#1548).
+	if got, want := string(discover.Capabilities.Tools), `{"listChanged":true}`; got != want {
+		t.Errorf("discover tools = %s, want %s", got, want)
+	}
+	if got, want := string(discover.Capabilities.Resources), `{}`; got != want {
+		t.Errorf("discover resources = %s, want %s", got, want)
+	}
 
 	status, env = proxied(t, url, modernCall("skills/list", nil))
 	if status != http.StatusOK || env == nil {

@@ -162,7 +162,8 @@ describe("/mcp", () => {
 	it("initializes as the Go relay does", async () => {
 		const r = await mcp(testAuth, { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "1" } } }, bearer(newKey()));
 		expect(r.status).toBe(200);
-		expect((await r.json<{ result: unknown }>()).result).toEqual(golden.initialize);
+		// The Go capture, except that no list advertises listChanged (#1548).
+		expect((await r.json<{ result: unknown }>()).result).toEqual({ ...golden.initialize, capabilities: { ...golden.initialize.capabilities, tools: {} } });
 	});
 });
 
