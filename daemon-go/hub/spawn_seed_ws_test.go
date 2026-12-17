@@ -45,7 +45,7 @@ func TestHeldSeedArrivesOnThePeersFirstConnection(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(h.HandleWS))
 	defer srv.Close()
 
-	h.holdSpawnSeed(context.Background(), pane, "worker", proto.AgentClaudeCode, path, "mcp-http", "SEED: review PR 400")
+	h.holdSpawnSeed(context.Background(), pane, "worker", proto.AgentClaudeCode, path, "mcp-http", "SEED: review PR 400", true)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -107,7 +107,7 @@ func TestHeldSeedGoesBeforeTheQueuedFollowUp(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h.holdSpawnSeed(ctx, pane, "worker", proto.AgentClaudeCode, path, "mcp-http", "SEED: the brief")
+	h.holdSpawnSeed(ctx, pane, "worker", proto.AgentClaudeCode, path, "mcp-http", "SEED: the brief", true)
 	res, err := delivery.Notify(ctx, service.NotifyParams{FromPeer: "mcp-http", ToPeer: string(id), Text: "FOLLOW-UP: one more thing", BypassCircle: true})
 	if err != nil || !res.Queued() {
 		t.Fatalf("follow-up = %+v, %v; want it queued", res, err)

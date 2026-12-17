@@ -271,6 +271,10 @@ type NotifyParams struct {
 	// pending_first_turn peer must not wait behind the gate meant to hold other
 	// traffic until that seed has landed.
 	SkipSeedGate bool
+	// Brief marks the spawn's opening message, which the runtime takes as the
+	// task it was started for (proto.BriefKey). Only the hub's held spawn
+	// seed sets it: no HTTP or MCP request decodes into NotifyParams.Brief.
+	Brief bool
 	// CorrelationID marks this notify as a reply on an ask thread. Only the
 	// human inbox uses it (to thread the item); it never reaches a WS frame and
 	// never opens or closes an ask.
@@ -451,7 +455,7 @@ func (d *PeerDelivery) Notify(ctx context.Context, params NotifyParams) (_ Notif
 
 	hookDelivery, err := d.router.SendNotification(
 		ctx, SenderOf(from, params.FromPeer), target.PeerID, target.DisplayName,
-		proto.DisplayName(params.ToPeer), params.Text, params.Attachments, params.DeliveryID, MessageRef{ID: messageID(msg), Nudge: pull}, recall.Text,
+		proto.DisplayName(params.ToPeer), params.Text, params.Attachments, params.DeliveryID, MessageRef{ID: messageID(msg), Nudge: pull, Brief: params.Brief}, recall.Text,
 	)
 	if err != nil {
 		// A frame that may have reached the peer (its receipt lost with its
@@ -573,7 +577,7 @@ func (d *PeerDelivery) queueAsk(ctx context.Context, params DeliverAskParams, de
 		CorrelationID:     &cid,
 		Text:              params.Text,
 		Attachments:       attachments,
-		Metadata:          messageMetadata(msg, pull),
+		Metadata:          messageMetadata(msg, pull, false),
 	}, target)
 	var refused *DeliveryInjectionError
 	if errors.As(err, &refused) {
@@ -629,7 +633,7 @@ func (d *PeerDelivery) queueNotify(
 		ToPeerName:        string(target.DisplayName),
 		Text:              params.Text,
 		Attachments:       attachments,
-		Metadata:          messageMetadata(msg, pull),
+		Metadata:          messageMetadata(msg, pull, params.Brief),
 	}, target)
 	if err != nil {
 		return NotifyResult{}, err
@@ -705,14 +709,21 @@ func messageID(msg *state.PeerMessage) string {
 
 // messageMetadata carries msg's id on a queued delivery, so the replayed frame
 // names it too, and whether the queued text is only a nudge (pull), so its
-// replay does not count as the message read.
-func messageMetadata(msg *state.PeerMessage, pull bool) map[string]any {
-	if msg == nil {
+// replay does not count as the message read, and whether it is a spawn's
+// brief, which its replay still renders as one.
+func messageMetadata(msg *state.PeerMessage, pull, brief bool) map[string]any {
+	if msg == nil && !brief {
 		return nil
 	}
-	meta := map[string]any{"message_id": msg.ID}
-	if pull {
+	meta := map[string]any{}
+	if msg != nil {
+		meta["message_id"] = msg.ID
+	}
+	if pull && msg != nil {
 		meta[QueuedNudgeKey] = true
+	}
+	if brief {
+		meta[proto.BriefKey] = true
 	}
 	return meta
 }

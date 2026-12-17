@@ -40,11 +40,14 @@ const spawnSender = "repowire:spawn"
 
 type heldSeed struct {
 	pane, name, from, text string
-	backend                proto.AgentType
-	path                   string
-	until                  time.Time
-	notice, expiry         *time.Timer
-	stopOnShutdown         func() bool
+	// brief: the spawn's opening message, delivered as the runtime's task.
+	// A restart's message is not one.
+	brief          bool
+	backend        proto.AgentType
+	path           string
+	until          time.Time
+	notice, expiry *time.Timer
+	stopOnShutdown func() bool
 }
 
 func (s *heldSeed) stop() {
@@ -78,9 +81,11 @@ func (s *spawnSeeds) held(pane string) *heldSeed {
 }
 
 // holdSpawnSeed keeps text for the runtime spawned on pane (backend, path). A
-// message held earlier for the same pane is replaced.
-func (h *Hub) holdSpawnSeed(ctx context.Context, pane, name string, backend proto.AgentType, path, from, text string) {
-	seed := &heldSeed{pane: pane, name: name, backend: backend, path: service.NormPath(path), from: from, text: text, until: time.Now().Add(spawnSeedHold)}
+// message held earlier for the same pane is replaced. brief marks a spawn's
+// opening message: it is delivered once, as the task the runtime was started
+// for.
+func (h *Hub) holdSpawnSeed(ctx context.Context, pane, name string, backend proto.AgentType, path, from, text string, brief bool) {
+	seed := &heldSeed{pane: pane, name: name, backend: backend, path: service.NormPath(path), from: from, text: text, brief: brief, until: time.Now().Add(spawnSeedHold)}
 	seed.notice = time.AfterFunc(spawnSeedNotice, func() { h.seedNotConnected(ctx, seed) })
 	seed.expiry = time.AfterFunc(spawnSeedHold, func() { h.seedExpired(ctx, seed) })
 	// A daemon shutting down releases what it holds.
@@ -169,7 +174,7 @@ func (h *Hub) seedConnected(ctx context.Context, id proto.PeerID) {
 // for that peer still waits behind it.
 func (h *Hub) deliverHeldSeed(ctx context.Context, seed *heldSeed, p proto.Peer) {
 	res, err := h.ask.delivery.Notify(ctx, service.NotifyParams{
-		FromPeer: seed.from, ToPeer: string(p.PeerID), Text: seed.text, BypassCircle: true, SkipSeedGate: true,
+		FromPeer: seed.from, ToPeer: string(p.PeerID), Text: seed.text, BypassCircle: true, SkipSeedGate: true, Brief: seed.brief,
 	})
 	payload := map[string]any{"pane_id": seed.pane, "peer_id": string(p.PeerID), "peer_name": string(p.DisplayName), "from_peer": seed.from}
 	if err != nil {

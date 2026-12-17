@@ -39,7 +39,7 @@ const (
 
 // hold holds a seed for the runtime a spawn launched on pane.
 func (r *seedRig) hold(ctx context.Context, pane, name, text string) {
-	r.h.holdSpawnSeed(ctx, pane, name, seedBackend, seedPath, "alpha", text)
+	r.h.holdSpawnSeed(ctx, pane, name, seedBackend, seedPath, "alpha", text, true)
 }
 
 // register puts a peer on pane and connects it, as HandleWS would.

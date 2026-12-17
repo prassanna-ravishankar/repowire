@@ -238,6 +238,8 @@ type PendingDelivery struct {
 	// Question marks an ask row that is a structured question, so its
 	// reader shows the option_id form of the reply hint.
 	Question bool `json:"question,omitempty"`
+	// Brief marks a spawn's opening message (proto.BriefKey).
+	Brief bool `json:"brief,omitempty"`
 }
 
 // PendingDeliveriesResponse mirrors asks.py PendingDeliveriesResponse.
@@ -370,6 +372,7 @@ func (h *Hub) pendingDelivery(d state.QueuedDelivery) PendingDelivery {
 		ExpiresAt:     d.ExpiresAt,
 		MessageID:     queuedMessageID(d),
 		Question:      h.queuedQuestion(d),
+		Brief:         d.Metadata[proto.BriefKey] == true,
 	}
 }
 

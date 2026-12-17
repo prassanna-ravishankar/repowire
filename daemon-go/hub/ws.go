@@ -1136,5 +1136,8 @@ func (h *Hub) queuedFrame(ctx context.Context, id proto.PeerID, toName proto.Dis
 	if mid := queuedMessageID(d); mid != "" {
 		frame["message_id"] = mid
 	}
+	if brief, _ := d.Metadata[proto.BriefKey].(bool); brief {
+		frame[proto.BriefKey] = true
+	}
 	return frame, true
 }
