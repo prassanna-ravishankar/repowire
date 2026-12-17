@@ -182,14 +182,14 @@ func TestPaneLookupPathNamesTheServerByPlug(t *testing.T) {
 func TestRexSessionCircle(t *testing.T) {
 	long := strings.Repeat("a", 63) + " b"
 	for label, want := range map[string]string{
-		"mesh":          "mesh",
-		"Client Work":   "Client-Work",
-		"  a / b  ":     "a-b",
-		"proj.v2_x-y":   "proj.v2_x-y",
-		"café":          "caf",
-		"日本":            "",
-		"":              "",
-		"-lead-":        "lead",
+		"mesh":        "mesh",
+		"Client Work": "Client-Work",
+		"  a / b  ":   "a-b",
+		"proj.v2_x-y": "proj.v2_x-y",
+		"café":        "caf",
+		"日本":          "",
+		"":            "",
+		"-lead-":      "-lead-", " lead ": "lead",
 		long:            strings.Repeat("a", 63),
 		"x" + long[:63]: "x" + strings.Repeat("a", 63),
 	} {

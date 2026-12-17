@@ -180,6 +180,9 @@ func (h *Hub) registerPeerImpl(r *http.Request, req RegisterPeerRequest, persist
 			return RegisterResponse{}, v.status, v.detail
 		}
 		circle, role = v.circle, v.role
+		if v.locator != "" {
+			req.TmuxSession = &v.locator
+		}
 		circleSource = "tmux"
 		if h.spawn.boundary == proto.CircleBoundaryWindow {
 			circleSource = "tmux_window"
@@ -304,10 +307,13 @@ func validCircleSource(source string) bool {
 // with its detail and, for a proof refusal, the proof's code.
 type paneVerdict struct {
 	circle string
-	role   proto.PeerRole
-	status int
-	detail string
-	code   string
+	// locator is the place's live label ("session:window"), which replaces
+	// the one a client cached: a rename since leaves that stale (#1493).
+	locator string
+	role    proto.PeerRole
+	status  int
+	detail  string
+	code    string
 }
 
 func (h *Hub) verifiedPaneIdentity(pane proto.Pane, backend proto.AgentType, path, requestedCircle string, requestedRole proto.PeerRole) paneVerdict {
@@ -350,7 +356,7 @@ func (h *Hub) verifiedPaneIdentity(pane proto.Pane, backend proto.AgentType, pat
 	if requestedRole != "" && requestedRole != role {
 		return paneVerdict{status: http.StatusForbidden, detail: "pane-backed runtime registration role contradicts pane evidence"}
 	}
-	return paneVerdict{circle: circle, role: role, status: http.StatusOK}
+	return paneVerdict{circle: circle, locator: proof.Evidence.Label, role: role, status: http.StatusOK}
 }
 
 // persistBinding records the session-binding observation and mints a birth

@@ -179,6 +179,20 @@ func (p Pane) LookupPath() string {
 	return path
 }
 
+// validCircleID reports whether s matches ^[a-zA-Z0-9._-]+$ within 64
+// characters, the daemon's rule for a circle id.
+func validCircleID(s string) bool {
+	if s == "" || len(s) > 64 {
+		return false
+	}
+	for _, r := range s {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '.' || r == '_' || r == '-') {
+			return false
+		}
+	}
+	return true
+}
+
 // RexSessionCircle is the circle a rex session's label names under the
 // session boundary: the label itself when it is a valid circle id, else the
 // label with each run of other characters made one "-" (rex accepts labels
@@ -188,6 +202,9 @@ func (p Pane) LookupPath() string {
 // rename handling and spawn's session lookup all derive it here, so they
 // agree (#1493).
 func RexSessionCircle(label string) string {
+	if validCircleID(label) {
+		return label // a valid id is its own circle, even with "-" at an end
+	}
 	var b strings.Builder
 	dash := false
 	for _, r := range label {

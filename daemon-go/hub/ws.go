@@ -207,6 +207,9 @@ func (h *Hub) HandleWS(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		circle, role = v.circle, v.role
+		if v.locator != "" {
+			cf.TmuxSession = &v.locator
+		}
 		circleSource = "tmux"
 		if h.spawn.boundary == proto.CircleBoundaryWindow {
 			circleSource = "tmux_window"

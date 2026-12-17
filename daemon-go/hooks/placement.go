@@ -66,7 +66,7 @@ func detectTmux(pane proto.Pane) placement {
 func detectRex(pane proto.Pane) placement {
 	p := placement{Kind: "rex", PaneID: pane.ID, Pane: pane}
 	if b, found, err := rexcmd.Inspect(pane.Socket, pane.ID); found && err == nil {
-		p.SessionName, p.WindowID = proto.RexSessionCircle(b.SessionLabel), b.WindowID
+		p.SessionName, p.WindowID = b.SessionLabel, b.WindowID
 		if b.SessionLabel != "" && b.WindowLabel != "" {
 			p.Label = b.SessionLabel + ":" + b.WindowLabel
 		}
@@ -76,6 +76,9 @@ func detectRex(pane proto.Pane) placement {
 
 // circle is the place's circle under boundary.
 func (p placement) circle(boundary proto.CircleBoundary) string {
+	if p.Kind == "rex" && boundary == proto.CircleBoundarySession {
+		return proto.RexSessionCircle(p.SessionName) // as the daemon's PlaceEvidence.Circle
+	}
 	return proto.TmuxCircle(boundary, p.SessionName, p.WindowID)
 }
 

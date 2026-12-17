@@ -298,12 +298,13 @@ func TestAPaneHookReconnectsIntoItsPanesCircle(t *testing.T) {
 	for _, remembered := range []string{"old-name", "Client Work"} {
 		fields := hookFields(&epoch)
 		fields["circle"] = remembered
+		fields["tmux_session"] = remembered + ":old-tab" // the locator it cached
 		resp, conn := s.connect(t, "%40", 901, string(id), fields)
 		if resp["type"] != "connected" {
 			t.Fatalf("reconnect remembering %q = %v", remembered, resp)
 		}
-		if p, _ := s.h.reg.GetPeer(id); p.Circle != "1" {
-			t.Fatalf("reconnect remembering %q put the peer in %q", remembered, p.Circle)
+		if p, _ := s.h.reg.GetPeer(id); p.Circle != "1" || p.TmuxSession == nil || *p.TmuxSession != "1:work" {
+			t.Fatalf("reconnect remembering %q: circle %q, locator %v; want the pane's live ones", remembered, p.Circle, p.TmuxSession)
 		}
 		_ = conn.Close(websocket.StatusNormalClosure, "")
 	}

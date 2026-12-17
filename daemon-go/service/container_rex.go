@@ -114,7 +114,7 @@ func (rexContainer) reserve(cfg SpawnConfig) (PanePlacement, error) {
 	// with one label, and two spawns into a new circle would each make one.
 	rexCircles.Lock()
 	defer rexCircles.Unlock()
-	session, labels, err := rexSession(cfg.Circle)
+	session, label, labels, err := rexSession(cfg.Circle)
 	if err != nil {
 		return PanePlacement{}, err
 	}
@@ -128,7 +128,12 @@ func (rexContainer) reserve(cfg SpawnConfig) (PanePlacement, error) {
 	if err != nil {
 		return PanePlacement{}, fmt.Errorf("rex open tab in %s: %w", cfg.Circle, err)
 	}
-	return PanePlacement{PaneID: id, TmuxSession: cfg.Circle + ":" + name, DisplayName: name}, nil
+	if label == "" {
+		label = cfg.Circle // the session rex just made, labelled the circle
+	}
+	// The locator is the session's own label, as the probe reads it back
+	// (ownership is proven against it), not the circle it names (#1493).
+	return PanePlacement{PaneID: id, TmuxSession: label + ":" + name, DisplayName: name}, nil
 }
 
 // Launch hands the reserved block's placeholder a script that runs the
@@ -319,7 +324,7 @@ func rexEvidence(id string) (*PlaceEvidence, error) {
 		Epoch:       epoch,
 		Kind:        "rex",
 		PlaceID:     block,
-		SessionName: proto.RexSessionCircle(b.SessionLabel), // the circle, as the hook derives it
+		SessionName: b.SessionLabel, // raw, as ownership records it; Circle derives the circle
 		WindowID:    b.WindowID,
 		Label:       b.SessionLabel + ":" + b.WindowLabel,
 		CurrentPath: b.Cwd,
@@ -327,14 +332,14 @@ func rexEvidence(id string) (*PlaceEvidence, error) {
 	}, nil
 }
 
-// rexSession is the id of the session whose circle is circle ("" when there
-// is none) and the labels of its tabs: the session labelled circle, else one
+// rexSession is the id and label of the session whose circle is circle (""
+// when there is none) and the labels of its tabs: the session labelled circle, else one
 // whose label names circle (proto.RexSessionCircle), as "Client Work" names
 // Client-Work.
-func rexSession(circle string) (string, map[string]struct{}, error) {
+func rexSession(circle string) (string, string, map[string]struct{}, error) {
 	out, err := rexcmd.Output("", "ls", "--json")
 	if err != nil {
-		return "", nil, fmt.Errorf("rex ls: %w", err)
+		return "", "", nil, fmt.Errorf("rex ls: %w", err)
 	}
 	var list struct {
 		Sessions []struct {
@@ -343,7 +348,7 @@ func rexSession(circle string) (string, map[string]struct{}, error) {
 		} `json:"sessions"`
 	}
 	if err := json.Unmarshal(out, &list); err != nil {
-		return "", nil, fmt.Errorf("rex ls: %w", err)
+		return "", "", nil, fmt.Errorf("rex ls: %w", err)
 	}
 	match := -1
 	for i, s := range list.Sessions {
@@ -372,9 +377,9 @@ func rexSession(circle string) (string, map[string]struct{}, error) {
 				}
 			}
 		}
-		return s.SessionID, labels, nil
+		return s.SessionID, s.Label, labels, nil
 	}
-	return "", nil, nil
+	return "", "", nil, nil
 }
 
 // rexBlockID reads the first block id from a rex creation result (`run`,

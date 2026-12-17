@@ -431,19 +431,40 @@ func TestRexCirclesAreValidCircleIDs(t *testing.T) {
 	if err != nil || ev == nil {
 		t.Fatalf("evidence: %+v %v", ev, err)
 	}
-	if ev.SessionName != "Client-Work" || ev.Circle(proto.CircleBoundarySession) != "Client-Work" || ev.Label != "Client Work:project" {
+	if ev.SessionName != "Client Work" || ev.Circle(proto.CircleBoundarySession) != "Client-Work" || ev.Label != "Client Work:project" {
 		t.Fatalf("evidence circle %q, label %q", ev.Circle(proto.CircleBoundarySession), ev.Label)
 	}
 
 	rex.set(t, filepath.Join(rex.dir, "ls.json"), `{"sessions":[{"session_id":"session:a","label":"Client Work"},{"session_id":"session:b","label":"Client-Work"}]}`)
-	if id, _, err := rexSession("Client-Work"); err != nil || id != "session:b" {
+	if id, label, _, err := rexSession("Client-Work"); err != nil || id != "session:b" || label != "Client-Work" {
 		t.Fatalf("exact label: session %q, %v", id, err)
 	}
 	rex.set(t, filepath.Join(rex.dir, "ls.json"), `{"sessions":[{"session_id":"session:a","label":"Client Work"}]}`)
-	if id, _, err := rexSession("Client-Work"); err != nil || id != "session:a" {
+	if id, label, _, err := rexSession("Client-Work"); err != nil || id != "session:a" || label != "Client Work" {
 		t.Fatalf("named label: session %q, %v", id, err)
 	}
-	if id, _, err := rexSession("other"); err != nil || id != "" {
+	if id, _, _, err := rexSession("other"); err != nil || id != "" {
 		t.Fatalf("no session: %q, %v", id, err)
+	}
+}
+
+// Ownership of a rex block is proven against the session's raw label, which
+// the rename handler records: a session renamed to "Client Work" keeps its
+// record, and its circle is Client-Work (#1493 review).
+func TestARexRecordSurvivesALabelThatIsNoCircleID(t *testing.T) {
+	t.Setenv("REPOWIRE_CONFIG_DIR", t.TempDir())
+	path := t.TempDir()
+	const block = "block:01a27fb9-8a0b-7afc-9340-08e7336abbac"
+	ev := &PlaceEvidence{Kind: "rex", PlaceID: block, SessionName: "Client Work", WindowID: "window:01a27fb9-8a2d-7ed8-9da4-aa8b12a6e85c",
+		Label: "Client Work:proj", CurrentPath: path, RootPID: 900, Epoch: 1}
+	own := NewFileOwnership("test-host", func(proto.Pane) (*PlaceEvidence, error) { return ev, nil })
+	own.Record(OwnershipRecord{PaneID: block, Path: path, Backend: string(proto.AgentClaudeCode), Circle: "Client-Work",
+		Role: string(proto.RoleOrchestrator), TmuxSession: "Client Work:proj", Machine: "test-host", ServerEpoch: 1})
+	proof := own.ValidateBootstrap(proto.Pane{ID: block})
+	if !proof.OK || proof.Record == nil || proof.Record.Role != string(proto.RoleOrchestrator) {
+		t.Fatalf("proof = %+v", proof)
+	}
+	if got := proof.Evidence.Circle(proto.CircleBoundarySession); got != "Client-Work" {
+		t.Fatalf("circle = %q", got)
 	}
 }
