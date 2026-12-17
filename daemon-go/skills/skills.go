@@ -125,6 +125,9 @@ func frontmatter(fsys fs.FS, name string) (map[string]any, error) {
 	if err != nil {
 		return nil, fmt.Errorf("skill %s: %w", name, err)
 	}
+	// Read with LF line ends, so a CRLF checkout parses too; the file's
+	// bytes, digest and size stay as they are.
+	data = bytes.ReplaceAll(data, []byte("\r\n"), []byte("\n"))
 	rest, ok := bytes.CutPrefix(data, []byte("---\n"))
 	block, _, closed := bytes.Cut(rest, []byte("\n---\n"))
 	if !ok || !closed {

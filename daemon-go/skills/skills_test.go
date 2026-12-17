@@ -1,6 +1,7 @@
 package skills
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"io/fs"
@@ -90,11 +91,20 @@ func TestACatalogRefusesASkillTheExtensionWouldReject(t *testing.T) {
 		"x/references/a.txt": {Data: []byte("a")},
 		"x/img/blob":         {Data: []byte{0xff, 0xfe, 0x00}},
 		"x/notes #1.md":      {Data: []byte("n")},
+		"crlf/SKILL.md":      {Data: []byte("---\r\nname: crlf\r\ndescription: d\r\n---\r\nbody\r\n")},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := c.Skills[0]
+	s, ok := c.Skill("skill://x/SKILL.md")
+	if !ok {
+		t.Fatalf("skill x missing: %+v", c.Skills)
+	}
+	// A CRLF SKILL.md parses, and is served as its own bytes.
+	crlf, ok := c.Skill("skill://crlf/SKILL.md")
+	if !ok || crlf.Frontmatter["name"] != "crlf" || !bytes.Contains(c.Files["skill://crlf/SKILL.md"].Data, []byte("\r\n")) {
+		t.Fatalf("a CRLF skill = %+v", crlf)
+	}
 	if f, ok := c.Files["skill://x/notes%20%231.md"]; !ok || f.Name != "x/notes #1.md" {
 		t.Fatalf("a file name that needs escaping: %v", c.Files)
 	}
