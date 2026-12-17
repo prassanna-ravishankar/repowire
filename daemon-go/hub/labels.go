@@ -28,13 +28,18 @@ type labelMemo struct {
 // bob-claude-code@desk. Storing remote_label with the record closes it.
 func (h *Hub) peerLabels(ctx context.Context) map[string]proto.Label {
 	var local []proto.LabelPeer
-	human, _ := h.humanPeer()
+	human, humanName := h.humanPeer()
+	humanKey := proto.LabelKey(string(humanName))
 	if h.reg != nil {
 		for _, p := range h.reg.GetAllPeers() {
 			if p.PeerID == human || p.Role == proto.RoleHuman || proto.IsInboxSurface(p) {
 				continue
 			}
-			local = append(local, proto.LabelPeer{ID: string(p.PeerID), Name: string(p.DisplayName), Orchestrator: p.Role == proto.RoleOrchestrator, Title: peer.NativeName(p)})
+			title := peer.NativeName(p)
+			if humanKey != "" && proto.LabelKey(title) == humanKey {
+				title = "" // no agent reads as the human, by the name the human chose either
+			}
+			local = append(local, proto.LabelPeer{ID: string(p.PeerID), Name: string(p.DisplayName), Orchestrator: p.Role == proto.RoleOrchestrator, Title: title})
 		}
 	}
 	out := proto.Labels(local)

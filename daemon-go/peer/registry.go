@@ -1639,10 +1639,19 @@ func (r *Registry) ApplyNativeName(ctx context.Context, id proto.PeerID, native 
 		ps.peer.Metadata = map[string]any{}
 	}
 	ps.peer.Metadata[nativeNameKey] = native
+	was := ps.peer.DisplayName
 	base := NormalizeDisplayName(native)
 	name := base
 	for suffix := 2; !r.renameLocked(ctx, ps, name); suffix++ {
 		name = proto.DisplayName(fmt.Sprintf("%s-%d", base, suffix))
+	}
+	if name == was {
+		// The address stayed, so renameLocked said nothing, yet the label a
+		// person reads comes from the native name and has changed ("Fix the
+		// login flow" to "Fix: the login flow"). Open rosters refresh on
+		// peer_updated.
+		r.appendEvent(ctx, Event{Type: "peer_updated", Timestamp: time.Now().UTC(), PeerID: id, PeerName: name, SessionID: id,
+			Payload: map[string]any{"native_name": native}})
 	}
 	return name, true
 }

@@ -73,10 +73,15 @@ func TestTitleLabel(t *testing.T) {
 		{"Отчёт: экспорт в PDF", "Отчёт: экспорт в PDF"},
 		{"  Fix   the\tlogin\nflow ", "Fix the login flow"},
 		{"zero\u200bwidth\u202e override", "zerowidth override"},
-		{"repowire-5c", ""},    // a runtime's default name is an address
-		{"backend", ""},        // so is a one-word name
-		{"Orchestrator", ""},   // never reads as the coordinating agent
-		{"HUMAN", ""},          // nor as the human
+		{"repowire-5c", ""},   // a runtime's default name is an address
+		{"backend", ""},       // so is a one-word name
+		{"Orchestrator", ""},  // never reads as the coordinating agent
+		{"HUMAN", ""},         // nor as the human
+		{"Orchestrator.", ""}, // punctuation and spacing do not get past that
+		{"( human )", ""},
+		{"You!", ""},
+		{"Telegram:", ""},
+		{"Telegram: approve the plan", "Telegram: approve the plan"}, // a title that only starts so is a title
 		{"@telegram says", ""}, // nor as a handle
 		{"", ""},
 		{" \n ", ""},
@@ -109,6 +114,14 @@ func TestLabelsReadTheSessionTitle(t *testing.T) {
 	for id, w := range want {
 		if got[id] != w {
 			t.Errorf("label of %s = %+v, want %+v", id, got[id], w)
+		}
+	}
+}
+
+func TestLabelKey(t *testing.T) {
+	for in, want := range map[string]string{"Orchestrator.": "orchestrator", " Human (me) ": "humanme", "Отчёт № 5": "отчёт5", "…": ""} {
+		if got := LabelKey(in); got != want {
+			t.Errorf("LabelKey(%q) = %q, want %q", in, got, want)
 		}
 	}
 }

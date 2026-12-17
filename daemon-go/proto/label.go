@@ -62,17 +62,32 @@ type LabelPeer struct {
 // titleLabelMax bounds a label taken from a session title, in runes.
 const titleLabelMax = 80
 
-// reservedLabels are labels no session title may claim: they read as the
-// coordinating agent or as the human and its surfaces.
-var reservedLabels = map[string]bool{"orchestrator": true, "human": true, "dashboard": true, "telegram": true, "slack": true}
+// reservedLabels are labels no session title may claim, as label keys
+// (LabelKey): they read as the coordinating agent, or as the human and its
+// surfaces ("You" is how every surface names the human). The human's own name
+// is reserved by the caller, which knows it.
+var reservedLabels = map[string]bool{"orchestrator": true, "human": true, "you": true, "dashboard": true, "telegram": true, "slack": true}
+
+// LabelKey reduces a label to its lower-cased letters and digits, so two
+// labels that differ only in case, spacing or punctuation ("Orchestrator.",
+// "ORCHESTRATOR", " orchestrator ") compare equal.
+func LabelKey(label string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			return unicode.ToLower(r)
+		}
+		return -1
+	}, label)
+}
 
 // TitleLabel is the label a session title gives, or "" when the label should
 // come from the display name instead. Whitespace runs collapse to one space,
 // control and other non-printing runes are dropped, and the text is cut to
 // titleLabelMax runes. A title that is already an address (only letters,
 // digits, '.', '_' and '-' of ASCII, as a runtime's default session name is)
-// keeps reading through FriendlyName. A title that starts like a handle or
-// reads as the orchestrator or the human gives no label.
+// keeps reading through FriendlyName. A title that starts like a handle, or
+// whose letters and digits alone read as the orchestrator or the human
+// ("Orchestrator.", "(human)"), gives no label.
 func TitleLabel(title string) string {
 	text := strings.Join(strings.FieldsFunc(title, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }), " ")
 	text = strings.Map(func(r rune) rune {
@@ -82,7 +97,7 @@ func TitleLabel(title string) string {
 		return r
 	}, text)
 	text = strings.TrimSpace(text)
-	if text == "" || strings.HasPrefix(text, "@") || reservedLabels[strings.ToLower(text)] {
+	if text == "" || strings.HasPrefix(text, "@") || reservedLabels[LabelKey(text)] {
 		return ""
 	}
 	address := true
