@@ -14,7 +14,7 @@ import (
 // failed to inject it.
 var askAccepted = map[string]bool{
 	"pane_injected": true, "thread_input_accepted": true, "inbox_stored": true,
-	"remote_delivered": true, state.QueueDequeued: true,
+	"remote_delivered": true,
 }
 
 // askAssigned are the stages that hand an ask to a holder.
@@ -61,6 +61,8 @@ func (h *Hub) lostAskCopies(ctx context.Context, asks []*service.Ask) (map[strin
 // the ask's stages (seq order): the last since the holder's assignment;
 // service.AskTaken when a stage since then shows the holder took it (an
 // accept, or a reminder that reached it); "" when neither is recorded.
+// A dequeue is a take unless a failed drop of the same delivery follows it:
+// a drain that found its peer unable to take input drops what it dequeued.
 func lostCopy(rows []state.TraceRow, holder string) string {
 	from := 0
 	for i, r := range rows {
@@ -68,21 +70,37 @@ func lostCopy(rows []state.TraceRow, holder string) string {
 			from = i
 		}
 	}
-	lost := ""
+	lost, dequeued := "", map[string]bool{}
 	for _, r := range rows[from:] {
 		if r.PeerID != holder {
 			continue
 		}
 		switch {
+		case r.Stage == state.QueueDequeued:
+			dequeued[r.DeliveryID] = true
 		case askAccepted[r.Stage], r.Stage == "websocket_sent" && r.Detail["transport"] != "deferred",
 			r.Stage == "reminded" && r.Status == "delivered": // its reminder reached it
 			return service.AskTaken
 		case r.Stage == state.QueueExpired, r.Stage == state.QueueLost,
-			r.Stage == state.QueueDropped && r.Detail["reason"] == "queue_cap":
+			r.Stage == state.QueueDropped && failedDrop(r):
+			if r.Stage == state.QueueDropped {
+				delete(dequeued, r.DeliveryID)
+			}
 			lost = r.Stage
 		}
 	}
+	if len(dequeued) > 0 {
+		return service.AskTaken
+	}
 	return lost
+}
+
+// failedDrop says a dropped copy failed to reach its holder (a full queue,
+// or a holder that cannot take input: state.FailedDrop), as opposed to one
+// dropped because its ask closed or moved (#1523).
+func failedDrop(r state.TraceRow) bool {
+	reason, _ := r.Detail["reason"].(string)
+	return state.FailedDrop[reason]
 }
 
 // recordUndelivered records a new warning on the ask's trace: an

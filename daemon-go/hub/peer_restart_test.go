@@ -1192,6 +1192,8 @@ func rexRestartFixture(t *testing.T, commands map[proto.AgentType]string, backen
 		t.Fatal(err)
 	}
 	t.Setenv("REX_BIN_DIR", dir)
+	service.ResetRexServerAddress()
+	t.Cleanup(service.ResetRexServerAddress)
 	socket := service.RexServerAddress()
 	if socket != server {
 		t.Fatalf("rex server %q, want the fake's", socket)

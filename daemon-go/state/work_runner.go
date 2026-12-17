@@ -10,6 +10,7 @@ package state
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 )
@@ -44,6 +45,10 @@ var attemptTerminalStatuses = map[string]struct{}{
 // (delivered/failed/unavailable/cancelled). Returns (nil,nil) when the work or
 // the attempt id is unknown. Mirrors SQLiteWorkStore.update_attempt.
 func (s *Store) UpdateAttempt(ctx context.Context, workID, attemptID string, u AttemptUpdate) (*TrackedWork, error) {
+	return moving(func() (*TrackedWork, error) { return s.updateAttemptOnce(ctx, workID, attemptID, u) })
+}
+
+func (s *Store) updateAttemptOnce(ctx context.Context, workID, attemptID string, u AttemptUpdate) (*TrackedWork, error) {
 	existing, err := s.GetWork(ctx, workID)
 	if err != nil {
 		return nil, err
@@ -98,11 +103,11 @@ func (s *Store) UpdateAttempt(ctx context.Context, workID, attemptID string, u A
 	curAttempt, _ := runner["current_attempt_id"].(string)
 	if curAttempt != attemptID {
 		// Not the current attempt: persist provenance only, no state cascade.
-		_, err := s.db.ExecContext(ctx,
+		err := s.casExec(ctx,
 			`UPDATE tracked_work SET provenance_json = ?, updated_at = ? WHERE work_id = ?`,
-			dumpJSONObject(provenance), nowISO(), workID)
+			existing, dumpJSONObject(provenance), nowISO(), workID)
 		if err != nil {
-			return nil, fmt.Errorf("update attempt %s/%s: %w", workID, attemptID, err)
+			return nil, wrapWorkErr(err, "update attempt %s", workID+"/"+attemptID)
 		}
 		return s.GetWork(ctx, workID)
 	}
@@ -154,7 +159,7 @@ func (s *Store) UpdateAttempt(ctx context.Context, workID, attemptID string, u A
 	if u.Error != nil {
 		errObj = u.Error
 	}
-	if err := s.replaceWorkJSON(ctx, workID, replaceWorkArgs{
+	if err := s.replaceWorkJSON(ctx, existing, replaceWorkArgs{
 		State:          st,
 		StateReason:    reason,
 		Phase:          phase,
@@ -213,7 +218,7 @@ func (s *Store) RecoverStaleDispatching(ctx context.Context, now string) ([]*Tra
 		runner["last_error"] = map[string]any{"reason": "runner_interrupted"}
 		runner["current_attempt_id"] = attemptID
 		provenance["runner"] = runner
-		if err := s.replaceWorkJSON(ctx, work.WorkID, replaceWorkArgs{
+		err := s.replaceWorkJSON(ctx, work, replaceWorkArgs{
 			State:          "unavailable",
 			StateReason:    ptrStr("runner_interrupted"),
 			Phase:          ptrStr("runner_interrupted"),
@@ -222,7 +227,11 @@ func (s *Store) RecoverStaleDispatching(ctx context.Context, now string) ([]*Tra
 			Provenance:     provenance,
 			Error:          map[string]any{"reason": "runner_interrupted"},
 			CompletedAt:    ptrStr(now),
-		}); err != nil {
+		})
+		if errors.Is(err, errWorkChanged) {
+			continue // it moved on (delivered, cancelled) since the list
+		}
+		if err != nil {
 			return nil, err
 		}
 		refreshed, err := s.GetWork(ctx, work.WorkID)
@@ -270,15 +279,55 @@ func (s *Store) ResumeInterruptedAttempt(ctx context.Context, workID, attemptID 
 	const q = `UPDATE tracked_work SET
 		state = 'running', state_reason = 'turn_started', phase = 'turn_started',
 		provenance_json = ?, error_json = '{}', completed_at = NULL, updated_at = ?
-		WHERE work_id = ? AND state = 'unavailable' AND state_reason = 'runner_interrupted' AND cancel_requested = 0`
-	res, err := s.db.ExecContext(ctx, q, dumpJSONObject(provenance), nowISO(), workID)
+		WHERE state_reason = 'runner_interrupted' AND cancel_requested = 0 AND work_id = ?`
+	err = s.casExec(ctx, q, work, dumpJSONObject(provenance), nowISO(), workID)
+	if errors.Is(err, errWorkChanged) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, fmt.Errorf("resume work %s: %w", workID, err)
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return nil, nil
-	}
 	return s.GetWork(ctx, workID)
+}
+
+// ArmAttempt records that the executor's turn took attemptID's prompt: work
+// still delivered, or deferred, on that attempt becomes running/turn_started,
+// and a deferred attempt reads delivered (its prompt was handed over). It is
+// one conditional write, so a deadline, cancel or executor death that ended
+// the fire first wins (#1523). It returns (nil, nil), changing nothing,
+// otherwise.
+func (s *Store) ArmAttempt(ctx context.Context, workID, attemptID string) (*TrackedWork, error) {
+	return moving(func() (*TrackedWork, error) {
+		work, err := s.GetWork(ctx, workID)
+		if err != nil || work == nil {
+			return nil, err
+		}
+		if (work.State != "delivered" && work.State != "deferred") || attemptID == "" || runnerCurrentAttempt(work) != attemptID {
+			return nil, nil
+		}
+		provenance := runnerProvenance(work)
+		runner := provenance["runner"].(map[string]any)
+		if work.State == "deferred" {
+			attempts := toAnySlice(runner["attempts"])
+			for i, raw := range attempts {
+				if attempt, ok := raw.(map[string]any); ok && attempt["attempt_id"] == attemptID {
+					attempt["status"], attempt["phase"], attempt["delivery_state"] = "delivered", "delivered", "delivered"
+					attempt["completed_at"] = nowISO()
+					attempts[i] = attempt
+				}
+			}
+			runner["attempts"] = attempts
+			provenance["runner"] = runner
+		}
+		const q = `UPDATE tracked_work SET
+			state = 'running', state_reason = 'turn_started', phase = 'turn_started',
+			provenance_json = ?, updated_at = ?
+			WHERE work_id = ?`
+		if err := s.casExec(ctx, q, work, dumpJSONObject(provenance), nowISO(), workID); err != nil {
+			return nil, wrapWorkErr(err, "arm work %s", workID)
+		}
+		return s.GetWork(ctx, workID)
+	})
 }
 
 // InterruptedByRunner reports work recovered as runner_interrupted: the
@@ -301,21 +350,23 @@ type replaceWorkArgs struct {
 	CompletedAt    *string
 }
 
-// replaceWorkJSON writes the runner-managed columns + a fresh updated_at, mirroring
-// SQLiteWorkStore._replace_work_json.
-func (s *Store) replaceWorkJSON(ctx context.Context, workID string, a replaceWorkArgs) error {
+// replaceWorkJSON writes the runner-managed columns + a fresh updated_at,
+// mirroring SQLiteWorkStore._replace_work_json, if the work still has read's
+// state and attempt (casExec).
+func (s *Store) replaceWorkJSON(ctx context.Context, read *TrackedWork, a replaceWorkArgs) error {
+	workID := read.WorkID
 	const q = `UPDATE tracked_work SET
 		state = ?, state_reason = ?, phase = ?, assigned_peer_id = ?,
 		correlation_id = ?, provenance_json = ?, error_json = ?,
 		completed_at = ?, updated_at = ?
 		WHERE work_id = ?`
-	_, err := s.db.ExecContext(ctx, q,
+	err := s.casExec(ctx, q, read,
 		a.State, strOrNil(a.StateReason), strOrNil(a.Phase), strOrNil(a.AssignedPeerID),
 		strOrNil(a.CorrelationID), dumpJSONObject(a.Provenance), dumpJSONObject(orEmptyMap(a.Error)),
 		strOrNil(a.CompletedAt), nowISO(), workID,
 	)
 	if err != nil {
-		return fmt.Errorf("replace work %s: %w", workID, err)
+		return wrapWorkErr(err, "replace work %s", workID)
 	}
 	return nil
 }

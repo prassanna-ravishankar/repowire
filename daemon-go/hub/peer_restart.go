@@ -688,7 +688,8 @@ func (h *Hub) executionIdentityGate(p *proto.Peer) *RestartFailure {
 // restoredRexBlock reports whether p's place is a rex block that holds p's
 // runtime no more, typically one a rex server restart restored without its
 // program: the proof failed only because what proved p (its spawn record,
-// its pane metadata) no longer matches the block; p is offline; its recorded
+// its pane metadata) no longer matches the block, which is still the block p
+// registered from; p is offline; its recorded
 // agent is not alive; and the block's foreground process is a shell, so no
 // agent runs or is being resumed there (rex resuming a Claude shows
 // "claude"). Each part is required: a block whose agent might still run is
@@ -697,7 +698,15 @@ func restoredRexBlock(p *proto.Peer, plan *restartPlan, ev *service.PlaceEvidenc
 	if ev == nil || ev.Kind != "rex" || ev.Epoch <= 0 || !proto.IsRexBlock(plan.proof.PaneID) || plan.proof.OK {
 		return false
 	}
-	if plan.proof.ErrCode != "pane_not_live" && plan.proof.ErrCode != "pane_metadata_stale" {
+	switch plan.proof.ErrCode {
+	case "pane_not_live", "pane_metadata_stale", "missing_pane_metadata":
+		// The block is no longer proved p's (an old-instance record, or
+		// metadata stale or cleared when its agent exited); it is still the
+		// place p registered from.
+	default:
+		return false
+	}
+	if p.PaneID == nil || *p.PaneID != plan.proof.PaneID {
 		return false
 	}
 	if p.Status != proto.StatusOffline || (plan.pid > 0 && proc.Alive(plan.pid)) {

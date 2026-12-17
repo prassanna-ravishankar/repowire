@@ -5,3 +5,4 @@ worker-configuration.d.ts
 apns-test.p8
 __pycache__/
 src/gen/*.mjs
+src/gen/build.js

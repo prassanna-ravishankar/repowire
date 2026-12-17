@@ -1965,7 +1965,8 @@ type AskWaitResponse struct {
 	Delegations   []DelegationView `json:"delegations,omitempty"`
 	// Undelivered, on a pending ask, is how its holder's queued copy left
 	// the queue without reaching it: expired, lost (given up after its
-	// replays) or dropped (the queue was full). The ask stays open (#1470).
+	// replays) or dropped (the queue was full, or its holder cannot take
+	// input). The ask stays open (#1470).
 	Undelivered string `json:"undelivered,omitempty"`
 }
 
@@ -1975,7 +1976,7 @@ func undeliveredWarning(reason string) string {
 	why := map[string]string{
 		state.QueueExpired: "it expired in the queue",
 		state.QueueLost:    "it was given up after " + strconv.Itoa(state.MaxReplayAttempts) + " replays",
-		state.QueueDropped: "the agent's queue was full",
+		state.QueueDropped: "it was dropped from the agent's queue: full, or the agent cannot take input",
 	}[reason]
 	if why == "" {
 		why = reason

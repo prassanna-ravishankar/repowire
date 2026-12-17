@@ -181,7 +181,7 @@ func (r *JobRunner) runDueOnce(ctx context.Context) error {
 				continue
 			}
 		}
-		if _, err := r.RunJob(ctx, work.WorkID, false, false); err != nil {
+		if _, err := r.RunJob(ctx, work.WorkID, false, false, nil); err != nil {
 			log.Printf("job_runner: dispatch %s failed: %v", work.WorkID, err)
 		}
 	}
@@ -242,14 +242,16 @@ func (r *JobRunner) nextDeadline(ctx context.Context) *time.Time {
 // RunJob acquires the work for dispatch and runs the attempt. ignoreDueAt skips
 // the due-gate (manual run); retry admits failed/unavailable/delivered. Returns
 // the refreshed work, or (nil,nil) when the work can't be acquired (wrong state,
-// not due, cancel-requested). Mirrors run_job.
-func (r *JobRunner) RunJob(ctx context.Context, workID string, ignoreDueAt, retry bool) (*state.TrackedWork, error) {
+// not due, cancel-requested). fromAttempt, when set, is the attempt the caller
+// checked: if the work moved on from it, state.ErrWorkMoved. Mirrors run_job.
+func (r *JobRunner) RunJob(ctx context.Context, workID string, ignoreDueAt, retry bool, fromAttempt *string) (*state.TrackedWork, error) {
 	leaseUntil := time.Now().UTC().Add(jobLeaseSeconds * time.Second).Format("2006-01-02T15:04:05.000000-07:00")
 	acquired, err := r.store.AcquireForDispatch(ctx, workID, state.AcquireOptions{
 		RunnerOwnerID: jobRunnerOwnerID,
 		LeaseUntil:    leaseUntil,
 		IgnoreDueAt:   ignoreDueAt,
 		Retry:         retry,
+		FromAttempt:   fromAttempt,
 	})
 	if err != nil {
 		return nil, err

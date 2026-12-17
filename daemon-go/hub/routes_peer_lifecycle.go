@@ -548,6 +548,7 @@ func (h *Hub) handleRegisterPeer(w http.ResponseWriter, r *http.Request) {
 		writeError(w, code, detail)
 		return
 	}
+	h.codexSpawnRegistered(req.PaneID)
 	writeJSON(w, http.StatusOK, resp)
 }
 

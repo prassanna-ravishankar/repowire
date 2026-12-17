@@ -1332,11 +1332,7 @@ func (p *acpPeer) openAsksReminder(ctx context.Context) string {
 	}
 	lines := []string{"You still have open asks. Answer each with the reply tool, or decline it:"}
 	for _, ask := range open {
-		body := strings.Join(strings.Fields(ask.Text), " ")
-		if r := []rune(body); len(r) > 150 {
-			body = string(r[:149]) + "…"
-		}
-		lines = append(lines, fmt.Sprintf("Still open, from @%s: %s\n%s", ask.FromPeerName, body, proto.AskHint(ask.CorrelationID, ask.Question != nil)))
+		lines = append(lines, fmt.Sprintf("Still open, from @%s: %s\n%s", ask.FromPeerName, AskPreview(ask.Text), proto.AskHint(ask.CorrelationID, ask.Question != nil)))
 	}
 	return strings.Join(lines, "\n")
 }

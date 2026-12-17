@@ -12,6 +12,7 @@ package hub
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -645,7 +646,7 @@ func (h *Hub) handleWorkRun(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "Job cannot be run from state "+existing.State)
 		return
 	}
-	h.runAndRespond(w, ctx, workID, false)
+	h.runAndRespond(w, ctx, workID, false, nil)
 }
 
 func (h *Hub) handleWorkRetry(w http.ResponseWriter, r *http.Request) {
@@ -674,7 +675,10 @@ func (h *Hub) handleWorkRetry(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "Job cannot be retried from state "+existing.State)
 		return
 	}
-	h.runAndRespond(w, ctx, workID, true)
+	// The retry is of the attempt just checked: a retry that got there first
+	// answers 409, not a second dispatch (#1523).
+	from := h.currentAttemptID(existing)
+	h.runAndRespond(w, ctx, workID, true, &from)
 }
 
 func (h *Hub) handleWorkCancel(w http.ResponseWriter, r *http.Request) {
@@ -706,10 +710,6 @@ func (h *Hub) jobCancel(ctx context.Context, workID string, req workCancelReques
 		h.wakeRunner()
 		return map[string]any{"status": entry.Status()}, nil
 	}
-	existing, err := h.work.store.GetWork(ctx, workID)
-	if err != nil {
-		return nil, routeErr(http.StatusInternalServerError, err.Error())
-	}
 	work, err := h.work.store.CancelWork(ctx, workID, req.RequestedByPeerID, req.Reason)
 	if err != nil {
 		return nil, routeErr(http.StatusInternalServerError, err.Error())
@@ -722,7 +722,11 @@ func (h *Hub) jobCancel(ctx context.Context, workID string, req workCancelReques
 	// daemon-owned live session handle exists for WS/hook peers, so cancel goes
 	// straight to the terminal release path the release_handle (per-fire spawn)
 	// drives.
-	if existing != nil && !existing.Terminal() && existing.State != "queued" {
+	//
+	// Decided on the work CancelWork wrote, not an earlier read: queued or
+	// never-dispatched work it ended outright is terminal; anything else,
+	// dispatched even a moment before, is in flight (#1523).
+	if !work.Terminal() {
 		current := h.currentAttemptID(work)
 		if current != "" || hasReleaseHandle(work) {
 			if hasReleaseHandle(work) && h.work.control != nil {
@@ -753,12 +757,16 @@ func (h *Hub) jobCancel(ctx context.Context, workID string, req workCancelReques
 // Helpers
 // ----------------------------------------------------------------------------
 
-func (h *Hub) runAndRespond(w http.ResponseWriter, ctx context.Context, workID string, retry bool) {
+func (h *Hub) runAndRespond(w http.ResponseWriter, ctx context.Context, workID string, retry bool, fromAttempt *string) {
 	if h.work.runner == nil {
 		writeJSONError(w, http.StatusServiceUnavailable, "job runner not configured")
 		return
 	}
-	work, err := h.work.runner.RunJob(ctx, workID, true, retry)
+	work, err := h.work.runner.RunJob(ctx, workID, true, retry, fromAttempt)
+	if errors.Is(err, state.ErrWorkMoved) {
+		writeError(w, http.StatusConflict, "Job moved on since it was read; read its status again")
+		return
+	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return

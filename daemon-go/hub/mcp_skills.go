@@ -48,9 +48,17 @@ func skillsCacheable() mcp.Cacheable {
 }
 
 // mcpServerOptions declares the skills extension beside the capabilities the
-// server always had (logging; tools and resources are inferred).
+// server always had. tools.listChanged stays: the stale-tool answer sends
+// tools/list_changed inline (mcp_stale.go), and a client that was not told
+// listChanged may skip its re-list handler. Resources never change, so
+// resources do not advertise it (the relay advertises it for neither, as it
+// sends no list_changed; #1548).
 func mcpServerOptions() *mcp.ServerOptions {
-	caps := &mcp.ServerCapabilities{Logging: &mcp.LoggingCapabilities{}}
+	caps := &mcp.ServerCapabilities{
+		Logging:   &mcp.LoggingCapabilities{},
+		Tools:     &mcp.ToolCapabilities{ListChanged: true},
+		Resources: &mcp.ResourceCapabilities{},
+	}
 	caps.AddExtension(skills.Extension, nil)
 	return &mcp.ServerOptions{Capabilities: caps}
 }

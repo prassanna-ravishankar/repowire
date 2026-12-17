@@ -264,12 +264,94 @@ func (s *SpawnService) ValidatePath(path string) (string, error) {
 		return "", &SpawnError{Status: 404, Detail: "Path does not exist: " + path}
 	}
 	for _, root := range s.allowedPaths {
-		r := NormPath(root)
-		if resolved == r || strings.HasPrefix(resolved, r+string(os.PathSeparator)) {
-			return resolved, nil
+		if under, ok := underRoot(resolved, NormPath(root)); ok {
+			return onDiskSpelling(under), nil
 		}
 	}
 	return "", &SpawnError{Status: 403, Detail: "Path not under any allowed_paths: " + path}
+}
+
+// onDiskSpelling is path (absolute, its symlinks resolved) with each name as
+// its directory stores it. On a case-insensitive volume a path may be spelled
+// in any case, and a runtime's getcwd reports the stored one: a spawn's place
+// and its hints are keyed by that spelling so the runtime finds them (#1458).
+// A name it cannot match is kept as given.
+func onDiskSpelling(path string) string {
+	if !filepath.IsAbs(path) {
+		return path
+	}
+	sep := string(os.PathSeparator)
+	out := filepath.VolumeName(path) + sep
+	for _, name := range strings.Split(strings.TrimPrefix(path[len(filepath.VolumeName(path)):], sep), sep) {
+		if name == "" {
+			continue
+		}
+		next := filepath.Join(out, name)
+		if entries, err := os.ReadDir(out); err == nil && !hasEntry(entries, name) {
+			if want, err := os.Stat(next); err == nil {
+				for _, e := range entries {
+					if !strings.EqualFold(e.Name(), name) {
+						continue
+					}
+					if info, err := os.Stat(filepath.Join(out, e.Name())); err == nil && os.SameFile(info, want) {
+						next = filepath.Join(out, e.Name())
+						break
+					}
+				}
+			}
+		}
+		out = next
+	}
+	return out
+}
+
+func hasEntry(entries []os.DirEntry, name string) bool {
+	for _, e := range entries {
+		if e.Name() == name {
+			return true
+		}
+	}
+	return false
+}
+
+// underRoot is path spelled under root, and whether it is root or inside
+// it: by spelling, else by directory identity, so a root written in another
+// case on a case-insensitive volume still holds its paths (#1458). For
+// identity, an ancestor of path must be root (os.SameFile), and path rebuilt
+// under root's own spelling must still be path: an alias of the root (a bind
+// mount) with other mounts below it does not hold what only it reaches. No
+// names are folded: on a case-sensitive volume two
+// spellings stay two directories.
+func underRoot(path, root string) (string, bool) {
+	if path == root || strings.HasPrefix(path, root+string(os.PathSeparator)) {
+		return path, true
+	}
+	rootInfo, err := os.Stat(root)
+	if err != nil || !rootInfo.IsDir() {
+		return "", false
+	}
+	pathInfo, err := os.Stat(path)
+	if err != nil {
+		return "", false
+	}
+	for dir := path; ; {
+		if info, err := os.Stat(dir); err == nil && os.SameFile(info, rootInfo) {
+			rel, err := filepath.Rel(dir, path)
+			if err != nil {
+				return "", false
+			}
+			under := filepath.Join(root, rel)
+			if info, err := os.Stat(under); err == nil && os.SameFile(info, pathInfo) {
+				return under, true
+			}
+			return "", false
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return "", false
+		}
+		dir = parent
+	}
 }
 
 // ResolveCommand ports SpawnService.resolve_command: 422 command_unavailable when

@@ -426,6 +426,14 @@ func (o *fileOwnership) ValidateBootstrapContinuing(pane proto.Pane, continues C
 		}
 		return OwnershipValidation{OK: true, Evidence: ev}
 	}
+	if continues == nil && proto.IsRexBlock(paneID) && rec.ServerEpoch != 0 && ev.Epoch > rec.ServerEpoch {
+		// No runtime session to judge by (a ws connect, an MCP lazy
+		// registration, before the resumed agent's SessionStart): the
+		// record stays for a registration that can judge it, and grants
+		// this one nothing. Every other proof refuses it while it is from
+		// the old instance (#1546).
+		return OwnershipValidation{OK: true, Evidence: ev}
+	}
 	if recordPredatesServer(rec, ev) || (tmuxSessionName(rec.TmuxSession) != "" && ev.SessionName != "" && !inSession(rec.TmuxSession, ev.SessionName)) {
 		o.Forget(o.local(paneID))
 		return OwnershipValidation{OK: true, Evidence: ev}
@@ -506,6 +514,19 @@ func (o *fileOwnership) validateDirect(p *proto.Peer) OwnershipValidation {
 	if rec.Machine != "" && rec.Machine != o.selfMachine {
 		return OwnershipValidation{Record: &rec, Error: "ownership_machine_mismatch",
 			Hint: "Ownership proof was written on a different host."}
+	}
+	// A rex block outlives its server instance: a record from an earlier
+	// one is stale whoever it names, and must not veto the block's live
+	// proof by its identity (#1546 review). It is read first, as stale.
+	if proto.IsRexBlock(paneID) && rec.ServerEpoch != 0 {
+		ev, err := o.probe(o.local(paneID))
+		if err != nil {
+			return unanswered(&rec, err)
+		}
+		if ev == nil || recordPredatesServer(rec, ev) {
+			return OwnershipValidation{Record: &rec, Error: "pane_not_live",
+				Hint: "The recorded rex block is gone, or is from an earlier rex server instance; refusing to use stale proof."}
+		}
 	}
 	if rec.PeerID != nil && *rec.PeerID != string(p.PeerID) {
 		return OwnershipValidation{Record: &rec, Error: "ownership_peer_mismatch",
