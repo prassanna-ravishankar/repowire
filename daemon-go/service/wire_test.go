@@ -25,6 +25,7 @@ type fakeWireLedger struct {
 	turns  map[string]int  // peer -> assistant turns in any window
 	queued map[string]bool // delivery ids still in the queue
 	copies map[string]bool // correlation_id|peer_id ask copies still in the queue
+	onCopy func()          // runs inside AskCopyQueued, as a replay finishing then would
 }
 
 func (f *fakeWireLedger) DeliveryQueued(_ context.Context, id string, _ time.Time) (bool, error) {
@@ -32,6 +33,9 @@ func (f *fakeWireLedger) DeliveryQueued(_ context.Context, id string, _ time.Tim
 }
 
 func (f *fakeWireLedger) AskCopyQueued(_ context.Context, cid, peer string, _ time.Time) (bool, error) {
+	if f.onCopy != nil {
+		f.onCopy()
+	}
 	return f.copies[cid+"|"+peer], nil
 }
 
@@ -355,6 +359,15 @@ func TestWireReadsTheStagesTheDaemonWrites(t *testing.T) {
 	ledger.copies[cid+"|repow-b"] = false
 	if got, _, _ := w.Thread(ctx, cid); got.State != "unconfirmed" || !got.Open {
 		t.Fatalf("busy holder, copy gone: state %q open %v, want open unconfirmed", got.State, got.Open)
+	}
+	// A replay that finishes between the stage read and the queue read wrote
+	// its receipt before its row left: the Wire reads the stages again.
+	ledger.onCopy = func() {
+		ledger.onCopy = nil
+		ledger.add(cid, "ask", "thread_input_accepted", "ok", "repow-b", "repow-a", time.Now(), map[string]any{"transport": "ws_replay"})
+	}
+	if got, _, _ := w.Thread(ctx, cid); got.State != "delivered" {
+		t.Fatalf("taken during the read: state %q, want delivered", got.State)
 	}
 
 	// An open ask whose holder's queued copy never reached it reads
