@@ -58,9 +58,15 @@ An ask or notify to a peer on another machine (`name@machine`) carries attachmen
 - **The human's sends** (`POST /conversation`) to an agent on another machine carry attachments the same way: the dashboard composer and the iOS composer offer them. The iOS app offers Attach only when both home's and the other machine's descriptors carry `remote_attachments`; for an older machine the composer stays text only.
 - **A reply's attachments** reach an asker on another machine the same way. A reply to an ask (or to one delegated there) uploads its files to the asker's machine before it closes the ask, all or nothing (an ask delegated on to a third machine takes two hops, each under its own ask): if one does not arrive, the reply is refused naming the file, nothing is sent, and the ask stays open. The asker's machine must advertise `remote_reply_attachments` (releases after v0.23.12); to an older one the reply is refused with 422 ("alpha runs a version that cannot receive a reply's attachments") before anything is uploaded. The upload is allowed by the ask itself, not by circles: an open ask the asker's machine sent to the replier's machine, for its asker. The result names the files on both machines, so a reply read back after a lost push keeps them. If the asker's machine no longer holds a file when the answer is delivered (it expired), the answer still arrives, saying "1 attachment of this reply could not be found on this machine".
 
-### Known limit: about 150 KB/s per file
+### Known limit: about 450 KB/s per file
 
-Each file crosses the relay as one request, and a relay request has at most 90 seconds. A 10 MiB file therefore needs a link of about 150 KB/s (roughly 1.2 Mbit/s) end to end. On a slower link a large file fails with 504 ("machine did not respond in time") and, by the rule above, nothing is sent. It is not retried automatically. Send smaller files, or put the file somewhere both machines can read and send its location as text.
+Each file crosses the relay as one request, base64-encoded (a 10 MiB file is about 13.3 MB on the wire). Once the file has reached the relay, the other machine has 30 seconds to take it and answer. A 10 MiB file therefore needs about 450 KB/s (roughly 3.6 Mbit/s) from the relay to the other machine. On a slower link a large file fails with 504 ("machine did not respond in time") and, by the rule above, nothing is sent. It is not retried automatically. Send smaller files, or put the file somewhere both machines can read and send its location as text.
+
+### Known limit: two large files in flight per account
+
+The hosted relay carries at most 32 MiB of request bodies in flight for one account, which is two 10 MiB files at once. Past that, a file is refused at once with 429 ("The relay is carrying too much for this account right now; try again shortly"), and by the rule above nothing is sent. It is not retried automatically: send it again shortly.
+
+To keep within that limit, each daemon sends large files (over 1 MiB) to other machines one at a time: a large file waits for the previous one's answer before it leaves. The relay's 30 seconds start only once it has left; the wait itself lasts as long as the send's request does (a caller that gives up first gets 504, and nothing is sent). Smaller files and messages never wait. Two machines of one account sending large files at the same moment can still meet the relay's 429.
 
 ## Troubleshooting
 
