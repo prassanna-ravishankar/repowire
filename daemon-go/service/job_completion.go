@@ -69,6 +69,14 @@ func (c *JobCompletion) arm(ctx context.Context, peerID proto.PeerID, text strin
 		if work.State != "delivered" && work.State != "deferred" {
 			continue
 		}
+		if work.State == "deferred" {
+			// This turn is the handoff: the attempt reads delivered too.
+			delivered := "delivered"
+			if _, err := c.store.UpdateAttempt(ctx, workID, attemptID, state.AttemptUpdate{Status: &delivered, Phase: &delivered, DeliveryState: &delivered}); err != nil {
+				log.Printf("job completion: record handoff %s: %v", workID, err)
+				continue
+			}
+		}
 		reason, phase := "turn_started", "turn_started"
 		if updated, err := c.store.UpdateWorkState(ctx, workID, state.WorkUpdate{State: "running", StateReason: &reason, Phase: &phase, AttemptID: &attemptID}); err == nil && updated != nil {
 			c.emit(updated, work.State)

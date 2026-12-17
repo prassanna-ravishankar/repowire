@@ -467,4 +467,99 @@ func TestADeferredJobAskIsNotDeliveredUntilItsTurnStarts(t *testing.T) {
 	if err != nil || running == nil || running.State != "running" {
 		t.Fatalf("after its turn started: %+v %v, want running", running, err)
 	}
+	// The turn is the handoff: the attempt reads delivered.
+	attempts, _ = running.Provenance["runner"].(map[string]any)["attempts"].([]any)
+	if a := attempts[0].(map[string]any); a["delivery_state"] != "delivered" || a["status"] != "delivered" {
+		t.Fatalf("attempt after its turn started = %+v, want delivered", a)
+	}
+}
+
+// A deferred fire whose executor's queued copy expired says so in its status,
+// read from the ask's trace by the undelivered-ask reducer (#1447, #1502), and
+// can be retried; one still waiting keeps ask_deferred and cannot, as a retry
+// would send its executor a second prompt.
+func TestADeferredJobShowsWhyItsPromptWasNotTaken(t *testing.T) {
+	ctx := context.Background()
+	store, err := state.NewStore(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	h := &Hub{store: store, work: &workRoutes{store: store}}
+	work, err := store.CreateWork(ctx, state.WorkCreate{Title: "job"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	attemptID := "attempt-0123456789ab"
+	if _, err := store.AcquireForDispatch(ctx, work.WorkID, state.AcquireOptions{RunnerOwnerID: "test", AttemptID: attemptID, IgnoreDueAt: true}); err != nil {
+		t.Fatal(err)
+	}
+	cid, executor, deferred := "ask-0123456789abcdef0123456789abcdef", "repow-1-executor", "deferred"
+	if _, err := store.UpdateAttempt(ctx, work.WorkID, attemptID, state.AttemptUpdate{Status: &deferred, Phase: &deferred, AssignedPeerID: &executor, CorrelationID: &cid}); err != nil {
+		t.Fatal(err)
+	}
+	reason := func() any {
+		out, err := h.jobStatus(ctx, work.WorkID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out["status"].(map[string]any)["state_reason"]
+	}
+	if err := store.RecordTrace(ctx, cid, "ask", "created", "", cid, executor, "repow-jobs-svc", nil); err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	h.registerWorkRoutes(mux)
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	retry := func() int {
+		code, _ := workCall(t, http.MethodPost, srv.URL+"/work/"+work.WorkID+"/retry", "{}")
+		return code
+	}
+	if got := reason(); got != "ask_deferred" {
+		t.Fatalf("waiting: state_reason = %v, want ask_deferred", got)
+	}
+	if code := retry(); code != http.StatusConflict {
+		t.Fatalf("waiting: retry = %d, want 409", code)
+	}
+	if err := store.RecordTrace(ctx, cid, "ask", state.QueueExpired, "fail", cid, executor, "", nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := reason(); got != "ask_copy_expired" {
+		t.Fatalf("expired: state_reason = %v, want ask_copy_expired", got)
+	}
+	// Past the gate: this hub has no runner to run it.
+	if code := retry(); code != http.StatusServiceUnavailable {
+		t.Fatalf("expired: retry = %d, want past the 409 gate", code)
+	}
+	again, err := store.AcquireForDispatch(ctx, work.WorkID, state.AcquireOptions{RunnerOwnerID: "test", Retry: true, IgnoreDueAt: true})
+	if err != nil || again == nil || again.State != "dispatching" {
+		t.Fatalf("expired: retry acquire = %+v %v, want dispatching", again, err)
+	}
+
+	// A copy the executor took is not lost, even though its turn has not
+	// been seen yet: no reason, no retry.
+	taken, err := store.CreateWork(ctx, state.WorkCreate{Title: "taken"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	takenAttempt, takenCid := "attempt-ba9876543210", "ask-fedcba9876543210fedcba9876543210"
+	if _, err := store.AcquireForDispatch(ctx, taken.WorkID, state.AcquireOptions{RunnerOwnerID: "test", AttemptID: takenAttempt, IgnoreDueAt: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.UpdateAttempt(ctx, taken.WorkID, takenAttempt, state.AttemptUpdate{Status: &deferred, Phase: &deferred, AssignedPeerID: &executor, CorrelationID: &takenCid}); err != nil {
+		t.Fatal(err)
+	}
+	for _, stage := range []string{"created", state.QueueDequeued, state.QueueExpired} {
+		if err := store.RecordTrace(ctx, takenCid, "ask", stage, "", takenCid, executor, "", nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out, err := h.jobStatus(ctx, taken.WorkID)
+	if err != nil || out["status"].(map[string]any)["state_reason"] != "ask_deferred" {
+		t.Fatalf("taken: status = %+v %v, want ask_deferred", out, err)
+	}
+	if code, _ := workCall(t, http.MethodPost, srv.URL+"/work/"+taken.WorkID+"/retry", "{}"); code != http.StatusConflict {
+		t.Fatalf("taken: retry = %d, want 409", code)
+	}
 }
