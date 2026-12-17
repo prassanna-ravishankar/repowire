@@ -119,13 +119,18 @@ func windowSplitArgs(targetPane, path string) []string {
 	return []string{"split-window", "-P", "-F", "#{pane_id}", "-t", targetPane, "-c", path}
 }
 
-// Stop wraps `tmux kill-pane -t <pane>`; true on success. Pane ids survive
-// renames, so this is the preferred kill handle for daemon-spawned peers.
+// Stop wraps `tmux kill-pane -t <pane>` on the daemon's own server; true on
+// success. Pane ids survive renames, so this is the preferred kill handle for
+// daemon-spawned peers. It names that server's socket, the one every proof
+// reads, so a bare tmux that now reaches another server (a retargeted $TMUX
+// link) never kills that server's pane of the same id; with the server not
+// identified nothing is stopped.
 func (tmuxContainer) Stop(paneID string) bool {
-	if paneID == "" {
+	socket := LocalServerSocket()
+	if paneID == "" || socket == "" {
 		return false
 	}
-	cmd, cancel := TmuxCommand("kill-pane", "-t", paneID)
+	cmd, cancel := TmuxCommand("-S", socket, "kill-pane", "-t", paneID)
 	defer cancel()
 	return cmd.Run() == nil
 }

@@ -125,6 +125,33 @@ func TestRehookStaleReplacesNothingTmuxDidNotAnswerFor(t *testing.T) {
 	}
 }
 
+// With the daemon's own server not identified because tmux did not answer,
+// rehook refuses retryably; only tmux saying no server runs is pane_not_live
+// (#1496 review).
+func TestRehookTellsAnUnknownServerFromNone(t *testing.T) {
+	for unread, want := range map[error]string{errors.New("tmux did not say: signal: killed"): "tmux_unavailable", nil: "pane_not_live"} {
+		t.Run(want, func(t *testing.T) { rehookWithUnknownServer(t, unread, want) })
+	}
+}
+
+func rehookWithUnknownServer(t *testing.T, unread error, want string) {
+	{
+		s, replaced := staleStack(t, map[string]string{"%7": "/work/a"}, "")
+		s.connect(t, hookFrame("a", "%7", "0.23.7"), nil)
+		socket, prev := service.LocalServerSocket, service.LocalServerUnread
+		service.LocalServerSocket = func() string { return "" }
+		service.LocalServerUnread = func() error { return unread }
+		w := httptest.NewRecorder()
+		s.h.handleRehookStale(w, httptest.NewRequest(http.MethodPost, "/peers/rehook", strings.NewReader(`{"apply":true}`)))
+		service.LocalServerSocket, service.LocalServerUnread = socket, prev
+		var out RehookStaleResponse
+		_ = json.Unmarshal(w.Body.Bytes(), &out)
+		if len(out.Peers) != 1 || len(*replaced) != 0 || out.Peers[0].Acted || !strings.Contains(fmt.Sprint(out.Peers[0].Error), want) {
+			t.Fatalf("unread %v: %+v replaced %v, want %s and no action", unread, out, *replaced, want)
+		}
+	}
+}
+
 // A stale hook whose pane cannot be proven this peer's is reported, never
 // replaced, and the others go on.
 func TestRehookStaleNeedsPaneProof(t *testing.T) {

@@ -945,6 +945,14 @@ func (h *Hub) rehookPeer(ctx context.Context, peerCopy *proto.Peer, apply bool) 
 	// hook then names the server.
 	pane, local := proto.PeerPane(peerCopy), service.LocalPane(*peerCopy.PaneID)
 	if local.Socket == "" {
+		if err := service.LocalServerUnread(); err != nil {
+			// Not "no server": tmux did not say which server is the daemon's.
+			return resp, routeErr(http.StatusServiceUnavailable, map[string]any{
+				"error":   "tmux_unavailable",
+				"hint":    "tmux did not say which server is the daemon's (" + err.Error() + "); nothing was changed. Retry once tmux answers.",
+				"pane_id": pane.ID,
+			})
+		}
 		return resp, routeErr(http.StatusConflict, map[string]any{
 			"error": "pane_not_live", "hint": "The daemon has no tmux server running, so the peer's pane is not on it.",
 			"pane_id": pane.ID,

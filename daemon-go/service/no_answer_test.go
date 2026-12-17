@@ -241,3 +241,35 @@ echo "` + dir + `/default\t%3\t" ; exit 0
 		t.Fatalf("a pane whose own server is not running = %+v %v, want gone", ev, err)
 	}
 }
+
+// A kill names the daemon's own server, the one every proof reads: a bare
+// tmux that now reaches another server is never what kills (#1496 review).
+// The fake tmux contacts no server; it succeeds only for that socket.
+func TestAKillNamesTheServerItsProofRead(t *testing.T) {
+	dir := t.TempDir()
+	own := dir + "/own/tmux-0/default"
+	script := `#!/bin/sh
+echo "$*" >> "` + dir + `/calls"
+while [ "$1" = -u ]; do shift; done
+[ "$1" = -S ] && [ "$2" = "` + own + `" ] && [ "$3" = kill-pane ] && exit 0
+exit 1
+`
+	if err := os.WriteFile(dir+"/tmux", []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	socket := LocalServerSocket
+	t.Cleanup(func() { LocalServerSocket = socket })
+	LocalServerSocket = func() string { return own }
+	if !(tmuxContainer{}).Stop("%3") {
+		t.Fatal("a kill on the daemon's own server did not name it")
+	}
+	_ = os.Remove(dir + "/calls")
+	LocalServerSocket = func() string { return "" }
+	if (tmuxContainer{}).Stop("%3") {
+		t.Fatal("a kill ran with the daemon's server not identified")
+	}
+	if calls, _ := os.ReadFile(dir + "/calls"); len(calls) != 0 {
+		t.Fatalf("tmux was run with the daemon's server not identified: %s", calls)
+	}
+}
