@@ -1,7 +1,9 @@
 package hub
 
 import (
+	"context"
 	"encoding/json"
+	"github.com/repowire/repowire/daemon-go/state"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -109,5 +111,34 @@ func TestJobUpdateRefusesQueuedForCancelRequestedWork(t *testing.T) {
 	}
 	if st, _ := workState(t, srv.URL, workID); st == "queued" {
 		t.Fatalf("cancel-requested work is queued")
+	}
+}
+
+// A cancel of dispatched work ends it: the route decides on the work its
+// cancel wrote, which is in flight, not on an earlier read (#1523).
+func TestCancelOfDispatchedWorkEndsIt(t *testing.T) {
+	store := newWorkTestStore(t)
+	h := &Hub{work: &workRoutes{store: store}}
+	mux := http.NewServeMux()
+	h.registerWorkRoutes(mux)
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	_, created := workCall(t, http.MethodPost, srv.URL+"/work", `{"title":"D","prompt":"p","path":"/tmp/p","backend":"claude-code"}`)
+	workID, _ := created["work_id"].(string)
+	ctx := context.Background()
+	attempt := "attempt-0123456789ab"
+	if _, err := store.AcquireForDispatch(ctx, workID, state.AcquireOptions{RunnerOwnerID: "t", AttemptID: attempt, IgnoreDueAt: true}); err != nil {
+		t.Fatal(err)
+	}
+	delivered, peer := "delivered", "repow-test-worker"
+	if _, err := store.UpdateAttempt(ctx, workID, attempt, state.AttemptUpdate{Status: &delivered, Phase: &delivered, AssignedPeerID: &peer}); err != nil {
+		t.Fatal(err)
+	}
+	if code, out := workCall(t, http.MethodPost, srv.URL+"/work/"+workID+"/cancel", `{"reason":"user_cancel"}`); code != http.StatusOK {
+		t.Fatalf("cancel = %d %v", code, out)
+	}
+	if st, _ := workState(t, srv.URL, workID); st != "cancelled" {
+		t.Fatalf("after cancel state = %q, want cancelled", st)
 	}
 }

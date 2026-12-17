@@ -62,7 +62,13 @@ persona, or a specific backend.
 - `POST /jobs/{job_id}/retry` dispatches failed, unavailable, or delivered
   work and preserves previous attempt records. Delivered retry is an explicit
   operator recovery path for a worker that received the ask but died before
-  reporting status.
+  reporting status. A retry is of the attempt the route read: if another
+  retry got there first, it answers conflict and dispatches nothing.
+- Every write to a job is conditional on the state and current attempt its
+  writer read, and is checked again against the job it replaces when they
+  changed (#1523). A fire's turn starting moves it to `running` only while it
+  is still `delivered` or `deferred` on that attempt, so a deadline, cancel or
+  executor death that ended it first stays final.
 - `PATCH /jobs/{job_id}` / `PATCH /work/{work_id}` updates lifecycle state and
   can append a progress note. Runner-managed terminal updates must include the
   current `attempt_id`; stale attempt ids return conflict.

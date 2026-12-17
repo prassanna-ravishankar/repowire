@@ -556,6 +556,10 @@ type WorkUpdate struct {
 // runner-managed attempt guard and the terminal-immutability rule, returning a
 // typed error on violation. Returns (nil, nil) when the work_id is unknown.
 func (s *Store) UpdateWorkState(ctx context.Context, workID string, u WorkUpdate) (*TrackedWork, error) {
+	return moving(func() (*TrackedWork, error) { return s.updateWorkStateOnce(ctx, workID, u) })
+}
+
+func (s *Store) updateWorkStateOnce(ctx context.Context, workID string, u WorkUpdate) (*TrackedWork, error) {
 	if _, err := validateWorkState(u.State); err != nil {
 		return nil, err
 	}
@@ -634,14 +638,14 @@ func (s *Store) UpdateWorkState(ctx context.Context, workID string, u WorkUpdate
 		error_json = ?, artifacts_json = ?, provenance_json = ?,
 		completed_at = ?, updated_at = ?
 		WHERE work_id = ?`
-	_, err = s.db.ExecContext(ctx, q,
+	err = s.casExec(ctx, q, existing,
 		u.State, strOrNil(u.StateReason), strOrNil(u.Phase), dumpJSONObject(progress),
 		dumpJSONArray(progressEvents), strOrNil(resultSummary), dumpJSONObject(resultData),
 		dumpJSONObject(errObj), dumpJSONArray(artifacts), dumpJSONObject(provenance),
 		strOrNil(completedAt), nowISO(), workID,
 	)
 	if err != nil {
-		return nil, fmt.Errorf("update work %s: %w", workID, err)
+		return nil, wrapWorkErr(err, "update work %s", workID)
 	}
 	return s.GetWork(ctx, workID)
 }
@@ -652,6 +656,10 @@ func (s *Store) UpdateWorkState(ctx context.Context, workID string, u WorkUpdate
 // non-terminal work is flagged for cooperative cancel; terminal work records the
 // request without changing state.
 func (s *Store) CancelWork(ctx context.Context, workID string, requestedByPeerID *string, reason string) (*TrackedWork, error) {
+	return moving(func() (*TrackedWork, error) { return s.cancelWorkOnce(ctx, workID, requestedByPeerID, reason) })
+}
+
+func (s *Store) cancelWorkOnce(ctx context.Context, workID string, requestedByPeerID *string, reason string) (*TrackedWork, error) {
 	if reason == "" {
 		reason = "cancel_requested"
 	}
@@ -672,8 +680,8 @@ func (s *Store) CancelWork(ctx context.Context, workID string, requestedByPeerID
 			cancellation_reason = COALESCE(cancellation_reason, ?),
 			updated_at = ?
 			WHERE work_id = ?`
-		if _, err := s.db.ExecContext(ctx, q, requestedAt, strOrNil(requestedByPeerID), reason, requestedAt, workID); err != nil {
-			return nil, fmt.Errorf("cancel terminal work %s: %w", workID, err)
+		if err := s.casExec(ctx, q, existing, requestedAt, strOrNil(requestedByPeerID), reason, requestedAt, workID); err != nil {
+			return nil, wrapWorkErr(err, "cancel terminal work %s", workID)
 		}
 		return s.GetWork(ctx, workID)
 	}
@@ -684,8 +692,8 @@ func (s *Store) CancelWork(ctx context.Context, workID string, requestedByPeerID
 			cancel_requested_at = ?, cancel_requested_by_peer_id = ?,
 			cancellation_reason = ?, completed_at = ?, updated_at = ?
 			WHERE work_id = ?`
-		if _, err := s.db.ExecContext(ctx, q, reason, requestedAt, strOrNil(requestedByPeerID), reason, requestedAt, requestedAt, workID); err != nil {
-			return nil, fmt.Errorf("cancel queued or blocked work %s: %w", workID, err)
+		if err := s.casExec(ctx, q, existing, reason, requestedAt, strOrNil(requestedByPeerID), reason, requestedAt, requestedAt, workID); err != nil {
+			return nil, wrapWorkErr(err, "cancel queued or blocked work %s", workID)
 		}
 		return s.GetWork(ctx, workID)
 	}
@@ -694,10 +702,75 @@ func (s *Store) CancelWork(ctx context.Context, workID string, requestedByPeerID
 		state_reason = ?, cancel_requested = 1, cancel_requested_at = ?,
 		cancel_requested_by_peer_id = ?, cancellation_reason = ?, updated_at = ?
 		WHERE work_id = ?`
-	if _, err := s.db.ExecContext(ctx, q, reason, requestedAt, strOrNil(requestedByPeerID), reason, requestedAt, workID); err != nil {
-		return nil, fmt.Errorf("cancel in-flight work %s: %w", workID, err)
+	if err := s.casExec(ctx, q, existing, reason, requestedAt, strOrNil(requestedByPeerID), reason, requestedAt, workID); err != nil {
+		return nil, wrapWorkErr(err, "cancel in-flight work %s", workID)
 	}
 	return s.GetWork(ctx, workID)
+}
+
+// ErrWorkMoved says the work is no longer in the state, or on the attempt,
+// its caller acted on: something else changed it first (#1523).
+var ErrWorkMoved = errors.New("the job moved on since it was read")
+
+// errWorkChanged says a conditional write found the work changed since its
+// read: moving reads it again.
+var errWorkChanged = errors.New("work changed under the write")
+
+// beforeConditionalWrite runs between a writer's read and its write: a test
+// lands a concurrent change there.
+var beforeConditionalWrite = func(workID string) {}
+
+// casTries bounds how often a writer reads work again that keeps changing
+// under it.
+const casTries = 8
+
+// casExec runs a tracked_work UPDATE ending in "WHERE work_id = ?" only if
+// the row still has the state and current attempt of read, the work its
+// writer decided on. Otherwise it changes nothing and answers
+// errWorkChanged.
+func (s *Store) casExec(ctx context.Context, q string, read *TrackedWork, args ...any) error {
+	beforeConditionalWrite(read.WorkID)
+	// A current_attempt_id that is not a string reads as none, as
+	// runnerCurrentAttempt reads it.
+	q += ` AND state = ? AND (CASE WHEN json_type(provenance_json, '$.runner.current_attempt_id') = 'text' THEN json_extract(provenance_json, '$.runner.current_attempt_id') ELSE '' END) = ?`
+	res, err := s.db.ExecContext(ctx, q, append(args, read.State, runnerCurrentAttempt(read))...)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		return errors.Join(errWorkChanged, err)
+	}
+	return nil
+}
+
+// moving runs a writer (read, check, conditional write) again while its
+// write finds the work changed, so every check is made against what the
+// write replaces. Work that keeps changing answers ErrWorkMoved.
+func moving(write func() (*TrackedWork, error)) (*TrackedWork, error) {
+	for range casTries {
+		work, err := write()
+		if !errors.Is(err, errWorkChanged) {
+			return work, err
+		}
+	}
+	return nil, ErrWorkMoved
+}
+
+// movedIf is ErrWorkMoved for a caller that checked the work first, and
+// nothing for one that did not.
+func movedIf(checked bool) error {
+	if checked {
+		return ErrWorkMoved
+	}
+	return nil
+}
+
+// wrapWorkErr names a failed write, leaving errWorkChanged for moving.
+func wrapWorkErr(err error, format string, workID string) error {
+	if errors.Is(err, errWorkChanged) {
+		return err
+	}
+	return fmt.Errorf(format+": %w", workID, err)
 }
 
 // AcquireOptions tunes AcquireForDispatch (acquire_for_dispatch()'s kwargs).
@@ -707,6 +780,9 @@ type AcquireOptions struct {
 	AttemptID     string // generated when empty
 	IgnoreDueAt   bool
 	Retry         bool
+	// FromAttempt, when set, makes the acquire conditional on the work's
+	// current attempt still being this one; otherwise ErrWorkMoved.
+	FromAttempt *string
 }
 
 // AcquireForDispatch claims work for a runner, recording a fresh attempt and
@@ -715,6 +791,13 @@ type AcquireOptions struct {
 // queued/failed/unavailable. Returns (nil, nil) when the work is absent,
 // cancel-requested, in a disallowed state, or not yet due.
 func (s *Store) AcquireForDispatch(ctx context.Context, workID string, opt AcquireOptions) (*TrackedWork, error) {
+	if opt.AttemptID == "" {
+		opt.AttemptID = newID("attempt-")
+	}
+	return moving(func() (*TrackedWork, error) { return s.acquireOnce(ctx, workID, opt) })
+}
+
+func (s *Store) acquireOnce(ctx context.Context, workID string, opt AcquireOptions) (*TrackedWork, error) {
 	now := nowISO()
 	attemptID := opt.AttemptID
 	if attemptID == "" {
@@ -725,8 +808,18 @@ func (s *Store) AcquireForDispatch(ctx context.Context, workID string, opt Acqui
 	if err != nil {
 		return nil, err
 	}
-	if existing == nil || existing.CancelRequested {
+	if existing == nil {
 		return nil, nil
+	}
+	// A retry is of the attempt its caller checked: if another retry, a
+	// cancel or the deadline moved the work on from it, the caller hears so
+	// rather than a run that dispatched nothing (#1523).
+	checked := opt.FromAttempt != nil
+	if checked && runnerCurrentAttempt(existing) != *opt.FromAttempt {
+		return nil, ErrWorkMoved
+	}
+	if existing.CancelRequested {
+		return nil, movedIf(checked)
 	}
 	allowed := map[string]struct{}{"queued": {}, "failed": {}, "unavailable": {}}
 	if opt.Retry {
@@ -735,7 +828,7 @@ func (s *Store) AcquireForDispatch(ctx context.Context, workID string, opt Acqui
 		allowed = map[string]struct{}{"failed": {}, "unavailable": {}, "delivered": {}, "deferred": {}}
 	}
 	if _, ok := allowed[existing.State]; !ok {
-		return nil, nil
+		return nil, movedIf(checked)
 	}
 	if dueAt := requestDueAt(existing); dueAt != "" && !opt.IgnoreDueAt {
 		due, perr := workParseISO(dueAt)
@@ -775,13 +868,13 @@ func (s *Store) AcquireForDispatch(ctx context.Context, workID string, opt Acqui
 		correlation_id = ?, provenance_json = ?, error_json = ?,
 		completed_at = ?, updated_at = ?
 		WHERE work_id = ?`
-	_, err = s.db.ExecContext(ctx, q,
+	err = s.casExec(ctx, q, existing,
 		"dispatching", "dispatching", "acquired", strOrNil(existing.AssignedPeerID),
 		strOrNil(existing.CorrelationID), dumpJSONObject(provenance), "{}",
 		nil, nowISO(), workID,
 	)
 	if err != nil {
-		return nil, fmt.Errorf("acquire work %s: %w", workID, err)
+		return nil, wrapWorkErr(err, "acquire work %s", workID)
 	}
 	return s.GetWork(ctx, workID)
 }
