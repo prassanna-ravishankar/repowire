@@ -66,7 +66,7 @@ func registerMCPSkills(srv *mcp.Server) error {
 		f := f
 		srv.AddResource(&mcp.Resource{URI: f.URI, Name: f.Name, Description: f.Description, MIMEType: f.MIMEType, Size: int64(len(f.Data))},
 			func(context.Context, *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
-				return &mcp.ReadResourceResult{Cacheable: skillsCacheable(), Contents: []*mcp.ResourceContents{{URI: f.URI, MIMEType: f.MIMEType, Text: string(f.Data)}}}, nil
+				return &mcp.ReadResourceResult{Cacheable: skillsCacheable(), Contents: []*mcp.ResourceContents{skillContents(f)}}, nil
 			})
 	}
 	if err := mcp.AddReceivingCustomMethod(srv, "skills/list", func(context.Context, *mcp.ServerSession, *skillsListParams) (*skillsListResult, error) {
@@ -81,6 +81,16 @@ func registerMCPSkills(srv *mcp.Server) error {
 		}
 		return &skillsGetResult{Cacheable: skillsCacheable(), ResultType: "complete", Skill: skill}, nil
 	})
+}
+
+// skillContents is a file's resources/read content: text as it is, a binary
+// file as a blob (base64 on the wire), so the bytes a client decodes are the
+// bytes its manifest digest covers.
+func skillContents(f skills.File) *mcp.ResourceContents {
+	if f.Binary {
+		return &mcp.ResourceContents{URI: f.URI, MIMEType: f.MIMEType, Blob: f.Data}
+	}
+	return &mcp.ResourceContents{URI: f.URI, MIMEType: f.MIMEType, Text: string(f.Data)}
 }
 
 // serveMCPSkills logs, rather than fails, a catalog that cannot be served:

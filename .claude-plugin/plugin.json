@@ -6,5 +6,8 @@
     "name": "Prassanna Ravishankar"
   },
   "homepage": "https://github.com/prassanna-ravishankar/repowire",
-  "license": "MIT"
+  "license": "MIT",
+  "skills": [
+    "./daemon-go/skills/"
+  ]
 }

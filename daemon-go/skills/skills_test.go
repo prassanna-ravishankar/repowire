@@ -82,12 +82,17 @@ func TestACatalogRefusesASkillTheExtensionWouldReject(t *testing.T) {
 	c, err := build(fstest.MapFS{
 		"x/SKILL.md":         {Data: []byte("---\nname: x\ndescription: d\nlicense: MIT\n---\nbody\n")},
 		"x/references/a.txt": {Data: []byte("a")},
+		"x/img/blob":         {Data: []byte{0xff, 0xfe, 0x00}},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	s := c.Skills[0]
-	if s.Frontmatter["license"] != "MIT" || len(s.Resources) != 2 || s.Resources[1].URI != "skill://x/references/a.txt" || c.Files["skill://x/references/a.txt"].MIMEType != "text/plain; charset=utf-8" {
+	bin := c.Files["skill://x/img/blob"]
+	if !bin.Binary || bin.MIMEType != "application/octet-stream" || c.Files["skill://x/SKILL.md"].Binary {
+		t.Fatalf("binary file = %+v", bin)
+	}
+	if s.Frontmatter["license"] != "MIT" || len(s.Resources) != 3 || s.Resources[2].URI != "skill://x/references/a.txt" || c.Files["skill://x/references/a.txt"].MIMEType != "text/plain; charset=utf-8" {
 		t.Fatalf("a skill with a nested file = %+v %+v", s, c.Files)
 	}
 }

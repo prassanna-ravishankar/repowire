@@ -171,3 +171,24 @@ func TestMCPInitializeDeclaresTheSkillsExtension(t *testing.T) {
 		t.Fatalf("initialize capabilities = %+v", init.Capabilities)
 	}
 }
+
+// A binary skill file is read back byte for byte: as a blob, whose decoded
+// bytes are what its digest covers.
+func TestABinarySkillFileIsReadAsItsBytes(t *testing.T) {
+	data := []byte{0x89, 'P', 'N', 'G', 0xff, 0x00, 0xfe}
+	raw, err := json.Marshal(skillContents(skills.File{URI: "skill://x/a.png", MIMEType: "image/png", Data: data, Binary: true}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Text string `json:"text"`
+		Blob []byte `json:"blob"`
+	}
+	if err := json.Unmarshal(raw, &got); err != nil || got.Text != "" || !bytes.Equal(got.Blob, data) {
+		t.Fatalf("binary content = %s", raw)
+	}
+	raw, _ = json.Marshal(skillContents(skills.File{URI: "skill://x/SKILL.md", MIMEType: "text/markdown", Data: []byte("hi")}))
+	if err := json.Unmarshal(raw, &got); err != nil || got.Text != "hi" {
+		t.Fatalf("text content = %s", raw)
+	}
+}

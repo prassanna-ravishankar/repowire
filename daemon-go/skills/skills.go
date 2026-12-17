@@ -17,6 +17,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"gopkg.in/yaml.v3"
 )
@@ -41,10 +42,12 @@ type Skill struct {
 	Resources   []Resource     `json:"resources"`
 }
 
-// File is one servable skill file.
+// File is one servable skill file. Binary is a file that is not UTF-8
+// text: it is served as a blob, so its bytes match its digest.
 type File struct {
 	URI, Name, Description, MIMEType string
 	Data                             []byte
+	Binary                           bool
 }
 
 // Catalog is every skill, sorted by URI, and each of their files by URI.
@@ -95,7 +98,8 @@ func build(fsys fs.FS) (*Catalog, error) {
 			}
 			rel := strings.TrimPrefix(p, name+"/")
 			sum := sha256.Sum256(data)
-			f := File{URI: uri(name, rel), Name: name + "/" + rel, MIMEType: mimeType(rel), Data: data}
+			binary := !utf8.Valid(data)
+			f := File{URI: uri(name, rel), Name: name + "/" + rel, MIMEType: mimeType(rel, binary), Data: data, Binary: binary}
 			if rel == "SKILL.md" {
 				f.Name, f.Description = name, description
 			}
@@ -140,12 +144,15 @@ func frontmatter(fsys fs.FS, name string) (map[string]any, error) {
 
 func uri(skill, file string) string { return "skill://" + skill + "/" + file }
 
-func mimeType(file string) string {
-	if path.Ext(file) == ".md" {
+func mimeType(file string, binary bool) string {
+	if path.Ext(file) == ".md" && !binary {
 		return "text/markdown"
 	}
 	if t := mime.TypeByExtension(path.Ext(file)); t != "" {
 		return t
+	}
+	if binary {
+		return "application/octet-stream"
 	}
 	return "text/plain"
 }
