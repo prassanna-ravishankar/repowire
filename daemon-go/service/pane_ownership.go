@@ -510,13 +510,25 @@ func (o *fileOwnership) findForPeer(p *proto.Peer) OwnershipValidation {
 	var matches, unread []OwnershipValidation
 	sawIdentity, sawDead, sawMismatch, sawUnbound := false, false, false, false
 	for _, rec := range records {
-		if (rec.Machine != "" && rec.Machine != o.selfMachine) || !o.recordOwn(rec) {
+		if rec.Machine != "" && rec.Machine != o.selfMachine {
 			continue
 		}
 		if rec.PeerID != nil && *rec.PeerID != string(p.PeerID) {
 			continue
 		}
 		if !o.recordMatchesIdentity(rec, p) {
+			continue
+		}
+		if !o.recordOwn(rec) {
+			// With the daemon's own server unknown because tmux did not
+			// answer, a record is not known to be another server's: it may
+			// be the match, so it is unread, never passed over.
+			if o.local(rec.PaneID).Socket == "" {
+				if err := LocalServerUnread(); err != nil {
+					r := rec
+					unread = append(unread, unanswered(&r, err))
+				}
+			}
 			continue
 		}
 		sawIdentity = true

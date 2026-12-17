@@ -73,8 +73,10 @@ func TestFocusedBlockNamesAWindowsBlock(t *testing.T) {
 	if got, err := focusedBlock(view, "window:01a27fb9-0000-7000-8000-000000000000"); err != nil || got != "" {
 		t.Fatalf("an unknown window named %q %v", got, err)
 	}
-	if _, err := focusedBlock([]byte("{not json"), "window:x"); err == nil {
-		t.Fatal("an unreadable view read as no such window")
+	for _, bad := range []string{"{not json", "null", "{}"} {
+		if _, err := focusedBlock([]byte(bad), "window:x"); err == nil {
+			t.Fatalf("view %q read as no such window", bad)
+		}
 	}
 	if _, err := BlockOf("", "%3"); err == nil {
 		t.Fatal("a tmux pane passed for a rex place")

@@ -273,15 +273,18 @@ func BlockOf(server, id string) (string, error) {
 		return "", err
 	}
 	var list struct {
-		Sessions []struct {
+		Sessions *[]struct {
 			SessionID string `json:"session_id"`
 		} `json:"sessions"`
 	}
 	if err := json.Unmarshal(out, &list); err != nil {
 		return "", err
 	}
+	if list.Sessions == nil {
+		return "", fmt.Errorf("rex listed no sessions array: %q", out)
+	}
 	var unread error
-	for _, session := range list.Sessions {
+	for _, session := range *list.Sessions {
 		view, err := Output(server, "session", "inspect", session.SessionID, "--json")
 		if err != nil {
 			unread = err
@@ -311,11 +314,19 @@ var ErrPlaceNotFound = errors.New("not found")
 // view has no such window. A view that does not decode, or names the window
 // with no block, is an error: the window is not known to be absent.
 func focusedBlock(view []byte, window string) (string, error) {
-	var s sessionView
+	var s struct {
+		Windows *[]struct {
+			WindowID       string `json:"window_id"`
+			FocusedBlockID string `json:"focused_block_id"`
+		} `json:"windows"`
+	}
 	if err := json.Unmarshal(view, &s); err != nil {
 		return "", fmt.Errorf("unreadable rex session view: %w", err)
 	}
-	for _, w := range s.Windows {
+	if s.Windows == nil {
+		return "", fmt.Errorf("rex session view lists no windows array: %q", view)
+	}
+	for _, w := range *s.Windows {
 		if w.WindowID == window {
 			if w.FocusedBlockID == "" {
 				return "", fmt.Errorf("rex window %s names no focused block", window)

@@ -138,6 +138,25 @@ func TestANonAnswerDecidesNothingInTheServiceLayer(t *testing.T) {
 				}
 			}
 		},
+		"with the daemon's server unknown on a non-answer, a record is unread and the proof retryable": func(t *testing.T) {
+			t.Setenv("REPOWIRE_CONFIG_DIR", t.TempDir())
+			sp := &switchProbe{}
+			own := NewFileOwnership("host", sp.probe)
+			own.Record(OwnershipRecord{PaneID: pane, PeerID: &bound, Path: "/p", Backend: "claude-code", Circle: "c", Role: "agent", TmuxSession: "s:w", TmuxSocket: *localSocket()})
+			socket, unread := LocalServerSocket, LocalServerUnread
+			t.Cleanup(func() { LocalServerSocket, LocalServerUnread = socket, unread })
+			LocalServerSocket = func() string { return "" }
+			LocalServerUnread = func() error { return silent }
+			if v := own.ValidateForPeer(peer(false)); v.OK || !errors.Is(v.Unanswered, silent) {
+				t.Fatalf("validate = %+v, want unread", v)
+			}
+			svc := NewSpawnService(placementTmux{}, own, nil, nil)
+			for _, withPane := range []bool{true, false} {
+				if proof := svc.DestructivePaneProof(NewProcessControl(), peer(withPane)); proof.OK || !proof.Retryable {
+					t.Fatalf("pane recorded %v: proof = %+v, want a retryable refusal", withPane, proof)
+				}
+			}
+		},
 	}
 	for name, run := range cases {
 		t.Run(name, run)
@@ -150,7 +169,7 @@ func TestARexWindowIsGoneOnlyOnACompleteListing(t *testing.T) {
 	dir := t.TempDir()
 	script := `#!/bin/sh
 case "$*" in
-*"ls --json"*) printf '{"sessions":[{"session_id":"session:1"}]}' ;;
+*"ls --json"*) if [ -e "` + dir + `/nolist" ]; then printf '{}'; exit 0; fi; printf '{"sessions":[{"session_id":"session:1"}]}' ;;
 *"inspect session:1"*) if [ -e "` + dir + `/fail" ]; then echo "connection reset" >&2; exit 1; fi; printf '{"windows":[]}' ;;
 *) exit 2 ;;
 esac
@@ -167,6 +186,12 @@ esac
 	}
 	if ev, err := rexEvidence("window:01a27fb9-0000-7000-8000-000000000000"); ev != nil || err == nil {
 		t.Fatalf("with a session unread = %+v %v, want no answer", ev, err)
+	}
+	if err := os.WriteFile(dir+"/nolist", nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if ev, err := rexEvidence("window:01a27fb9-0000-7000-8000-000000000000"); ev != nil || err == nil {
+		t.Fatalf("with no sessions array = %+v %v, want no answer", ev, err)
 	}
 }
 
@@ -192,5 +217,27 @@ func TestOnlyARunningPlaceIsEvidence(t *testing.T) {
 		if got := ev.Running(); got != want {
 			t.Errorf("%+v running = %v, want %v", ev, got, want)
 		}
+	}
+}
+
+// The probe asks the pane's own recorded server (#1496 review): a peer on
+// another local server is read there, so its pane reads gone when that
+// server says none runs. The fake tmux contacts no server; it answers as a
+// tmux whose -S socket has no server would, and as the default server
+// otherwise.
+func TestTheProbeAsksTheRecordedServer(t *testing.T) {
+	dir := t.TempDir()
+	recorded := dir + "/other/tmux-0/default"
+	script := `#!/bin/sh
+while [ "$1" = -u ]; do shift; done
+if [ "$1" = -S ]; then echo "no server running on $2" >&2; exit 1; fi
+echo "` + dir + `/default\t%3\t" ; exit 0
+`
+	if err := os.WriteFile(dir+"/tmux", []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if ev, err := (tmuxContainer{}).Probe(proto.Pane{Socket: recorded, ID: "%3"}); ev != nil || err != nil {
+		t.Fatalf("a pane whose own server is not running = %+v %v, want gone", ev, err)
 	}
 }

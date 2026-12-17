@@ -72,6 +72,10 @@ func TestTmuxProbeConclusiveOnASandboxServer(t *testing.T) {
 	if err != nil || ev == nil || ev.Kind != "tmux" || ev.PlaceID != pane || ev.SessionName != "work" || ev.RootPID <= 0 || ev.WindowID == "" {
 		t.Fatalf("live pane: %+v %v", ev, err)
 	}
+	// A selector (as a spawn may name its target) is tmux's to resolve.
+	if sel, err := c.Probe(proto.PaneOf(srv.Socket, "work:0.0")); err != nil || sel == nil || sel.WindowID != ev.WindowID {
+		t.Fatalf("selector work:0.0: %+v %v", sel, err)
+	}
 	// A window is read by its own id.
 	if win, err := c.Probe(proto.PaneOf(srv.Socket, ev.WindowID)); err != nil || win == nil || win.WindowID != ev.WindowID {
 		t.Fatalf("live window %s: %+v %v", ev.WindowID, win, err)
@@ -82,12 +86,14 @@ func TestTmuxProbeConclusiveOnASandboxServer(t *testing.T) {
 	if ev, err := c.Probe(proto.PaneOf(srv.Socket, "%999")); ev != nil || (err != nil && !strings.Contains(err.Error(), "can't find pane")) {
 		t.Fatalf("missing pane: %+v %v, want gone, or inconclusive on an older tmux", ev, err)
 	}
+	// The pane's own recorded server is asked: one this sandbox may not
+	// reach (the shim refuses it) is no answer, never gone.
 	other := filepath.Join(srv.Dir, "other")
-	if _, err := c.Probe(proto.Pane{Socket: other, ID: pane}); !errors.Is(err, ErrOtherTmuxServer) {
-		t.Fatalf("a pane recorded on another server: %v, want ErrOtherTmuxServer", err)
+	if ev, err := c.Probe(proto.Pane{Socket: other, ID: pane}); ev != nil || err == nil {
+		t.Fatalf("a pane recorded on a server that did not answer: %+v %v, want no answer", ev, err)
 	}
-	if _, err := c.Probe(proto.Pane{ID: pane}); err == nil || errors.Is(err, ErrOtherTmuxServer) {
-		t.Fatalf("a pane with no recorded server: %v, want inconclusive", err)
+	if _, err := c.Probe(proto.Pane{ID: pane}); err == nil || !strings.Contains(err.Error(), "not recorded") {
+		t.Fatalf("a pane with no recorded server: %v, want inconclusive, naming why", err)
 	}
 	if _, err := srv.Run("kill-server"); err != nil && !strings.Contains(err.Error(), "server exited") {
 		t.Fatal(err)

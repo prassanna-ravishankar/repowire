@@ -91,9 +91,14 @@ func New(t testing.TB, opts ...Option) *Server {
 		// tmux create a fresh server somewhere else.
 		// It also refuses a caller's own global options: a later -S or -L
 		// would name another server. -u (tmuxcmd's UTF-8 output) names none,
-		// so it passes through.
-		shim := fmt.Sprintf("#!/bin/sh\n[ -d %s ] || { echo 'tmuxtest: sandbox %s is gone' >&2; exit 97; }\nu=\nwhile [ \"$1\" = -u ]; do u=-u; shift; done\ncase \"$1\" in -*) echo \"tmuxtest: refusing global option $1\" >&2; exit 97;; esac\nexec %s $u -S %s -f /dev/null \"$@\"\n",
-			shellQuote(dir), dir, shellQuote(bin), shellQuote(s.Socket))
+		// so it passes through, and so does -S naming this sandbox's own
+		// socket (as written, or with symlinks resolved): it names no other.
+		canonical := s.Socket
+		if d, err := filepath.EvalSymlinks(filepath.Dir(s.Socket)); err == nil {
+			canonical = filepath.Join(d, filepath.Base(s.Socket))
+		}
+		shim := fmt.Sprintf("#!/bin/sh\n[ -d %s ] || { echo 'tmuxtest: sandbox %s is gone' >&2; exit 97; }\nu=\nwhile :; do case \"$1\" in -u) u=-u; shift;; -S) case \"$2\" in %s|%s) shift 2;; *) echo \"tmuxtest: refusing global option -S $2\" >&2; exit 97;; esac;; *) break;; esac; done\ncase \"$1\" in -*) echo \"tmuxtest: refusing global option $1\" >&2; exit 97;; esac\nexec %s $u -S %s -f /dev/null \"$@\"\n",
+			shellQuote(dir), dir, shellQuote(s.Socket), shellQuote(canonical), shellQuote(bin), shellQuote(s.Socket))
 		if err := os.WriteFile(filepath.Join(shimDir, "tmux"), []byte(shim), 0o700); err != nil {
 			t.Fatal(err)
 		}

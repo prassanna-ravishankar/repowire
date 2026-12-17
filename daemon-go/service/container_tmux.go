@@ -232,7 +232,9 @@ func (tmuxContainer) Probe(pane proto.Pane) (*PlaceEvidence, error) {
 		return nil, fmt.Errorf("the tmux server of %s is not recorded", pane.ID)
 	}
 	format := "#{socket_path}\t#{pane_id}\t" + tmuxEvidenceFormat
-	cmd, cancel := TmuxCommand("display-message", "-t", pane.ID, "-p", format)
+	// Asked of the pane's own recorded server: reading is safe on any local
+	// server; what may be done to a pane is decided by the caller.
+	cmd, cancel := TmuxCommand("-S", pane.Socket, "display-message", "-t", pane.ID, "-p", format)
 	defer cancel()
 	out, err := cmd.Output()
 	if err != nil {
@@ -264,12 +266,13 @@ func (tmuxContainer) Probe(pane proto.Pane) (*PlaceEvidence, error) {
 		return nil, fmt.Errorf("tmux gave unreadable evidence for %s: %q", pane.ID, line)
 	}
 	// A window is named by its window id, a pane by its pane id: another
-	// means tmux answered for something else.
+	// means tmux answered for something else. A selector (session:window.pane,
+	// as a spawn may name its target) is tmux's to resolve.
 	named := id
 	if strings.HasPrefix(pane.ID, "@") {
 		named = ev.WindowID
 	}
-	if named != pane.ID {
+	if exact := strings.HasPrefix(pane.ID, "%") || strings.HasPrefix(pane.ID, "@"); exact && named != pane.ID {
 		return nil, fmt.Errorf("tmux gave an unreadable answer for %s: %q", pane.ID, answer)
 	}
 	return ev, nil
@@ -291,7 +294,7 @@ func tmuxCannotFind(err error) bool {
 // the server that gave it names itself the pane's own socket, an
 // *OtherTmuxServerError when it names another, else an error.
 func tmuxOwnServerLacks(pane proto.Pane) error {
-	cmd, cancel := TmuxCommand("display-message", "-p", "#{socket_path}")
+	cmd, cancel := TmuxCommand("-S", pane.Socket, "display-message", "-p", "#{socket_path}")
 	defer cancel()
 	out, err := cmd.Output()
 	socket := strings.TrimSuffix(string(out), "\n")
