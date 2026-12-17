@@ -7,9 +7,10 @@ import { readCapped } from "../body";
 import type { Env } from "../env";
 import { type Handler, type Route, route } from "../route";
 import { goError } from "../wire";
-import { loadMcpModule } from "../mcp-server";
+import { type McpServerModule, loadMcpModule } from "../mcp-server";
 import { withOAuthHeaders } from "../oauth/http";
-import { testAuth } from "./auth";
+import { type McpAuth, testAuth } from "./auth";
+import type { SkillCatalog } from "@modelcontextprotocol/server/ext/skills";
 
 const BODY_LIMIT = 1 << 20;
 
@@ -50,10 +51,29 @@ async function serve(request: Request, env: Env): Promise<Response> {
 		const why = version >= "2025-06-18" ? "in 2025-06-18 and later" : "by this relay";
 		return plainError(400, `JSON-RPC batching is not supported ${why} (request version: ${version})`);
 	}
+	const body = new Request(request, { body: text });
+	// The 2026-07-28 revision (a request carrying its _meta envelope) gets the
+	// SDK's per-request handler, which also serves the skills (skills.ts).
+	// Everything else is 2025-era and is served exactly as before.
+	if (!(await server.isLegacyRequest(body, parsedBody))) return serveModern(server, env, auth, body, parsedBody);
 	const { WebStandardStreamableHTTPServerTransport, mcpServer } = server;
 	const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
 	await mcpServer(env, auth).connect(transport);
-	return transport.handleRequest(new Request(request, { body: text }), { parsedBody });
+	return transport.handleRequest(body, { parsedBody });
+}
+
+// serveModern answers one 2026-07-28 request. legacy "reject": the 2025-era
+// path above stays this relay's own (JSON answers), never the SDK fallback's.
+// A skill catalog that will not build is a 503, as an unloaded module is.
+async function serveModern(server: McpServerModule, env: Env, auth: McpAuth, request: Request, parsedBody: unknown): Promise<Response> {
+	let skills: SkillCatalog;
+	try {
+		skills = await server.skillCatalog();
+	} catch (err) {
+		console.error("mcp: the skill catalog did not build; the next call tries again:", err);
+		return plainError(503, "MCP server unavailable, try again", { "Retry-After": "1" });
+	}
+	return server.createMcpHandler(() => server.modernServer(env, auth, skills), { legacy: "reject" }).fetch(request, { parsedBody });
 }
 
 // plainError is Go's http.Error: the message and a newline, as plain text.

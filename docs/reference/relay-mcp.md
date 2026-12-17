@@ -22,8 +22,38 @@ The secret must be your daemon's own key (`relay.api_key`). A paired device's
 key, such as the iOS app's, cannot approve access, whether entered on the page
 or carried by a browser signed in with it.
 
-For the complete skill bundle, install the portable package under
-`plugins/repowire-remote`. Claude Code users can install the companion plugin:
+In Claude Code, add the relay as an HTTP server named `repowire-remote`, then
+sign in from `/mcp` or by asking Claude to authenticate it:
+
+```bash
+claude mcp add --transport http repowire-remote https://relay.repowire.io/mcp
+```
+
+## Skills
+
+The relay serves four skills with its tools, through the MCP Skills extension
+(`io.modelcontextprotocol/skills`, protocol revision 2026-07-28), so a client
+needs no plugin for them:
+
+| Skill | Use |
+| --- | --- |
+| `talk-to-agents` | Find agents, send questions or follow-ups, and retrieve replies |
+| `delegate` | Hand a task to an existing agent and retrieve its completion report |
+| `cross-agent-review` | Ask an agent for an independent code, PR or design review |
+| `cross-agent-plan` | Ask an agent for an implementation plan or design critique |
+
+A client names them `<server>:<skill>`: with the server added as
+`repowire-remote`, Claude Code shows `repowire-remote:talk-to-agents`, and so
+on. Claude Code needs v2.1.331 or later; see its
+[MCP skills documentation](https://code.claude.com/docs/en/mcp.md#use-skills-from-mcp-servers)
+for plan and setting requirements. The skills are the same for every user and
+change only with a relay deploy. A client on the 2025 protocol revisions gets
+the same tools and no skills.
+
+The `repowire-remote` plugin below carries the same four skills and is being
+retired in favour of the served ones. Use one or the other, not both: with
+both, each skill appears twice. The portable package is under
+`plugins/repowire-remote`, and Claude Code users could install it with:
 
 ```text
 /plugin marketplace add prassanna-ravishankar/repowire
