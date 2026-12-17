@@ -24,10 +24,23 @@ type fakeWireLedger struct {
 	many   int             // StagesForMany calls
 	turns  map[string]int  // peer -> assistant turns in any window
 	queued map[string]bool // delivery ids still in the queue
+	copies map[string]bool // correlation_id|peer_id ask copies still in the queue
 }
 
 func (f *fakeWireLedger) DeliveryQueued(_ context.Context, id string, _ time.Time) (bool, error) {
 	return f.queued[id], nil
+}
+
+func (f *fakeWireLedger) AskCopyQueued(_ context.Context, cid, peer string, _ time.Time) (bool, error) {
+	return f.copies[cid+"|"+peer], nil
+}
+
+// queue puts peer's copy of ask cid in the fake queue.
+func (f *fakeWireLedger) queue(cid, peer string) {
+	if f.copies == nil {
+		f.copies = map[string]bool{}
+	}
+	f.copies[cid+"|"+peer] = true
 }
 
 func (f *fakeWireLedger) add(id, kind, stage, status, peer, from string, at time.Time, detail map[string]any) {
@@ -333,8 +346,15 @@ func TestWireReadsTheStagesTheDaemonWrites(t *testing.T) {
 	for _, st := range fixture.Traces {
 		ledger.add(cid, "ask", st.Stage, st.Status, st.Peer, st.From, time.Now(), st.Detail)
 	}
+	ledger.queue(cid, "repow-b")
 	if got, _, _ := w.Thread(ctx, cid); got.State != "deferred" {
 		t.Fatalf("busy holder: state %q, want deferred", got.State)
+	}
+	// The queue, not the stages, says whether the holder can still take it:
+	// with its copy gone and no delivery stage, it is unconfirmed (#1488).
+	ledger.copies[cid+"|repow-b"] = false
+	if got, _, _ := w.Thread(ctx, cid); got.State != "unconfirmed" || !got.Open {
+		t.Fatalf("busy holder, copy gone: state %q open %v, want open unconfirmed", got.State, got.Open)
 	}
 
 	// An open ask whose holder's queued copy never reached it reads
@@ -385,6 +405,7 @@ func TestWireReadsTheStagesTheDaemonWrites(t *testing.T) {
 		return cid
 	}
 	waiting, written := acp(), acp()
+	ledger.queue(waiting, "repow-b")
 	ledger.add(written, "ask", "thread_input_accepted", "ok", "repow-b", "repow-a", time.Now(), map[string]any{"transport": "acp"})
 	// Delegated to gamma before the former holder's queue stage was
 	// written: that stage says nothing of gamma's delivery.
