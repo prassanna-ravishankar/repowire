@@ -191,3 +191,46 @@ func TestAnUnknownRequestLeavesTheCopyRefused(t *testing.T) {
 		t.Fatal("an unknown request lifted the refusal")
 	}
 }
+
+// A request copied in with the state directory was another machine's
+// choice: it is not applied here, and is discarded.
+func TestARequestMadeOnAnotherMachineIsNotApplied(t *testing.T) {
+	ctx := context.Background()
+	store, db := copiedTo(t)
+	onMachine(t, "machine-c", nil)
+	if err := hostid.WriteAdopt(db, hostid.ReplaceMachine); err != nil {
+		t.Fatal(err)
+	}
+	onMachine(t, "machine-b", nil)
+	if got := hostGuard(ctx, store, db, "b-host", "a-host"); got == "" {
+		t.Fatal("another machine's request adopted this one")
+	}
+	if sealed, _ := store.HostFingerprint(ctx); hostid.Matches(sealed, "machine-b") {
+		t.Fatal("this machine was recorded on another machine's request")
+	}
+	if _, err := os.Stat(hostid.AdoptPath(db)); !os.IsNotExist(err) {
+		t.Fatal("another machine's request was kept")
+	}
+}
+
+// Setup run on the machine that owns the database (by mistake, or twice)
+// keeps its relay link and changes nothing: the request is discarded.
+func TestARequestOnTheOwnerKeepsTheRelay(t *testing.T) {
+	ctx := context.Background()
+	store, db := guardStore(t)
+	onMachine(t, "machine-a", nil)
+	hostGuard(ctx, store, db, "a-host", "a-host")
+	epoch, _ := store.StoreEpoch(ctx)
+	if err := hostid.WriteAdopt(db, hostid.NewMachine); err != nil {
+		t.Fatal(err)
+	}
+	if got := hostGuard(ctx, store, db, "a-host", "a-host"); got != "" {
+		t.Fatalf("the owner was refused for its own request: %s", got)
+	}
+	if again, _ := store.StoreEpoch(ctx); again != epoch {
+		t.Fatal("the owner's install id changed")
+	}
+	if _, err := os.Stat(hostid.AdoptPath(db)); !os.IsNotExist(err) {
+		t.Fatal("the owner's request was kept")
+	}
+}

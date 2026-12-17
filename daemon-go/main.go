@@ -404,7 +404,9 @@ func runDaemon() {
 	// later consult.
 	container := service.NewContainer(cfg.Daemon.Container)
 	ownership := service.NewFileOwnership(selfMachine, container.Probe)
-	if store != nil && identity.Settle {
+	// A copy kept off the relay (hostGuard) renames nothing: its records keep
+	// the name of the machine it was copied from until setup adopts it.
+	if store != nil && identity.Settle && hostRefusal == "" {
 		hostname, _ := os.Hostname()
 		// A rename that cannot finish is not fatal (a KeepAlive service would
 		// crash-loop): records left under the old name fail closed (kill and

@@ -57,8 +57,10 @@ func readMain(t *testing.T) string {
 func TestTheRenameRunsOnlyWhenTheIdentitySettles(t *testing.T) {
 	src := readMain(t)
 	settle := strings.Index(src, "service.SettleMachineName(")
-	guard := strings.LastIndex(src[:max(settle, 0)], "if store != nil && identity.Settle {")
+	// ... and never on a copy kept off the relay (#1407): its records keep
+	// the name of the machine it was copied from until setup adopts it.
+	guard := strings.LastIndex(src[:max(settle, 0)], "if store != nil && identity.Settle && hostRefusal == \"\" {")
 	if settle < 0 || guard < 0 || strings.Count(src[guard:settle], "\n") > 6 {
-		t.Fatal("SettleMachineName is not guarded by identity.Settle")
+		t.Fatal("SettleMachineName is not guarded by identity.Settle and the host guard")
 	}
 }

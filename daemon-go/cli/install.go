@@ -142,21 +142,30 @@ func runSetup(argv []string) int {
 }
 
 // adoptThisMachine settles a state directory copied from another machine
-// (#1407): it leaves the request beside the database at dbPath for that
-// database's daemon, which applies it at its next start (it is the
-// database's only writer), and restarts it.
+// (#1407): it leaves the request, sealed to this machine, beside the
+// database at dbPath for that database's daemon, which applies it at its
+// next start (it is the database's only writer). It restarts the service
+// only when the service is that daemon (the default database).
 func adoptThisMachine(mode, dbPath string) int {
 	if err := hostid.WriteAdopt(dbPath, mode); err != nil {
+		if errors.Is(err, hostid.ErrUnavailable) {
+			fmt.Println("this machine's id cannot be read, so its daemon does not guard against a copied state directory and there is nothing to settle; a copy here needs a fresh state directory")
+			return 0
+		}
 		return fatal(err)
 	}
 	if mode == hostid.NewMachine {
-		fmt.Println("this machine becomes its own install on the daemon's next start; the relay sees a new machine")
+		fmt.Println("this machine becomes its own install on its daemon's next start; the relay sees a new machine")
 		fmt.Println("it must run under its own name: a copy still named as the machine it came from is not adopted (repowire status --check says so)")
 		if cfg, err := config.Load(); err == nil && strings.TrimSpace(cfg.Daemon.MachineName) != "" {
 			fmt.Printf("config.yaml sets daemon.machine_name: %s, probably copied with the state directory: give this machine its own name first\n", cfg.Daemon.MachineName)
 		}
 	} else {
-		fmt.Println("this machine takes over the install it was copied from on the daemon's next start; stop the daemon on the old machine")
+		fmt.Println("this machine takes over the install it was copied from on its daemon's next start; stop the daemon on the old machine")
+	}
+	if filepath.Clean(dbPath) != filepath.Clean(state.DefaultPath()) {
+		fmt.Printf("restart the daemon that serves %s to apply it\n", dbPath)
+		return 0
 	}
 	if err := restartService(); err != nil {
 		fmt.Fprintln(os.Stderr, "repowire: restart the daemon to apply it (repowire daemon restart):", err)

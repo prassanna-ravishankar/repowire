@@ -17,89 +17,79 @@ const copiedStateReason = "this state directory was copied from another machine,
 type hostStore interface {
 	HostFingerprint(ctx context.Context) (string, error)
 	SetHostFingerprint(ctx context.Context, sealed string) error
-	AdoptHost(ctx context.Context, request, sealed string, newInstall bool) (bool, error)
-	HostAdopted(ctx context.Context) (string, error)
+	AdoptHost(ctx context.Context, sealed string, newInstall bool) error
 }
 
 // hostGuard tells whether the state database at dbPath was copied from
 // another machine (#1407), returning why the relay must not be dialed, or
-// "". self is the name this daemon runs as, recorded the name the database
-// last ran as. A machine whose id cannot be read is not guarded; a database
-// with no recorded machine records this one and never refuses, so an
-// upgrade keeps its relay link.
+// "". self is the name this daemon runs as; recorded is the name the
+// database last ran as, which a refused copy never renames (main), so it is
+// the name of the machine it was copied from.
+//
+// The machine that owns the database is never refused: an install from
+// before the guard records this machine on its first start, and a setup
+// request left on the owner (run twice, or applied by a start that stopped
+// before removing it) is discarded. A machine whose id cannot be read is not
+// guarded.
 func hostGuard(ctx context.Context, store hostStore, dbPath, self, recorded string) string {
 	id, err := hostid.Raw()
 	if err != nil {
 		return ""
 	}
-	if mode, request, err := hostid.ReadAdopt(dbPath); err == nil {
-		if reason, settled := adoptHost(ctx, store, mode, request, id, self, recorded); settled {
-			if err := os.Remove(hostid.AdoptPath(dbPath)); err != nil {
-				log.Printf("host: remove the applied request: %v", err)
-			}
-			return ""
-		} else if reason != "" {
-			return reason
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		log.Printf("host: %s: %v", hostid.AdoptPath(dbPath), err)
-	}
-	sealed, err := store.HostFingerprint(ctx)
+	owner, err := store.HostFingerprint(ctx)
 	if err != nil {
 		log.Printf("host: the recorded machine could not be read; not guarding this start: %v", err)
 		return ""
 	}
-	if sealed == "" {
-		recordHost(ctx, store, id)
+	if owner == "" || hostid.Matches(owner, id) {
+		if owner == "" {
+			recordHost(ctx, store, id)
+		}
+		discardRequest(dbPath, "this machine already owns this state directory")
 		return ""
 	}
-	if hostid.Matches(sealed, id) {
-		return ""
+	mode, asker, err := hostid.ReadAdopt(dbPath)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			log.Printf("host: %s: %v", hostid.AdoptPath(dbPath), err)
+		}
+		log.Print("host: " + copiedStateReason)
+		return copiedStateReason
 	}
-	log.Print("host: " + copiedStateReason)
-	return copiedStateReason
-}
-
-// adoptHost applies a setup request: new-machine makes this copy an install
-// of its own, replace-machine keeps the install for this machine; either way
-// this machine is recorded. settled reports the request done (now, or by an
-// earlier start). A new machine still under the name of the one it was
-// copied from is not adopted: the relay would take it for that machine
-// coming back and hand it home. reason then says what to do, and the request
-// waits for the next start.
-func adoptHost(ctx context.Context, store hostStore, mode, request, id, self, recorded string) (reason string, settled bool) {
-	// Applied by an earlier start that stopped before removing it: by now
-	// the machine may already run under its new name, so this is settled
-	// before any name is compared.
-	if done, err := store.HostAdopted(ctx); err == nil && request != "" && done == request {
-		return "", true
+	if !hostid.Matches(asker, id) {
+		// Copied here with the state directory: another machine's choice.
+		discardRequest(dbPath, "it was made on another machine")
+		log.Print("host: " + copiedStateReason)
+		return copiedStateReason
 	}
+	newInstall := false
 	switch mode {
 	case hostid.NewMachine:
+		// Under the name of the machine it was copied from, the relay would
+		// take this one for that machine coming back and hand it home.
 		if recorded != "" && self == recorded {
-			reason = fmt.Sprintf("this copy runs as %q, the name of the machine it was copied from, so it is not made a new machine yet (the relay would take it for that machine): give it its own name (daemon.machine_name in config.yaml, or its hostname) and restart the daemon", self)
+			reason := fmt.Sprintf("this copy runs as %q, the name of the machine it was copied from, so it is not made a new machine yet (the relay would take it for that machine): give it its own name (daemon.machine_name in config.yaml, or its hostname) and restart the daemon", self)
 			log.Print("host: " + reason)
-			return reason, false
+			return reason
 		}
+		newInstall = true
 	case hostid.ReplaceMachine:
 	default:
-		log.Printf("host: the setup request asks for %q, which is neither %s nor %s; ignored", mode, hostid.NewMachine, hostid.ReplaceMachine)
-		return "", false
+		discardRequest(dbPath, fmt.Sprintf("it asks for %q, which is neither %s nor %s", mode, hostid.NewMachine, hostid.ReplaceMachine))
+		log.Print("host: " + copiedStateReason)
+		return copiedStateReason
 	}
 	sealed, err := hostid.Seal(id)
+	if err == nil {
+		err = store.AdoptHost(ctx, sealed, newInstall)
+	}
 	if err != nil {
-		log.Printf("host: record this machine: %v", err)
-		return "", false
+		log.Printf("host: apply setup --%s, which the next start retries: %v", mode, err)
+		return copiedStateReason
 	}
-	applied, err := store.AdoptHost(ctx, request, sealed, mode == hostid.NewMachine)
-	if err != nil {
-		log.Printf("host: apply setup --%s: %v", mode, err)
-		return "", false
-	}
-	if applied {
-		log.Printf("host: setup --%s applied: this machine is recorded%s", mode, map[bool]string{true: ", as an install of its own", false: ", taking over the install"}[mode == hostid.NewMachine])
-	}
-	return "", true
+	log.Printf("host: setup --%s applied: this machine now owns this state directory", mode)
+	discardRequest(dbPath, "")
+	return ""
 }
 
 func recordHost(ctx context.Context, store hostStore, id string) {
@@ -109,5 +99,18 @@ func recordHost(ctx context.Context, store hostStore, id string) {
 	}
 	if err != nil {
 		log.Printf("host: record this machine: %v", err)
+	}
+}
+
+// discardRequest removes a setup request, logging why when it was not
+// applied.
+func discardRequest(dbPath, why string) {
+	err := os.Remove(hostid.AdoptPath(dbPath))
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+	case err != nil:
+		log.Printf("host: remove %s: %v", hostid.AdoptPath(dbPath), err)
+	case why != "":
+		log.Printf("host: a setup request was discarded: %s", why)
 	}
 }

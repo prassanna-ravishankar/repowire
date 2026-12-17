@@ -30,24 +30,30 @@ const (
 // database's only writer) and removes it.
 func AdoptPath(dbPath string) string { return dbPath + ".host-adopt" }
 
-// WriteAdopt leaves mode for the daemon of dbPath, under a fresh request id,
-// so a request applied once is never applied again.
+// WriteAdopt leaves mode for the daemon of dbPath, sealed to this machine:
+// a request copied to another machine with the state directory is not that
+// machine's to apply.
 func WriteAdopt(dbPath, mode string) error {
-	id := make([]byte, 8)
-	if _, err := rand.Read(id); err != nil {
+	id, err := Raw()
+	if err != nil {
 		return err
 	}
-	return os.WriteFile(AdoptPath(dbPath), []byte(mode+" "+hex.EncodeToString(id)+"\n"), 0o600)
+	sealed, err := Seal(id)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(AdoptPath(dbPath), []byte(mode+" "+sealed+"\n"), 0o600)
 }
 
-// ReadAdopt is the request left for dbPath: its mode and its id.
-func ReadAdopt(dbPath string) (mode, request string, err error) {
+// ReadAdopt is the request left for dbPath: its mode, and the seal of the
+// machine that asked.
+func ReadAdopt(dbPath string) (mode, sealed string, err error) {
 	b, err := os.ReadFile(AdoptPath(dbPath))
 	if err != nil {
 		return "", "", err
 	}
-	mode, request, _ = strings.Cut(strings.TrimSpace(string(b)), " ")
-	return mode, request, nil
+	mode, sealed, _ = strings.Cut(strings.TrimSpace(string(b)), " ")
+	return mode, sealed, nil
 }
 
 // ErrUnavailable is a machine whose id cannot be read: the guard stands down.
