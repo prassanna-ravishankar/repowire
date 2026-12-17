@@ -6,13 +6,24 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"path/filepath"
 
 	"github.com/repowire/repowire/daemon-go/internal/hostid"
+	"github.com/repowire/repowire/daemon-go/state"
 )
 
 // copiedStateReason is the relay link's last error on a copied state
 // directory: what happened and both ways out.
 const copiedStateReason = "this state directory was copied from another machine, so the relay is not dialed (it would share that machine's install and take its home): run `repowire setup --new-machine` if this is a second machine, or `repowire setup --replace-machine` if it replaces the one it was copied from"
+
+// copiedState is copiedStateReason for the daemon of dbPath: one on another
+// database than setup's default names it, so the fix reaches this daemon.
+func copiedState(dbPath string) string {
+	if filepath.Clean(dbPath) == filepath.Clean(state.DefaultPath()) {
+		return copiedStateReason
+	}
+	return copiedStateReason + fmt.Sprintf(" (add --db %s)", dbPath)
+}
 
 type hostStore interface {
 	HostFingerprint(ctx context.Context) (string, error)
@@ -51,14 +62,14 @@ func hostGuard(ctx context.Context, store hostStore, dbPath string) string {
 		if !errors.Is(err, os.ErrNotExist) {
 			log.Printf("host: %s: %v", hostid.AdoptPath(dbPath), err)
 		}
-		log.Print("host: " + copiedStateReason)
-		return copiedStateReason
+		log.Print("host: " + copiedState(dbPath))
+		return copiedState(dbPath)
 	}
 	if !hostid.Matches(asker, id) {
 		// Copied here with the state directory: another machine's choice.
 		discardRequest(dbPath, "it was made on another machine")
-		log.Print("host: " + copiedStateReason)
-		return copiedStateReason
+		log.Print("host: " + copiedState(dbPath))
+		return copiedState(dbPath)
 	}
 	newInstall := false
 	switch mode {
@@ -67,8 +78,8 @@ func hostGuard(ctx context.Context, store hostStore, dbPath string) string {
 	case hostid.ReplaceMachine:
 	default:
 		discardRequest(dbPath, fmt.Sprintf("it asks for %q, which is neither %s nor %s", mode, hostid.NewMachine, hostid.ReplaceMachine))
-		log.Print("host: " + copiedStateReason)
-		return copiedStateReason
+		log.Print("host: " + copiedState(dbPath))
+		return copiedState(dbPath)
 	}
 	sealed, err := hostid.Seal(id)
 	if err == nil {
@@ -76,7 +87,7 @@ func hostGuard(ctx context.Context, store hostStore, dbPath string) string {
 	}
 	if err != nil {
 		log.Printf("host: apply setup --%s, which the next start retries: %v", mode, err)
-		return copiedStateReason
+		return copiedState(dbPath)
 	}
 	log.Printf("host: setup --%s applied: this machine now owns this state directory", mode)
 	discardRequest(dbPath, "")

@@ -72,7 +72,7 @@ var (
 func raw() (string, error) {
 	switch runtime.GOOS {
 	case "darwin":
-		out, err := exec.Command("ioreg", "-rd1", "-c", "IOPlatformExpertDevice").Output()
+		out, err := exec.Command("/usr/sbin/ioreg", "-rd1", "-c", "IOPlatformExpertDevice").Output()
 		if err != nil {
 			return "", ErrUnavailable
 		}

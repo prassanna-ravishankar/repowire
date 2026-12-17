@@ -208,3 +208,11 @@ func TestARequestOnTheOwnerKeepsTheRelay(t *testing.T) {
 		t.Fatal("the owner's request was kept")
 	}
 }
+
+// A daemon on another database than setup's default names it in the fix.
+func TestTheRefusalNamesACustomDatabase(t *testing.T) {
+	store, db := copiedTo(t)
+	if got := hostGuard(context.Background(), store, db); !strings.Contains(got, "--db "+db) {
+		t.Fatalf("refusal %q does not name the database %s", got, db)
+	}
+}
