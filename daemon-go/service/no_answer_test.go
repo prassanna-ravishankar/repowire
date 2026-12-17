@@ -196,19 +196,19 @@ esac
 		t.Fatal(err)
 	}
 	t.Setenv("REX_BIN_DIR", dir)
-	if ev, err := rexEvidence("", "window:01a27fb9-0000-7000-8000-000000000000"); ev != nil || err != nil {
+	if ev, err := rexEvidence("window:01a27fb9-0000-7000-8000-000000000000"); ev != nil || err != nil {
 		t.Fatalf("a window no session has = %+v %v, want gone", ev, err)
 	}
 	if err := os.WriteFile(dir+"/fail", nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if ev, err := rexEvidence("", "window:01a27fb9-0000-7000-8000-000000000000"); ev != nil || err == nil {
+	if ev, err := rexEvidence("window:01a27fb9-0000-7000-8000-000000000000"); ev != nil || err == nil {
 		t.Fatalf("with a session unread = %+v %v, want no answer", ev, err)
 	}
 	if err := os.WriteFile(dir+"/nolist", nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if ev, err := rexEvidence("", "window:01a27fb9-0000-7000-8000-000000000000"); ev != nil || err == nil {
+	if ev, err := rexEvidence("window:01a27fb9-0000-7000-8000-000000000000"); ev != nil || err == nil {
 		t.Fatalf("with no sessions array = %+v %v, want no answer", ev, err)
 	}
 }

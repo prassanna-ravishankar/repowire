@@ -225,7 +225,7 @@ func TestABlockRexSaysIsGoneIsGone(t *testing.T) {
 	rex := fakeRexBin(t)
 	rex.set(t, rex.who, `{"endpoint":"`+server+`","started_at":"2026-12-17T00:28:32.321815Z"}`)
 	rex.set(t, rex.view, "")
-	if ev, err := rexEvidence("", block); ev != nil || err != nil {
+	if ev, err := rexEvidence(block); ev != nil || err != nil {
 		t.Fatalf("a block rex says is not found: %+v %v, want gone", ev, err)
 	}
 	socket := server
@@ -433,7 +433,7 @@ func TestRexCirclesAreValidCircleIDs(t *testing.T) {
 	rex.set(t, rex.who, `{"endpoint":"unix:///run/rex/server.sock","started_at":"2026-12-17T00:28:32Z"}`)
 	view, _ := os.ReadFile("../rexcmd/testdata/session.json")
 	rex.set(t, rex.view, strings.Replace(string(view), `"label":"mesh"`, `"label":"Client Work"`, 1))
-	ev, err := rexEvidence("", "block:01a27fb9-8a0b-7afc-9340-08e7336abbac")
+	ev, err := rexEvidence("block:01a27fb9-8a0b-7afc-9340-08e7336abbac")
 	if err != nil || ev == nil {
 		t.Fatalf("evidence: %+v %v", ev, err)
 	}
@@ -727,37 +727,31 @@ func stored(o *fileOwnership, id string) *OwnershipRecord {
 	return nil
 }
 
-// A rex place is read on its own server: the endpoint it was recorded with,
-// so a block on another rex server is not read as gone because the daemon's
-// own server lacks it. That server not answering is inconclusive (#1512).
-func TestARexProbeAsksThePlacesOwnServer(t *testing.T) {
+// A rex place recorded on another endpoint than the daemon's own rex server
+// is neither dialed nor judged: inconclusive, never gone, so lazy repair keeps
+// the peer. One on the own server, or with no endpoint, is read (#1512).
+func TestARexProbeReadsOnlyTheDaemonsOwnServer(t *testing.T) {
+	pinRexServer(t)
 	const block, other = "block:01a27fb9-8a0b-7afc-9340-08e7336abbac", "unix:///run/rex/other.sock"
 	rex := fakeRexBin(t)
-	rex.set(t, rex.who, `{"endpoint":"`+other+`","started_at":"2026-12-17T00:28:32Z"}`)
-	rex.set(t, filepath.Join(rex.dir, "default-empty"), "1")
+	rex.set(t, rex.who, `{"endpoint":"unix:///run/rex/server.sock","started_at":"2026-12-17T00:28:32Z"}`)
+	rex.set(t, filepath.Join(rex.dir, "default-empty"), "1") // the own server lacks it
 	plug := NewRexContainer()
-	if ev, err := plug.Probe(proto.Pane{ID: block}); ev != nil || err != nil {
-		t.Fatalf("the default server lacks the block: %+v %v", ev, err)
-	}
 	ev, err := plug.Probe(proto.Pane{Socket: other, ID: block})
-	if err != nil || ev == nil || ev.Epoch == 0 {
-		t.Fatalf("its own server has it: %+v %v", ev, err)
+	if ev != nil || err == nil {
+		t.Fatalf("a place on another server read as %+v %v, want inconclusive", ev, err)
 	}
-	// The block's reads and its server instance come from its own server
-	// (a bare whoami is the daemon finding its own address).
-	calls, _ := os.ReadFile(rex.calls)
-	asked := map[string]bool{}
-	for _, line := range strings.Split(strings.TrimSpace(string(calls)), "\n") {
-		if strings.Contains(line, "-S "+other) {
-			asked[strings.Fields(strings.SplitN(line, "-S "+other, 2)[1])[0]] = true
+	if calls, _ := os.ReadFile(rex.calls); strings.Contains(string(calls), other) {
+		t.Fatalf("dialed the recorded endpoint:\n%s", calls)
+	}
+	for _, place := range []proto.Pane{{ID: block}, LocalPane(block)} {
+		if ev, err := plug.Probe(place); ev != nil || err != nil {
+			t.Fatalf("%+v on the own server: %+v %v, want gone", place, ev, err)
 		}
 	}
-	if !asked["block"] && !asked["session"] || !asked["whoami"] {
-		t.Fatalf("calls to its own server: %v\n%s", asked, calls)
-	}
-	rex.set(t, rex.who, "") // its server does not answer
-	if ev, err := plug.Probe(proto.Pane{Socket: other, ID: block}); ev != nil || err == nil {
-		t.Fatalf("an unanswered server read as %+v %v, want inconclusive", ev, err)
+	// A rex window is the own rex server's too, not tmux's.
+	if win := "window:01a27fb9-0000-7000-8000-000000000000"; LocalPane(win).Socket != RexServerAddress() {
+		t.Fatalf("LocalPane(%s) = %+v", win, LocalPane(win))
 	}
 }
 

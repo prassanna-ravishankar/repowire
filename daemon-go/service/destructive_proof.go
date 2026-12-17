@@ -65,9 +65,7 @@ func (s *SpawnService) paneProof(proc ProcessControl, p *proto.Peer) Destructive
 	if !proto.IsRexBlock(pane.ID) {
 		return s.tmuxProof(proc, p, pane)
 	}
-	// Read on the daemon's own server, where kill and restart act: a block
-	// recorded on another one is refused by provenBy (#1512).
-	ev, err := rexEvidence("", pane.ID)
+	ev, err := rexEvidence(pane.ID)
 	if err != nil {
 		return UnansweredProof(p, pane.ID, err)
 	}
