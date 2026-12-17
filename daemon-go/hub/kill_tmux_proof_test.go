@@ -194,9 +194,9 @@ func TestRestartNeverLaunchesOnAPaneThatStoppedAnswering(t *testing.T) {
 	}
 }
 
-// Kill reads a pane its ownership record names once: the proof judges on the
-// reading its ownership adoption took, so a silent tmux costs one bounded
-// wait, not two, and a live pane is read once too (#1510).
+// Kill asks a silent pane its ownership record names once: the adoption's
+// non-answer is remembered for the proof, so a silent tmux costs one bounded
+// wait, not two (#1510). A live pane is still killed.
 func TestKillReadsAnOwnedPaneOnce(t *testing.T) {
 	for name, silent := range map[string]bool{"silent tmux": true, "live pane": false} {
 		t.Run(name, func(t *testing.T) {
@@ -207,15 +207,17 @@ func TestKillReadsAnOwnedPaneOnce(t *testing.T) {
 				f.tmux.unanswered = errors.New("tmux did not answer for %109: signal: killed")
 			}
 			status, body := killOn(t, f, f.tmux)
-			want := http.StatusOK
-			if silent {
-				want = http.StatusServiceUnavailable
+			if !silent {
+				if status != http.StatusOK || len(f.tmux.killed) != 1 {
+					t.Fatalf("kill = %d %s, killed %v", status, body, f.tmux.killed)
+				}
+				return
 			}
-			if status != want {
-				t.Fatalf("kill = %d %s, want %d", status, body, want)
+			if status != http.StatusServiceUnavailable {
+				t.Fatalf("kill = %d %s, want 503", status, body)
 			}
 			if n := f.tmux.probes.Load(); n != 1 {
-				t.Fatalf("kill read the pane %d times, want once", n)
+				t.Fatalf("kill asked the silent pane %d times, want once", n)
 			}
 		})
 	}

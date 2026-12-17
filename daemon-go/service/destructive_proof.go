@@ -2,6 +2,8 @@ package service
 
 import (
 	"errors"
+	"sync"
+
 	"github.com/repowire/repowire/daemon-go/hooks"
 	"github.com/repowire/repowire/daemon-go/proto"
 )
@@ -79,41 +81,59 @@ func (s *SpawnService) provenBy(proc ProcessControl, p *proto.Peer, pane proto.P
 		}
 		return s.Container().Probe(place)
 	}
-	proof := s.placeProof(proc, p, s.Ownership().Seeing(pane.ID, ev, nil), probe)
+	proof := s.placeProof(proc, p, s.Ownership().Probing(probe), probe)
 	if proof.PaneID == pane.ID {
 		proof.Evidence = ev
 	}
 	return proof
 }
 
-// Seeing is s with place id read once, as ev (nil: gone) or as err (its
-// server did not answer): the destructive proof, its ownership read and its
-// veto judge on that reading instead of asking the server again (#1510). A
-// control that has just read the place (adopting its ownership) proves on
-// that reading, so a silent tmux costs it one bounded wait, not two.
-func (s *SpawnService) Seeing(id string, ev *PlaceEvidence, err error) *SpawnService {
+// Remembering is s for one destructive control: a place whose server did
+// not answer is not asked again within it, so a silent tmux costs the control
+// one bounded wait, not one per read (#1510). Only non-answers are kept: a
+// non-answer can only refuse, while an answer can go stale while the control
+// waits on something else (a restart's resume lookup), and acting on a stale
+// one could stop a pane tmux has since reused. Every answer is read afresh.
+func (s *SpawnService) Remembering() *SpawnService {
+	memo := &silentPlaces{probe: s.container.Probe, silent: map[proto.Pane]error{}}
 	view := *s
-	view.container = seenContainer{Container: s.container, id: id, ev: ev, err: err}
+	view.container = probingContainer{Container: s.container, probe: memo.read}
 	if s.own != nil {
-		view.own = s.own.Seeing(id, ev, err)
+		view.own = s.own.Probing(memo.read)
 	}
 	return &view
 }
 
-// seenContainer answers a probe of place id with the reading it was given.
-type seenContainer struct {
-	Container
-	id  string
-	ev  *PlaceEvidence
-	err error
+// silentPlaces remembers the places whose server did not answer.
+type silentPlaces struct {
+	probe  func(proto.Pane) (*PlaceEvidence, error)
+	mu     sync.Mutex
+	silent map[proto.Pane]error
 }
 
-func (c seenContainer) Probe(place proto.Pane) (*PlaceEvidence, error) {
-	if place.ID == c.id {
-		return c.ev, c.err
+func (m *silentPlaces) read(place proto.Pane) (*PlaceEvidence, error) {
+	m.mu.Lock()
+	err, known := m.silent[place]
+	m.mu.Unlock()
+	if known {
+		return nil, err
 	}
-	return c.Container.Probe(place)
+	ev, err := m.probe(place)
+	if err != nil {
+		m.mu.Lock()
+		m.silent[place] = err
+		m.mu.Unlock()
+	}
+	return ev, err
 }
+
+// probingContainer is a Container that reads places through probe.
+type probingContainer struct {
+	Container
+	probe func(proto.Pane) (*PlaceEvidence, error)
+}
+
+func (c probingContainer) Probe(place proto.Pane) (*PlaceEvidence, error) { return c.probe(place) }
 
 // UnansweredProof is the retryable refusal for p's place id when its server
 // did not answer: nothing is decided about the place, nothing is stopped,

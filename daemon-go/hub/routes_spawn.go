@@ -1133,28 +1133,13 @@ func (h *Hub) peerWithAdoptedOwnership(p *proto.Peer) *proto.Peer {
 	return adopted
 }
 
-// adoptOwnership is peerWithAdoptedOwnership, with the spawn service seeing
-// the place as that adoption read it: a destructive proof made through it
-// judges on that one reading (service.SpawnService.Seeing), including a
-// non-answer, rather than reading the pane again (#1510). A reading that
-// decided nothing either way (a pane read gone carries no evidence) is not
-// passed on, and the proof reads for itself.
+// adoptOwnership is peerWithAdoptedOwnership, with the spawn service the
+// destructive control goes on through: one that does not ask again a place
+// whose server did not answer the adoption (service.SpawnService.Remembering),
+// so a silent tmux costs the control one bounded wait (#1510).
 func (h *Hub) adoptOwnership(p *proto.Peer) (*proto.Peer, *service.SpawnService) {
-	v := h.spawn.svc.Ownership().ValidateForPeer(p)
-	svc := h.spawn.svc
-	switch {
-	case v.Unanswered != nil:
-		id := derefString(p.PaneID)
-		if v.Record != nil {
-			id = v.Record.PaneID
-		}
-		if id != "" {
-			svc = svc.Seeing(id, nil, v.Unanswered)
-		}
-	case v.Record != nil && v.Evidence != nil:
-		svc = svc.Seeing(v.Record.PaneID, v.Evidence, nil)
-	}
-	return adoptedPeer(p, v), svc
+	svc := h.spawn.svc.Remembering()
+	return adoptedPeer(p, svc.Ownership().ValidateForPeer(p)), svc
 }
 
 // adoptedPeer is p, or a copy carrying v's record's pane when v uniquely
