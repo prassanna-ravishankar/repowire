@@ -1153,8 +1153,8 @@ func TestCLIPeerIdentityIsTheCodexThreadsPeerFirst(t *testing.T) {
 		switch r.URL.Path {
 		case "/peers/repow-1-thread":
 			_ = json.NewEncoder(w).Encode(map[string]any{"peer_id": "repow-1-thread"})
-		case "/peers/by-pane/%25":
-			_ = json.NewEncoder(w).Encode(map[string]any{"peer_id": "repow-1-pane"})
+		case "/peers/by-pane/%25": // a Codex registered by its pane, as thread-gone
+			_ = json.NewEncoder(w).Encode(map[string]any{"peer_id": "repow-1-pane", "backend": "codex", "metadata": map[string]any{"runtime_session_id": "thread-gone"}})
 		default:
 			http.NotFound(w, r)
 		}
@@ -1166,7 +1166,7 @@ func TestCLIPeerIdentityIsTheCodexThreadsPeerFirst(t *testing.T) {
 		t.Setenv("CODEX_THREAD_ID", threadID)
 		id, err := cliPeerIdentity(c)
 		if err != nil {
-			t.Fatal(err)
+			return "refused"
 		}
 		return id
 	}
@@ -1175,7 +1175,9 @@ func TestCLIPeerIdentityIsTheCodexThreadsPeerFirst(t *testing.T) {
 	}
 	_ = hooks.WriteRuntimeIdentity("codex", "thread-gone", map[string]any{"birth_certificate": map[string]any{"peer_id": "repow-1-unknown", "nonce": "n"}})
 	_ = hooks.WriteRuntimeIdentity("codex", "thread-closed", map[string]any{"birth_certificate": map[string]any{"peer_id": "repow-1-thread", "nonce": "n"}, "mesh_closed": true})
-	for thread, want := range map[string]string{"thread-a": "repow-1-thread", "thread-gone": "repow-1-pane", "thread-closed": "repow-1-pane", "no-identity": "repow-1-pane", "": "repow-1-pane"} {
+	// A thread whose own peer does not resolve is the pane's agent only when
+	// that agent is this thread (its runtime session); otherwise refused.
+	for thread, want := range map[string]string{"thread-a": "repow-1-thread", "thread-gone": "repow-1-pane", "thread-closed": "refused", "no-identity": "refused", "": "repow-1-pane"} {
 		if got := identityOf(thread); got != want {
 			t.Errorf("thread %q: identity %q, want %q", thread, got, want)
 		}
@@ -1219,6 +1221,28 @@ func TestPeersWhoamiShowsTheCodexThreadsPeer(t *testing.T) {
 	}
 	if len(asked) == 0 || asked[len(asked)-1] != "/peers/repow-1-thread" {
 		t.Fatalf("whoami asked %v", asked)
+	}
+}
+
+// Bare `peers whoami` in an unresolved Codex thread's shell does not print
+// the agent of the rex block it inherited as the caller (#1491 review).
+func TestPeersWhoamiRefusesAnInheritedBlocksAgent(t *testing.T) {
+	inRexBlock(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"peer_id": "repow-1-claude", "backend": "claude-code"})
+	}))
+	defer server.Close()
+	endpoint, _ := url.Parse(server.URL)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("CODEX_THREAD_ID", "thread-unregistered")
+	configPath := filepath.Join(home, "config.yaml")
+	t.Setenv("REPOWIRE_CONFIG", configPath)
+	if err := os.WriteFile(configPath, []byte(fmt.Sprintf("daemon:\n  host: %s\n  port: %s\n", endpoint.Hostname(), endpoint.Port())), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code := Run([]string{"peers", "whoami"}); code == 0 {
+		t.Fatal("whoami printed the block's Claude as this Codex thread")
 	}
 }
 

@@ -517,6 +517,11 @@ func peerCommand(c *client, argv []string) int {
 		if err != nil {
 			return fatal(err)
 		}
+		if id == "" { // an implicit place lookup: the place's agent must be the caller
+			if err := inheritedPlace(result, "this pane"); err != nil {
+				return fatal(err)
+			}
+		}
 		printJSON(result)
 		return 0
 	case "asks":
@@ -647,17 +652,31 @@ func codexThreadPeer(c *client) (string, error) {
 
 // inheritedPlace refuses peer, the agent registered to this shell's pane or
 // rex block, as the caller when this shell is a Codex thread's
-// ($CODEX_THREAD_ID) whose own peer did not resolve and that agent does not
-// run Codex: the place was inherited, and its agent is someone else (#1491
-// review). A Codex started in a pane registers by that pane, so it passes.
+// ($CODEX_THREAD_ID) and that agent is not this thread: a Codex peer whose
+// runtime session is the thread. A pane or block a thread inherited may be
+// any other agent's, Codex threads included, and the MCP identity never
+// falls back to a place's certificate for a thread either (#1491 review).
 func inheritedPlace(peer map[string]any, pane string) error {
-	if os.Getenv("CODEX_THREAD_ID") == "" {
+	thread := os.Getenv("CODEX_THREAD_ID")
+	if thread == "" {
 		return nil
 	}
-	if backend := stringValue(peer, "backend"); backend != "" && backend != string(proto.AgentCodex) {
-		return fmt.Errorf("this Codex thread has no registered peer, and %s belongs to a %s agent, not this thread (pass --peer NAME)", pane, backend)
+	if stringValue(peer, "backend") == string(proto.AgentCodex) && placeSession(peer) == thread {
+		return nil
 	}
-	return nil
+	return fmt.Errorf("this Codex thread has no registered peer, and the agent registered to %s is not this thread (pass --peer NAME)", pane)
+}
+
+// placeSession is the runtime session a peer registered with, as the
+// registry reads it from the peer's metadata.
+func placeSession(peer map[string]any) string {
+	meta, _ := peer["metadata"].(map[string]any)
+	for _, key := range []string{"hook_session_id", "runtime_session_id", "session_id"} {
+		if v := stringValue(meta, key); v != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 func cliPeerIdentity(c *client) (string, error) {
