@@ -728,3 +728,20 @@ func TestEveryEdgeReadsADecoratedAddress(t *testing.T) {
 	resp.Body.Close()
 	gamma.waitFrame(func(f map[string]any) bool { return f["correlation_id"] == cid })
 }
+
+// A reply reaches a sender who named itself "@name" on /notify: the sender
+// recorded with no peer id is read where the reply addresses it (#1468).
+func TestAReplyReachesASenderThatNamedItselfDecorated(t *testing.T) {
+	s := newMailStack(t)
+	alpha, beta := s.agent(t, "alpha"), s.agent(t, "beta")
+	sent := decodeBody(t, postJSON(t, s.srv.URL+"/notify", map[string]any{"from_peer": "@alpha-claude-code", "to_peer": "beta-claude-code", "text": "ping"}))
+	frame := beta.waitFrame(func(f map[string]any) bool {
+		return f["type"] == "notify" && strings.Contains(fmt.Sprint(f["text"]), "ping")
+	})
+	mid, _ := frame["message_id"].(string)
+	if mid == "" {
+		t.Fatalf("notify = %+v, frame %+v", sent, frame)
+	}
+	s.mail(t, "reply", http.StatusOK, map[string]any{"from_peer": string(beta.id), "message_id": mid, "message": "pong"})
+	alpha.waitFrame(func(f map[string]any) bool { return strings.Contains(fmt.Sprint(f["text"]), "pong") })
+}
