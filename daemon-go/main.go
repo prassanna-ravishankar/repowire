@@ -333,7 +333,7 @@ func runDaemon() {
 	// A state directory copied from another machine keeps off the relay
 	// until setup says which machine this is (#1407). Before the relay reads
 	// the install id: --new-machine renews it.
-	hostRefusal := hostGuard(ctx, store, *dbPath, selfMachine, recordedMachine)
+	hostRefusal := hostGuard(ctx, store, *dbPath)
 	if hostRefusal != "" {
 		configWarnings = append(configWarnings, hostRefusal)
 	}
@@ -404,9 +404,7 @@ func runDaemon() {
 	// later consult.
 	container := service.NewContainer(cfg.Daemon.Container)
 	ownership := service.NewFileOwnership(selfMachine, container.Probe)
-	// A copy kept off the relay (hostGuard) renames nothing: its records keep
-	// the name of the machine it was copied from until setup adopts it.
-	if store != nil && identity.Settle && hostRefusal == "" {
+	if store != nil && identity.Settle {
 		hostname, _ := os.Hostname()
 		// A rename that cannot finish is not fatal (a KeepAlive service would
 		// crash-loop): records left under the old name fail closed (kill and

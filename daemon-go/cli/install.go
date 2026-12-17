@@ -74,7 +74,12 @@ func runSetup(argv []string) int {
 			return fatal(fmt.Errorf("unknown setup option --%s", name))
 		}
 	}
-	if a.bool(hostid.NewMachine) || a.bool(hostid.ReplaceMachine) {
+	adopting := a.bool(hostid.NewMachine) || a.bool(hostid.ReplaceMachine)
+	db, dbGiven := a.flags["db"]
+	if dbGiven && (!adopting || db[len(db)-1] == "true" || strings.TrimSpace(db[len(db)-1]) == "") {
+		return usage("setup --new-machine|--replace-machine --db PATH")
+	}
+	if adopting {
 		if a.bool(hostid.NewMachine) && a.bool(hostid.ReplaceMachine) {
 			return usage("setup --new-machine | --replace-machine")
 		}
@@ -82,7 +87,10 @@ func runSetup(argv []string) int {
 		if a.bool(hostid.ReplaceMachine) {
 			mode = hostid.ReplaceMachine
 		}
-		return adoptThisMachine(mode, a.string("db", state.DefaultPath()))
+		// The service serves the default database: it is restarted only when
+		// the request is for that one, named neither here nor in this shell.
+		serviceDB := !dbGiven && os.Getenv("REPOWIRE_STATE_DB") == ""
+		return adoptThisMachine(mode, a.string("db", state.DefaultPath()), serviceDB)
 	}
 	if a.bool("git-hooks") {
 		if err := installGitHook(); err != nil {
@@ -145,8 +153,8 @@ func runSetup(argv []string) int {
 // (#1407): it leaves the request, sealed to this machine, beside the
 // database at dbPath for that database's daemon, which applies it at its
 // next start (it is the database's only writer). It restarts the service
-// only when the service is that daemon (the default database).
-func adoptThisMachine(mode, dbPath string) int {
+// only when serviceDB says the request is for the service's database.
+func adoptThisMachine(mode, dbPath string, serviceDB bool) int {
 	if err := hostid.WriteAdopt(dbPath, mode); err != nil {
 		if errors.Is(err, hostid.ErrUnavailable) {
 			fmt.Println("this machine's id cannot be read, so its daemon does not guard against a copied state directory and there is nothing to settle; a copy here needs a fresh state directory")
@@ -156,14 +164,14 @@ func adoptThisMachine(mode, dbPath string) int {
 	}
 	if mode == hostid.NewMachine {
 		fmt.Println("this machine becomes its own install on its daemon's next start; the relay sees a new machine")
-		fmt.Println("it must run under its own name: a copy still named as the machine it came from is not adopted (repowire status --check says so)")
+		fmt.Println("give it a name of its own (its hostname, or daemon.machine_name in config.yaml): under the same name as another machine the relay can take it for that machine")
 		if cfg, err := config.Load(); err == nil && strings.TrimSpace(cfg.Daemon.MachineName) != "" {
-			fmt.Printf("config.yaml sets daemon.machine_name: %s, probably copied with the state directory: give this machine its own name first\n", cfg.Daemon.MachineName)
+			fmt.Printf("config.yaml sets daemon.machine_name: %s, probably copied with the state directory\n", cfg.Daemon.MachineName)
 		}
 	} else {
 		fmt.Println("this machine takes over the install it was copied from on its daemon's next start; stop the daemon on the old machine")
 	}
-	if filepath.Clean(dbPath) != filepath.Clean(state.DefaultPath()) {
+	if !serviceDB {
 		fmt.Printf("restart the daemon that serves %s to apply it\n", dbPath)
 		return 0
 	}

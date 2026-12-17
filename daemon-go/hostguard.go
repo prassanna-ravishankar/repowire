@@ -22,16 +22,14 @@ type hostStore interface {
 
 // hostGuard tells whether the state database at dbPath was copied from
 // another machine (#1407), returning why the relay must not be dialed, or
-// "". self is the name this daemon runs as; recorded is the name the
-// database last ran as, which a refused copy never renames (main), so it is
-// the name of the machine it was copied from.
+// "". Only the relay link: names, records and the local mesh are untouched.
 //
 // The machine that owns the database is never refused: an install from
 // before the guard records this machine on its first start, and a setup
 // request left on the owner (run twice, or applied by a start that stopped
 // before removing it) is discarded. A machine whose id cannot be read is not
 // guarded.
-func hostGuard(ctx context.Context, store hostStore, dbPath, self, recorded string) string {
+func hostGuard(ctx context.Context, store hostStore, dbPath string) string {
 	id, err := hostid.Raw()
 	if err != nil {
 		return ""
@@ -65,13 +63,6 @@ func hostGuard(ctx context.Context, store hostStore, dbPath, self, recorded stri
 	newInstall := false
 	switch mode {
 	case hostid.NewMachine:
-		// Under the name of the machine it was copied from, the relay would
-		// take this one for that machine coming back and hand it home.
-		if recorded != "" && self == recorded {
-			reason := fmt.Sprintf("this copy runs as %q, the name of the machine it was copied from, so it is not made a new machine yet (the relay would take it for that machine): give it its own name (daemon.machine_name in config.yaml, or its hostname) and restart the daemon", self)
-			log.Print("host: " + reason)
-			return reason
-		}
 		newInstall = true
 	case hostid.ReplaceMachine:
 	default:
