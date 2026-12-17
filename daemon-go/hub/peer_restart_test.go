@@ -1327,3 +1327,66 @@ func TestRestartRelaunchesBesideARexBlockRestoredWithoutItsAgent(t *testing.T) {
 		})
 	}
 }
+
+// Restart beside a rex block restored without its agent keeps the spawn
+// profile when the old-instance record is the peer's by identity (its block,
+// backend and runtime session), though the record no longer proves the
+// block; a record with no session to match says it relaunched without it
+// (#1555).
+func TestRestartBesideARestoredRexBlockKeepsTheProfile(t *testing.T) {
+	const block, reserved = "block:01a27fb9-8a0b-7afc-9340-08e7336abbac", "block:02b38fc0-9b1c-7bfd-a451-19f8447bbcd0"
+	for _, tc := range []struct {
+		name    string
+		session string
+		kept    bool
+	}{
+		{"the peer's record", "5e1f0c2a-0000-4000-8000-000000000001", true},
+		{"a record from before sessions", "", false},
+		{"another conversation's record", "5e1f0c2a-0000-4000-8000-000000000002", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, callsLog, writeWho := rexRestartFixture(t, map[proto.AgentType]string{proto.AgentClaudeCode: "claude"}, proto.AgentClaudeCode)
+			f.h.spawn.svc.WithRuntimeConfig(map[proto.AgentType]map[string][]string{proto.AgentClaudeCode: {"deep": {"--model", "opus"}}}, map[string]string{"PATH": f.bin})
+			f.writeClaudeSession(t, "5e1f0c2a-0000-4000-8000-000000000001")
+			f.rt.nextPane = reserved
+			old, err := rexcmd.Started("")
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.h.spawn.svc.Ownership().Record(service.OwnershipRecord{PaneID: block, Path: f.project, Backend: string(proto.AgentClaudeCode),
+				Circle: "mesh", Role: string(proto.RoleAgent), TmuxSession: "mesh:work", Machine: "test-host", ServerEpoch: old,
+				Profile: "deep", RuntimeSession: tc.session})
+			writeWho("2026-12-17T03:00:00Z")
+			proc := `{"child":{"pid":44306,"name":"login"},"foreground":{"pid":24276,"name":"-zsh","cwd":"/work/project"}}`
+			if err := os.WriteFile(filepath.Join(filepath.Dir(callsLog), "proc.json"), []byte(proc), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			pid := 101
+			f.peer.AgentPID, f.peer.Status = &pid, proto.StatusOffline
+			f.rt.mu.Lock()
+			f.rt.alive[101] = false
+			f.rt.mu.Unlock()
+			f.h.spawn.transportPane = func(proto.PeerID) (string, bool) { return reserved, true }
+			register := f.rt.onLaunch
+			f.rt.onLaunch = func(cfg service.SpawnConfig) {
+				register(cfg)
+				if p, ok := f.reg.GetPeer(*cfg.PeerID); ok {
+					socket := service.RexServerAddress()
+					p.TmuxSocket = &socket
+				}
+			}
+
+			out := f.restart(t, RestartPeerRequest{})
+			if out.Outcome != restartOutcomeRestarted {
+				t.Fatalf("outcome %q failed %+v", out.Outcome, out.Failed)
+			}
+			got := f.launchedCommands()
+			if len(got) != 1 || strings.Contains(got[0], "--model opus") != tc.kept {
+				t.Fatalf("launched %q, want the profile kept=%v", got, tc.kept)
+			}
+			if said := slices.Contains(out.Defaulted, "profile"); said == tc.kept {
+				t.Fatalf("defaulted %v, want profile said=%v", out.Defaulted, !tc.kept)
+			}
+		})
+	}
+}

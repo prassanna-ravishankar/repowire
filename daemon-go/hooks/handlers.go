@@ -132,7 +132,8 @@ func handleSession(raw map[string]any, backend string, emitContext bool) int {
 		livePeerID = peerForPane(info.PaneID)
 	}
 	priorPeerID := firstNonempty(stringValue(prior, "peer_id"), livePeerID)
-	if needsTakeover && reusablePaneRegistration(prior, payload.SessionID, cwd, backend, priorPeerID, livePeerID) {
+	agentPID := hookAgentPID(info.Pane)
+	if needsTakeover && reusablePaneRegistration(prior, payload.SessionID, cwd, backend, priorPeerID, livePeerID, agentPID) {
 		lock.Close()
 		return 0
 	}
@@ -157,7 +158,6 @@ func handleSession(raw map[string]any, backend string, emitContext bool) int {
 		lock.Close()
 		return 0
 	}
-	agentPID := hookAgentPID(info.Pane)
 	if certified := validateCertificateIdentity(backend, cwd, info.Pane, agentPID); certified != nil {
 		hint = map[string]any{
 			"peer_id": stringValue(certified, "peer_id"),
@@ -306,8 +306,10 @@ func handleSession(raw map[string]any, backend string, emitContext bool) int {
 	return 0
 }
 
-func reusablePaneRegistration(prior map[string]any, sessionID, cwd, backend, priorPeerID, livePeerID string) bool {
-	return sessionID != "" && priorPeerID != "" && livePeerID == priorPeerID &&
+func reusablePaneRegistration(prior map[string]any, sessionID, cwd, backend, priorPeerID, livePeerID string, agentPID int) bool {
+	// The same agent too: a resumed conversation in a restored pane keeps
+	// its session under a new process, whose hook must register (#1550).
+	return sessionID != "" && priorPeerID != "" && livePeerID == priorPeerID && intFromAny(prior["agent_pid"]) == agentPID &&
 		stringValue(prior, "hook_session_id") == sessionID &&
 		stringValue(prior, "cwd") == cwd && stringValue(prior, "backend") == backend &&
 		!claudeInboxMetadataStale(prior, backend)

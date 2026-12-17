@@ -178,13 +178,14 @@ func (h *Hub) registerPeerImpl(r *http.Request, req RegisterPeerRequest, persist
 		backend = proto.AgentClaudeCode
 	}
 	role, circle, circleSource := req.Role, "", derefString(req.CircleSource)
+	var verdict paneVerdict
 	if req.PaneID != nil && *req.PaneID != "" {
-		claim := runtimeClaim{peerID: derefString(req.PeerID), session: derefString(runtimeSessionIDFromMetadata(req.Metadata)), agentPID: req.AgentPID}
+		claim := service.RuntimeClaim{Session: derefString(runtimeSessionIDFromMetadata(req.Metadata)), AgentPID: derefInt(req.AgentPID)}
 		v := h.verifiedPaneIdentity(proto.PaneOf(derefString(req.TmuxSocket), *req.PaneID), backend, derefString(req.Path), derefString(req.Circle), req.Role, claim)
 		if v.status != http.StatusOK {
 			return RegisterResponse{}, v.status, v.detail
 		}
-		circle, role = v.circle, v.role
+		circle, role, verdict = v.circle, v.role, v
 		if v.locator != "" {
 			req.TmuxSession = &v.locator
 		}
@@ -245,6 +246,9 @@ func (h *Hub) registerPeerImpl(r *http.Request, req RegisterPeerRequest, persist
 	if err != nil {
 		// PaneHijack / PeerRetired guards are 409s (orphan ws-hook reclaim).
 		return RegisterResponse{}, http.StatusConflict, err.Error()
+	}
+	if req.PaneID != nil && *req.PaneID != "" {
+		h.commitPlace(proto.PaneOf(derefString(req.TmuxSocket), *req.PaneID), verdict, derefString(runtimeSessionID))
 	}
 	if req.NativeName != nil {
 		h.reg.ApplyNativeName(ctx, peerID, *req.NativeName)
@@ -319,82 +323,33 @@ type paneVerdict struct {
 	status  int
 	detail  string
 	code    string
+	// carry is a rex record's move to the live instance, and bind says the
+	// place has a record to bind the runtime session to: both committed by
+	// commitPlace once the registration is accepted.
+	carry *service.RexCarry
+	bind  bool
 }
 
-// runtimeClaim is what a registering runtime says of itself: the peer id its
-// pane's hint names, its session id and its agent pid. It proves nothing
-// alone; continuesRexPeer checks it against the registry and the place's
-// process tree.
-type runtimeClaim struct {
-	peerID   string
-	session  string
-	agentPID *int
-}
-
-// continuesRexPeer is the Continuation for a registration carrying claim: it
-// continues the peer a rex record was written for only when all of these
-// hold (any miss forgets the record, as before #1494): the peer (the
-// record's, else the claimed one; both, when both are named) was registered
-// from that block, is the record's backend and was bound to the same runtime
-// session (rex resumed the conversation, `claude --resume`), and the claimed
-// agent pid is alive inside the restored block's process tree. Same block
-// id, locator and path are checked by the store. A spawn's record names its
-// peer only once a kill or restart has proved it, so the claim usually names
-// it.
-func (h *Hub) continuesRexPeer(claim runtimeClaim) service.Continuation {
-	if claim.session == "" || claim.agentPID == nil || *claim.agentPID <= 0 || h.reg == nil {
-		return nil
+// commitPlace records what an accepted pane-backed registration proved: the
+// rex record's move to the live server instance its verdict staged, then the
+// runtime session the record's agent registered with, which is what a later
+// rex restore is judged by (#1550). Only after the registry accepted the
+// registration, so a refused one moves nothing.
+func (h *Hub) commitPlace(pane proto.Pane, v paneVerdict, session string) {
+	own := h.spawn.svc.Ownership()
+	if v.carry != nil {
+		own.CommitCarry(*v.carry)
 	}
-	return func(rec service.OwnershipRecord, ev *service.PlaceEvidence) bool {
-		id := claim.peerID
-		if rec.PeerID != nil {
-			if id != "" && id != *rec.PeerID {
-				return false
-			}
-			id = *rec.PeerID
-		}
-		if id == "" {
-			// The usual resume: the spawn hint is used up, so the hook claims
-			// no peer, and a spawn's record names none until a kill or
-			// restart proved it. The peer is then the one registered from
-			// this block in this conversation, when exactly one is.
-			id = h.blockSessionPeer(rec.PaneID, rec.Backend, claim.session)
-		}
-		if id == "" {
-			return false
-		}
-		p, ok := h.reg.GetPeer(proto.PeerID(id))
-		if !ok || p.PaneID == nil || *p.PaneID != rec.PaneID || string(p.Backend) != rec.Backend ||
-			derefString(runtimeSessionIDFromMetadata(p.Metadata)) != claim.session {
-			return false
-		}
-		return h.spawn.proc != nil && service.PaneRunsPeer(h.spawn.proc, ev, &proto.Peer{AgentPID: claim.agentPID})
+	if v.bind {
+		own.BindRuntimeSession(pane, session)
 	}
 }
 
-// blockSessionPeer is the one peer of backend registered from place id
-// (any server: the record names the block, the store's own server) whose
-// runtime session is session, or "" when none or several are.
-func (h *Hub) blockSessionPeer(place, backend, session string) string {
-	found := ""
-	for _, p := range h.reg.GetAllPeers() {
-		if p.PaneID == nil || *p.PaneID != place || string(p.Backend) != backend ||
-			derefString(runtimeSessionIDFromMetadata(p.Metadata)) != session {
-			continue
-		}
-		if found != "" {
-			return ""
-		}
-		found = string(p.PeerID)
-	}
-	return found
-}
-
-func (h *Hub) verifiedPaneIdentity(pane proto.Pane, backend proto.AgentType, path, requestedCircle string, requestedRole proto.PeerRole, claim runtimeClaim) paneVerdict {
+func (h *Hub) verifiedPaneIdentity(pane proto.Pane, backend proto.AgentType, path, requestedCircle string, requestedRole proto.PeerRole, claim service.RuntimeClaim) paneVerdict {
 	if h.spawn == nil || h.spawn.svc == nil {
 		return paneVerdict{status: http.StatusForbidden, detail: "pane-backed runtime registration requires live tmux evidence"}
 	}
-	proof := h.spawn.svc.Ownership().ValidateBootstrapContinuing(pane, h.continuesRexPeer(claim))
+	proof := h.spawn.svc.Ownership().ValidateBootstrapClaiming(pane, claim)
 	if !proof.OK || proof.Evidence == nil {
 		detail := "pane-backed runtime registration rejected: " + proof.Error
 		if proof.Hint != "" {
@@ -430,7 +385,7 @@ func (h *Hub) verifiedPaneIdentity(pane proto.Pane, backend proto.AgentType, pat
 	if requestedRole != "" && requestedRole != role {
 		return paneVerdict{status: http.StatusForbidden, detail: "pane-backed runtime registration role contradicts pane evidence"}
 	}
-	return paneVerdict{circle: circle, locator: proof.Evidence.Label, role: role, status: http.StatusOK}
+	return paneVerdict{circle: circle, locator: proof.Evidence.Label, role: role, status: http.StatusOK, carry: proof.Carry, bind: proof.Record != nil}
 }
 
 // persistBinding records the session-binding observation and mints a birth

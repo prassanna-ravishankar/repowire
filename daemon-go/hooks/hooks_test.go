@@ -71,10 +71,15 @@ func TestPromptAddsNoContext(t *testing.T) {
 func TestReusablePaneRegistrationRequiresConfirmedLivePeer(t *testing.T) {
 	t.Setenv(claudeMessagingSocketEnv, "") // host Claude sessions export this; keep the test hermetic
 	prior := map[string]any{
-		"hook_session_id": "session-1", "cwd": "/project", "backend": "claude-code", "peer_id": "repow-1",
+		"hook_session_id": "session-1", "cwd": "/project", "backend": "claude-code", "peer_id": "repow-1", "agent_pid": 41,
 	}
-	if !reusablePaneRegistration(prior, "session-1", "/project", "claude-code", "repow-1", "repow-1") {
+	if !reusablePaneRegistration(prior, "session-1", "/project", "claude-code", "repow-1", "repow-1", 41) {
 		t.Fatal("confirmed matching pane registration was not reusable")
+	}
+	// The same conversation resumed by another process (a restored rex
+	// block) registers afresh (#1550).
+	if reusablePaneRegistration(prior, "session-1", "/project", "claude-code", "repow-1", "repow-1", 42) {
+		t.Fatal("a new agent process reused its predecessor's registration")
 	}
 	for name, peers := range map[string][2]string{
 		"empty metadata":      {"", ""},
@@ -82,7 +87,7 @@ func TestReusablePaneRegistrationRequiresConfirmedLivePeer(t *testing.T) {
 		"different live peer": {"repow-1", "repow-2"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if reusablePaneRegistration(prior, "session-1", "/project", "claude-code", peers[0], peers[1]) {
+			if reusablePaneRegistration(prior, "session-1", "/project", "claude-code", peers[0], peers[1], 41) {
 				t.Fatal("unconfirmed pane registration was reused")
 			}
 		})

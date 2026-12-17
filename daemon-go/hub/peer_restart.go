@@ -546,9 +546,18 @@ func (h *Hub) planRestart(ctx context.Context, p *proto.Peer, req RestartPeerReq
 	}
 
 	// Launch template: configured command (+ the spawn profile), else default.
+	// The profile is launch arguments, not control: a record that no longer
+	// proves the place (a rex block restored under a later instance) still
+	// supplies it when it is the peer's by identity, the same place, backend
+	// and runtime session (#1555). One it cannot be matched to is said.
 	var profile *string
-	if rec := svc.Ownership().ValidateForPeer(p); rec.OK && rec.Record != nil && rec.Record.Profile != "" {
-		profile = &rec.Record.Profile
+	if rec := svc.Ownership().ValidateForPeer(p); rec.Record != nil && rec.Record.Profile != "" {
+		if rec.OK || recordIsPeers(*rec.Record, p) {
+			profile = &rec.Record.Profile
+		} else {
+			result.Defaulted = append(result.Defaulted, "profile")
+			result.Warnings = append(result.Warnings, "the spawn profile "+rec.Record.Profile+" could not be matched to this peer ("+rec.Error+"); relaunching without it")
+		}
 	}
 	base, cerr := svc.ResolveCommand(p.Backend, profile)
 	if service.IsCodexEmbeddedRefusal(cerr) {
@@ -1263,6 +1272,13 @@ func (h *Hub) connectedHookVersion(p *proto.Peer) (int, bool) {
 		return int(v), true
 	}
 	return 0, false
+}
+
+// recordIsPeers reports whether rec was written for p's own runtime: the
+// place p registered from, p's backend, and the session p registered with.
+func recordIsPeers(rec service.OwnershipRecord, p *proto.Peer) bool {
+	session := derefString(runtimeSessionIDFromMetadata(p.Metadata))
+	return session != "" && rec.RuntimeSession == session && p.PaneID != nil && *p.PaneID == rec.PaneID && rec.Backend == string(p.Backend)
 }
 
 func derefInt(v *int) int {

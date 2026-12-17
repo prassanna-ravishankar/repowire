@@ -101,3 +101,17 @@ func TestConnectFrameCarriesTheBuild(t *testing.T) {
 		t.Fatalf("connect frame = %+v", f)
 	}
 }
+
+// The ws-hook names its agent's runtime session from the pane's metadata,
+// only while that metadata is its own agent's (#1550).
+func TestTheWSHookNamesItsAgentsSession(t *testing.T) {
+	hookTestEnvironment(t)
+	pane := testPane("%94")
+	_ = writeMetadata(pane, map[string]any{"peer_id": "repow-me", "hook_session_id": "s-1", "agent_pid": 41})
+	if got := agentRuntimeSession(pane, 41); got != "s-1" {
+		t.Fatalf("own agent: %q", got)
+	}
+	if got := agentRuntimeSession(pane, 42); got != "" {
+		t.Fatalf("another agent's metadata gave %q", got)
+	}
+}

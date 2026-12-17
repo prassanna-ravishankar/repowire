@@ -488,25 +488,31 @@ func TestARexRecordSurvivesALabelWithAColon(t *testing.T) {
 	}
 }
 
-// After a rex server restart, a record moves to the new instance only when
-// the registration continues its peer and the block's locator and path still
-// match; anything else forgets it, as before (#1494).
-func TestARexRecordMovesToTheRestoredBlockOnlyForItsContinuation(t *testing.T) {
+// After a rex server restart a record is judged by its own runtime session
+// and the live block, nothing else (#1550): it moves to the new instance only
+// for the agent that registered with that session, alive in the block, with
+// the block's locator and path unchanged; the move is staged until the
+// registration is accepted. No claim leaves it pending; any other claim, and
+// a record holding no session, forgets it.
+func TestARestoredRexRecordIsJudgedByItsOwnSession(t *testing.T) {
 	pinRexServer(t)
 	const block = "block:01a27fb9-8a0b-7afc-9340-08e7336abbac"
-	peerID := "peer-1"
+	resumed := RuntimeClaim{Session: "s-1", AgentPID: 4242}
 	for _, tc := range []struct {
-		name      string
-		continues Continuation
-		label     string
-		path      bool
-		want      bool
+		name    string
+		claim   RuntimeClaim
+		recSess string
+		label   string
+		path    bool
+		want    string // carried, pending or forgotten
 	}{
-		{"continues", func(OwnershipRecord, *PlaceEvidence) bool { return true }, "work:proj", true, true},
-		{"no claim", nil, "work:proj", true, false},
-		{"another conversation", func(OwnershipRecord, *PlaceEvidence) bool { return false }, "work:proj", true, false},
-		{"moved tab", func(OwnershipRecord, *PlaceEvidence) bool { return true }, "work:other", true, false},
-		{"another path", func(OwnershipRecord, *PlaceEvidence) bool { return true }, "work:proj", false, false},
+		{"its session, in the block", resumed, "s-1", "work:proj", true, "carried"},
+		{"no claim", RuntimeClaim{}, "s-1", "work:proj", true, "pending"},
+		{"another conversation", RuntimeClaim{Session: "s-2", AgentPID: 4242}, "s-1", "work:proj", true, "forgotten"},
+		{"a record holding no session", resumed, "", "work:proj", true, "forgotten"},
+		{"its agent not in the block", RuntimeClaim{Session: "s-1", AgentPID: 777}, "s-1", "work:proj", true, "forgotten"},
+		{"moved tab", resumed, "s-1", "work:other", true, "forgotten"},
+		{"another path", resumed, "s-1", "work:proj", false, "forgotten"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("REPOWIRE_CONFIG_DIR", t.TempDir())
@@ -517,31 +523,48 @@ func TestARexRecordMovesToTheRestoredBlockOnlyForItsContinuation(t *testing.T) {
 			}
 			ev := &PlaceEvidence{Kind: "rex", PlaceID: block, SessionName: "work", Label: tc.label, CurrentPath: evPath, RootPID: 900, Epoch: 2}
 			own := NewFileOwnership("test-host", func(proto.Pane) (*PlaceEvidence, error) { return ev, nil })
+			own.proc = agentInTree{pid: 4242, root: 900}
 			own.Record(OwnershipRecord{PaneID: block, Path: path, Backend: string(proto.AgentClaudeCode), Circle: "work",
-				Role: string(proto.RoleOrchestrator), TmuxSession: "work:proj", Machine: "test-host", PeerID: &peerID, ServerEpoch: 1})
-			proof := own.ValidateBootstrapContinuing(proto.Pane{ID: block}, tc.continues)
+				Role: string(proto.RoleOrchestrator), TmuxSession: "work:proj", Machine: "test-host", ServerEpoch: 1, RuntimeSession: tc.recSess})
+			proof := own.ValidateBootstrapClaiming(proto.Pane{ID: block}, tc.claim)
 			if !proof.OK {
 				t.Fatalf("proof = %+v", proof)
 			}
-			if got := proof.Record != nil; got != tc.want {
-				t.Fatalf("record kept = %v, want %v", got, tc.want)
+			got := "forgotten"
+			switch {
+			case proof.Record != nil && proof.Carry != nil:
+				got = "carried"
+			case proof.Record == nil && stored(own, block) != nil:
+				got = "pending"
+			case proof.Record != nil:
+				t.Fatalf("a record granted without a carry: %+v", proof)
 			}
-			// What a later bootstrap sees: the moved record under the new
-			// instance, or nothing.
+			if got != tc.want {
+				t.Fatalf("got %s, want %s (%+v)", got, tc.want, proof)
+			}
+			if got != "carried" {
+				return
+			}
+			// Staged, not stored: until committed, the stored record is
+			// still the old instance's, pending.
+			if again := own.ValidateBootstrap(proto.Pane{ID: block}); again.Record != nil {
+				t.Fatalf("an uncommitted carry granted the record: %+v", again)
+			}
+			if !own.CommitCarry(*proof.Carry) {
+				t.Fatal("commit refused")
+			}
 			again := own.ValidateBootstrap(proto.Pane{ID: block})
-			if kept := again.Record != nil; kept != tc.want {
-				t.Fatalf("stored record kept = %v, want %v", kept, tc.want)
-			}
-			if tc.want && (again.Record.ServerEpoch != 2 || again.Record.Role != string(proto.RoleOrchestrator)) {
-				t.Fatalf("moved record = %+v", again.Record)
+			if again.Record == nil || again.Record.ServerEpoch != 2 || again.Record.Role != string(proto.RoleOrchestrator) || again.Record.RuntimeSession != "s-1" {
+				t.Fatalf("committed record = %+v", again.Record)
 			}
 		})
 	}
 }
 
-// The carry changes only the epoch of the record as stored: a role change
-// that landed after the record was read is kept (#1494 review).
-func TestCarryingARexRecordKeepsARoleChangedMeanwhile(t *testing.T) {
+// The commit changes only the epoch of the record as stored: a role change
+// that landed meanwhile is kept, and a record moved since is left (#1494
+// review).
+func TestCommittingACarryKeepsARoleChangedMeanwhile(t *testing.T) {
 	t.Setenv("REPOWIRE_CONFIG_DIR", t.TempDir())
 	const block = "block:01a27fb9-8a0b-7afc-9340-08e7336abbac"
 	own := NewFileOwnership("test-host", func(proto.Pane) (*PlaceEvidence, error) { return nil, nil })
@@ -550,19 +573,35 @@ func TestCarryingARexRecordKeepsARoleChangedMeanwhile(t *testing.T) {
 	changed := read
 	changed.Role = string(proto.RoleAgent)
 	own.Record(changed)
-	if got := own.carryRexRecord(block, read, 2); got.Role != string(proto.RoleAgent) || got.ServerEpoch != 2 {
+	if !own.CommitCarry(RexCarry{PaneID: block, From: 1, To: 2}) {
+		t.Fatal("commit refused")
+	}
+	if got := stored(own, block); got == nil || got.Role != string(proto.RoleAgent) || got.ServerEpoch != 2 {
 		t.Fatalf("carried = %+v", got)
 	}
-	// A record already moved (or replaced) under another instance is left.
-	if got := own.carryRexRecord(block, read, 3); got.ServerEpoch != 2 {
-		t.Fatalf("a stale carry moved the record: %+v", got)
+	if own.CommitCarry(RexCarry{PaneID: block, From: 1, To: 3}) {
+		t.Fatal("a stale carry moved the record")
 	}
 }
 
-// A registration with no runtime session (a ws connect, an MCP lazy
-// registration) that reaches a restored block first keeps its old-instance
-// record pending, granting it nothing, so the resumed agent's SessionStart
-// can still carry it (#1546).
+// The session an accepted registration bound is what the record holds; a
+// /clear rebinds it.
+func TestBindingARuntimeSession(t *testing.T) {
+	t.Setenv("REPOWIRE_CONFIG_DIR", t.TempDir())
+	own := NewFileOwnership("test-host", func(proto.Pane) (*PlaceEvidence, error) { return nil, nil })
+	own.Record(OwnershipRecord{PaneID: "%5", Path: "/p", Backend: string(proto.AgentClaudeCode), Machine: "test-host"})
+	for _, s := range []string{"s-1", "", "s-2"} {
+		own.BindRuntimeSession(own.local("%5"), s)
+	}
+	if got := stored(own, "%5"); got == nil || got.RuntimeSession != "s-2" {
+		t.Fatalf("record = %+v", got)
+	}
+}
+
+// A registration with no runtime session (a ws connect from an older hook,
+// an MCP lazy registration) that reaches a restored block first keeps its
+// old-instance record pending, granting it nothing, so the resumed agent's
+// registration can still carry it (#1546).
 func TestASessionlessRegistrationLeavesARestoredRexRecordPending(t *testing.T) {
 	pinRexServer(t)
 	t.Setenv("REPOWIRE_CONFIG_DIR", t.TempDir())
@@ -570,14 +609,15 @@ func TestASessionlessRegistrationLeavesARestoredRexRecordPending(t *testing.T) {
 	path := t.TempDir()
 	ev := &PlaceEvidence{Kind: "rex", PlaceID: block, SessionName: "work", Label: "work:proj", CurrentPath: path, RootPID: 900, Epoch: 2}
 	own := NewFileOwnership("test-host", func(proto.Pane) (*PlaceEvidence, error) { return ev, nil })
+	own.proc = agentInTree{pid: 4242, root: 900}
 	own.Record(OwnershipRecord{PaneID: block, Path: path, Backend: string(proto.AgentClaudeCode), Circle: "work",
-		Role: string(proto.RoleOrchestrator), TmuxSession: "work:proj", Machine: "test-host", ServerEpoch: 1})
+		Role: string(proto.RoleOrchestrator), TmuxSession: "work:proj", Machine: "test-host", ServerEpoch: 1, RuntimeSession: "s-1"})
 	if v := own.ValidateBootstrap(proto.Pane{ID: block}); !v.OK || v.Record != nil {
 		t.Fatalf("session-less bootstrap = %+v, want OK with no record", v)
 	}
-	v := own.ValidateBootstrapContinuing(proto.Pane{ID: block}, func(OwnershipRecord, *PlaceEvidence) bool { return true })
-	if v.Record == nil || v.Record.ServerEpoch != 2 || v.Record.Role != string(proto.RoleOrchestrator) {
-		t.Fatalf("SessionStart after it = %+v, want the record carried", v.Record)
+	v := own.ValidateBootstrapClaiming(proto.Pane{ID: block}, RuntimeClaim{Session: "s-1", AgentPID: 4242})
+	if v.Record == nil || v.Carry == nil || v.Record.Role != string(proto.RoleOrchestrator) {
+		t.Fatalf("the resumed agent after it = %+v, want the record carried", v)
 	}
 }
 
@@ -660,4 +700,14 @@ func TestAStaleRexRecordOfAnotherPeerDoesNotVetoLiveProof(t *testing.T) {
 	if proof := NewSpawnService(ct, own, nil, nil).placeProof(agentInTree{pid: pid, root: 1}, p, own, ct.Probe); !proof.OK || proof.Mode != "verified_pane_metadata" {
 		t.Fatalf("proof = %+v, want verified_pane_metadata", proof)
 	}
+}
+
+// stored is the record the store holds for id, or nil.
+func stored(o *fileOwnership, id string) *OwnershipRecord {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if rec, ok := o.loadLocked()[id]; ok {
+		return &rec
+	}
+	return nil
 }
