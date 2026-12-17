@@ -67,7 +67,10 @@ request's `_meta`. For such a request the proxy adds the headers Streamable
 HTTP requires (`Mcp-Protocol-Version`, `Mcp-Method`, and `Mcp-Name` for
 `tools/call`, `prompts/get` and `resources/read`). A JSON-RPC error, which
 that revision answers with an HTTP 4xx, is passed on with its own code. Only a
-failure with no JSON-RPC answer becomes the proxy's `-32000` error.
+failure with no JSON-RPC answer becomes the proxy's `-32000` error. An
+answer over 24 MiB is refused with that error rather than cut short. Every
+request carries `X-Repowire-Stdio-Proxy`, which tells the daemon that a stale
+tool call may be followed by `notifications/tools/list_changed`.
 
 Setup normally configures both pieces:
 
