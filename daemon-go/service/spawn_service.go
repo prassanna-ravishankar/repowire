@@ -566,7 +566,7 @@ func (s *SpawnService) Reserve(cfg SpawnConfig) (SpawnConfig, error) {
 	}
 	placement, err := s.container.Reserve(cfg)
 	if err != nil {
-		return SpawnConfig{}, &SpawnError{Status: 500, Detail: err.Error()}
+		return SpawnConfig{}, spawnFailure(err)
 	}
 	cfg.Reserved = &placement
 	return s.withEnv(cfg), nil
@@ -577,7 +577,7 @@ func (s *SpawnService) Reserve(cfg SpawnConfig) (SpawnConfig, error) {
 func (s *SpawnService) Launch(cfg SpawnConfig) (SpawnResult, error) {
 	result, err := s.container.Launch(cfg)
 	if err != nil {
-		return SpawnResult{}, &SpawnError{Status: 500, Detail: err.Error()}
+		return SpawnResult{}, spawnFailure(err)
 	}
 
 	if result.PaneID != "" {
@@ -714,4 +714,14 @@ func ShellQuote(v string) string {
 		return v
 	}
 	return "'" + strings.ReplaceAll(v, "'", `'\''`) + "'"
+}
+
+// spawnFailure is a plug's error as a spawn error: a refusal the plug already
+// gave a status keeps it, anything else is the plug failing (500).
+func spawnFailure(err error) *SpawnError {
+	var refusal *SpawnError
+	if errors.As(err, &refusal) {
+		return refusal
+	}
+	return &SpawnError{Status: 500, Detail: err.Error()}
 }

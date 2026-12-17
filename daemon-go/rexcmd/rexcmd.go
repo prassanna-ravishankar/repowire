@@ -13,13 +13,44 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 )
 
 // Timeout bounds one rex call.
 const Timeout = 5 * time.Second
+
+// macAppCLI is where Rex.app keeps its CLI under the user's home on macOS;
+// the app does not put it on PATH.
+const macAppCLI = "Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex"
+
+// Binary is the rex CLI to run: the one rex names in its own blocks
+// ($REX_BIN_DIR), else rex on PATH, else Rex.app's on macOS. "rex" when none
+// is found, so the call fails as a missing command.
+func Binary() string {
+	if dir := os.Getenv("REX_BIN_DIR"); dir != "" {
+		if path := filepath.Join(dir, "rex"); executable(path) {
+			return path
+		}
+	}
+	if path, err := exec.LookPath("rex"); err == nil {
+		return path
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		if path := filepath.Join(home, macAppCLI); executable(path) {
+			return path
+		}
+	}
+	return "rex"
+}
+
+func executable(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && !info.IsDir() && info.Mode()&0o111 != 0
+}
 
 // Command is rex run against server ("" lets rex find the local one),
 // bounded by Timeout. It never starts a missing server: a probe must not
@@ -30,7 +61,7 @@ func Command(server string, args ...string) (*exec.Cmd, context.CancelFunc) {
 	if server != "" {
 		full = append(full, "-S", server)
 	}
-	return exec.CommandContext(ctx, "rex", append(full, args...)...), cancel
+	return exec.CommandContext(ctx, Binary(), append(full, args...)...), cancel
 }
 
 // Output runs Command and returns stdout, with rex's stderr in the error.
@@ -38,6 +69,9 @@ func Output(server string, args ...string) ([]byte, error) {
 	cmd, cancel := Command(server, args...)
 	defer cancel()
 	out, err := cmd.Output()
+	if errors.Is(err, exec.ErrNotFound) {
+		return out, fmt.Errorf("rex CLI not found: not on PATH, in $REX_BIN_DIR, or in Rex.app: %w", err)
+	}
 	var exit *exec.ExitError
 	if errors.As(err, &exit) && len(exit.Stderr) > 0 {
 		err = &Error{Err: err, Stderr: strings.TrimSpace(string(exit.Stderr))}
@@ -269,4 +303,29 @@ func parseBlock(id string, view, proc []byte) (Block, error) {
 		b.Command, b.Cwd = p.Foreground.Name, p.Foreground.Cwd
 	}
 	return b, nil
+}
+
+// Started is when server's running instance started, in unix seconds: rex
+// restores a session's blocks under their old ids after a restart, but not
+// the programs that ran in them, so it is the epoch a record of a block's
+// process must postdate.
+func Started(server string) (float64, error) {
+	out, err := Output(server, "whoami", "--json")
+	if err != nil {
+		return 0, err
+	}
+	return startedAt(out)
+}
+
+func startedAt(whoami []byte) (float64, error) {
+	var who struct {
+		StartedAt time.Time `json:"started_at"`
+	}
+	if err := json.Unmarshal(whoami, &who); err != nil {
+		return 0, err
+	}
+	if who.StartedAt.IsZero() {
+		return 0, errors.New("rex whoami names no started_at")
+	}
+	return float64(who.StartedAt.UnixNano()) / 1e9, nil
 }

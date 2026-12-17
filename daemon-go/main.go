@@ -555,16 +555,9 @@ func runDaemon() {
 		// disabled, so /mcp falls through to the dashboard catch-all as before.
 		WithMCP(cfg.Daemon.MCPHTTP, delivery).
 		WithLifecycle(lifecycle)
-	// A closed rex block is its pane-died (rex has no tmux hooks). A circle's
-	// rex session is closed with Repowire's last block in it; whether the
-	// block was Repowire's is read before the death forgets it.
-	service.OnRexBlockClosed(ctx, func(block, session string) {
-		pane := service.LocalPane(block)
-		spawned := spawnService.Ownership().IsSpawned(pane)
-		lifecycle.HandlePaneDied(ctx, pane.Socket, block)
-		if spawned {
-			service.CloseRexSessionIfEmpty(session)
-		}
+	// A closed rex block is its pane-died (rex has no tmux hooks).
+	service.OnRexBlockClosed(ctx, func(block string) {
+		lifecycle.HandlePaneDied(ctx, service.LocalPane(block).Socket, block)
 	})
 	// Reviews defaults its JSON store at Routes() time if unset; leave it.
 

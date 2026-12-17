@@ -65,12 +65,13 @@ func TestRoutedContainerSendsEachPlaceToItsPlug(t *testing.T) {
 	_, _ = r.Reserve(SpawnConfig{CircleBoundary: proto.CircleBoundaryWindow, TargetPane: "@7"})
 	_, _ = r.Launch(SpawnConfig{})
 	_, _ = r.Launch(SpawnConfig{Reserved: &PanePlacement{PaneID: "%3"}})
+	_, _ = r.Launch(SpawnConfig{CircleBoundary: proto.CircleBoundaryWindow, TargetPane: "@7"})
 	r.Stop("%3")
 	r.Stop(block)
 	r.Probe("%3")
 	r.Probe(block)
 	r.Probe("window:01a27fb9-8a2d-7ed8-9da4-aa8b12a6e85c")
-	want := []string{"rex.reserve", "tmux.reserve", "tmux.reserve", "rex.launch", "tmux.launch", "tmux.stop", "rex.stop", "tmux.probe", "rex.probe", "rex.probe"}
+	want := []string{"rex.reserve", "tmux.reserve", "tmux.reserve", "rex.launch", "tmux.launch", "tmux.launch", "tmux.stop", "rex.stop", "tmux.probe", "rex.probe", "rex.probe"}
 	if len(calls) != len(want) {
 		t.Fatalf("calls %v, want %v", calls, want)
 	}

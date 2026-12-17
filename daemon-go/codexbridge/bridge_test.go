@@ -130,6 +130,13 @@ func TestRexBlockPlacesAHandStartedCodex(t *testing.T) {
 	if got.circle != "mesh" || got.paneID != blocks[0].ID || got.panePID != 100 {
 		t.Fatalf("placement = %+v", got)
 	}
+	// A tmux Codex in the same cwd but another circle makes the cwd
+	// ambiguous across the two plugs: no circle, as within one.
+	tmux := "/work/repo\tdev\t@3\t%3\t300"
+	both := tmux + "\n" + rexPlacementLines(blocks)
+	if got := parseTmuxPlacement(both, processes+"300 1 zsh\n301 300 node /usr/local/bin/codex\n", "/work/repo", proto.CircleBoundarySession); got.circle != "" {
+		t.Fatalf("tmux and rex Codexes in two circles placed %+v", got)
+	}
 }
 
 func TestNativeDeliveryPreservesProvenanceAndImage(t *testing.T) {

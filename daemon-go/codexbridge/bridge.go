@@ -1650,24 +1650,23 @@ func (p *threadPeer) movePane(pane string) {
 }
 
 // threadTmuxPlacement is a seam so tests do not read the host tmux server.
-// It looks for the thread's TUI in tmux panes first, then in rex blocks: a
+// It looks for the thread's TUI in tmux panes and rex blocks together: a
 // Codex started by hand in a rex tab takes its rex session's circle, as one
-// in a tmux pane takes its tmux session's.
+// in a tmux pane takes its tmux session's, and candidates that disagree
+// across the two fall back as they do within one.
 var threadTmuxPlacement = func(cwd string, boundary proto.CircleBoundary) tmuxPlacement {
 	processes, err := exec.Command("ps", "-axo", "pid=,ppid=,command=").Output()
 	if err != nil {
 		return tmuxPlacement{}
 	}
+	var places []string
 	if out, err := tmuxcmd.Command("list-panes", "-a", "-F", "#{pane_current_path}\t#{session_name}\t#{window_id}\t#{pane_id}\t#{pane_pid}").Output(); err == nil {
-		if placement := parseTmuxPlacement(string(out), string(processes), cwd, boundary); placement.circle != "" {
-			return placement
-		}
+		places = append(places, strings.TrimRight(string(out), "\n"))
 	}
-	blocks, err := rexcmd.ListBlocks("")
-	if err != nil {
-		return tmuxPlacement{}
+	if blocks, err := rexcmd.ListBlocks(""); err == nil && len(blocks) > 0 {
+		places = append(places, rexPlacementLines(blocks))
 	}
-	return parseTmuxPlacement(rexPlacementLines(blocks), string(processes), cwd, boundary)
+	return parseTmuxPlacement(strings.Join(places, "\n"), string(processes), cwd, boundary)
 }
 
 // rexPlacementLines writes rex blocks as the list-panes lines

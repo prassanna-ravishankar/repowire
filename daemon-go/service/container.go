@@ -59,20 +59,28 @@ func (r routedContainer) plugFor(id string) Container {
 
 func (r routedContainer) Kind() string { return r.spawn.Kind() }
 
-// Reserve places beside TargetPane in TargetPane's own plug when SameWindow
-// or the window boundary asks for it (restart keeps an agent in the plug it
-// ran in, a window circle is the plug's own window), else in the configured one.
-func (r routedContainer) Reserve(cfg SpawnConfig) (PanePlacement, error) {
+// placeFor is the plug a new place goes to: TargetPane's own plug when
+// SameWindow or the window boundary puts the place beside it (restart keeps
+// an agent in the plug it ran in, a window circle is the plug's own window),
+// else the configured one.
+func (r routedContainer) placeFor(cfg SpawnConfig) Container {
 	if (cfg.SameWindow || cfg.CircleBoundary == proto.CircleBoundaryWindow) && cfg.TargetPane != "" {
-		return r.plugFor(cfg.TargetPane).Reserve(cfg)
+		return r.plugFor(cfg.TargetPane)
 	}
-	return r.spawn.Reserve(cfg)
+	return r.spawn
 }
+
+func (r routedContainer) Reserve(cfg SpawnConfig) (PanePlacement, error) {
+	return r.placeFor(cfg).Reserve(cfg)
+}
+
+// Launch fills a reserved place in its own plug; an unreserved launch places
+// as Reserve would.
 func (r routedContainer) Launch(cfg SpawnConfig) (SpawnResult, error) {
 	if cfg.Reserved != nil {
 		return r.plugFor(cfg.Reserved.PaneID).Launch(cfg)
 	}
-	return r.spawn.Launch(cfg)
+	return r.placeFor(cfg).Launch(cfg)
 }
 func (r routedContainer) Stop(id string) bool            { return r.plugFor(id).Stop(id) }
 func (r routedContainer) Probe(id string) *PlaceEvidence { return r.plugFor(id).Probe(id) }

@@ -1,0 +1,235 @@
+package service
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/repowire/repowire/daemon-go/proto"
+	"github.com/repowire/repowire/daemon-go/rexcmd"
+)
+
+// TestRexPlugLive drives the rex plug against a real rex server, and only a
+// throwaway one: REPOWIRE_REX_LIVE_RUNTIME_DIR names the runtime dir of a
+// server the caller started for this test (rex server start with that
+// REX_RUNTIME_DIR), and the test refuses any server whose endpoint is not in
+// it. Skipped otherwise, as in CI.
+func TestRexPlugLive(t *testing.T) {
+	dir := os.Getenv("REPOWIRE_REX_LIVE_RUNTIME_DIR")
+	if dir == "" {
+		t.Skip("set REPOWIRE_REX_LIVE_RUNTIME_DIR to a throwaway rex server's runtime dir")
+	}
+	bin := rexcmd.Binary() // with the caller's HOME and PATH, as the daemon finds it
+	t.Setenv("REX_BIN_DIR", filepath.Dir(bin))
+	t.Setenv("REX_RUNTIME_DIR", dir)
+	t.Setenv("REX_SERVER", "unix://"+filepath.Join(dir, "server.sock"))
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("REPOWIRE_CACHE_DIR", t.TempDir())
+	rexServer.Lock()
+	rexServer.address = ""
+	rexServer.Unlock()
+	if got := RexServerAddress(); got != "unix://"+filepath.Join(dir, "server.sock") {
+		t.Fatalf("rex answers from %q, not the throwaway server in %s: refusing", got, dir)
+	}
+	started, err := rexcmd.Started("")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	closed := map[string]bool{}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	OnRexBlockClosed(ctx, func(block string) { mu.Lock(); closed[block] = true; mu.Unlock() })
+
+	project := filepath.Join(t.TempDir(), "proj")
+	if err := os.Mkdir(project, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	circle := "rw-live-" + time.Now().Format("150405")
+	plug := NewRexContainer()
+	launch := func(cfg SpawnConfig) SpawnResult {
+		t.Helper()
+		place, err := plug.Reserve(cfg)
+		if err != nil {
+			t.Fatalf("reserve %+v: %v", cfg, err)
+		}
+		cfg.Reserved = &place
+		res, err := plug.Launch(cfg)
+		if err != nil {
+			t.Fatalf("launch: %v", err)
+		}
+		return res
+	}
+	base := SpawnConfig{Path: project, Circle: circle, Backend: proto.AgentClaudeCode, Command: "exec sleep 300", CircleBoundary: proto.CircleBoundarySession}
+
+	// 1. A new circle opens a session labelled with it, the agent in a tab.
+	first := launch(base)
+	if !proto.IsRexBlock(first.PaneID) || first.TmuxSession != circle+":proj" {
+		t.Fatalf("first spawn: %+v", first)
+	}
+	ev := waitProbe(t, plug, first.PaneID, "sleep")
+	if ev.Kind != "rex" || ev.SessionName != circle || ev.Label != circle+":proj" || ev.RootPID <= 0 ||
+		!strings.HasPrefix(ev.WindowID, proto.RexWindowPrefix) || ev.Epoch < started-1 || ev.Epoch > started+1 {
+		t.Fatalf("probe: %+v (server started %v)", ev, started)
+	}
+	if NormPath(ev.CurrentPath) != NormPath(project) {
+		t.Fatalf("probe cwd %q, want %q", ev.CurrentPath, project)
+	}
+	if circleOf := proto.TmuxCircle(proto.CircleBoundaryWindow, "", ev.WindowID); proto.RexWindowOfCircle(circleOf) != ev.WindowID {
+		t.Fatalf("window circle %q does not name %s", circleOf, ev.WindowID)
+	}
+
+	// 2. The circle's next spawn is another tab in the same session, its
+	// label made unique; a restart's SameWindow splits beside the block.
+	second := launch(base)
+	if second.TmuxSession != circle+":proj-2" {
+		t.Fatalf("second spawn: %+v", second)
+	}
+	split := base
+	split.SameWindow, split.TargetPane = true, first.PaneID
+	beside := launch(split)
+	if ev2 := waitProbe(t, plug, beside.PaneID, "sleep"); ev2.WindowID != ev.WindowID {
+		t.Fatalf("split landed in %s, want %s", ev2.WindowID, ev.WindowID)
+	}
+
+	// 3. Pi and OpenCode are refused before any block is opened.
+	for _, b := range []proto.AgentType{proto.AgentPi, proto.AgentOpenCode} {
+		cfg := base
+		cfg.Backend = b
+		if _, err := plug.Reserve(cfg); err == nil || !strings.Contains(err.Error(), "rex block") {
+			t.Fatalf("%s on rex: %v", b, err)
+		}
+	}
+
+	// 4. Stop closes the block and ends its program; rex reports it gone and
+	// the events watch hears the close. The emptied session stays, and the
+	// circle's next spawn opens its tab there.
+	for _, id := range []string{first.PaneID, second.PaneID, beside.PaneID} {
+		if gone, sure, err := PlaceGone(id); gone || !sure || err != nil {
+			t.Fatalf("live block %s: gone %v sure %v err %v", id, gone, sure, err)
+		}
+		if !plug.Stop(id) {
+			t.Fatalf("stop %s failed", id)
+		}
+		if gone, sure, _ := PlaceGone(id); !gone || !sure {
+			t.Fatalf("stopped block %s: gone %v sure %v", id, gone, sure)
+		}
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		mu.Lock()
+		heard := closed[first.PaneID] && closed[second.PaneID] && closed[beside.PaneID]
+		mu.Unlock()
+		if heard {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("events watch heard %v", closed)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	session, _, err := rexSession(circle)
+	if err != nil || session == "" {
+		t.Fatalf("the emptied session went away: %q %v", session, err)
+	}
+	again := launch(base)
+	if ev3 := waitProbe(t, plug, again.PaneID, "sleep"); ev3.SessionName != circle {
+		t.Fatalf("reuse of the empty session: %+v", ev3)
+	}
+	if !plug.Stop(again.PaneID) {
+		t.Fatal("stop after reuse failed")
+	}
+	if s2, _, _ := rexSession(circle); s2 != session {
+		t.Fatalf("the circle got session %q, want the reused %q", s2, session)
+	}
+}
+
+// waitProbe probes id until command runs in its foreground.
+func waitProbe(t *testing.T, plug Container, id, command string) *PlaceEvidence {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		ev := plug.Probe(id)
+		if ev != nil {
+			if b, _, err := rexcmd.Inspect("", id); err == nil && b.Command == command {
+				return ev
+			}
+		}
+		if time.Now().After(deadline) {
+			b, _, err := rexcmd.Inspect("", id)
+			t.Fatalf("block %s never ran %s: %+v %+v %v", id, command, ev, b, err)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// TestRexPlugLiveRestart restarts the throwaway server (it also needs
+// REPOWIRE_REX_LIVE_STATE_DIR, the server's --state-dir) under a running
+// agent. Rex restores the block under its id but not its program, so the
+// proof of the agent before the restart proves nothing after it: the record
+// predates the new epoch, and the bound pid is not in the block's tree.
+func TestRexPlugLiveRestart(t *testing.T) {
+	dir, state := os.Getenv("REPOWIRE_REX_LIVE_RUNTIME_DIR"), os.Getenv("REPOWIRE_REX_LIVE_STATE_DIR")
+	if dir == "" || state == "" {
+		t.Skip("set REPOWIRE_REX_LIVE_RUNTIME_DIR and REPOWIRE_REX_LIVE_STATE_DIR for a throwaway rex server")
+	}
+	bin := rexcmd.Binary()
+	t.Setenv("REX_BIN_DIR", filepath.Dir(bin))
+	t.Setenv("REX_RUNTIME_DIR", dir)
+	t.Setenv("REX_SERVER", "unix://"+filepath.Join(dir, "server.sock"))
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("REPOWIRE_CACHE_DIR", t.TempDir())
+	rexServer.Lock()
+	rexServer.address = ""
+	rexServer.Unlock()
+	if got := RexServerAddress(); got != "unix://"+filepath.Join(dir, "server.sock") {
+		t.Fatalf("rex answers from %q, not the throwaway server in %s: refusing", got, dir)
+	}
+	project := filepath.Join(t.TempDir(), "proj")
+	if err := os.Mkdir(project, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	plug := NewRexContainer()
+	cfg := SpawnConfig{Path: project, Circle: "rw-restart-" + time.Now().Format("150405"), Backend: proto.AgentClaudeCode, Command: "exec sleep 300", CircleBoundary: proto.CircleBoundarySession}
+	res, err := plug.Launch(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := waitProbe(t, plug, res.PaneID, "sleep")
+	agent := before.RootPID
+	rec := OwnershipRecord{PaneID: res.PaneID, CreatedAt: float64(time.Now().UnixNano()) / 1e9}
+	proc := NewProcessControl()
+	peer := &proto.Peer{AgentPID: &agent}
+	if recordPredatesServer(rec, before) || !PaneRunsPeer(proc, before, peer) {
+		t.Fatalf("before the restart the record does not prove the agent: %+v", before)
+	}
+
+	time.Sleep(1100 * time.Millisecond) // the new start must be later to the second
+	for _, args := range [][]string{{"--autostart=false", "server", "stop"}, {"server", "start", "--state-dir", state}} {
+		cmd, cancel := rexcmd.Command("", args...)
+		cmd.Args = append(cmd.Args[:1], args...) // exactly these args: start may autostart
+		out, err := cmd.CombinedOutput()
+		cancel()
+		if err != nil {
+			t.Fatalf("rex %v: %v %s", args, err, out)
+		}
+	}
+	after := plug.Probe(res.PaneID)
+	if after == nil {
+		t.Fatal("rex did not restore the block under its id")
+	}
+	if after.Epoch <= before.Epoch || !recordPredatesServer(rec, after) {
+		t.Fatalf("epoch %v -> %v: the record still proves the restored block", before.Epoch, after.Epoch)
+	}
+	if proc.Alive(agent) || PaneRunsPeer(proc, after, peer) {
+		t.Fatalf("the pre-restart agent %d still runs in the restored block (root %d)", agent, after.RootPID)
+	}
+	if !plug.Stop(res.PaneID) {
+		t.Fatal("stop failed")
+	}
+}
