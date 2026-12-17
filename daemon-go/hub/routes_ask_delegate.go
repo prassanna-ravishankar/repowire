@@ -61,6 +61,7 @@ func (h *Hub) handleDelegate(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) {
 		return
 	}
+	req.ToPeer = h.localAddress(req.ToPeer) // read once, at the edge (#1468)
 	result, err := h.delegateAsk(r.Context(), r.PathValue("correlation_id"), req)
 	if err != nil {
 		writeRouteError(w, err)
@@ -70,8 +71,8 @@ func (h *Hub) handleDelegate(w http.ResponseWriter, r *http.Request) {
 }
 
 // delegateAsk is the typed delegate operation shared by HTTP and MCP callers.
+// Its ToPeer is an address its caller already read (localAddress, #1468).
 func (h *Hub) delegateAsk(ctx context.Context, cid string, req DelegateRequest) (DelegateResponse, error) {
-	req.ToPeer = h.localAddress(req.ToPeer)
 	if err := service.CheckMessage(req.Note); err != nil {
 		return DelegateResponse{}, err
 	}

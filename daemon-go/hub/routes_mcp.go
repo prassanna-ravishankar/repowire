@@ -381,7 +381,8 @@ func (h *Hub) mcpPeerTSV(peers []*proto.Peer) string {
 }
 
 // notifyOne sends one notify, to a peer here, on another machine, or the
-// human: the operation behind send, reply and forward.
+// human: the operation behind send, reply and forward. Its PeerName is an
+// address its caller already read (localAddress, #1468).
 func (h *Hub) notifyOne(ctx context.Context, delivery *service.PeerDelivery, args notifyArgs, fromPeer string) (MailDelivery, service.NotifyResult, error) {
 	if err := service.CheckMessage(args.Message); err != nil {
 		return MailDelivery{}, service.NotifyResult{}, err
@@ -389,8 +390,6 @@ func (h *Hub) notifyOne(ctx context.Context, delivery *service.PeerDelivery, arg
 	if args.PeerName == "" || args.Message == "" {
 		return MailDelivery{}, service.NotifyResult{}, fmt.Errorf("peer_name and message are required")
 	}
-	to := args.PeerName
-	args.PeerName = h.localAddress(args.PeerName)
 	if err := service.CheckInReplyTo(args.InReplyTo); err != nil {
 		return MailDelivery{}, service.NotifyResult{}, err
 	}
@@ -402,7 +401,7 @@ func (h *Hub) notifyOne(ctx context.Context, delivery *service.PeerDelivery, arg
 		if err != nil {
 			return MailDelivery{}, service.NotifyResult{}, err
 		}
-		return MailDelivery{To: to, DeliveryID: id, State: state, remote: true}, service.NotifyResult{}, nil
+		return MailDelivery{To: args.PeerName, DeliveryID: id, State: state, remote: true}, service.NotifyResult{}, nil
 	}
 	params := service.NotifyParams{
 		FromPeer:    fromPeer,
@@ -426,7 +425,7 @@ func (h *Hub) notifyOne(ctx context.Context, delivery *service.PeerDelivery, arg
 	if err != nil {
 		return MailDelivery{}, service.NotifyResult{}, fmt.Errorf("notify failed: %w", err)
 	}
-	sent := MailDelivery{To: to, DeliveryID: deliveryID, MessageID: result.MessageID, State: result.DeliveryState}
+	sent := MailDelivery{To: args.PeerName, DeliveryID: deliveryID, MessageID: result.MessageID, State: result.DeliveryState}
 	if result.Refused() {
 		detail, _ := result.HookDelivery["detail"].(string)
 		sent.Note = firstNonempty(detail, "the session refused it") + "; it stays unread in their inbox"

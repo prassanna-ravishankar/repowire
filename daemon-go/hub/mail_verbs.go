@@ -452,7 +452,8 @@ type mailRef struct {
 	id     string // as given
 	thread string // its ask's correlation id, or ""
 	msg    *state.PeerMessage
-	// sender is how to address its sender: a peer id, or "human".
+	// sender is how to address its sender: a peer id, or "human". It is
+	// built here, never typed, so it is already a clean address (#1468).
 	sender string
 }
 
@@ -604,6 +605,7 @@ func (h *Hub) forwardMail(ctx context.Context, delivery *service.PeerDelivery, r
 	if strings.TrimSpace(req.To) == "" {
 		return ForwardResult{}, routeErr(http.StatusUnprocessableEntity, "to is required")
 	}
+	req.To = h.localAddress(req.To) // read once, at the edge (#1468)
 	ref, me, err := h.resolveMail(ctx, req.FromPeer, req.MessageID)
 	if err != nil {
 		return ForwardResult{}, err
