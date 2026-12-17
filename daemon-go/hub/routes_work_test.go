@@ -359,7 +359,7 @@ func TestJobRunnerDispatchSpawnsAndDelivers(t *testing.T) {
 		t.Fatalf("CreateWork: %v", err)
 	}
 
-	out, err := runner.RunJob(ctx, work.WorkID, true, false)
+	out, err := runner.RunJob(ctx, work.WorkID, true, false, nil)
 	if err != nil {
 		t.Fatalf("RunJob: %v", err)
 	}
@@ -420,7 +420,7 @@ func TestRunJobRejectsTerminalState(t *testing.T) {
 		t.Fatalf("UpdateWorkState: %v", err)
 	}
 	runner := service.NewJobRunner(store, &fakeAskOpener{}, nil)
-	out, err := runner.RunJob(ctx, work.WorkID, true, false)
+	out, err := runner.RunJob(ctx, work.WorkID, true, false, nil)
 	if err != nil {
 		t.Fatalf("RunJob: %v", err)
 	}
@@ -449,7 +449,7 @@ func TestADeferredJobAskIsNotDeliveredUntilItsTurnStarts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := runner.RunJob(ctx, work.WorkID, true, false)
+	out, err := runner.RunJob(ctx, work.WorkID, true, false, nil)
 	if err != nil || out == nil {
 		t.Fatalf("RunJob: %v %v", out, err)
 	}
@@ -561,5 +561,43 @@ func TestADeferredJobShowsWhyItsPromptWasNotTaken(t *testing.T) {
 	}
 	if code, _ := workCall(t, http.MethodPost, srv.URL+"/work/"+taken.WorkID+"/retry", "{}"); code != http.StatusConflict {
 		t.Fatalf("taken: retry = %d, want 409", code)
+	}
+}
+
+// A retry of an attempt the job has moved on from answers 409, dispatching
+// nothing: another retry got there first (#1523).
+func TestARetryOfAnAttemptAlreadyRetriedIsAConflict(t *testing.T) {
+	store := newWorkTestStore(t)
+	ctx := context.Background()
+	runner := service.NewJobRunner(store, &fakeAskOpener{}, nil)
+	h := &Hub{store: store, work: &workRoutes{store: store, runner: runner}}
+	work, err := store.CreateWork(ctx, state.WorkCreate{Title: "job"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	acquired, err := store.AcquireForDispatch(ctx, work.WorkID, state.AcquireOptions{RunnerOwnerID: "test", IgnoreDueAt: true})
+	if err != nil || acquired == nil {
+		t.Fatal(err)
+	}
+	checked := h.currentAttemptID(acquired)
+	failed := "failed"
+	if _, err := store.UpdateAttempt(ctx, work.WorkID, checked, state.AttemptUpdate{Status: &failed}); err != nil {
+		t.Fatal(err)
+	}
+	// Another retry moved it on to a new attempt, which failed too.
+	if _, err := store.AcquireForDispatch(ctx, work.WorkID, state.AcquireOptions{RunnerOwnerID: "test", IgnoreDueAt: true, Retry: true}); err != nil {
+		t.Fatal(err)
+	}
+	moved, _ := store.GetWork(ctx, work.WorkID)
+	if _, err := store.UpdateAttempt(ctx, work.WorkID, h.currentAttemptID(moved), state.AttemptUpdate{Status: &failed}); err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	h.runAndRespond(rec, ctx, work.WorkID, true, &checked)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("retry of the checked attempt = %d %s, want 409", rec.Code, rec.Body.String())
+	}
+	if after, _ := store.GetWork(ctx, work.WorkID); h.currentAttemptID(after) != h.currentAttemptID(moved) || after.State != "failed" {
+		t.Fatalf("after = %s on %s, want failed on %s", after.State, h.currentAttemptID(after), h.currentAttemptID(moved))
 	}
 }
