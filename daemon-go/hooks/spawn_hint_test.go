@@ -301,3 +301,31 @@ func captureStdout(t *testing.T, fn func()) string {
 	out, _ := io.ReadAll(r)
 	return string(out)
 }
+
+// Two tmux servers can each have a pane %24: a runtime takes only the hint
+// for its pane on its server. A hint or a reader that names no server still
+// matches by id alone, as before hints named one.
+func TestASpawnHintMatchesThePanesServerToo(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	cwd := t.TempDir()
+	target := queueHints(t, cwd, "%24")
+	raw, _ := os.ReadFile(target)
+	var queue []map[string]any
+	_ = json.Unmarshal(raw, &queue)
+	queue[0]["tmux_socket"] = "/tmp/tmux-501/other"
+	raw, _ = json.Marshal(queue)
+	if err := os.WriteFile(target, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stubGone(t)
+	if hint := ConsumeSpawnHint(cwd, "codex", proto.Pane{Socket: "/tmp/tmux-501/default", ID: "%24"}); hint != nil {
+		t.Fatalf("%%24 on another server took %#v", hint)
+	}
+	if hint := ConsumeSpawnHint(cwd, "codex", proto.Pane{ID: "%24"}); hint == nil {
+		t.Fatal("a reader that names no server must still match by id")
+	}
+	queueHints(t, cwd, "%24") // names testHintServer
+	if hint := ConsumeSpawnHint(cwd, "codex", proto.Pane{Socket: testHintServer, ID: "%24"}); hint == nil {
+		t.Fatal("%24 on its own server did not take its hint")
+	}
+}

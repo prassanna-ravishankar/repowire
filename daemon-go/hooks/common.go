@@ -655,8 +655,15 @@ func ConsumeSpawnHint(path, backend string, place proto.Pane) map[string]any {
 	if place.ID == "" {
 		return ConsumeLiveSpawnHint(path, backend, func(string) bool { return true })
 	}
+	place = proto.PaneOf(place.Socket, place.ID)
 	return takeSpawnHint(path, backend, func(hint map[string]any) hintVerdict {
-		if pane := stringValue(hint, "pane_id"); pane == "" || pane == place.ID {
+		pane := stringValue(hint, "pane_id")
+		if pane == "" {
+			return hintTake
+		}
+		// A pane id names a pane only within one tmux server: when the hint
+		// and the reader both name theirs, they must agree (#1033).
+		if match, _ := proto.PaneOf(stringValue(hint, "tmux_socket"), pane).Matches(place); match {
 			return hintTake
 		}
 		return hintKeep
