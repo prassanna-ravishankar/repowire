@@ -11,7 +11,6 @@ import (
 	"strings"
 
 	"github.com/repowire/repowire/daemon-go/config"
-	"github.com/repowire/repowire/daemon-go/hooks"
 	"github.com/repowire/repowire/daemon-go/logfile"
 	"github.com/spf13/cobra"
 )
@@ -311,7 +310,7 @@ func mailOwner(c *client, argv []string) (mailbox, []string, error) {
 	refuse := func(why string) (mailbox, []string, error) {
 		return mailbox{}, nil, fmt.Errorf("%s, and this is an agent runtime (%s): pass --peer NAME, or --human to act as the human", why, agentMarker())
 	}
-	place := hooks.OwnPane()
+	place := callerPlace()
 	pane := place.ID
 	if pane == "" {
 		if agentMarker() != "" {
@@ -330,9 +329,6 @@ func mailOwner(c *client, argv []string) (mailbox, []string, error) {
 	}
 	if err != nil {
 		return mailbox{}, nil, fmt.Errorf("could not tell which agent place %s is: %w (pass --peer NAME or --human)", pane, err)
-	}
-	if err := inheritedPlace(peer, pane); err != nil {
-		return mailbox{}, nil, err
 	}
 	id := first(stringValue(peer, "peer_id"), stringValue(peer, "display_name"), stringValue(peer, "name"))
 	if id == "" {

@@ -162,31 +162,17 @@ func TestMailOwnerStopsWhenTheCodexThreadLookupFails(t *testing.T) {
 	}
 }
 
-// A Codex thread with no registered peer of its own is the agent of the place
-// it inherited only when that agent is this thread: a Codex peer whose
-// runtime session is the thread (#1491 review). Mail stays with its owner.
-func TestMailOwnerRefusesAnUnresolvedCodexThreadAnotherAgentsPlace(t *testing.T) {
+// A Codex thread's shell names no rex block it inherited: an unregistered
+// thread in another agent's block is refused, not given that agent's mail
+// (#1491 review; matching a thread to its place is #1536).
+func TestMailOwnerIgnoresARexBlockInACodexThread(t *testing.T) {
 	asPerson(t)
 	inRexBlock(t)
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("CODEX_THREAD_ID", "thread-unregistered")
-	for _, tc := range []struct {
-		backend, session string
-		wantErr          bool
-	}{
-		{"claude-code", "thread-unregistered", true},
-		{"codex", "another-thread", true},
-		{"codex", "", true},
-		{"codex", "thread-unregistered", false},
-	} {
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			_ = json.NewEncoder(w).Encode(map[string]any{"peer_id": "repow-1-block", "backend": tc.backend, "metadata": map[string]any{"runtime_session_id": tc.session}})
-		}))
-		owner, _, err := mailOwner(&client{base: server.URL, http: server.Client()}, nil)
-		server.Close()
-		if (err != nil) != tc.wantErr || (!tc.wantErr && owner.id != "repow-1-block") {
-			t.Errorf("%s block (session %q): mailOwner = %+v, %v", tc.backend, tc.session, owner, err)
-		}
+	c, _ := fakeDaemon(t, http.StatusOK)
+	if owner, _, err := mailOwner(c, nil); err == nil {
+		t.Fatalf("mailOwner = %+v, want a refusal", owner)
 	}
 }
 

@@ -269,7 +269,7 @@ func peerCommand(c *client, argv []string) int {
 			return usage("spawn PATH --circle CIRCLE [--backend BACKEND]")
 		}
 		body := map[string]any{"path": abs(a.pos[0]), "backend": a.string("backend", "claude-code"), "circle": circle}
-		if pane := hooks.OwnPane().ID; pane != "" && circle == currentCircle {
+		if pane := callerPlace().ID; pane != "" && circle == currentCircle {
 			body["source_pane"] = pane
 		}
 		for _, key := range []string{"profile", "command", "message"} {
@@ -480,7 +480,7 @@ func peerCommand(c *client, argv []string) int {
 				return usage("peers whoami --register --backend BACKEND --circle CIRCLE")
 			}
 			body := map[string]any{"name": a.string("name", filepath.Base(path)), "path": path, "backend": backend, "circle": circle, "metadata": map[string]any{"repowire_cli_fallback": true}}
-			if pane := hooks.OwnPane(); pane.ID != "" {
+			if pane := callerPlace(); pane.ID != "" {
 				body["pane_id"] = pane.ID
 				if pane.Socket != "" {
 					body["tmux_socket"] = pane.Socket
@@ -503,7 +503,7 @@ func peerCommand(c *client, argv []string) int {
 		}
 		lookup := ""
 		if id == "" {
-			if pane := hooks.OwnPane(); pane.ID != "" {
+			if pane := callerPlace(); pane.ID != "" {
 				lookup = pane.LookupPath()
 			}
 		}
@@ -516,11 +516,6 @@ func peerCommand(c *client, argv []string) int {
 		result, err := c.request(http.MethodGet, lookup, nil)
 		if err != nil {
 			return fatal(err)
-		}
-		if id == "" { // an implicit place lookup: the place's agent must be the caller
-			if err := inheritedPlace(result, "this pane"); err != nil {
-				return fatal(err)
-			}
 		}
 		printJSON(result)
 		return 0
@@ -650,40 +645,27 @@ func codexThreadPeer(c *client) (string, error) {
 	return id, nil
 }
 
-// inheritedPlace refuses peer, the agent registered to this shell's pane or
-// rex block, as the caller when this shell is a Codex thread's
-// ($CODEX_THREAD_ID) and that agent is not this thread: a Codex peer whose
-// runtime session is the thread. A pane or block a thread inherited may be
-// any other agent's, Codex threads included, and the MCP identity never
-// falls back to a place's certificate for a thread either (#1491 review).
-func inheritedPlace(peer map[string]any, pane string) error {
-	thread := os.Getenv("CODEX_THREAD_ID")
-	if thread == "" {
-		return nil
-	}
-	if stringValue(peer, "backend") == string(proto.AgentCodex) && placeSession(peer) == thread {
-		return nil
-	}
-	return fmt.Errorf("this Codex thread has no registered peer, and the agent registered to %s is not this thread (pass --peer NAME)", pane)
-}
-
-// placeSession is the runtime session a peer registered with, as the
-// registry reads it from the peer's metadata.
-func placeSession(peer map[string]any) string {
-	meta, _ := peer["metadata"].(map[string]any)
-	for _, key := range []string{"hook_session_id", "runtime_session_id", "session_id"} {
-		if v := stringValue(meta, key); v != "" {
-			return v
+// callerPlace is the place the CLI names its agent by: a tmux pane or rex
+// block, found as the hooks find theirs (#1491). A Codex thread's shell keeps
+// to $TMUX_PANE alone: its identity is the thread's (codexThreadPeer), and a
+// place it inherited may be another agent's, so rex detection is not extended
+// to it. Matching a thread to its place's agent is #1536's design.
+func callerPlace() proto.Pane {
+	if os.Getenv("CODEX_THREAD_ID") != "" {
+		pane := os.Getenv("TMUX_PANE")
+		if pane == "" {
+			return proto.Pane{}
 		}
+		return proto.Pane{Socket: proto.EnvTmuxSocket(), ID: pane}
 	}
-	return ""
+	return hooks.OwnPane()
 }
 
 func cliPeerIdentity(c *client) (string, error) {
 	if id, err := codexThreadPeer(c); id != "" || err != nil {
 		return id, err
 	}
-	place := hooks.OwnPane()
+	place := callerPlace()
 	pane := place.ID
 	if pane == "" {
 		return "repowire-cli", nil
@@ -691,9 +673,6 @@ func cliPeerIdentity(c *client) (string, error) {
 	peer, err := c.request(http.MethodGet, place.LookupPath(), nil)
 	if err != nil {
 		return "", fmt.Errorf("no registered peer for pane %s; run `repowire peers whoami --register --backend BACKEND`: %w", pane, err)
-	}
-	if err := inheritedPlace(peer, pane); err != nil {
-		return "", err
 	}
 	identity := first(stringValue(peer, "peer_id"), stringValue(peer, "display_name"), stringValue(peer, "name"))
 	if identity == "" {
