@@ -782,7 +782,7 @@ func TestARexLaunchScriptRunsOnlyWhenItClaimsTheLaunch(t *testing.T) {
 	for _, claimed := range []bool{true, false} {
 		_ = os.Remove(marker)
 		path := filepath.Join(dir, "repowire-rex-launch-x.sh")
-		script := rexLaunchScript("touch " + marker)
+		script := rexLaunchScript("touch " + ShellQuote(marker))
 		if err := os.WriteFile(path, []byte(script), 0o600); err != nil {
 			t.Fatal(err)
 		}

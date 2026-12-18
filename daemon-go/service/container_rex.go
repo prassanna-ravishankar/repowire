@@ -219,8 +219,13 @@ func awaitLaunchTaken(path, block string) error {
 			return nil
 		}
 	}
-	if err := os.Remove(path); errors.Is(err, os.ErrNotExist) {
+	err := os.Remove(path)
+	if errors.Is(err, os.ErrNotExist) {
 		return nil
+	}
+	if err != nil {
+		// Not revoked: the script is still there for a late placeholder.
+		return fmt.Errorf("block %s did not take the launch within %s, and its launch script %s could not be withdrawn (%v): the launch may still start there; check the block before spawning again", block, rexLaunchAck, path, err)
 	}
 	return fmt.Errorf("block %s did not take the launch within %s (its placeholder is gone or the input was dropped); nothing was started", block, rexLaunchAck)
 }
