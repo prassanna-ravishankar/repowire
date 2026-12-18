@@ -85,9 +85,11 @@ func LabelKey(label string) string {
 // control and other non-printing runes are dropped, and the text is cut to
 // titleLabelMax runes. A title that is already an address (only letters,
 // digits, '.', '_' and '-' of ASCII, as a runtime's default session name is)
-// keeps reading through FriendlyName. A title that starts like a handle, or
-// whose letters and digits alone read as the orchestrator or the human
-// ("Orchestrator.", "(human)"), gives no label.
+// keeps reading through FriendlyName. A title that starts like a handle, that
+// reads as another machine's address (build@desk, the name@machine shape a
+// person could copy as a destination), or whose letters and digits alone read
+// as the orchestrator or the human ("Orchestrator.", "(human)"), gives no
+// label.
 func TitleLabel(title string) string {
 	text := strings.Join(strings.FieldsFunc(title, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }), " ")
 	text = strings.Map(func(r rune) rune {
@@ -100,20 +102,30 @@ func TitleLabel(title string) string {
 	if text == "" || strings.HasPrefix(text, "@") || reservedLabels[LabelKey(text)] {
 		return ""
 	}
-	address := true
-	for _, r := range text {
-		if !(r == '.' || r == '_' || r == '-' || (r >= '0' && r <= '9') || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z')) {
-			address = false
-			break
-		}
+	if isAddress(text) {
+		return ""
 	}
-	if address {
+	if name, machine, ok := strings.Cut(text, "@"); ok && isAddress(name) && isAddress(machine) {
 		return ""
 	}
 	if runes := []rune(text); len(runes) > titleLabelMax {
 		text = strings.TrimSpace(string(runes[:titleLabelMax-1])) + "…"
 	}
 	return text
+}
+
+// isAddress says whether text is one word of the characters an address is
+// made of: ASCII letters and digits, '.', '_' and '-'.
+func isAddress(text string) bool {
+	if text == "" {
+		return false
+	}
+	for _, r := range text {
+		if !(r == '.' || r == '_' || r == '-' || (r >= '0' && r <= '9') || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z')) {
+			return false
+		}
+	}
+	return true
 }
 
 // friendlyLabel is one peer's label before collisions: its session title

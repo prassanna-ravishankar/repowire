@@ -83,6 +83,11 @@ func TestTitleLabel(t *testing.T) {
 		{"Telegram:", ""},
 		{"Telegram: approve the plan", "Telegram: approve the plan"}, // a title that only starts so is a title
 		{"@telegram says", ""}, // nor as a handle
+		{"build@desk", ""},     // nor as another machine's address
+		{"repowire-5c@laptop.local", ""},
+		{"build@desk@home", "build@desk@home"},                       // two @ are no address
+		{"Ping @bob about the deploy", "Ping @bob about the deploy"}, // an @ in a sentence stays
+		{"Отчёт@desk", "Отчёт@desk"},                                 // nor are letters outside an address's
 		{"", ""},
 		{" \n ", ""},
 	} {
