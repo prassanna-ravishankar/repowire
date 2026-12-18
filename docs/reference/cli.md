@@ -462,7 +462,7 @@ native resume command. By default it acts; pass `--dry-run` to only validate
 that the captured runtime session id is safe to resume. It uses the same
 resume-safety check as `peers restart` and jobs, so active sessions, missing
 runtime ids, unsupported backends, and stale ids whose local session file is
-gone fail loudly with a non-zero exit instead of starting fresh.
+gone fail loudly with a non-zero exit instead of starting fresh. `-m MESSAGE` is held until the resumed runtime registers on its pane, then delivered to it as ordinary mail (like a restart's message, not a spawn brief); the result reports it as `seed_state`.
 
 ### `advanced share`
 

@@ -113,9 +113,9 @@ func TestOnlyTheSpawnSeedSetsBrief(t *testing.T) {
 						}
 					}
 				}
-			case *ast.CallExpr: // holdSpawnSeed(..., true), messageMetadata(msg, pull, true)
+			case *ast.CallExpr: // holdSpawnSeed / holdOpeningMessage(..., true), messageMetadata(msg, pull, true)
 				fn, method := n.Fun.(*ast.SelectorExpr)
-				if (method && fn.Sel.Name == "holdSpawnSeed") || isIdent(n.Fun, "messageMetadata") {
+				if (method && (fn.Sel.Name == "holdSpawnSeed" || fn.Sel.Name == "holdOpeningMessage")) || isIdent(n.Fun, "messageMetadata") {
 					if last, ok := n.Args[len(n.Args)-1].(*ast.Ident); ok && last.Name == "true" {
 						setters = append(setters, rel)
 					}

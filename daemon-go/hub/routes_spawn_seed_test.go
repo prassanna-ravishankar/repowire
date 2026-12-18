@@ -256,3 +256,25 @@ func TestReplacedSeedIsJournaledAndTheSpawnerTold(t *testing.T) {
 		t.Fatal("the spawner was not told its first message was replaced")
 	}
 }
+
+// A runtime on the same pane number of another tmux server is not the one
+// the spawn launched: the message stays held for it (#1594 review).
+func TestARuntimeOnAnotherServersSamePaneDoesNotGetTheSeed(t *testing.T) {
+	withSeedTiming(t, time.Hour, time.Hour)
+	r := newSeedRig(t)
+	r.hold(context.Background(), "%42", "beta", "the task")
+	other := "/tmp/another-tmux-server"
+	stranger := peerWith("repow-default-cccc", "stranger", "default", proto.StatusOnline)
+	pane := "%42"
+	stranger.PaneID, stranger.TmuxSocket = &pane, &other
+	stranger.Backend, stranger.Path = seedBackend, seedPath
+	r.reg.mu.Lock()
+	r.reg.peers = append(r.reg.peers, stranger)
+	r.reg.byPane[pane] = stranger
+	r.reg.mu.Unlock()
+	r.h.seedConnected(context.Background(), stranger.PeerID)
+	time.Sleep(50 * time.Millisecond)
+	if r.sentTo(stranger.PeerID) != 0 || r.h.seeds.held("%42") == nil {
+		t.Fatal("another server's same-numbered pane took the opening message")
+	}
+}
