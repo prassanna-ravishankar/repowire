@@ -617,7 +617,7 @@ func (b *Bridge) addThread(thread map[string]any, fresh bool) {
 			role = value
 		}
 		hintedID = stringValue(hint, "peer_id")
-		hintedPane, hintedServer = hintedPlace(hint, tmux)
+		hintedPane, hintedServer = hintedPlace(hint)
 	}
 	peerCtx, cancel := context.WithCancel(b.ctx)
 	gitInfo, _ := thread["gitInfo"].(map[string]any)
@@ -1036,22 +1036,18 @@ func (p *threadPeer) registerLocked(ctx context.Context) error {
 }
 
 // hintedPlace is the place a spawn hint puts its thread in, and the server
-// the bridge registers it on, so destructive proof can find the place: a rex
-// block's, and a tmux pane's only when the bridge's own scan finds this
-// thread in that pane, on the server the hint names (#1497). A hint alone
-// does not place a thread in a tmux pane: a thread started by hand in the
-// same path may take it, and naming the server would let kill prove that
-// pane for it. Without the scan's word the pane registers on no server, and
-// kill and restart ask to rehook first.
-func hintedPlace(hint map[string]any, scan tmuxPlacement) (pane, server string) {
-	pane, hinted := stringValue(hint, "pane_id"), stringValue(hint, "tmux_socket")
+// the bridge registers it on: a rex block's, so destructive proof can find
+// the block. A tmux pane registers on no named server, so kill closes the
+// thread without stopping the pane (#1497). Neither the hint nor the scan is
+// evidence that this thread runs there: the scan finds a codex process in a
+// pane of the thread's path, which another thread of that path (one opened
+// in an IDE) matches as well, and kill would then stop the spawned TUI. Only
+// thread-specific evidence, such as the TUI's pid from the bridge (#1355),
+// could name the server.
+func hintedPlace(hint map[string]any) (pane, server string) {
+	pane = stringValue(hint, "pane_id")
 	if proto.IsRexBlock(pane) {
-		return pane, hinted
-	}
-	if scan.paneID == pane && scan.socket != "" {
-		if match, _ := proto.PaneOf(hinted, pane).Matches(proto.PaneOf(scan.socket, pane)); match {
-			server = scan.socket
-		}
+		server = stringValue(hint, "tmux_socket")
 	}
 	return pane, server
 }
@@ -1677,13 +1673,11 @@ func (t tmuxPlacement) evidence() map[string]any {
 }
 
 // movePane registers the thread from hint's place, keeping tmux evidence
-// (and the pane's server, hintedPlace) only when a scan finds this thread's
-// cwd running codex in that same pane.
+// only when a scan finds this thread's cwd running codex in that same pane.
 func (p *threadPeer) movePane(hint map[string]any) {
-	tmux := threadTmuxPlacement(p.cwd, p.bridge.boundary)
-	pane, server := hintedPlace(hint, tmux)
+	pane, server := hintedPlace(hint)
 	evidence := map[string]any(nil)
-	if tmux.paneID == pane {
+	if tmux := threadTmuxPlacement(p.cwd, p.bridge.boundary); tmux.paneID == pane {
 		evidence = tmux.evidence()
 	}
 	p.mu.Lock()
