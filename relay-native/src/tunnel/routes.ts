@@ -106,14 +106,17 @@ async function listMachines(request: Request, env: Env): Promise<Response> {
 	return goJSON(200, await env.TENANT.getByName(valid.tenant).machines());
 }
 
-// setHome is PUT /api/v1/machines/home {"id"} (relayserver setHomeMachine).
+// setHome is PUT /api/v1/machines/home {"id", "install"?} (relayserver setHomeMachine).
 async function setHome(request: Request, env: Env): Promise<Response> {
 	const valid = await validate(env, requestKey(request), request);
 	if (!valid) return goError(401, "Invalid API key");
 	const body = await readJSON(request);
 	const id = isObject(body) && body ? goStringField(body, "id") : "";
 	if (!id.trim()) return goError(400, "id is required");
-	const answer = await env.TENANT.getByName(valid.tenant).setHome(id);
+	// install: a daemon naming itself, to take home back after a reinstall
+	// (tenant.ts setHome, #1582). The Go relay ignores the field.
+	const install = isObject(body) && body ? goStringField(body, "install") : "";
+	const answer = await env.TENANT.getByName(valid.tenant).setHome(id, install);
 	return goJSON(answer.status, answer.body);
 }
 

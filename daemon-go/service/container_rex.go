@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/repowire/repowire/daemon-go/proto"
 	"github.com/repowire/repowire/daemon-go/rexcmd"
@@ -291,8 +292,17 @@ func rexClose(id string, proven *PlaceEvidence) bool {
 // server instance: a restarted server restores the block under its id but not
 // its program (rex 1.0.1 opens a login shell there), so proof earned under
 // another instance proves nothing. Nil when the block is gone or rex did not
-// answer; rexEvidence tells the two apart.
+// answer; rexEvidence tells the two apart. Only the daemon's own rex server
+// is read: a place recorded on another endpoint is not dialed (a recorded
+// endpoint is the client's word, and rex reaches network and ssh ones as the
+// daemon's user) and is not judged either, so lazy repair never reads it as
+// gone because the own server lacks it (#1512).
 func (rexContainer) Probe(place proto.Pane) (*PlaceEvidence, error) {
+	if place.Socket != "" {
+		if own := RexServerAddress(); place.Socket != own {
+			return nil, fmt.Errorf("rex place %s is recorded on server %s, not the daemon's own (%s): not read", place.ID, place.Socket, firstNonEmpty(own, "unknown"))
+		}
+	}
 	return rexEvidence(place.ID)
 }
 
@@ -409,7 +419,15 @@ func rexBlockID(out []byte, err error) (string, error) {
 var rexServer struct {
 	sync.Mutex
 	address string
+	// failedAt is when discovery last got no answer: callers within
+	// rexDiscoveryRetry take "" at once rather than each waiting out
+	// another timeout (#1586 review). A failure is not a timer: the next
+	// call after the window asks again.
+	failedAt time.Time
 }
+
+// rexDiscoveryRetry is how long an unanswered discovery stands.
+const rexDiscoveryRetry = 10 * time.Second
 
 // RexServerAddress is the address of the rex server the daemon's rex calls
 // reach, as rex reports it ($REX_SERVER in its blocks), so a hook's pane and
@@ -421,8 +439,12 @@ func RexServerAddress() string {
 	if rexServer.address != "" {
 		return rexServer.address
 	}
+	if !rexServer.failedAt.IsZero() && time.Since(rexServer.failedAt) < rexDiscoveryRetry {
+		return ""
+	}
 	out, err := rexcmd.Output("", "whoami", "--json")
 	if err != nil {
+		rexServer.failedAt = time.Now()
 		return ""
 	}
 	var who struct {
@@ -438,7 +460,7 @@ func RexServerAddress() string {
 // its next call asks rex again (a test that faked one restores it).
 func ResetRexServerAddress() {
 	rexServer.Lock()
-	rexServer.address = ""
+	rexServer.address, rexServer.failedAt = "", time.Time{}
 	rexServer.Unlock()
 }
 

@@ -29,6 +29,8 @@ type hostStore interface {
 	HostFingerprint(ctx context.Context) (string, error)
 	SetHostFingerprint(ctx context.Context, sealed string) error
 	AdoptHost(ctx context.Context, sealed string, newInstall bool) error
+	InstallID(ctx context.Context) (string, error)
+	StoreEpoch(ctx context.Context) (string, error)
 }
 
 // hostGuard tells whether the state database at dbPath was copied from
@@ -45,6 +47,11 @@ func hostGuard(ctx context.Context, store hostStore, dbPath string) string {
 	if err != nil {
 		return ""
 	}
+	// Every guarded database has an install id, relay or not, so a copy of
+	// a local-only one can be settled too: setup binds its request to it.
+	if _, err := store.StoreEpoch(ctx); err != nil {
+		log.Printf("host: create the install id: %v", err)
+	}
 	owner, err := store.HostFingerprint(ctx)
 	if err != nil {
 		log.Printf("host: the recorded machine could not be read; not guarding this start: %v", err)
@@ -57,7 +64,7 @@ func hostGuard(ctx context.Context, store hostStore, dbPath string) string {
 		discardRequest(dbPath, "this machine already owns this state directory")
 		return ""
 	}
-	mode, asker, err := hostid.ReadAdopt(dbPath)
+	req, err := hostid.ReadAdopt(dbPath)
 	if err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
 			log.Printf("host: %s: %v", hostid.AdoptPath(dbPath), err)
@@ -65,12 +72,25 @@ func hostGuard(ctx context.Context, store hostStore, dbPath string) string {
 		log.Print("host: " + copiedState(dbPath))
 		return copiedState(dbPath)
 	}
-	if !hostid.Matches(asker, id) {
+	if !hostid.Matches(req.Machine, id) {
 		// Copied here with the state directory: another machine's choice.
 		discardRequest(dbPath, "it was made on another machine")
 		log.Print("host: " + copiedState(dbPath))
 		return copiedState(dbPath)
 	}
+	install, err := store.InstallID(ctx)
+	if err != nil {
+		log.Printf("host: the install id could not be read, so the setup request waits for the next start: %v", err)
+		return copiedState(dbPath)
+	}
+	if req.Install == "" || req.Install != install {
+		// The database at this path is not the one setup was run for (one
+		// restored over it since), or the request predates this binding.
+		discardRequest(dbPath, "it was made for another database at this path; run setup again")
+		log.Print("host: " + copiedState(dbPath))
+		return copiedState(dbPath)
+	}
+	mode := req.Mode
 	newInstall := false
 	switch mode {
 	case hostid.NewMachine:

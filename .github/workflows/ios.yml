@@ -273,7 +273,7 @@ jobs:
       actions: read
       issues: write
     steps:
-      - name: Say a full run was not acquired
+      - name: Say a run was not acquired
         if: env.REPORTS_TO_ISSUES == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -286,6 +286,7 @@ jobs:
             -q '[.jobs[] | select(.name == "full" or .name == "smoke") | .steps | length] | first')
           [ "$steps" = 0 ] || exit 0
           title="iOS full check not run on main"
+          [ "$SMOKE" != true ] || title="iOS smoke check not run on main"
           {
             echo "Run: $RUN_URL"
             echo

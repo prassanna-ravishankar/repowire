@@ -35,6 +35,9 @@ func fakeRexBin(t *testing.T) fakeRex {
 	script := `#!/bin/sh
 d="` + dir + `"
 echo "$*" >> "$d/calls.log"
+# default-empty: the daemon's own (default) server has no blocks; a server
+# named with -S answers as configured.
+case "$*" in *" -S "*) ;; *) [ -e "$d/default-empty" ] && { case "$*" in *inspect*) echo "Error: block not found" >&2; exit 1;; esac; };; esac
 for a in "$@"; do
   case "$a" in
     ls) cat "$d/ls.json"; exit 0;;
@@ -75,10 +78,8 @@ func TestARexBlockRexDoesNotAnswerForIsARetryableRefusal(t *testing.T) {
 	const who = `{"endpoint":"` + server + `","started_at":"2026-12-17T00:28:32.321815Z"}`
 	rex := fakeRexBin(t)
 	rex.set(t, rex.who, who)
-	rexServer.Lock()
-	rexServer.address = ""
-	rexServer.Unlock()
-	t.Cleanup(func() { rexServer.Lock(); rexServer.address = ""; rexServer.Unlock() })
+	ResetRexServerAddress()
+	t.Cleanup(ResetRexServerAddress)
 	plug := NewRexContainer()
 	ev := rexProbe(plug, block)
 	if ev == nil || ev.Epoch == 0 || ev.RootPID == 0 {
@@ -380,7 +381,7 @@ func TestARexLaunchKeysItsProofOnItsServerInstance(t *testing.T) {
 	rexServer.Lock()
 	rexServer.address = "unix:///run/rex/server.sock"
 	rexServer.Unlock()
-	t.Cleanup(func() { rexServer.Lock(); rexServer.address = ""; rexServer.Unlock() })
+	t.Cleanup(ResetRexServerAddress)
 	ct := &launchContainer{stopContainer: stopContainer{evidence: map[string]*PlaceEvidence{}}, result: SpawnResult{PaneID: block, Epoch: epoch}}
 	own := NewFileOwnership("test-host", ct.Probe)
 	svc := NewSpawnService(ct, own, nil, nil)
@@ -405,7 +406,7 @@ func TestASpawnHintNamesItsPlacesServer(t *testing.T) {
 	rexServer.Lock()
 	rexServer.address = server
 	rexServer.Unlock()
-	t.Cleanup(func() { rexServer.Lock(); rexServer.address = ""; rexServer.Unlock() })
+	t.Cleanup(ResetRexServerAddress)
 	for pane, want := range map[string]any{block: server, "%5": LocalPane("%5").Socket} {
 		path := t.TempDir()
 		writeHint(path, string(proto.AgentCodex), "c", pane, nil, nil, false)
@@ -640,7 +641,7 @@ func pinRexServer(t *testing.T) {
 	rexServer.Lock()
 	rexServer.address = "unix:///run/rex/server.sock"
 	rexServer.Unlock()
-	t.Cleanup(func() { rexServer.Lock(); rexServer.address = ""; rexServer.Unlock() })
+	t.Cleanup(ResetRexServerAddress)
 }
 
 // A pending old-instance record proves nothing, and blocks nothing either:
@@ -722,6 +723,87 @@ func stored(o *fileOwnership, id string) *OwnershipRecord {
 		return &rec
 	}
 	return nil
+}
+
+// A rex place recorded on another endpoint than the daemon's own rex server
+// is neither dialed nor judged: inconclusive, never gone, so lazy repair keeps
+// the peer. One on the own server, or with no endpoint, is read (#1512).
+func TestARexProbeReadsOnlyTheDaemonsOwnServer(t *testing.T) {
+	pinRexServer(t)
+	const block, other = "block:01a27fb9-8a0b-7afc-9340-08e7336abbac", "unix:///run/rex/other.sock"
+	rex := fakeRexBin(t)
+	rex.set(t, rex.who, `{"endpoint":"unix:///run/rex/server.sock","started_at":"2026-12-17T00:28:32Z"}`)
+	rex.set(t, filepath.Join(rex.dir, "default-empty"), "1") // the own server lacks it
+	plug := NewRexContainer()
+	ev, err := plug.Probe(proto.Pane{Socket: other, ID: block})
+	if ev != nil || err == nil {
+		t.Fatalf("a place on another server read as %+v %v, want inconclusive", ev, err)
+	}
+	if calls, _ := os.ReadFile(rex.calls); strings.Contains(string(calls), other) {
+		t.Fatalf("dialed the recorded endpoint:\n%s", calls)
+	}
+	for _, place := range []proto.Pane{{ID: block}, LocalPane(block)} {
+		if ev, err := plug.Probe(place); ev != nil || err != nil {
+			t.Fatalf("%+v on the own server: %+v %v, want gone", place, ev, err)
+		}
+	}
+	// A rex window is the own rex server's too, not tmux's.
+	if win := "window:01a27fb9-0000-7000-8000-000000000000"; LocalPane(win).Socket != RexServerAddress() {
+		t.Fatalf("LocalPane(%s) = %+v", win, LocalPane(win))
+	}
+}
+
+// Kill and restart act on the daemon's own rex server only: a peer whose
+// block is recorded on another one is refused before anything is read or
+// closed there (#1512).
+func TestAKillRefusesARexBlockOnAnotherServer(t *testing.T) {
+	pinRexServer(t)
+	t.Setenv("REPOWIRE_CONFIG_DIR", t.TempDir())
+	const block = "block:01a27fb9-8a0b-7afc-9340-08e7336abbac"
+	rex := fakeRexBin(t)
+	rex.set(t, rex.who, `{"endpoint":"unix:///run/rex/server.sock","started_at":"2026-12-17T00:28:32Z"}`)
+	plug := NewRexContainer()
+	svc := NewSpawnService(plug, NewFileOwnership("test-host", plug.Probe), nil, nil)
+	t.Setenv("HOME", t.TempDir())
+	socket, pid := "unix:///run/rex/other.sock", 4242
+	// The daemon's own server has a block under that id whose live
+	// metadata names the peer, with its agent inside: provable, were the
+	// peer's block on this server.
+	meta, _ := json.Marshal(map[string]any{"peer_id": "repow-x", "agent_pid": pid, "tmux_socket": RexServerAddress(), "pane_id": block})
+	if err := os.MkdirAll(filepath.Dir(hooks.WSHookMetaPath(LocalPane(block))), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(hooks.WSHookMetaPath(LocalPane(block)), meta, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	peer := &proto.Peer{PeerID: "repow-x", Backend: proto.AgentClaudeCode, PaneID: &[]string{block}[0], TmuxSocket: &socket, AgentPID: &pid}
+	stop := svc.StopProven(agentInTree{pid: pid, root: 44306}, peer, "")
+	if stop.Stopped || stop.Proof.OK || stop.Proof.ErrCode != "foreign_tmux_server" || rex.closed() {
+		t.Fatalf("a block on another rex server: %+v, closed %v", stop, rex.closed())
+	}
+}
+
+// A rex server that does not answer discovery is asked once per window, not
+// once per caller: probes of many peers leave them undecided at once (#1586
+// review).
+func TestAnUnansweredRexDiscoveryIsNotRepeatedAtOnce(t *testing.T) {
+	ResetRexServerAddress()
+	t.Cleanup(ResetRexServerAddress)
+	rex := fakeRexBin(t) // who.json empty: whoami fails
+	for i := 0; i < 3; i++ {
+		if got := RexServerAddress(); got != "" {
+			t.Fatalf("address %q", got)
+		}
+	}
+	calls, _ := os.ReadFile(rex.calls)
+	if n := strings.Count(string(calls), "whoami"); n != 1 {
+		t.Fatalf("whoami asked %d times, want once", n)
+	}
+	ResetRexServerAddress()
+	rex.set(t, rex.who, `{"endpoint":"unix:///run/rex/server.sock"}`)
+	if got := RexServerAddress(); got != "unix:///run/rex/server.sock" {
+		t.Fatalf("after a reset: %q", got)
+	}
 }
 
 // A rex block rex does not answer for (timeout, unreadable output, no
