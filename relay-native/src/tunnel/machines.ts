@@ -3,7 +3,7 @@
 // that on the socket's Conn and loses it with the socket. The one thing it
 // stores is the tenant's home: the machine whose inbox is the human's, where
 // requests that name no machine go.
-import type { Conn } from "./conn";
+import { type Conn, sameMachine } from "./conn";
 import { rfc3339, rfc3339Nano } from "../wire";
 
 // Hello is what a daemon says about itself, normalised as Go reads it.
@@ -74,13 +74,25 @@ export class HomeStore {
 		);
 	}
 
+	// takenFrom is whether daemon names home under another install: both
+	// installs known and different (#1582). The dial refuses it, connected or
+	// not, so a machine that only shares home's name never takes home or its
+	// requests. An install either side does not know matches, as sameMachine.
+	takenFrom(daemon: string, install: string): boolean {
+		const row = this.get();
+		return row.machine !== "" && row.machine === daemon && !sameMachine(row.install, install);
+	}
+
 	// settle decides home on a daemon's hello (relayserver settleHome): home
 	// coming back is noted; otherwise the first machine with an inbox becomes
 	// home, or the same install under a new id (a renamed host). Home never
-	// moves to another machine by itself. moved means every machine is told.
+	// moves to another machine by itself, nor to another install under home's
+	// id (the dial refuses that one; this holds for a socket older than the
+	// refusal). moved means every machine is told.
 	settle(conn: Conn, inbox: boolean): { home: string; moved: boolean } {
 		const row = this.get();
 		const mine: Home = { machine: conn.daemon, install: conn.install, seenAt: nowSeconds() };
+		if (row.machine === conn.daemon && !sameMachine(row.install, conn.install)) return { home: row.machine, moved: false };
 		if (row.machine === conn.daemon) {
 			if (row.install && !conn.install) mine.install = row.install;
 			this.put(mine);
@@ -131,6 +143,13 @@ export function descriptor(conn: Conn, owner: string, home: string): Record<stri
 // every daemon use when home is offline.
 export function homeOfflineDetail(home: string, seenAt: string): string {
 	return seenAt ? `Home machine ${home} is offline (last seen ${seenAt}).` : `Home machine ${home} is offline.`;
+}
+
+// homeTakenDetail is the dial's 409 when its id is home under another
+// install (#1582). It names the command that works from the refused machine:
+// PUT /api/v1/machines/home goes over HTTP, not the refused socket.
+export function homeTakenDetail(id: string): string {
+	return `${id} is home for another install of repowire. If this is that machine reinstalled, make it home again: repowire machines home ${id}. If it is another machine, give it another name (daemon.machine_name in ~/.repowire/config.yaml).`;
 }
 
 export function byString<T>(key: (item: T) => string): (a: T, b: T) => number {

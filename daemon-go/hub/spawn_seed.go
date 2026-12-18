@@ -139,7 +139,10 @@ func (h *Hub) seedFor(id proto.PeerID) (p *proto.Peer, seed *heldSeed, ok bool) 
 	if seed == nil {
 		return p, nil, false
 	}
-	return p, seed, p.Backend == seed.backend && service.NormPath(p.Path) == seed.path
+	// The spawn launched in the daemon's own server: a same-numbered pane of
+	// another server is not the spawned runtime.
+	samePane, _ := proto.PeerPane(p).Matches(service.LocalPane(seed.pane))
+	return p, seed, samePane && p.Backend == seed.backend && service.NormPath(p.Path) == seed.path
 }
 
 // seedHeldFor reports whether a connect by id will deliver an opening

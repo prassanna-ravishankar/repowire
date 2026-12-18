@@ -452,6 +452,11 @@ func (c *Client) WithMachine(install string, hello func() map[string]any) *Clien
 	return c
 }
 
+// Install is this install's id, as the client dials with it.
+func (c *Client) Install() string {
+	return c.install
+}
+
 // Home reports the relay's last word on this machine: known is false until
 // the relay answered machine_hello on the current connection.
 func (c *Client) Home() (known, isHome bool, homeID string) {
@@ -733,6 +738,24 @@ type dialStatusError struct {
 func (e dialStatusError) Error() string { return e.err.Error() }
 func (e dialStatusError) Unwrap() error { return e.err }
 
+// homeTakenDetail is the detail of a 409 dial that says this id is home
+// under another install (it carries home_id), else "". The websocket library
+// keeps up to 1 KiB of a refused dial's body.
+func homeTakenDetail(resp *http.Response) string {
+	if resp.Body == nil {
+		return ""
+	}
+	var body struct {
+		Error  string `json:"error"`
+		HomeID string `json:"home_id"`
+		Detail string `json:"detail"`
+	}
+	if json.NewDecoder(resp.Body).Decode(&body) != nil || body.Error != proto.RelayMachineTaken || body.HomeID == "" {
+		return ""
+	}
+	return body.Detail
+}
+
 // relayUnavailable reports whether err is a dial answered with a 5xx.
 func relayUnavailable(err error) bool {
 	var d dialStatusError
@@ -759,6 +782,13 @@ func (c *Client) connectAndServe(ctx context.Context) (bool, error) {
 			return false, fmt.Errorf("relay refused the key (401): check relay.api_key; it may have been rotated (repowire relay rotate-key), so copy the new key here; a self-hosted relay older than v0.23.6 wants the key in the URL, so upgrade the relay")
 		}
 		if resp != nil && resp.StatusCode == http.StatusConflict {
+			// This id is home under another install (#1582): the relay's
+			// detail names the command that takes home back after a
+			// reinstall, and the dial is retried, so that command is all
+			// the human runs.
+			if detail := homeTakenDetail(resp); detail != "" {
+				return false, fmt.Errorf("%s: %s", proto.RelayMachineTaken, detail)
+			}
 			// Another machine is connected under this one's id (its
 			// hostname); the relay will not let either displace the other.
 			return false, fmt.Errorf("machine_id_taken: another machine is connected to the relay as %q; give this machine another name with daemon.machine_name in ~/.repowire/config.yaml, then restart the daemon", c.daemonID)
