@@ -149,3 +149,59 @@ func TestNoRenameTakesTheHumansName(t *testing.T) {
 }
 
 func ptrName(s string) *proto.DisplayName { n := proto.DisplayName(s); return &n }
+
+// The name is kept as the runtime wrote it, next to the address derived from
+// it: labels read it (hub.peerLabels).
+func TestNativeNameIsTheNameAsReported(t *testing.T) {
+	ctx := context.Background()
+	r, _ := newRegistry(t)
+	id := registerAt(t, r, "/work/a", proto.AgentClaudeCode)
+	p, _ := r.GetPeer(id)
+	if got := NativeName(p); got != "" {
+		t.Fatalf("NativeName before any report = %q, want none", got)
+	}
+	if name, _ := r.ApplyNativeName(ctx, id, "Fix: the login flow"); name != "fix-the-login-flow" {
+		t.Fatalf("address = %q, want fix-the-login-flow", name)
+	}
+	p, _ = r.GetPeer(id)
+	if got := NativeName(p); got != "Fix: the login flow" {
+		t.Fatalf("NativeName = %q, want the name as written", got)
+	}
+	if NativeName(nil) != "" || NativeName(&proto.Peer{}) != "" {
+		t.Fatal("a peer without a reported name has one")
+	}
+}
+
+// A title that changes while its address stays the same still changes the
+// label a person reads, so open rosters are told: one peer_updated for the
+// change, none for a repeat, and no second event when the address moved
+// (peer_renamed already says that).
+func TestATitleChangeThatKeepsTheAddressRefreshesRosters(t *testing.T) {
+	ctx := context.Background()
+	r, _ := newRegistry(t)
+	id := registerAt(t, r, "/work/a", proto.AgentClaudeCode)
+	count := func(typ string) int {
+		n := 0
+		for _, e := range r.GetEvents() {
+			if e["type"] == typ && e["peer_id"] == string(id) {
+				n++
+			}
+		}
+		return n
+	}
+
+	r.ApplyNativeName(ctx, id, "Fix the login flow")
+	if count("peer_renamed") != 1 || count("peer_updated") != 0 {
+		t.Fatalf("a new address gave %d peer_renamed and %d peer_updated, want 1 and 0", count("peer_renamed"), count("peer_updated"))
+	}
+	if name, _ := r.ApplyNativeName(ctx, id, "Fix: the login flow"); name != "fix-the-login-flow" {
+		t.Fatalf("the retitled session is addressed %q", name)
+	}
+	if count("peer_renamed") != 1 || count("peer_updated") != 1 {
+		t.Fatalf("a new title on the same address gave %d peer_renamed and %d peer_updated, want 1 and 1", count("peer_renamed"), count("peer_updated"))
+	}
+	r.ApplyNativeName(ctx, id, "Fix: the login flow")
+	if count("peer_updated") != 1 {
+		t.Fatalf("repeating the title gave %d peer_updated, want 1", count("peer_updated"))
+	}
+}
