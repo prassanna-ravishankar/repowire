@@ -164,6 +164,7 @@ nav:
       - Architecture: operate/architecture.md
       - Daemon: operate/daemon.md
       - Relay: operate/relay.md
+      - Self-hosting the relay: operate/self-host-relay.md
       - Transports: operate/transports.md
       - State and storage: operate/state-and-storage.md
       - Auth and security: operate/security.md
