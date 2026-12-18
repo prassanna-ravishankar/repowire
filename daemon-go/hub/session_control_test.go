@@ -89,4 +89,11 @@ func TestAResumeHoldsItsMessageForTheResumedRuntime(t *testing.T) {
 		t.Fatalf("held seed = %+v, want the message, not a brief, from the human", held)
 	}
 	held.stop()
+
+	// Its sender is checked as a brief's is: free text launches nothing.
+	launched := tmux.spawnConfig.Command
+	tmux.spawnConfig = service.SpawnConfig{}
+	if refused := postJSON(t, srv.URL+"/sessions/"+binding.RepowireSessionID+"/controls/resume", map[string]any{"dry_run": false, "message": "go", "from_peer": "the-boss"}); refused.StatusCode != http.StatusUnprocessableEntity || tmux.spawnConfig.Command != "" {
+		t.Fatalf("an unknown sender: %d, launched %q (first launch %q)", refused.StatusCode, tmux.spawnConfig.Command, launched)
+	}
 }

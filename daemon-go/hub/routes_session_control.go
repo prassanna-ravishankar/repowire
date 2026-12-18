@@ -2,6 +2,7 @@ package hub
 
 import (
 	"net/http"
+	"strings"
 
 	"github.com/repowire/repowire/daemon-go/proto"
 	"github.com/repowire/repowire/daemon-go/service"
@@ -119,6 +120,14 @@ func (h *Hub) resumeSession(w http.ResponseWriter, r *http.Request, id string, r
 		writeJSONError(w, http.StatusUnprocessableEntity, "circle_unavailable: session has no recorded circle")
 		return
 	}
+	// The message names a real sender, as a spawn's brief does (#1585).
+	from := ""
+	if req.Message != nil && strings.TrimSpace(*req.Message) != "" {
+		if from, err = h.briefSender(req.FromPeer); err != nil {
+			h.writeSpawnError(w, err)
+			return
+		}
+	}
 	spawned, err := h.spawn.svc.Spawn(service.SpawnConfig{Path: binding.ProjectPath, Backend: backend, Command: command, Circle: circle, Message: req.Message, Role: role, PeerID: peerID})
 	if err != nil {
 		h.writeSpawnError(w, err)
@@ -126,7 +135,7 @@ func (h *Hub) resumeSession(w http.ResponseWriter, r *http.Request, id string, r
 	}
 	// The message is ordinary mail for the resumed runtime, not a brief: it
 	// was started for the conversation it resumes (#1581).
-	if state, warning := h.holdOpeningMessage(spawned.PaneID, spawned.DisplayName, backend, binding.ProjectPath, req.FromPeer, req.Message, false); state != "" {
+	if state, warning := h.holdOpeningMessage(spawned.PaneID, spawned.DisplayName, backend, binding.ProjectPath, from, req.Message, false); state != "" {
 		response["seed_state"] = state
 		if warning != "" {
 			response["warnings"] = []string{warning}
