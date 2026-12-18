@@ -122,6 +122,53 @@ describe("ChatView", () => {
     expect(await screen.findByText("Sent")).toBeTruthy();
   });
 
+  it("shows a pending bubble, keeps the next draft and retries the same send only once", async () => {
+    const rows = [row("p-orch", 0, 0)];
+    const items: unknown[] = [];
+    const posts: { text: string; idempotency_key: string }[] = [];
+    let finish!: (response: Response) => void;
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      if (url !== "/conversation") return Response.json({ items, open_asks: [] });
+      posts.push(JSON.parse(String(init?.body)));
+      return new Promise<Response>(resolve => { finish = resolve; });
+    });
+    render(<ChatView apiBase="" signal={0} agents={chatAgents(rows, [ORCH])} rows={rows} peer="p-orch" onPeer={() => {}} onMarkRead={() => {}} />);
+    await screen.findByText("Nothing here yet");
+    const composer = screen.getByTestId("composer");
+    fireEvent.change(composer, { target: { value: "First draft" } });
+    fireEvent.click(screen.getByLabelText("Send"));
+    expect(composer).toHaveValue("");
+    expect(screen.getByRole("list", { name: "Conversation" })).toHaveTextContent("First draft");
+    expect(screen.getByText("Sending…")).toBeVisible();
+    fireEvent.change(composer, { target: { value: "Next draft" } });
+    fireEvent.keyDown(composer, { key: "Enter" });
+    expect(posts).toHaveLength(1);
+    await act(async () => finish(Response.json({ detail: "Offline" }, { status: 503 })));
+    expect(screen.getByRole("alert")).toHaveTextContent("Offline");
+    fireEvent.click(screen.getByText("Retry"));
+    expect(posts[1]).toEqual(posts[0]);
+    expect(posts[1].idempotency_key).toBeTruthy();
+    items.push({ id: "inb-4", kind: "message", from: { role: "human" }, text: "First draft", excerpt: "First draft", created_at: new Date().toISOString() });
+    await act(async () => finish(Response.json({ ok: true, id: "inb-4" })));
+    expect(screen.getAllByText("First draft")).toHaveLength(1);
+    expect(screen.queryByText("Sending…")).toBeNull();
+    expect(composer).toHaveValue("Next draft");
+  });
+
+  it("keeps an uncertain receipt visible without offering another send", async () => {
+    const rows = [row("p-orch", 0, 0)];
+    vi.stubGlobal("fetch", async (url: string) => Response.json(url === "/conversation"
+      ? { ok: true, id: "inb-9", warning: "Delivery uncertain" }
+      : { items: [], open_asks: [] }));
+    render(<ChatView apiBase="" signal={0} agents={chatAgents(rows, [ORCH])} rows={rows} peer="p-orch" onPeer={() => {}} onMarkRead={() => {}} />);
+    await screen.findByText("Nothing here yet");
+    fireEvent.change(screen.getByTestId("composer"), { target: { value: "Hello" } });
+    fireEvent.click(screen.getByLabelText("Send"));
+    expect(await screen.findByText(/Delivery uncertain/)).toBeVisible();
+    expect(screen.getByText("Hello")).toBeVisible();
+    expect(screen.queryByText("Retry")).toBeNull();
+  });
+
   it("shows the agent's turn as one line under its last message, which opens Expanded there", async () => {
     const turn = { session_id: "s1", turn_id: "a1", started_at: "2026-12-06T10:00:00Z", ended_at: "2026-12-06T10:03:10Z", tools: 6, subagents: 1 };
     const said = (id: string, text: string, at: string, extra = {}) => ({ id, source: "inbox", kind: "message", type: "notify", peer: "p-orch", from: { peer_id: "p-orch", name: "orch", role: "agent" }, to: { name: "human", role: "human" }, excerpt: text, text, created_at: at, ...extra });

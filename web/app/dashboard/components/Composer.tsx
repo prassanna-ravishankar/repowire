@@ -6,12 +6,13 @@
 // under the conversation, Expanded under the agent's work (AgentComposer).
 
 import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent } from "react";
-import { CornerDownRight, Loader2, Paperclip, Send, X } from "lucide-react";
+import { CornerDownRight, Paperclip, Send, X } from "lucide-react";
 import { cn } from "../lib/utils";
-import { sendConversation, type ConvItem, type OpenAsk } from "../lib/conversation";
+import { type ConvItem, type OpenAsk } from "../lib/conversation";
 import { noAddressText } from "../lib/machines";
 import { useHandleOf, useNameOf, type Party } from "../lib/names";
-import { attachmentLimitError, uploadAll } from "../lib/uploads";
+import { useOutbox } from "./Outbox";
+import { attachmentLimitError } from "../lib/uploads";
 
 /**
  * The open ask the next send answers: the newest here that text can answer (a
@@ -24,7 +25,6 @@ export function newestOpenAsk(asks: OpenAsk[], peer: string): OpenAsk | null {
 }
 
 export function Composer({
-  apiBase,
   peer,
   to,
   peerName,
@@ -32,10 +32,9 @@ export function Composer({
   openAsk,
   replyTo,
   onClearReply,
-  onSent,
+  outbox,
   autoFocus = true,
 }: {
-  apiBase: string;
   peer: string;
   /** Where a new message goes; null for an agent elsewhere whose machine gave no address. */
   to: string | null;
@@ -44,14 +43,14 @@ export function Composer({
   openAsk: OpenAsk | null;
   replyTo: ConvItem | null;
   onClearReply: () => void;
-  onSent: () => void;
+  outbox: ReturnType<typeof useOutbox>;
   /** Take the keys on a new agent (Simplified); Expanded leaves its own keys live. */
   autoFocus?: boolean;
 }) {
   const [text, setText] = useState("");
   const [files, setFiles] = useState<File[]>([]);
-  const [sending, setSending] = useState(false);
-  const [status, setStatus] = useState<{ ok: boolean; message: string; warn?: boolean } | null>(null);
+  const { sending, receipt } = outbox;
+  const [error, setError] = useState<string | null>(null);
   const area = useRef<HTMLTextAreaElement>(null);
   const picker = useRef<HTMLInputElement>(null);
   // The open ask the next send answers, until the human dismisses it. The
@@ -93,47 +92,28 @@ export function Composer({
     const next = [...files, ...picked];
     const invalid = attachmentLimitError(next);
     if (invalid) {
-      setStatus({ ok: false, message: invalid });
+      setError(invalid);
       return;
     }
-    setStatus(null);
+    setError(null);
     setFiles(next);
   };
 
-  const send = async () => {
+  const send = () => {
     const body = text.trim();
     if ((!body && files.length === 0) || sending) return;
     if (!target && to === null) {
-      setStatus({ ok: false, message: noAddressText(peerHandle) });
+      setError(noAddressText(peerHandle));
       return;
     }
-    setSending(true);
-    setStatus(null);
-    let attachments: Record<string, unknown>[] | undefined;
-    if (files.length > 0) {
-      const uploaded = await uploadAll(apiBase, files, (n, count) => setStatus({ ok: true, message: `Uploading ${n} of ${count}…` }));
-      if ("error" in uploaded) {
-        setSending(false);
-        setStatus({ ok: false, message: uploaded.error });
-        return;
-      }
-      attachments = uploaded.refs as unknown as Record<string, unknown>[];
-    }
-    // A reply goes to its item's own peer: to is left out.
-    const result = await sendConversation(apiBase, { text: body, to: target ? undefined : (to ?? undefined), in_reply_to: target?.id, attachments });
-    setSending(false);
-    if (!result.ok) {
-      setStatus({ ok: false, message: result.error ?? "Send failed" });
-      return;
-    }
+    setError(null);
+    outbox.submit({ text: body, to: target ? undefined : (to ?? undefined), in_reply_to: target?.id }, files);
     setText("");
     setFiles([]);
+    if (target?.answersAsk) setDismissed(target.id);
     setLocked(undefined);
     onClearReply();
-    onSent();
-    const done = result.answered ? "Answered" : "Sent";
-    // Accepted with a caveat (uncertain delivery): say it, and offer no retry.
-    setStatus(result.warning ? { ok: true, warn: true, message: `${done}; ${result.warning}` } : { ok: true, message: done });
+    area.current?.focus();
   };
 
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -166,6 +146,7 @@ export function Composer({
   return (
     <div className="border-t border-border-faint bg-page px-4 py-3 md:px-6" onDragOver={(e) => e.preventDefault()} onDrop={onDrop}>
       <div className="mx-auto max-w-3xl">
+        {outbox.inline && outbox.bubbles.length > 0 && <div className="mb-2 max-h-48 overflow-auto">{outbox.bubbles}</div>}
         {target && (
           <div className="mb-2 flex items-center gap-2 rounded border border-border-faint bg-sunken px-2 py-1 font-mono text-[11px] text-fg-subtle" data-testid="replying-to">
             <CornerDownRight className="h-3.5 w-3.5 shrink-0" />
@@ -216,14 +197,15 @@ export function Composer({
             className="max-h-48 min-h-[38px] flex-1 resize-y rounded-md border border-border bg-surface px-3 py-2 text-[14px] text-fg placeholder:text-fg-subtle focus:border-accent focus:outline-none"
           />
           <button onClick={() => void send()} disabled={sending || (!text.trim() && files.length === 0)} aria-label="Send" className="inline-flex h-[38px] items-center justify-center rounded-md bg-accent px-3 text-on-accent disabled:opacity-40">
-            {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
+            <Send className="h-4 w-4" />
           </button>
         </div>
-        {status && (
-          <p role="status" className={cn("mt-1 font-mono text-[11px]", status.warn ? "text-warning" : status.ok ? "text-fg-subtle" : "text-danger")}>
-            {status.message}
+        {receipt && (!receipt.id || receipt.warning || outbox.inline) && (
+          <p role="status" className={cn("mt-1 font-mono text-[11px]", receipt.warning ? "text-warning" : "text-fg-subtle")}>
+            {receipt.answered ? "Answered" : "Sent"}{receipt.warning && ` · ${receipt.warning}`}
           </p>
         )}
+        {error && <p role="alert" className="mt-1 font-mono text-[11px] text-danger">{error}</p>}
       </div>
     </div>
   );
@@ -251,9 +233,9 @@ export function AgentComposer({
 }) {
   const nameOf = useNameOf();
   const handleOf = useHandleOf();
+  const outbox = useOutbox(apiBase, () => onSent?.());
   return (
     <Composer
-      apiBase={apiBase}
       peer={peer}
       to={to}
       peerName={nameOf(party)}
@@ -261,7 +243,7 @@ export function AgentComposer({
       openAsk={newestOpenAsk(openAsks, peer)}
       replyTo={null}
       onClearReply={() => {}}
-      onSent={() => onSent?.()}
+      outbox={outbox}
       autoFocus={false}
     />
   );
