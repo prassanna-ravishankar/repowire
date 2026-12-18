@@ -189,8 +189,20 @@ func (h *Hub) getPeerDoctor(w http.ResponseWriter, r *http.Request) {
 		pane := proto.PeerPane(peer)
 		// The probe reaches the daemon's own tmux server only (#1399): a pane on
 		// another server is reported as such, not by its same-numbered pane here.
-		ownServer := pane.Same(service.LocalPane(pane.ID))
-		if !ownServer {
+		// "Other" needs the daemon's own server identified: while it is not, the
+		// pane's server is unknown, not another (#1513).
+		local := service.LocalPane(pane.ID)
+		ownServer := pane.Same(local)
+		switch {
+		case ownServer:
+		case local.Socket == "" && !proto.IsRexBlock(pane.ID):
+			exists, report["tmux_server"] = nil, nil
+			why := "the daemon's own tmux server is not identified"
+			if err := service.LocalServerUnread(); err != nil {
+				why += ": " + err.Error()
+			}
+			report["tmux_error"] = why
+		default:
 			report["tmux_server"] = "other"
 		}
 		if ownServer && h.spawn != nil && h.spawn.svc != nil {
