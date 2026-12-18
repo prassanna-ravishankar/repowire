@@ -805,3 +805,40 @@ func TestAnUnansweredRexDiscoveryIsNotRepeatedAtOnce(t *testing.T) {
 		t.Fatalf("after a reset: %q", got)
 	}
 }
+
+// A rex block rex does not answer for (timeout, unreadable output, no
+// server instance) fails a registration's bootstrap as retryable, never as
+// pane_not_live, which a Codex bridge reads as the block gone and drops its
+// placement for (#1500).
+func TestABootstrapRexDoesNotAnswerForIsRetryable(t *testing.T) {
+	pinRexServer(t)
+	t.Setenv("REPOWIRE_CONFIG_DIR", t.TempDir())
+	const block = "block:01a27fb9-8a0b-7afc-9340-08e7336abbac"
+	rex := fakeRexBin(t)
+	who := `{"endpoint":"unix:///run/rex/server.sock","started_at":"2026-12-17T00:28:32Z"}`
+	proc, err := os.ReadFile("../rexcmd/testdata/process.json")
+	if err != nil {
+		t.Fatal(err) // without it every case fails early, at the process read
+	}
+	plug := NewRexContainer()
+	own := NewFileOwnership("test-host", plug.Probe)
+	for _, c := range []struct{ name, who, proc string }{
+		{"no server instance", "", string(proc)},
+		{"the block's processes unread", who, ""},
+		{"the block's processes unreadable", who, `{"child": "not an object"`},
+	} {
+		rex.set(t, rex.who, c.who)
+		rex.set(t, rex.proc, c.proc)
+		v := own.ValidateBootstrap(LocalPane(block))
+		if v.OK || v.Error == "pane_not_live" || v.Unanswered == nil {
+			t.Errorf("%s: %+v, want a retryable unanswered refusal", c.name, v)
+		}
+	}
+	// rex answering that the block is gone is pane_not_live.
+	rex.set(t, rex.who, who)
+	rex.set(t, rex.proc, string(proc))
+	rex.set(t, rex.view, "")
+	if v := own.ValidateBootstrap(LocalPane(block)); v.Error != "pane_not_live" {
+		t.Errorf("a block rex says is gone: %+v", v)
+	}
+}
