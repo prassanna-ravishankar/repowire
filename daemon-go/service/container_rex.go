@@ -226,13 +226,17 @@ func awaitLaunchTaken(path, block string) error {
 }
 
 // rexLaunchScript is the script the placeholder runs. Its first act, removing
-// itself, is also its acknowledgement to awaitLaunchTaken.
+// itself, is its claim on the launch and its acknowledgement to
+// awaitLaunchTaken: the claim is the unlink itself, which only one of the
+// script and Launch's timeout cleanup can win, so the agent starts only when
+// the script won (an `rm` without -f fails on a path already removed), and
+// never after Launch has reported that nothing started (#1596 review).
 func rexLaunchScript(command string) string {
 	line := "exec sh -c " + ShellQuote(command)
 	if simpleCommand(command) {
 		line = "exec " + command
 	}
-	return "rm -f \"$0\"\n" + line + "\n"
+	return "rm \"$0\" || exit 1\n" + line + "\n"
 }
 
 // simpleCommand reports whether command is certainly one simple command that

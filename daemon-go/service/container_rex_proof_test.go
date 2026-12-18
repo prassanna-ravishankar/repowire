@@ -126,10 +126,10 @@ func TestARexBlockRexDoesNotAnswerForIsARetryableRefusal(t *testing.T) {
 func TestTheRexLaunchScriptMakesTheAgentTheRoot(t *testing.T) {
 	// Whether a shell execs the last command of sh -c varies (macOS's dash
 	// does, Ubuntu's does not), so the script's own line is pinned too.
-	if got, want := rexLaunchScript("env A=b sleep 30"), "rm -f \"$0\"\nexec env A=b sleep 30\n"; got != want {
+	if got, want := rexLaunchScript("env A=b sleep 30"), "rm \"$0\" || exit 1\nexec env A=b sleep 30\n"; got != want {
 		t.Fatalf("launch script %q, want %q", got, want)
 	}
-	if got, want := rexLaunchScript("true && sleep 30"), "rm -f \"$0\"\nexec sh -c 'true && sleep 30'\n"; got != want {
+	if got, want := rexLaunchScript("true && sleep 30"), "rm \"$0\" || exit 1\nexec sh -c 'true && sleep 30'\n"; got != want {
 		t.Fatalf("launch script %q, want %q", got, want)
 	}
 	var shells []string
@@ -770,5 +770,34 @@ func TestARexLaunchWaitsForThePlaceholderToTakeIt(t *testing.T) {
 	}
 	if hints := readHintQueue(hintPath(path, string(proto.AgentCodex))); len(hints) != 1 || hints[0]["pane_id"] != block {
 		t.Fatalf("a taken launch left hints %v", hints)
+	}
+}
+
+// The launch script runs its command only when its own unlink claims the
+// launch: once Launch's timeout cleanup removed it first, a shell that had
+// already read the script starts nothing (#1596 review).
+func TestARexLaunchScriptRunsOnlyWhenItClaimsTheLaunch(t *testing.T) {
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "started")
+	for _, claimed := range []bool{true, false} {
+		_ = os.Remove(marker)
+		path := filepath.Join(dir, "repowire-rex-launch-x.sh")
+		script := rexLaunchScript("touch " + marker)
+		if err := os.WriteFile(path, []byte(script), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if !claimed {
+			_ = os.Remove(path) // Launch's cleanup won the unlink
+		}
+		// The shell already holds the script's text, with $0 its path, as
+		// the placeholder's `sh "$f"` does.
+		_ = exec.Command("sh", "-c", script, path).Run()
+		_, err := os.Stat(marker)
+		if started := err == nil; started != claimed {
+			t.Fatalf("claimed %v: command started %v", claimed, started)
+		}
+		if _, err := os.Stat(path); err == nil {
+			t.Fatalf("claimed %v: the script is still there", claimed)
+		}
 	}
 }
