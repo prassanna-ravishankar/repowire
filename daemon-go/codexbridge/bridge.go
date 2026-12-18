@@ -595,7 +595,7 @@ func (b *Bridge) addThread(thread map[string]any, fresh bool) {
 	tmux := threadTmuxPlacement(cwd, b.boundary)
 	if cert == nil && !fresh {
 		b.hintMu.Lock()
-		hint = hooks.ConsumeSpawnHint(cwd, "codex", proto.Pane{ID: tmux.paneID})
+		hint = hooks.ConsumeSpawnHint(cwd, "codex", proto.Pane{Socket: tmux.socket, ID: tmux.paneID})
 		if hint == nil && tmux.paneID != "" {
 			hint = hooks.ConsumeFirstSpawnHint(cwd, "codex", proto.IsRexBlock)
 		}
@@ -936,8 +936,7 @@ func (p *threadPeer) registerLocked(ctx context.Context) error {
 		hint := hooks.ConsumeSpawnHintFor(p.cwd, "codex", claim)
 		p.bridge.hintMu.Unlock()
 		if pane := stringValue(hint, "pane_id"); pane != "" {
-			_, server := hintedPlace(hint)
-			p.movePane(pane, server)
+			p.movePane(hint)
 			log.Printf("codex bridge: thread %s moves to pane %s (spawn hint for %s)", p.id, pane, claim)
 		}
 	}
@@ -1038,8 +1037,13 @@ func (p *threadPeer) registerLocked(ctx context.Context) error {
 
 // hintedPlace is the place a spawn hint puts its thread in, and the server
 // the bridge registers it on: a rex block's, so destructive proof can find
-// the block. A tmux pane registers on no named server, as before hints named
-// one; whether it should is #1497.
+// the block. A tmux pane registers on no named server, so kill closes the
+// thread without stopping the pane (#1497). Neither the hint nor the scan is
+// evidence that this thread runs there: the scan finds a codex process in a
+// pane of the thread's path, which another thread of that path (one opened
+// in an IDE) matches as well, and kill would then stop the spawned TUI. Only
+// thread-specific evidence, such as the TUI's pid from the bridge (#1355),
+// could name the server.
 func hintedPlace(hint map[string]any) (pane, server string) {
 	pane = stringValue(hint, "pane_id")
 	if proto.IsRexBlock(pane) {
@@ -1656,6 +1660,8 @@ func safeName(value string) string {
 type tmuxPlacement struct {
 	circle, source, session, windowID, paneID string
 	panePID                                   int
+	// socket is the server the scan read the pane on (#1497).
+	socket string
 }
 
 // evidence is the tmux_evidence metadata for a single-pane placement.
@@ -1666,9 +1672,10 @@ func (t tmuxPlacement) evidence() map[string]any {
 	return map[string]any{"session": t.session, "window_id": t.windowID, "pane_id": t.paneID, "pane_pid": t.panePID}
 }
 
-// movePane registers the thread from pane, keeping tmux evidence only when a
-// scan finds this thread's cwd running codex in that same pane.
-func (p *threadPeer) movePane(pane, server string) {
+// movePane registers the thread from hint's place, keeping tmux evidence
+// only when a scan finds this thread's cwd running codex in that same pane.
+func (p *threadPeer) movePane(hint map[string]any) {
+	pane, server := hintedPlace(hint)
 	evidence := map[string]any(nil)
 	if tmux := threadTmuxPlacement(p.cwd, p.bridge.boundary); tmux.paneID == pane {
 		evidence = tmux.evidence()
@@ -1680,7 +1687,7 @@ func (p *threadPeer) movePane(pane, server string) {
 
 // threadTmuxPlacement is a seam so tests do not read the host tmux server.
 var threadTmuxPlacement = func(cwd string, boundary proto.CircleBoundary) tmuxPlacement {
-	out, err := tmuxcmd.Command("list-panes", "-a", "-F", "#{pane_current_path}\t#{session_name}\t#{window_id}\t#{pane_id}\t#{pane_pid}").Output()
+	out, err := tmuxcmd.Command("list-panes", "-a", "-F", "#{pane_current_path}\t#{session_name}\t#{window_id}\t#{pane_id}\t#{pane_pid}\t#{socket_path}").Output()
 	if err != nil {
 		return tmuxPlacement{}
 	}
@@ -1695,9 +1702,15 @@ func parseTmuxPlacement(output, processes, cwd string, boundary proto.CircleBoun
 	want, _ := filepath.Abs(cwd)
 	var matches []tmuxPlacement
 	for _, line := range strings.Split(strings.TrimSpace(output), "\n") {
-		fields := strings.Split(line, "\t")
-		if len(fields) != 5 {
+		// The socket is last and optional: a path may hold a tab only there
+		// (tmux prints it as it is), so it is the rest of the line.
+		fields := strings.SplitN(line, "\t", 6)
+		if len(fields) < 5 {
 			continue
+		}
+		socket := ""
+		if len(fields) == 6 {
+			socket = proto.CanonicalSocket(fields[5])
 		}
 		path, _ := filepath.Abs(fields[0])
 		if filepath.Clean(path) != filepath.Clean(want) {
@@ -1715,7 +1728,7 @@ func parseTmuxPlacement(output, processes, cwd string, boundary proto.CircleBoun
 		if boundary == proto.CircleBoundaryWindow {
 			source = "tmux_window"
 		}
-		matches = append(matches, tmuxPlacement{circle: candidate, source: source, session: fields[1], windowID: fields[2], paneID: fields[3], panePID: root})
+		matches = append(matches, tmuxPlacement{circle: candidate, source: source, session: fields[1], windowID: fields[2], paneID: fields[3], panePID: root, socket: socket})
 	}
 	if len(matches) == 0 {
 		return tmuxPlacement{}

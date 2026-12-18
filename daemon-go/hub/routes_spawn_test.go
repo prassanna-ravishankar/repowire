@@ -596,3 +596,33 @@ func TestDefaultSpawnCircle(t *testing.T) {
 		t.Fatalf("with an orchestrator = %q, want its circle", got)
 	}
 }
+
+// A tmux-spawned Codex thread registers its pane on no server (the bridge
+// has no thread-specific evidence that it runs there), so kill closes it and
+// leaves the pane, whatever its spawn's ownership record says (#1497).
+func TestKillClosesATmuxSpawnedCodexThreadWithoutStoppingItsPane(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	pane, path := "%43", t.TempDir()
+	p := &proto.Peer{
+		PeerID: "repow-default-c0de", DisplayName: "proj-codex", Backend: proto.AgentCodex,
+		Circle: "default", Role: proto.RoleAgent, Path: path, PaneID: &pane,
+		TmuxSession: strp("default:proj"),
+		Metadata:    map[string]any{"transport": "codex-app-server", "runtime_session_id": "thread-1"},
+	}
+	reg := &fakeSpawnRegistry{peers: []*proto.Peer{p}}
+	tmux := &fakeTmux{killOK: true, evidence: map[string]*service.PlaceEvidence{
+		pane: {PlaceID: pane, SessionName: "default", Label: "default:proj", CurrentPath: path, RootPID: 1},
+	}}
+	srv, svc := newSpawnTestHub(t, reg, tmux)
+	id := string(p.PeerID)
+	svc.Ownership().Record(service.OwnershipRecord{PaneID: pane, Path: path, Backend: string(proto.AgentCodex),
+		Circle: "default", Role: string(proto.RoleAgent), TmuxSession: "default:proj", PeerID: &id})
+
+	resp := postSpawnJSON(t, srv, "/kill-peer", KillPeerRequest{PeerIdentifier: id})
+	defer resp.Body.Close()
+	var out KillResponse
+	_ = json.NewDecoder(resp.Body).Decode(&out)
+	if resp.StatusCode != http.StatusOK || len(reg.closed) != 1 || len(tmux.killed) != 0 {
+		t.Fatalf("kill = %d %+v closed %v killed %v, want closed with its pane left", resp.StatusCode, out, reg.closed, tmux.killed)
+	}
+}
