@@ -497,22 +497,28 @@ func (h *Hub) spawnPeer(ctx context.Context, req SpawnRequest) (SpawnResponse, e
 				"so ask/notify delivery queues until the peer drains it with `repowire peers asks` / `repowire peers deliveries`.")
 	}
 
-	if req.Message != nil && strings.TrimSpace(*req.Message) != "" {
-		switch {
-		case h.ask == nil || h.ask.delivery == nil || h.ask.reg == nil:
-			resp.SeedState = "undeliverable"
-			resp.Warnings = append(resp.Warnings, "opening message not delivered: delivery service unavailable")
-		case result.PaneID == "":
-			resp.SeedState = "undeliverable"
-			resp.Warnings = append(resp.Warnings, "opening message not delivered: spawn returned no pane to await")
-		default:
-			resp.SeedState = "awaiting_registration"
-			from := firstNonempty(req.briefFrom, mcpDefaultIdentity)
-			h.holdSpawnSeed(h.spawn.ctx, result.PaneID, result.DisplayName, backend, req.Path, from, *req.Message, true)
-		}
+	var warning string
+	if resp.SeedState, warning = h.holdOpeningMessage(result.PaneID, result.DisplayName, backend, req.Path, req.briefFrom, req.Message, true); warning != "" {
+		resp.Warnings = append(resp.Warnings, warning)
 	}
-
 	return resp, nil
+}
+
+// holdOpeningMessage holds message for the runtime launched on pane until it
+// registers there (holdSpawnSeed), and says how that went: seed state
+// "awaiting_registration", or "undeliverable" with a warning; "" when there
+// is no message. brief marks a spawn's opening message as its task.
+func (h *Hub) holdOpeningMessage(pane, name string, backend proto.AgentType, path, from string, message *string, brief bool) (state, warning string) {
+	switch {
+	case message == nil || strings.TrimSpace(*message) == "":
+		return "", ""
+	case h.ask == nil || h.ask.delivery == nil || h.ask.reg == nil:
+		return "undeliverable", "opening message not delivered: delivery service unavailable"
+	case pane == "":
+		return "undeliverable", "opening message not delivered: spawn returned no pane to await"
+	}
+	h.holdSpawnSeed(h.spawn.ctx, pane, name, backend, path, firstNonempty(from, mcpDefaultIdentity), *message, brief)
+	return "awaiting_registration", ""
 }
 
 // turnStateRegistry is the optional seam for seeding pending_first_turn after a
