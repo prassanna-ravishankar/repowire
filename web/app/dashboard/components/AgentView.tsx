@@ -188,6 +188,7 @@ export function AgentView({
       </div>
       {needsChips.length > 0 && <NeedsYou items={needsChips} apiBase={apiBase} onAnswered={() => setAsked((n) => n + 1)} />}
       <AgentComposer
+        key={JSON.stringify([scopeKey, apiBase, target, peer.peer_id])}
         apiBase={apiBase}
         peer={peer.peer_id}
         to={sendAddress(peer.peer_id, { address: peer.address, elsewhere: Boolean(target) })}

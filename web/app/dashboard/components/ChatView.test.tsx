@@ -155,6 +155,26 @@ describe("ChatView", () => {
     expect(composer).toHaveValue("Next draft");
   });
 
+  it("retires a confirmed bubble when its server row later leaves the loaded page", async () => {
+    const rows = [row("p-orch", 0, 0)];
+    let items: unknown[] = [];
+    vi.stubGlobal("fetch", async (url: string) => {
+      if (url !== "/conversation") return Response.json({ items, open_asks: [] });
+      items = [{ id: "inb-1", kind: "message", from: { role: "human" }, text: "Delivered", excerpt: "Delivered", created_at: new Date().toISOString() }];
+      return Response.json({ ok: true, id: "inb-1" });
+    });
+    const view = (signal: number) => <ChatView apiBase="" signal={signal} agents={chatAgents(rows, [ORCH])} rows={rows} peer="p-orch" onPeer={() => {}} onMarkRead={() => {}} />;
+    const { rerender } = render(view(0));
+    await screen.findByText("Nothing here yet");
+    fireEvent.change(screen.getByTestId("composer"), { target: { value: "Delivered" } });
+    fireEvent.click(screen.getByLabelText("Send"));
+    await waitFor(() => expect(document.querySelector('[data-item-id="inb-1"]')).toBeTruthy());
+    items = [];
+    rerender(view(1));
+    await screen.findByText("Nothing here yet");
+    expect(screen.queryByText("Delivered")).toBeNull();
+  });
+
   it("keeps an uncertain receipt visible without offering another send", async () => {
     const rows = [row("p-orch", 0, 0)];
     vi.stubGlobal("fetch", async (url: string) => Response.json(url === "/conversation"

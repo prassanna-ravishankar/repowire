@@ -32,7 +32,11 @@ function echoed(send: Outgoing, items: ConvItem[]) {
 export function useOutbox(apiBase: string, onSent: (result: SendResult) => void, items?: ConvItem[]) {
   const [receipt, setReceipt] = useState<SendResult>();
   const [sends, setSends] = useState<Outgoing[]>([]);
-  const visible = items ? sends.filter(send => !echoed(send, items)) : sends;
+  // Once a receipt matches a server row, release its files and never show
+  // it again when the conversation's loaded window moves beyond that row.
+  const pending = items ? sends.filter(send => !send.receipt || !echoed(send, items)) : sends;
+  if (pending.length !== sends.length) setSends(pending);
+  const visible = items ? pending.filter(send => send.receipt || !echoed(send, items)) : pending;
   const sending = sends.some(send => !send.receipt && !send.error);
   const remove = (key: string) => setSends(prev => prev.filter(send => send.key !== key));
 
@@ -68,7 +72,7 @@ export function useOutbox(apiBase: string, onSent: (result: SendResult) => void,
   function submit(body: SendBody, files: File[]) {
     setReceipt(undefined);
     const send = { key: newSendKey(), body, files, existing: new Set(items?.map(item => item.id)) };
-    setSends([...visible, send]);
+    setSends(previous => [...previous, send]);
     void deliver(send);
   }
 
