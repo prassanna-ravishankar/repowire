@@ -7,7 +7,7 @@
 import { runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import type { Managed } from "../src/managed/object";
-import { type Completion, type CompletionRequest, MalformedResponse, type Provider, readCompletion, workersAI } from "../src/managed/provider";
+import { type Completion, type CompletionRequest, MalformedResponse, type Provider, readCompletion, shapeOf, workersAI } from "../src/managed/provider";
 import { BOUNDS, type Bounds, SYSTEM, cost, providerRuntime } from "../src/managed/provider_runtime";
 import type { RunInput } from "../src/managed/runtime";
 import { owner } from "./daemon";
@@ -30,7 +30,7 @@ function fake(script: (r: CompletionRequest, n: number) => Completion | Promise<
 	};
 	return { provider, calls };
 }
-const ok = (text: string, usage: Completion["usage"] = { input: 100, output: 20 }): Completion => ({ text, usage, finish: "stop" });
+const ok = (text: string | null, usage: Completion["usage"] = { input: 100, output: 20 }, finish: Completion["finish"] = "stop"): Completion => ({ text, usage, finish, shape: "test" });
 const input = (text: string, agent = "helper"): RunInput => ({ agent, op: "op", text, maxSteps: 1, signal: new AbortController().signal });
 const quick: Bounds = { ...BOUNDS, timeoutMs: 50 };
 // The hold of a run on a provider: its whole context plus the output cap.
@@ -88,7 +88,7 @@ describe("the bounded runtime", () => {
 		const r1 = await providerRuntime(thrown.provider).run(input("x"));
 		expect(r1).toEqual({ status: "unanswered", reason: "provider_error (usage estimated)", text: null, usage: { basis: "estimated", tokensIn: CONTEXT, tokensOut: BOUNDS.maxOutputTokens, costUsd: holdOf(thrown.provider) } });
 		expect(JSON.stringify(r1)).not.toContain("sk-secret");
-		const malformed = fake(() => { throw new MalformedResponse("answer has no text"); });
+		const malformed = fake(() => { throw new MalformedResponse("answer has no text", "fields=choices"); });
 		const r2 = await providerRuntime(malformed.provider).run(input("x"));
 		expect(r2).toMatchObject({ status: "unanswered", reason: "malformed_response: answer has no text (usage estimated)", usage: { basis: "estimated" } });
 		expect(r1.usage.costUsd).toBe(r2.usage.costUsd);
@@ -103,28 +103,62 @@ describe("the bounded runtime", () => {
 		const r2 = await providerRuntime(long.provider).run(input("q"));
 		expect(r2.text!.length).toBe(BOUNDS.maxOutputChars);
 		const empty = fake(() => ok("  \n"));
-		expect(await providerRuntime(empty.provider).run(input("q"))).toMatchObject({ status: "unanswered", reason: "empty_answer", usage: { basis: "reported" } });
+		expect(await providerRuntime(empty.provider).run(input("q"))).toMatchObject({ status: "unanswered", reason: "no_text: finish stop", usage: { basis: "reported" } });
+	});
+
+	it("charges an answer without text at its reported usage, and only an answer without usage at the hold", async () => {
+		const logged: string[] = [];
+		const error = console.error;
+		console.error = (...args: unknown[]) => logged.push(args.map(String).join(" "));
+		try {
+			// A reasoning pass that spent the cap: usage reported, no text.
+			const reasoned = fake(() => ({ text: null, usage: { input: 80, output: 1024 }, finish: "length", shape: "fields=choices,usage choice0=finish_reason,message message=content:null,reasoning_content:string(4000) finish=length usage=prompt_tokens:80,completion_tokens:1024" }));
+			const r1 = await providerRuntime(reasoned.provider).run(input("q"));
+			expect(r1).toEqual({ status: "unanswered", reason: "no_text: finish length", text: null, usage: { tokensIn: 80, tokensOut: 1024, costUsd: cost({ input: 80, output: 1024 }, reasoned.provider.price), basis: "reported" } });
+			expect(r1.usage.costUsd).toBeLessThan(holdOf(reasoned.provider));
+			const blank = fake(() => ok(null, null, "other"));
+			const r2 = await providerRuntime(blank.provider).run(input("q"));
+			expect(r2).toMatchObject({ status: "unanswered", reason: "no_text: finish other (usage estimated)", usage: { basis: "estimated", costUsd: holdOf(blank.provider) } });
+			expect(logged.length).toBe(2);
+			expect(logged[0]).toContain("reasoning_content:string(4000)");
+			expect(reasoned.calls.length + blank.calls.length).toBe(2);
+		} finally {
+			console.error = error;
+		}
 	});
 });
 
 describe("reading a Workers AI answer", () => {
-	it("reads both shapes by field and rejects the rest", () => {
-		expect(readCompletion({ choices: [{ message: { content: "a" }, finish_reason: "stop" }], usage: { prompt_tokens: 3, completion_tokens: 1 } })).toEqual({ text: "a", usage: { input: 3, output: 1 }, finish: "stop" });
-		expect(readCompletion({ choices: [{ message: { content: "cut" }, finish_reason: "length" }] })).toEqual({ text: "cut", usage: null, finish: "length" });
-		expect(readCompletion({ response: "plain", usage: { prompt_tokens: 2, completion_tokens: -1 } })).toEqual({ text: "plain", usage: null, finish: "other" });
+	it("reads both shapes by field, keeps a text-less answer with usage, and rejects the rest", () => {
+		expect(readCompletion({ choices: [{ message: { content: "a" }, finish_reason: "stop" }], usage: { prompt_tokens: 3, completion_tokens: 1 } })).toMatchObject({ text: "a", usage: { input: 3, output: 1 }, finish: "stop" });
+		expect(readCompletion({ choices: [{ message: { content: "cut" }, finish_reason: "length" }] })).toMatchObject({ text: "cut", usage: null, finish: "length" });
+		expect(readCompletion({ response: "plain", usage: { prompt_tokens: 2, completion_tokens: -1 } })).toMatchObject({ text: "plain", usage: null, finish: "other" });
+		// GLM's reasoning pass: no content, reasoning instead, usage reported.
+		const reasoned = { choices: [{ message: { role: "assistant", content: null, reasoning_content: "secret thoughts about ping pong" }, finish_reason: "length" }], usage: { prompt_tokens: 80, completion_tokens: 1024, total_tokens: 1104 } };
+		const c = readCompletion(reasoned);
+		expect(c).toMatchObject({ text: null, usage: { input: 80, output: 1024 }, finish: "length" });
+		expect(c.shape).toBe("fields=choices,usage choices=1 choice0=finish_reason,message message=content:null,reasoning_content:string(31),role:string(9) finish=length usage=prompt_tokens:80,completion_tokens:1024,total_tokens:1104");
+		expect(c.shape).not.toContain("ping pong");
 		for (const bad of [null, "text", 42, {}, { choices: [] }, { choices: [{ message: {} }] }, { response: 7 }]) {
 			expect(() => readCompletion(bad)).toThrow(MalformedResponse);
 		}
+		expect(shapeOf(null)).toBe("type=null");
+		expect(shapeOf({ response: 7 })).toBe("fields=response response:number");
+		try {
+			readCompletion({ choices: [{ message: { content: 5 } }] });
+		} catch (e) {
+			expect((e as MalformedResponse).shape).toBe("fields=choices choices=1 choice0=message message=content:number");
+		}
 	});
 
-	it("sends one chat completion through the binding with the output cap, and refuses an unpriced model", async () => {
+	it("sends one chat completion through the binding with the output cap and thinking off, and refuses an unpriced model", async () => {
 		const runs: unknown[] = [];
 		const ai = { async run(model: string, inputs: Record<string, unknown>) { runs.push([model, inputs]); return { response: "pong", usage: { prompt_tokens: 10, completion_tokens: 2 } }; } };
 		const p = workersAI(ai);
 		expect(p).toMatchObject({ name: "workers-ai", model: "@cf/zai-org/glm-4.7-flash", price: { inputPerM: 0.0605, outputPerM: 0.4 } });
 		const c = await p.complete({ system: "S", user: "U", maxOutputTokens: 7, signal: new AbortController().signal });
-		expect(c).toEqual({ text: "pong", usage: { input: 10, output: 2 }, finish: "other" });
-		expect(runs).toEqual([["@cf/zai-org/glm-4.7-flash", { messages: [{ role: "system", content: "S" }, { role: "user", content: "U" }], max_completion_tokens: 7 }]]);
+		expect(c).toMatchObject({ text: "pong", usage: { input: 10, output: 2 }, finish: "other" });
+		expect(runs).toEqual([["@cf/zai-org/glm-4.7-flash", { chat_template_kwargs: { enable_thinking: false }, messages: [{ role: "system", content: "S" }, { role: "user", content: "U" }], max_completion_tokens: 7 }]]);
 		expect(() => workersAI(ai, "@cf/nobody/unpriced")).toThrow(/no price for Workers AI model/);
 	});
 });

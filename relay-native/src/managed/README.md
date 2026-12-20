@@ -30,7 +30,9 @@ Bounds, in `BOUNDS`, checked before the call so nothing over them is sent:
 | time | 30 s | `timeout`, run ends unanswered |
 | reply | 16,000 characters kept | truncated |
 
-The call is made once. A timeout, a transport error, an unreadable answer or an empty one ends the run unanswered with the reason; nothing is retried, so no run costs two calls. Provider error text goes to the log, never into the reason a peer reads.
+The call is made once. A timeout, a transport error, an unreadable answer or one without visible text (`no_text: finish <reason>`) ends the run unanswered with the reason; nothing is retried, so no run costs two calls. Provider error text goes to the log, never into the reason a peer reads; an answer without text logs its shape (field names and types, finish reason, token counts), never its content.
+
+GLM 4.7 reasons by default, and a reasoning pass can spend the whole output cap with nothing visible (the first smoke did). The model's entry in `WORKERS_AI_MODELS` sends `chat_template_kwargs.enable_thinking=false`, the switch its binding type documents, so the single turn goes to the answer.
 
 ## Holds and charges
 
@@ -38,7 +40,7 @@ A run's hold is the most its one call can cost: the model's whole context window
 
 - Admission (`Ledger.admit`, one synchronous step) weighs the day's and month's charges, the holds of runs in flight and this run's hold against the caps in `limits.ts`: $2 an owner a day, $20 an owner a month, $1 an agent a day, 4 runs in flight. A cap reached admits nothing. A refusal settles the request with the refusal as `close_reason` and is metered as a `limit` event, not a run.
 - The hold is persisted on the run's row. An instance that dies with runs in flight charges each its hold on the next start (`interrupt`, through the same settle path and event id as a normal end), so an interruption never frees a budget that may have been spent, and never charges twice.
-- Settle replaces the hold with the charge: the provider's reported usage, basis `reported`; or, when the provider confirmed nothing (timeout, error, unreadable answer, answer without usage, interruption), the hold itself, basis `estimated`. `usage()` totals carry both: `cost_usd` is everything charged against the budgets, `estimated_usd` the part no provider confirmed.
+- Settle replaces the hold with the charge: the provider's reported usage, basis `reported`, an answer without text included; or, when the provider confirmed nothing (timeout, error, unreadable answer, answer without usage, interruption), the hold itself, basis `estimated`. `usage()` totals carry both: `cost_usd` is everything charged against the budgets, `estimated_usd` the part no provider confirmed.
 
 Every admitted run is charged exactly once, keyed by `(agent, request id)`; a retried request reads the recorded result and runs nothing.
 

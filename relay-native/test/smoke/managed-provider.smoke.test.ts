@@ -21,6 +21,11 @@ describe.skipIf(!enabled)("Workers AI through the bounded runtime", () => {
 	});
 
 	it("answers one peer message once, within the hold", async () => {
+		// The runtime logs an answer's sanitized shape (field names and types,
+		// finish reason, token counts) when it has no text; the smoke shows it.
+		const diagnostics: string[] = [];
+		const error = console.error;
+		console.error = (...args: unknown[]) => { diagnostics.push(args.map(String).join(" ")); error(...args); };
 		const provider = workersAI(platform.env.AI, process.env.MANAGED_MODEL || DEFAULT_WORKERS_AI_MODEL);
 		const hold = cost({ input: provider.context, output: BOUNDS.maxOutputTokens }, provider.price);
 		console.log(`model ${provider.model}; the most this run can cost: $${hold.toFixed(4)}`);
@@ -29,11 +34,11 @@ describe.skipIf(!enabled)("Workers AI through the bounded runtime", () => {
 		const result = await runtime.run({
 			agent: "smoke",
 			op: "smoke-1",
-			text: '<peer-message from="@alpha" type="ask" correlation-id="ask-1">Reply with the single word pong.</peer-message>',
+			text: '<peer-message from="@alpha" type="ask" correlation-id="ask-1">What is the second word of "ping pong"?</peer-message>',
 			maxSteps: 1,
 			signal: new AbortController().signal,
-		});
-		console.log(JSON.stringify(result));
+		}).finally(() => { console.error = error; });
+		console.log(JSON.stringify({ status: result.status, reason: result.reason, usage: result.usage, textLength: result.text?.length ?? 0, diagnostics }));
 		expect(result.status).toBe("done");
 		expect(result.text?.toLowerCase()).toContain("pong");
 		expect(result.usage.basis).toBe("reported");

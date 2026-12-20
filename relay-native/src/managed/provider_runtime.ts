@@ -67,8 +67,10 @@ export function providerRuntime(provider: Provider, bounds: Bounds = BOUNDS): Ru
 				outcome = await Promise.race([provider.complete({ system, user: input.text, maxOutputTokens: bounds.maxOutputTokens, signal: input.signal }), timeout]);
 			} catch (error) {
 				// The request may have reached the provider: charged as if it did.
-				// The provider's own words go to the log, not to the peer.
-				console.error(`managed: provider ${provider.name} failed for ${input.agent}/${input.op}:`, error instanceof Error ? error.message : String(error));
+				// The provider's own words go to the log, not to the peer; a
+				// malformed answer logs its shape, never its content.
+				const detail = error instanceof MalformedResponse ? error.shape : error instanceof Error ? error.message : String(error);
+				console.error(`managed: provider ${provider.name} failed for ${input.agent}/${input.op}:`, detail);
 				const kind = error instanceof MalformedResponse ? error.message : "provider_error";
 				return { status: "unanswered", reason: `${kind} (usage estimated)`, text: null, usage: priced(worst, "estimated") };
 			} finally {
@@ -79,8 +81,13 @@ export function providerRuntime(provider: Provider, bounds: Bounds = BOUNDS): Ru
 			}
 			// Reported usage is the charge; none reported keeps the hold.
 			const usage = outcome.usage ? priced(outcome.usage, "reported") : priced(worst, "estimated");
+			// No visible text is an answer the peer cannot use, charged for what
+			// the provider says it did. Its shape goes to the log.
+			if (outcome.text === null || !outcome.text.trim()) {
+				console.error(`managed: provider ${provider.name} answered ${input.agent}/${input.op} without text:`, outcome.shape);
+				return { status: "unanswered", reason: `no_text: finish ${outcome.finish}${outcome.usage ? "" : " (usage estimated)"}`, text: null, usage };
+			}
 			const text = outcome.text.length > bounds.maxOutputChars ? outcome.text.slice(0, bounds.maxOutputChars) : outcome.text;
-			if (!text.trim()) return { status: "unanswered", reason: "empty_answer", text: null, usage };
 			return { status: "done", reason: null, text, usage };
 		},
 	};
