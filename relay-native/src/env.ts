@@ -4,6 +4,7 @@
 // touch the same lines.
 import type { Bell } from "./api/bell";
 import type { Limiter } from "./limiter";
+import type { Managed } from "./managed/object";
 import type { PushEnv } from "./push/env";
 import type { Tenant } from "./tenant";
 
@@ -30,4 +31,8 @@ export interface Env extends PushEnv {
 
 	// ---- lane F (dashboard) ----
 	ASSETS: Fetcher; // the dashboard build (web/out)
+
+	// ---- managed (src/managed): the hosted machine, off unless both are set ----
+	MANAGED?: DurableObjectNamespace<Managed>; // one per tenant, by the tenant's name; no binding in production
+	MANAGED_ENABLED?: string; // "1": a tenant may have managed on (unset in every deployed env)
 }

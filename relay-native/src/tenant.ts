@@ -20,6 +20,8 @@ import { Budget } from "./tunnel/budget";
 import { type KeyState, RegistryUnavailable, keyStates } from "./keys";
 import { byteLength, goError, goJSON, goMarshal, rfc3339Nano } from "./wire";
 import { encodeQuery, parseQuery } from "./tunnel/query";
+import type { Agent, AgentSpec, Managed, Settled } from "./managed/object";
+import { MANAGED, ManagedSwitch } from "./managed/switch";
 
 // The Go relay's default tunnel deadline (relayserver tunnelDeadline), and
 // how long a stream may take to start (streamStartTimeout).
@@ -110,6 +112,8 @@ export class Tenant extends DurableObject<Env> {
 	// shorten it).
 	private tunnelTimeoutMs = TUNNEL_TIMEOUT_MS;
 	private homes!: HomeStore; // unset while held
+	// Whether this tenant has the managed machine on (src/managed). Unset while held.
+	private managed!: ManagedSwitch;
 
 	constructor(ctx: DurableObjectState, env: Env) {
 		super(ctx, env);
@@ -118,6 +122,7 @@ export class Tenant extends DurableObject<Env> {
 		// store instead of writing.
 		if (this.held()) return;
 		this.homes = new HomeStore(ctx.storage.sql);
+		this.managed = new ManagedSwitch(ctx.storage.sql);
 		// A home carried over from the Go relay at cutover is in before any
 		// hello is settled (lane E, src/homes-seed.ts).
 		ctx.blockConcurrencyWhile(() => seedHome(ctx, env.RELAY_DB, this.homes));
@@ -229,6 +234,16 @@ export class Tenant extends DurableObject<Env> {
 		if (ends > 0) await this.endKey(keyHash, ends);
 		// The sweep, for the same reason: no swept socket is accepted unarmed.
 		if (recorded) await this.keepSweeping();
+		// The hosted machine's id is reserved while managed is on
+		// (rfcs/managed-in-the-mesh.md): a daemon named managed would take its
+		// requests. Off, the name is any other machine's.
+		if (daemon === MANAGED && this.managedOn()) {
+			return goJSON(409, {
+				detail: `${MANAGED} is this account's hosted machine; give this machine another name (daemon.machine_name in ~/.repowire/config.yaml)`,
+				error: proto.RelayMachineTaken,
+				machine: daemon,
+			});
+		}
 		const existing = this.connected(daemon);
 		if (existing && !sameMachine(existing.conn.install, install)) {
 			return goJSON(409, {
@@ -416,6 +431,7 @@ export class Tenant extends DurableObject<Env> {
 			.map((l) => l.conn)
 			.sort(byString((c) => c.daemon))
 			.map((c) => descriptor(c, ownerOf(this.ctx.id), home.machine));
+		if (this.managedOn()) rows.push(this.managedDescriptor());
 		return { machines: rows, ...homeView(home) };
 	}
 
@@ -723,9 +739,13 @@ export class Tenant extends DurableObject<Env> {
 		const conns = this.live()
 			.map((l) => l.conn)
 			.sort(byString((c) => c.daemon));
+		const managed = this.managedOn();
 		const body = {
-			machines: conns.filter((c) => c.daemon !== conn.daemon).map((c) => c.daemon),
-			descriptors: conns.map((c) => descriptor(c, ownerOf(this.ctx.id), home.machine)),
+			machines: conns
+				.filter((c) => c.daemon !== conn.daemon)
+				.map((c) => c.daemon)
+				.concat(managed ? [MANAGED] : []),
+			descriptors: conns.map((c) => descriptor(c, ownerOf(this.ctx.id), home.machine)).concat(managed ? [this.managedDescriptor()] : []),
 			...homeView(home),
 		};
 		send(ws, {}, machineResponse(stringValue(frame.id), { status: 200, body: encodeBody(new TextEncoder().encode(goMarshal(body))) }));
@@ -789,25 +809,57 @@ export class Tenant extends DurableObject<Env> {
 	private async cross(work: Work, src: Conn, sourceId: string, frame: Frame): Promise<Answer> {
 		work.running.set(sourceId, "");
 		// Taken off the frame first, so no answer below leaves it reachable.
-		let body = stringValue(frame.body);
+		const body = stringValue(frame.body);
 		delete frame.body;
 		const machine = stringValue(frame.machine);
 		const route = stringValue(frame.path);
 		if (!machine || machine === src.daemon) return answer(400, "machine must name another machine");
 		if (!remotePath(route)) return answer(403, "only /remote/ paths cross machines");
-		const to = this.connected(machine);
-		if (!to) return answer(404, "machine offline");
+		return this.crossTo(src.daemon, machine, stringValue(frame.method), route, body, (id) => work.running.set(sourceId, id));
+	}
+
+	// crossTo carries one /remote request from machine `from` to `machine`
+	// and waits for its answer under one deadline that starts now. A daemon
+	// is asked over its socket as remote_request; the managed machine, while
+	// this tenant has it on, is asked in process (src/managed), under the
+	// same deadline and frame limit, and with the same source identity: from
+	// is the sending connection's id, never anything the frame said. sent is
+	// told the relay id a daemon was asked under, so the source's disconnect
+	// can end it; an in-process ask has none.
+	private async crossTo(from: string, machine: string, method: string, route: string, body: string, sent: (id: string) => void = () => {}): Promise<Answer> {
 		const deadline = Date.now() + this.machineDeadlineMs;
 		const id = "mreq_" + crypto.randomUUID().replaceAll("-", "");
 		// The body passes through as the source sent it: never decoded here.
-		let text = remoteRequest(id, src.daemon, stringValue(frame.method), route, body, deadline);
-		body = "";
+		let text = remoteRequest(id, from, method, route, body, deadline);
 		if (byteLength(text) > proto.RelayFrameLimit) return answer(413, "request is larger than the tunnel carries");
+		if (machine === MANAGED && this.managedOn()) {
+			const bytes = decodeBody(body);
+			body = text = "";
+			const stub = this.managedStub();
+			let timer: ReturnType<typeof setTimeout> | null = null;
+			const timeout = new Promise<Answer>((resolve) => {
+				timer = setTimeout(() => resolve(answer(504, "machine did not respond in time")), deadline - Date.now());
+			});
+			try {
+				return await Promise.race([
+					stub.remote(from, method, route, bytes, deadline).then(
+						(a) => ({ status: a.status, body: encodeBody(a.body) }),
+						(e) => answer(502, `managed machine failed: ${e}`),
+					),
+					timeout,
+				]);
+			} finally {
+				if (timer !== null) clearTimeout(timer);
+			}
+		}
+		body = "";
+		const to = this.connected(machine);
+		if (!to) return answer(404, "machine offline");
 		const reply = replyBy(deadline - Date.now(), (resolve) => this.pending.set(id, { conn: to.conn.id, resolve }));
-		work.running.set(sourceId, id);
-		const sent = send(to.ws, {}, text);
+		sent(id);
+		const ok = send(to.ws, {}, text);
 		text = "";
-		if (!sent) {
+		if (!ok) {
 			this.pending.delete(id);
 			return answer(502, "machine disconnected");
 		}
@@ -817,6 +869,51 @@ export class Tenant extends DurableObject<Env> {
 		if (response.type === SOURCE_GONE) return answer(502, "source disconnected");
 		if (response.type !== proto.RelayHTTPResponse) return answer(502, "machine disconnected");
 		return { status: typeof response.status === "number" ? Math.trunc(response.status) : 200, body: passBody(stringValue(response.body)) };
+	}
+
+	// ---- the managed machine (src/managed). On only by the fixture RPCs
+	// below this round; no route of the Worker reaches them.
+
+	private managedOn(): boolean {
+		return this.env.MANAGED_ENABLED === "1" && !!this.env.MANAGED && this.managed.on();
+	}
+
+	// managedStub is this tenant's Managed object; only after managedOn.
+	private managedStub(): DurableObjectStub<Managed> {
+		if (!this.env.MANAGED) throw new Error("managed is on with no MANAGED binding");
+		return this.env.MANAGED.getByName(ownerOf(this.ctx.id));
+	}
+
+	// managedDescriptor is the hosted machine as a GET /api/v1/machines row.
+	private managedDescriptor(): Record<string, unknown> {
+		return { id: MANAGED, owner: ownerOf(this.ctx.id), kind: MANAGED, backends: [MANAGED], capabilities: {}, home: false, connected_at: rfc3339Nano(this.managed.since()) };
+	}
+
+	// managedSet turns the managed machine on or off for this tenant. On is
+	// refused 409 while a daemon is connected as managed: it would lose its
+	// name under it, and its requests would go to the hosted machine.
+	async managedSet(on: boolean): Promise<{ status: number; detail?: string }> {
+		this.refuseHeld();
+		if (on && this.env.MANAGED_ENABLED !== "1") return { status: 503, detail: "managed is not configured on this relay" };
+		if (on && this.connected(MANAGED)) return { status: 409, detail: `a machine is connected as ${MANAGED}; rename it first` };
+		this.managed.set(on);
+		return { status: 200 };
+	}
+
+	async managedCreateAgent(spec: AgentSpec): Promise<{ status: number; agent?: Agent; detail?: string }> {
+		this.refuseHeld();
+		if (!this.managedOn()) return { status: 503, detail: "managed is off for this account" };
+		return this.managedStub().createAgent(spec);
+	}
+
+	// managedSettled is the managed machine reporting one of its asks
+	// settled to the daemon that sent it, as POST /remote/settled from
+	// machine managed. Answers the daemon's status; 404 when it is offline.
+	async managedSettled(machine: string, settled: Settled): Promise<number> {
+		this.refuseHeld();
+		if (!this.managedOn() || machine === MANAGED) return 404;
+		const body = encodeBody(new TextEncoder().encode(goMarshal(settled)));
+		return (await this.crossTo(MANAGED, machine, "POST", "/remote/settled", body)).status;
 	}
 
 	async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
