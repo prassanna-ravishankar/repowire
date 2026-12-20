@@ -60,11 +60,13 @@ export class MalformedResponse extends Error {
 
 // Workers AI models: prices read from developers.cloudflare.com by the
 // orchestrator on 2026-12-20 (glm-4.7-flash: 131072 context), and the
-// request fields the model needs. GLM 4.7 reasons by default and a reasoning
-// pass can spend the whole output cap with no visible text (seen in the
-// first smoke), so thinking is off for this single-turn use: the binding's
-// type for the model documents chat_template_kwargs.enable_thinking. A price
-// change is a new entry, not an edit.
+// request fields the model needs. GLM 4.7 reasons by default; the first
+// smoke (2026-12-20) came back with usage and no text, which a reasoning
+// pass that spent the whole output cap would explain (the answer's shape was
+// not kept, so this is the likely cause, not a confirmed one). Thinking is
+// off for this single-turn use through chat_template_kwargs.enable_thinking,
+// which the binding's type for the model documents; the smoke passed with
+// it. A price change is a new entry, not an edit.
 export interface ModelEntry extends Price {
 	context: number;
 	request: Record<string, unknown>;

@@ -67,9 +67,10 @@ export function providerRuntime(provider: Provider, bounds: Bounds = BOUNDS): Ru
 				outcome = await Promise.race([provider.complete({ system, user: input.text, maxOutputTokens: bounds.maxOutputTokens, signal: input.signal }), timeout]);
 			} catch (error) {
 				// The request may have reached the provider: charged as if it did.
-				// The provider's own words go to the log, not to the peer; a
-				// malformed answer logs its shape, never its content.
-				const detail = error instanceof MalformedResponse ? error.shape : error instanceof Error ? error.message : String(error);
+				// Neither the peer nor the log gets the provider's own words: a
+				// malformed answer logs its shape, never its content; any other
+				// error logs its class, never its message.
+				const detail = error instanceof MalformedResponse ? error.shape : error instanceof Error ? error.name : typeof error;
 				console.error(`managed: provider ${provider.name} failed for ${input.agent}/${input.op}:`, detail);
 				const kind = error instanceof MalformedResponse ? error.message : "provider_error";
 				return { status: "unanswered", reason: `${kind} (usage estimated)`, text: null, usage: priced(worst, "estimated") };
@@ -92,4 +93,3 @@ export function providerRuntime(provider: Provider, bounds: Bounds = BOUNDS): Ru
 		},
 	};
 }
-

@@ -30,9 +30,9 @@ Bounds, in `BOUNDS`, checked before the call so nothing over them is sent:
 | time | 30 s | `timeout`, run ends unanswered |
 | reply | 16,000 characters kept | truncated |
 
-The call is made once. A timeout, a transport error, an unreadable answer or one without visible text (`no_text: finish <reason>`) ends the run unanswered with the reason; nothing is retried, so no run costs two calls. Provider error text goes to the log, never into the reason a peer reads; an answer without text logs its shape (field names and types, finish reason, token counts), never its content.
+The call is made once. A timeout, a transport error, an unreadable answer or one without visible text (`no_text: finish <reason>`) ends the run unanswered with the reason; nothing is retried, so no run costs two calls. The provider's own words reach neither the peer nor the log: a thrown error logs its class, an answer without text logs its shape (field names and types, finish reason, token counts), never content.
 
-GLM 4.7 reasons by default, and a reasoning pass can spend the whole output cap with nothing visible (the first smoke did). The model's entry in `WORKERS_AI_MODELS` sends `chat_template_kwargs.enable_thinking=false`, the switch its binding type documents, so the single turn goes to the answer.
+GLM 4.7 reasons by default. The first smoke (2026-12-20) came back with usage and no text; a reasoning pass spending the whole output cap would explain it, though the answer's shape was not kept, so that is the likely cause rather than a confirmed one. The model's entry in `WORKERS_AI_MODELS` sends `chat_template_kwargs.enable_thinking=false`, the switch its binding type documents; the second smoke, with it, passed. Text-less answers now log their shape, so a recurrence would be diagnosable.
 
 ## Holds and charges
 

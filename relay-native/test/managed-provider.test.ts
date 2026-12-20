@@ -83,11 +83,20 @@ describe("the bounded runtime", () => {
 		expect(calls.length).toBe(1);
 	});
 
-	it("charges the hold for a transport error or an unreadable answer, and keeps the provider's words out of the reason", async () => {
-		const thrown = fake(() => { throw new Error("socket closed: upstream said sk-secret-123"); });
-		const r1 = await providerRuntime(thrown.provider).run(input("x"));
+	it("charges the hold for a transport error or an unreadable answer, and keeps the provider's words out of the reason and the log", async () => {
+		const logged: string[] = [];
+		const error = console.error;
+		console.error = (...args: unknown[]) => logged.push(args.map(String).join(" "));
+		const thrown = fake(() => { throw new TypeError("socket closed: upstream said sk-secret-123"); });
+		let r1;
+		try {
+			r1 = await providerRuntime(thrown.provider).run(input("x"));
+		} finally {
+			console.error = error;
+		}
 		expect(r1).toEqual({ status: "unanswered", reason: "provider_error (usage estimated)", text: null, usage: { basis: "estimated", tokensIn: CONTEXT, tokensOut: BOUNDS.maxOutputTokens, costUsd: holdOf(thrown.provider) } });
-		expect(JSON.stringify(r1)).not.toContain("sk-secret");
+		expect(JSON.stringify(r1) + logged.join()).not.toContain("sk-secret");
+		expect(logged).toEqual(["managed: provider fake failed for helper/op: TypeError"]);
 		const malformed = fake(() => { throw new MalformedResponse("answer has no text", "fields=choices"); });
 		const r2 = await providerRuntime(malformed.provider).run(input("x"));
 		expect(r2).toMatchObject({ status: "unanswered", reason: "malformed_response: answer has no text (usage estimated)", usage: { basis: "estimated" } });
