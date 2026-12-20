@@ -1,20 +1,16 @@
 # Managed: operation and limits
 
-The managed machine is a tenant's hosted agent runtime inside the relay Worker: one `Managed` Durable Object per tenant, reached by the tenant's `Tenant` object over in-process RPC as the reserved machine `managed`. This file says how to turn it on, what it runs on, what bounds every run, and what the ledger records. The design is in the vault note `investigations/repowire-managed/native-slice-2026-12.md`.
+The relay represents a hosted agent as a machine named `managed`. A separate private Worker runs one Managed Durable Object per enabled account. Only the authenticated relay tenant determines the object name.
 
-## Off by default
+## Private pilot
 
-Three settings, all unset in every environment in `wrangler.jsonc`:
+The production relay binds the Managed namespace from `repowire-managed`. That service binds the relay’s Tenant namespace to push settlements. Neither adds a public management route. The service has no routes, workers.dev hostname or preview URLs.
 
-| Setting | Where | Meaning |
-| --- | --- | --- |
-| `MANAGED_ENABLED=1` | var | A tenant may have managed on. Unset: `managed` is an absent machine, any daemon may use the name. |
-| per-tenant switch | `Tenant.managedSet(true)`, RPC only | This tenant's managed machine is on. No HTTP route sets it. |
-| `MANAGED_PROVIDER=workers-ai` with an `AI` binding (`"ai": {"binding": "AI"}`) | var and binding | Runs go to Workers AI. Unset: every run settles `no_provider: managed has no inference provider configured`, charging nothing. |
+Both Workers require `MANAGED_ENABLED=owner` and the same private `MANAGED_OWNER` secret. Its value is the exact internal tenant ID from the authenticated machines response, never an API key. Both Workers compare the secret to the object name. Missing or unmatched configuration denies access. A daemon already connected as managed keeps its name. The pilot has one agent, `scout@managed`, in the shared circle `managed`. Only the private service binds Workers AI. Other relay tenants keep the existing behavior.
 
-`MANAGED_MODEL` names a Workers AI model priced in `provider.ts` (`WORKERS_AI_MODELS`); unset, `@cf/zai-org/glm-4.7-flash`. A model without a price entry fails at startup, loudly. Echo (`echoRuntime`) is test-only: tests install it; no configuration selects it.
+Deploy the private service first using `wrangler.managed.jsonc`, then the relay using the production environment of `wrangler.jsonc`. Keep OAuth and all existing bindings intact. Verify the owner sees Scout, another tenant cannot see it, and all prior machines reconnect. To disable the pilot, unset MANAGED_ENABLED in the relay and redeploy or restore the previous native relay version. Keep the service namespace for recovery. Keep the existing relay route in place. A relay deployment can briefly reconnect WebSockets.
 
-Workers AI has no local simulation. An `AI` binding in `wrangler.jsonc` makes `wrangler dev`, the conformance run and CI call Cloudflare inference and pay for it, so the binding lives only in `wrangler.smoke.jsonc` for the opt-in smoke below.
+For the isolated client see [pilot instructions](../../pilot/client/README.md). Local fixtures use MANAGED_ENABLED=1 and explicit per-tenant RPCs. These fixture calls cannot enable or provision agents in owner mode. Local tests use a fake provider. Run the paid smoke separately.
 
 ## A run
 
