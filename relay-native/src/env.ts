@@ -4,6 +4,7 @@
 // touch the same lines.
 import type { Bell } from "./api/bell";
 import type { Limiter } from "./limiter";
+import type { Managed } from "./managed/object";
 import type { PushEnv } from "./push/env";
 import type { Tenant } from "./tenant";
 
@@ -30,4 +31,12 @@ export interface Env extends PushEnv {
 
 	// ---- lane F (dashboard) ----
 	ASSETS: Fetcher; // the dashboard build (web/out)
+
+	// ---- managed (src/managed): the hosted machine, off unless both are set ----
+	MANAGED?: DurableObjectNamespace<Managed>; // one per tenant, by the tenant's name; cross-Worker in production
+	MANAGED_ENABLED?: string; // "owner": private pilot. "1": local test fixtures only.
+	MANAGED_OWNER?: string; // exact internal tenant name, a Worker secret
+	MANAGED_PROVIDER?: string; // "workers-ai": runs go to the AI binding; unset: every run is refused (no_provider)
+	MANAGED_MODEL?: string; // a Workers AI model id priced in src/managed/provider.ts; unset: its default
+	AI?: unknown; // the Workers AI binding ("ai": {"binding": "AI"}); only on the separate Managed service, see src/managed/README.md
 }

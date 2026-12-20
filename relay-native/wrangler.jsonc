@@ -11,7 +11,8 @@
   // /mcp's server is its own module (build-mcp.mjs), uploaded beside the
   // Worker and loaded on the first /mcp call, so the Worker's startup (which
   // every WebSocket upgrade waits for) never compiles the MCP SDK and zod.
-  "build": { "command": "node build-mcp.mjs && node stamp-build.mjs", "watch_dir": "src/mcp" },
+  // The managed machine's behaviour is another (build-managed.mjs).
+  "build": { "command": "node build-mcp.mjs && node build-managed.mjs && node stamp-build.mjs", "watch_dir": "src/mcp" },
   "find_additional_modules": true,
   "rules": [{ "type": "ESModule", "globs": ["**/gen/*.mjs"] }],
   "assets": {
@@ -29,13 +30,17 @@
       // Lane B: exact abuse limits, one object per client network (src/limiter.ts).
       { "name": "LIMITER", "class_name": "Limiter" },
       // Lane B: wakes a pairing's long-polls, one object per pairing (src/api/bell.ts).
-      { "name": "BELL", "class_name": "Bell" }
+      { "name": "BELL", "class_name": "Bell" },
+      // Managed: the hosted machine, one object per tenant (src/managed). Dev
+      // and shadow only: production instead binds a separate Worker.
+      { "name": "MANAGED", "class_name": "Managed" }
     ]
   },
   "migrations": [
     { "tag": "v1", "new_sqlite_classes": ["Tenant"] },
     { "tag": "v2", "new_sqlite_classes": ["Limiter"] },
-    { "tag": "v3", "new_sqlite_classes": ["Bell"] }
+    { "tag": "v3", "new_sqlite_classes": ["Bell"] },
+    { "tag": "v4", "new_sqlite_classes": ["Managed"] }
   ],
   "d1_databases": [
     {
@@ -69,7 +74,8 @@
       // of its own (another host reaching production's data).
       "preview_urls": false,
       "vars": {
-        "OAUTH_ISSUER": "https://relay.repowire.io"
+        "OAUTH_ISSUER": "https://relay.repowire.io",
+        "MANAGED_ENABLED": "owner"
       },
       // Not inherited either: request log lines carry the deployed version.
       "version_metadata": { "binding": "CF_VERSION_METADATA" },
@@ -77,7 +83,8 @@
         "bindings": [
           { "name": "TENANT", "class_name": "Tenant" },
           { "name": "LIMITER", "class_name": "Limiter" },
-          { "name": "BELL", "class_name": "Bell" }
+          { "name": "BELL", "class_name": "Bell" },
+          { "name": "MANAGED", "class_name": "Managed", "script_name": "repowire-managed" }
         ]
       },
       "migrations": [

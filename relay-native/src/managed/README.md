@@ -1,0 +1,74 @@
+# Managed: operation and limits
+
+The relay represents a hosted agent as a machine named `managed`. A separate private Worker runs one Managed Durable Object per enabled account. Only the authenticated relay tenant determines the object name.
+
+## Private pilot
+
+The production relay binds the Managed namespace from `repowire-managed`. That service binds the relay’s Tenant namespace to push settlements. Neither adds a public management route. The service has no routes, workers.dev hostname or preview URLs.
+
+Both Workers require `MANAGED_ENABLED=owner` and the same private `MANAGED_OWNER` secret. Its value is the exact internal tenant ID from the authenticated machines response, never an API key. Both Workers compare the secret to the object name. Missing or unmatched configuration denies access. A daemon already connected as managed keeps its name. The pilot has one agent, `scout@managed`, in the shared circle `managed`. Only the private service binds Workers AI. Other relay tenants keep the existing behavior.
+
+Deploy the private service first using `wrangler.managed.jsonc`, then the relay using the production environment of `wrangler.jsonc`. Keep OAuth and all existing bindings intact. Verify the owner sees Scout, another tenant cannot see it, and all prior machines reconnect. To disable the pilot, unset MANAGED_ENABLED in the relay and redeploy or restore the previous native relay version. Keep the service namespace for recovery. Keep the existing relay route in place. A relay deployment can briefly reconnect WebSockets.
+
+For the isolated client see [pilot instructions](../../pilot/client/README.md). Local fixtures use MANAGED_ENABLED=1 and explicit per-tenant RPCs. These fixture calls cannot enable or provision agents in owner mode. Local tests use a fake provider. Run the paid smoke separately.
+
+## A run
+
+One request from a peer (`/remote/ask` or `/remote/notify` at machine `managed`) is one run of the target agent: one model call, single turn, no tools, no memory. The call carries a fixed system text (`SYSTEM` in `provider_runtime.ts`) and the peer's message framed as `<peer-message>`, as the daemon's hooks frame it. The answer is the ask's reply.
+
+Bounds, in `BOUNDS`, checked before the call so nothing over them is sent:
+
+| Bound | Value | Over it |
+| --- | --- | --- |
+| input | 32,000 characters, system text included | `input_too_long`, not admitted, nothing held |
+| output | 1,024 tokens (`max_completion_tokens`) | the provider cuts the answer |
+| cost | $0.01 a run at list price | `run_cost_cap`, the model cannot run at all |
+| time | 30 s | `timeout`, run ends unanswered |
+| reply | 16,000 characters kept | truncated |
+
+The call is made once. A timeout, a transport error, an unreadable answer or one without visible text (`no_text: finish <reason>`) ends the run unanswered with the reason; nothing is retried, so no run costs two calls. The provider's own words reach neither the peer nor the log: a thrown error logs its class, an answer without text logs its shape (field names and types, finish reason, token counts), never content.
+
+GLM 4.7 reasons by default. The first smoke (2026-12-20) came back with usage and no text; a reasoning pass spending the whole output cap would explain it, though the answer's shape was not kept, so that is the likely cause rather than a confirmed one. The model's entry in `WORKERS_AI_MODELS` sends `chat_template_kwargs.enable_thinking=false`, the switch its binding type documents; the second smoke, with it, passed. Text-less answers now log their shape, so a recurrence would be diagnosable.
+
+## Holds and charges
+
+A run's hold is the most its one call can cost: the model's whole context window of input plus the whole output cap, at list price (for glm-4.7-flash, about $0.0083). No count of our own stands in for the provider's tokenizer, reasoning tokens or chat overhead.
+
+- Admission (`Ledger.admit`, one synchronous step) weighs the day's and month's charges, the holds of runs in flight and this run's hold against the caps in `limits.ts`: $2 an owner a day, $20 an owner a month, $1 an agent a day, 4 runs in flight. A cap reached admits nothing. A refusal settles the request with the refusal as `close_reason` and is metered as a `limit` event, not a run.
+- The hold is persisted on the run's row. An instance that dies with runs in flight charges each its hold on the next start (`interrupt`, through the same settle path and event id as a normal end), so an interruption never frees a budget that may have been spent, and never charges twice.
+- Settle replaces the hold with the charge: the provider's reported usage, basis `reported`, an answer without text included; or, when the provider confirmed nothing (timeout, error, unreadable answer, answer without usage, interruption), the hold itself, basis `estimated`. `usage()` totals carry both: `cost_usd` is everything charged against the budgets, `estimated_usd` the part no provider confirmed.
+
+Every admitted run is charged exactly once, keyed by `(agent, request id)`; a retried request reads the recorded result and runs nothing.
+
+## Admission rate
+
+Before any row is written, a new request spends a token from two buckets in the object's own storage (`rate.ts`, limits in `RATE`), in the same synchronous step that records it:
+
+| Bucket | Burst | Sustained | Guards |
+| --- | --- | --- | --- |
+| source | 10 | 10 a minute | new asks and notifies from one source peer (machine and peer id) |
+| owner | 30 | 30 a minute | new asks and notifies for the tenant, all sources together |
+| fences | 20 | 20 a minute | fences one source leaves by reading ids that never arrived |
+
+The source's bucket is spent before the tenant's, so one source exhausts its own before it can drain the shared one. A refusal is `429 {error: "rate_limited", retry_after_s}`: nothing was recorded and nothing ran (the daemon's source side treats a 429 at admission as definite and worth a retry). A retry of a recorded id reads its record and spends nothing, so idempotent retries are never rate limited. The buckets are rows, so a cold start keeps the count.
+
+## Retention
+
+Cross-machine records live for the daemon's fixed window, 7 days from the id's time (`retention.ts`, `REMOTE_WINDOW_S`), longer than the 6-day create horizon, so a resend or read-back of an id finds its record for as long as one may come. A read of an id past the window answers `410 expired`; a create of one is refused as stale before any lookup.
+
+The sweep is lazy: a request runs it when one is due, at most once an hour, in bounded batches (20 statements of 500 rows), so no request waits long and a backlog is taken in parts. Past the window it deletes settled records, fences, ended runs (by start time, with their record) and the usage events that deduplicated their charges. It never touches a run still working or a record not yet settled; on a cold start, recovery ends those before the first sweep. Daily usage rollups (the budgets' history), the agents and the store epoch stay. A notify's record settles when its run ends, so it is terminal by the time the window passes.
+
+## Checks
+
+```sh
+cd relay-native
+npx tsc && npx tsc -p test
+npx vitest run test/managed-rules.test.ts test/managed.test.ts test/managed-provider.test.ts test/managed-admission.test.ts
+python3 startup-budget.py
+```
+
+The opt-in smoke makes one real call to Workers AI, billed to the wrangler login of the machine running it, at most the printed hold:
+
+```sh
+MANAGED_SMOKE=1 npx vitest run --config vitest.smoke.config.mts
+```

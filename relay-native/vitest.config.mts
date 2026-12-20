@@ -9,10 +9,12 @@ import { defineConfig } from "vitest/config";
 // lane's migration that clashes with another's fails here first.
 export default defineConfig(async () => {
 	await import("./build-mcp.mjs"); // /mcp loads the server from its build (wrangler builds it for dev and deploy)
+	await import("./build-managed.mjs"); // the Managed object loads its behaviour from its build
 	await import("./stamp-build.mjs"); // /health reports the commit it stamps
 	const migrations = await readD1Migrations(path.join(import.meta.dirname, "migrations"));
 	return {
-		plugins: [cloudflareTest({ wrangler: { configPath: "./wrangler.jsonc" }, miniflare: { bindings: { TEST_MIGRATIONS: migrations } } })],
-		test: { setupFiles: ["./test/setup.ts"] },
+		plugins: [cloudflareTest({ wrangler: { configPath: "./wrangler.jsonc" }, miniflare: { bindings: { TEST_MIGRATIONS: migrations, MANAGED_ENABLED: "1" } } })],
+		// test/smoke is the opt-in provider smoke (vitest.smoke.config.mts), run by hand.
+		test: { setupFiles: ["./test/setup.ts"], exclude: ["**/node_modules/**", "test/smoke/**"] },
 	};
 });

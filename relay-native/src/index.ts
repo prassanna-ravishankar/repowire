@@ -7,6 +7,7 @@ import { apiRoutes } from "./api/routes";
 import { dashboardRoutes } from "./dashboard/routes";
 import { RegistryUnavailable } from "./keys";
 import { Limiter } from "./limiter";
+import { Managed } from "./managed/object";
 import { mcpRoutes } from "./mcp/routes";
 import { oauthRoutes } from "./oauth/routes";
 import { pushRoutes } from "./push/routes";
@@ -22,7 +23,7 @@ import { holdsCapability, logRequest } from "./reqlog";
 
 // Only handlers and Durable Object classes may be exported from here: workerd
 // takes every export as an entrypoint.
-export { Bell, Limiter, Tenant };
+export { Bell, Limiter, Managed, Tenant };
 
 const ROUTES: Route[] = [
 	// Which build answers (#1501): the commit it was built from, and the
