@@ -32,8 +32,7 @@
       // Lane B: wakes a pairing's long-polls, one object per pairing (src/api/bell.ts).
       { "name": "BELL", "class_name": "Bell" },
       // Managed: the hosted machine, one object per tenant (src/managed). Dev
-      // and shadow only: production has no binding and no MANAGED_ENABLED, so
-      // the class is exported there but never reached.
+      // and shadow only: production instead binds a separate Worker.
       { "name": "MANAGED", "class_name": "Managed" }
     ]
   },
@@ -75,7 +74,8 @@
       // of its own (another host reaching production's data).
       "preview_urls": false,
       "vars": {
-        "OAUTH_ISSUER": "https://relay.repowire.io"
+        "OAUTH_ISSUER": "https://relay.repowire.io",
+        "MANAGED_ENABLED": "owner"
       },
       // Not inherited either: request log lines carry the deployed version.
       "version_metadata": { "binding": "CF_VERSION_METADATA" },
@@ -83,7 +83,8 @@
         "bindings": [
           { "name": "TENANT", "class_name": "Tenant" },
           { "name": "LIMITER", "class_name": "Limiter" },
-          { "name": "BELL", "class_name": "Bell" }
+          { "name": "BELL", "class_name": "Bell" },
+          { "name": "MANAGED", "class_name": "Managed", "script_name": "repowire-managed" }
         ]
       },
       "migrations": [

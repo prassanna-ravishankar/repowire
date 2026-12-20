@@ -21,6 +21,7 @@ import { type KeyState, RegistryUnavailable, keyStates } from "./keys";
 import { byteLength, goError, goJSON, goMarshal, rfc3339Nano } from "./wire";
 import { encodeQuery, parseQuery } from "./tunnel/query";
 import type { Agent, AgentSpec, Managed, Settled } from "./managed/object";
+import { pilotOwner } from "./managed/owner";
 import { MANAGED, ManagedSwitch } from "./managed/switch";
 
 // The Go relay's default tunnel deadline (relayserver tunnelDeadline), and
@@ -113,6 +114,7 @@ export class Tenant extends DurableObject<Env> {
 	private tunnelTimeoutMs = TUNNEL_TIMEOUT_MS;
 	private homes!: HomeStore; // unset while held
 	// Whether this tenant has the managed machine on (src/managed). Unset while held.
+	private readonly pilotSince = Date.now();
 	private managed!: ManagedSwitch;
 
 	constructor(ctx: DurableObjectState, env: Env) {
@@ -883,11 +885,15 @@ export class Tenant extends DurableObject<Env> {
 		return { status: typeof response.status === "number" ? Math.trunc(response.status) : 200, body: passBody(stringValue(response.body)) };
 	}
 
-	// ---- the managed machine (src/managed). On only by the fixture RPCs
-	// below this round; no route of the Worker reaches them.
+	// ---- the managed machine (src/managed). Owner mode is independent of
+	// the fixture RPCs. No request can set the allowlist.
 
 	private managedOn(): boolean {
-		return this.env.MANAGED_ENABLED === "1" && !!this.env.MANAGED && this.managed.on();
+		if (!this.env.MANAGED) return false;
+		if (this.env.MANAGED_ENABLED === "owner") {
+			return pilotOwner(this.env.MANAGED_OWNER, this.ctx.id.name) && !this.connected(MANAGED);
+		}
+		return this.env.MANAGED_ENABLED === "1" && this.managed.on();
 	}
 
 	// managedStub is this tenant's Managed object; only after managedOn.
@@ -898,7 +904,7 @@ export class Tenant extends DurableObject<Env> {
 
 	// managedDescriptor is the hosted machine as a GET /api/v1/machines row.
 	private managedDescriptor(): Record<string, unknown> {
-		return { id: MANAGED, owner: ownerOf(this.ctx.id), kind: MANAGED, backends: [MANAGED], capabilities: {}, home: false, connected_at: rfc3339Nano(this.managed.since()) };
+		return { id: MANAGED, owner: ownerOf(this.ctx.id), kind: MANAGED, backends: [MANAGED], capabilities: {}, home: false, connected_at: rfc3339Nano(this.env.MANAGED_ENABLED === "owner" ? this.pilotSince : this.managed.since()) };
 	}
 
 	// managedSet turns the managed machine on or off for this tenant. On is
@@ -906,7 +912,7 @@ export class Tenant extends DurableObject<Env> {
 	// name under it, and its requests would go to the hosted machine.
 	async managedSet(on: boolean): Promise<{ status: number; detail?: string }> {
 		this.refuseHeld();
-		if (on && this.env.MANAGED_ENABLED !== "1") return { status: 503, detail: "managed is not configured on this relay" };
+		if (this.env.MANAGED_ENABLED !== "1") return { status: 503, detail: "managed is not configured on this relay" };
 		if (on && this.connected(MANAGED)) return { status: 409, detail: `a machine is connected as ${MANAGED}; rename it first` };
 		this.managed.set(on);
 		return { status: 200 };
@@ -914,7 +920,7 @@ export class Tenant extends DurableObject<Env> {
 
 	async managedCreateAgent(spec: AgentSpec): Promise<{ status: number; agent?: Agent; detail?: string }> {
 		this.refuseHeld();
-		if (!this.managedOn()) return { status: 503, detail: "managed is off for this account" };
+		if (this.env.MANAGED_ENABLED !== "1" || !this.managedOn()) return { status: 503, detail: "managed is off for this account" };
 		return this.managedStub().createAgent(spec);
 	}
 
