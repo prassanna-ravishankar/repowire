@@ -13,6 +13,21 @@ export const LIMITS = {
 };
 export type Limits = typeof LIMITS;
 
+// Admission rate (rate.ts): a bucket refills one token every everyMs up to
+// burst. They bound how fast records grow, before any row is written.
+export interface Bucket {
+	burst: number;
+	everyMs: number;
+}
+export const RATE = {
+	// New requests (ask or notify) for the tenant's agents, all sources together.
+	owner: { burst: 30, everyMs: 2_000 } as Bucket, // 30 a minute sustained
+	// New requests from one source peer.
+	source: { burst: 10, everyMs: 6_000 } as Bucket, // 10 a minute sustained
+	// Fences one source may leave by reading ids that never arrived.
+	fences: { burst: 20, everyMs: 3_000 } as Bucket, // 20 a minute sustained
+};
+
 export const utcDay = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 export const utcMonthStart = (day: string) => `${day.slice(0, 7)}-01`;
 

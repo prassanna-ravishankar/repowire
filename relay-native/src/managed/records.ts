@@ -68,8 +68,10 @@ export class Records {
 
 	// create records a request before dispatch. A fence for the id answers
 	// not_delivered; a known id answers its record, created=false; the same
-	// id with a different envelope is a conflict.
-	create(record: Envelope): { conflict: true } | { record: Inbound; created: boolean } {
+	// id with a different envelope is a conflict. A new id passes `admit`
+	// first, in the same step: a refusal (rate) writes nothing, and a retry
+	// of a known id never spends admission.
+	create(record: Envelope, admit: () => string | null): { conflict: true } | { refused: string } | { record: Inbound; created: boolean } {
 		return this.storage.transactionSync(() => {
 			const fence = this.sql.exec("SELECT 1 FROM remote_fences WHERE id = ? AND from_machine = ?", record.id, record.from_machine).toArray()[0];
 			if (fence) return { record: fenced(record.id, record.from_machine, record.from_peer, record.created_at), created: false };
@@ -78,6 +80,8 @@ export class Records {
 				const same = (["kind", "from_machine", "from_peer", "from_name", "from_circle", "to_agent", "text"] as const).every((k) => known[k] === record[k]);
 				return same ? { record: known, created: false } : { conflict: true as const };
 			}
+			const refused = admit();
+			if (refused) return { refused };
 			this.sql.exec(
 				`INSERT INTO remote_inbound (id, kind, from_machine, from_peer, from_name, from_circle, to_agent, text, created_at, state)
 				 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'dispatching')`,
@@ -98,18 +102,26 @@ export class Records {
 	// read is the recorded origin reading its request. Another origin is
 	// not_found. An unknown id inside the create horizon is fenced, so a late
 	// create of it can no longer run; one past the horizon may have existed
-	// and been pruned, so it is expired.
-	read(id: string, fromMachine: string, fromPeer: string, createdAt: number, horizon: number): Inbound | "not_found" | "expired" {
+	// and been pruned, so it is expired. A new fence passes `admit` first,
+	// in the same step: refused, nothing is written and the read is refused.
+	read(id: string, fromMachine: string, fromPeer: string, createdAt: number, horizon: number, admit: () => string | null): Inbound | "not_found" | "expired" | { refused: string } {
 		return this.storage.transactionSync(() => {
 			const known = this.get(id);
 			if (known) return known.from_machine === fromMachine && known.from_peer === fromPeer ? known : "not_found";
 			const fence = this.sql.exec("SELECT from_peer FROM remote_fences WHERE id = ? AND from_machine = ?", id, fromMachine).toArray()[0];
 			if (!fence) {
 				if (createdAt < horizon) return "expired";
+				const refused = admit();
+				if (refused) return { refused };
 				this.sql.exec("INSERT INTO remote_fences (id, from_machine, from_peer, created_at) VALUES (?, ?, ?, ?)", id, fromMachine, fromPeer, createdAt);
 			} else if (fence.from_peer !== fromPeer) return "not_found";
 			return fenced(id, fromMachine, fromPeer, createdAt);
 		});
+	}
+
+	// unsettled counts the records without a result: in dispatch or running.
+	unsettled(): number {
+		return Number(this.sql.exec("SELECT COUNT(*) AS n FROM remote_inbound WHERE state != 'settled'").one().n);
 	}
 
 	// stuck is every record left mid-dispatch: recorded, but the step that

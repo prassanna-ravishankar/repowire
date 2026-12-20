@@ -20,9 +20,11 @@ import { goMarshal } from "../wire";
 import { LEDGER_SCHEMA, Ledger, type Totals } from "./ledger";
 import { LIMITS } from "./limits";
 import { HUMAN_CIRCLE, type Kind, MANAGED, type Principal, framed, idTime, kindOf, principal, remoteResult, sharedCircle } from "./protocol";
-import { type Inbound, RECORDS_SCHEMA, Records } from "./records";
 import { type AiBinding, workersAI } from "./provider";
 import { providerRuntime } from "./provider_runtime";
+import { RATE_SCHEMA, Rate, type Taken } from "./rate";
+import { type Inbound, RECORDS_SCHEMA, Records } from "./records";
+import { Retention } from "./retention";
 import { type RunResult, type Runtime, noProviderRuntime } from "./runtime";
 
 // The daemon's windows (hub/remote.go): how old an id may be at create, how
@@ -80,6 +82,8 @@ export class ManagedImpl {
 	runtime: Runtime;
 	private records: Records;
 	private ledger: Ledger;
+	private rate: Rate;
+	private retention: Retention;
 	// Reads waiting on an ask's end, by id. Memory only: a read in flight
 	// keeps the object awake, and a run's end wakes it.
 	private waiters = new Map<string, Set<() => void>>();
@@ -94,9 +98,11 @@ export class ManagedImpl {
 	) {
 		// The object exists only once its Tenant turned managed on, so its
 		// tables are made on its first wake.
-		ctx.storage.sql.exec(AGENTS_SCHEMA + RECORDS_SCHEMA + LEDGER_SCHEMA);
+		ctx.storage.sql.exec(AGENTS_SCHEMA + RECORDS_SCHEMA + LEDGER_SCHEMA + RATE_SCHEMA);
 		this.records = new Records(ctx.storage.sql, ctx.storage);
 		this.ledger = new Ledger(ctx.storage.sql);
+		this.rate = new Rate(ctx.storage.sql);
+		this.retention = new Retention(ctx.storage.sql, ctx.storage.kv);
 		this.runtime = runtimeFor(env);
 		this.recover();
 	}
@@ -124,6 +130,19 @@ export class ManagedImpl {
 
 	private settledOf(id: string, reason: string, reply: string | null): Settled & { from_machine: string } {
 		return { id, close_reason: reason, ...(reply !== null ? { reply } : {}), store_epoch: this.records.storeEpoch(), from_machine: this.records.get(id)?.from_machine ?? "" };
+	}
+
+	// housekeeping is what a request carries for the object: the settlements
+	// recovery owes, and a retention sweep when one is due (hourly at most,
+	// bounded, on this request's path; recovery ran before it on the cold
+	// start, so nothing it would keep is still open by mistake).
+	private housekeeping(): void {
+		this.pushOwed();
+		const now = Date.now();
+		if (this.retention.due(now)) {
+			const swept = this.retention.sweep(now);
+			if (Object.keys(swept).length) console.log(`managed: retention swept ${JSON.stringify(swept)}`);
+		}
 	}
 
 	// pushOwed sends the settlements recovery owes, once each, off the
@@ -207,7 +226,7 @@ export class ManagedImpl {
 		}
 		const late = () => Date.now() >= deadline;
 		if (late()) return refuse(504, "the request deadline passed before it was handled; nothing was done");
-		this.pushOwed();
+		this.housekeeping();
 		const nowS = Math.floor(Date.now() / 1000);
 		const epoch = this.records.storeEpoch();
 
@@ -242,18 +261,28 @@ export class ManagedImpl {
 			const target = typeof input.to_peer === "string" ? this.agent(input.to_peer) : null;
 			if (!this.reachable(from, target)) return refuse(404, `no reachable peer ${String(input.to_peer)} for ${from.display_name}`);
 			if (late()) return refuse(504, "the request deadline passed before it was handled; nothing was done");
-			const result = this.records.create({
-				id: input.id as string,
-				kind,
-				from_machine: fromMachine,
-				from_peer: from.peer_id,
-				from_name: from.display_name,
-				from_circle: from.circle,
-				to_agent: target.id,
-				text,
-				created_at: created,
-			});
+			// A new id spends admission in the same step that records it; a
+			// retry of a known id reads its record and spends nothing.
+			let taken: Taken = { ok: true };
+			const result = this.records.create(
+				{
+					id: input.id as string,
+					kind,
+					from_machine: fromMachine,
+					from_peer: from.peer_id,
+					from_name: from.display_name,
+					from_circle: from.circle,
+					to_agent: target.id,
+					text,
+					created_at: created,
+				},
+				() => {
+					taken = this.rate.creates(`${fromMachine}/${from.peer_id}`, Date.now());
+					return taken.ok ? null : "rate_limited";
+				},
+			);
 			if ("conflict" in result) return refuse(409, "request id already used for a different request");
+			if ("refused" in result) return rateLimited(taken);
 			const record = result.created ? this.dispatch(result.record, late) : result.record;
 			return answer(200, this.receipt(record, target.display_name, epoch));
 		}
@@ -265,15 +294,24 @@ export class ManagedImpl {
 			if (created === null) return refuse(400, "malformed id");
 			const from = input.from as Partial<Principal> | undefined;
 			const asker = typeof from?.peer_id === "string" ? from.peer_id : "";
-			const look = () => this.records.read(id, fromMachine, asker, created, nowS - CREATE_HORIZON_S);
+			// A fence (an unknown id) spends the source's fence admission in the
+			// same step that writes it; a known id spends nothing.
+			let taken: Taken = { ok: true };
+			const look = () =>
+				this.records.read(id, fromMachine, asker, created, nowS - CREATE_HORIZON_S, () => {
+					taken = this.rate.fences(`${fromMachine}/${asker}`, Date.now());
+					return taken.ok ? null : "rate_limited";
+				});
 			let record = look();
 			if (record === "not_found") return refuse(403, "not this origin's request");
 			if (record === "expired") return answer(410, { error: "expired", store_epoch: epoch });
+			if ("refused" in record) return rateLimited(taken);
 			const waitMs = Math.min(Math.max(Number(input.wait) || 0, 0) * 1000, WAIT_CAP_MS, deadline - Date.now() - WAIT_MARGIN_MS);
 			if (record.kind === "ask" && record.state !== "settled" && waitMs > 0) {
 				await this.settledWithin(id, waitMs);
+				// The record is known, so this look reads it and spends nothing.
 				const again = look();
-				if (typeof again !== "string") record = again;
+				if (typeof again !== "string" && !("refused" in again)) record = again;
 			}
 			const target = this.agent(record.to_agent);
 			return answer(200, this.receipt(record, target?.display_name ?? record.to_agent, epoch));
@@ -341,9 +379,11 @@ export class ManagedImpl {
 		}
 		const now = Date.now();
 		const [reason, reply] = remoteResult(result.status, result.reason, result.text);
+		// The record settles with the run, a notify's too (its receipt said
+		// delivered; its end makes the row terminal, so retention may take it).
 		const won = this.ctx.storage.transactionSync(() => {
 			const charged = this.ledger.settle(record.to_agent, record.id, result, now);
-			if (charged && record.kind === "ask") this.records.settle(record.id, reason, reply, now);
+			if (charged) this.records.settle(record.id, reason, reply, now);
 			return charged;
 		});
 		for (const wake of this.waiters.get(record.id) ?? []) wake();
@@ -393,3 +433,11 @@ function answer(status: number, value: unknown): Answer {
 
 // refuse is the daemon's error shape, {"detail": ...}.
 const refuse = (status: number, detail: string): Answer => answer(status, { detail });
+
+// rateLimited is the admission refusal: nothing was recorded, nothing ran;
+// the source may retry after retry_after_s (the daemon treats a 429 at
+// admission as definite and worth a retry).
+const rateLimited = (taken: Taken): Answer => {
+	const after = taken.ok ? 1 : taken.retryAfterS;
+	return answer(429, { detail: `rate limited: retry after ${after} s; nothing was recorded`, error: "rate_limited", retry_after_s: after });
+};

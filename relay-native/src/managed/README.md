@@ -44,12 +44,30 @@ A run's hold is the most its one call can cost: the model's whole context window
 
 Every admitted run is charged exactly once, keyed by `(agent, request id)`; a retried request reads the recorded result and runs nothing.
 
+## Admission rate
+
+Before any row is written, a new request spends a token from two buckets in the object's own storage (`rate.ts`, limits in `RATE`), in the same synchronous step that records it:
+
+| Bucket | Burst | Sustained | Guards |
+| --- | --- | --- | --- |
+| source | 10 | 10 a minute | new asks and notifies from one source peer (machine and peer id) |
+| owner | 30 | 30 a minute | new asks and notifies for the tenant, all sources together |
+| fences | 20 | 20 a minute | fences one source leaves by reading ids that never arrived |
+
+The source's bucket is spent before the tenant's, so one source exhausts its own before it can drain the shared one. A refusal is `429 {error: "rate_limited", retry_after_s}`: nothing was recorded and nothing ran (the daemon's source side treats a 429 at admission as definite and worth a retry). A retry of a recorded id reads its record and spends nothing, so idempotent retries are never rate limited. The buckets are rows, so a cold start keeps the count.
+
+## Retention
+
+Cross-machine records live for the daemon's fixed window, 7 days from the id's time (`retention.ts`, `REMOTE_WINDOW_S`), longer than the 6-day create horizon, so a resend or read-back of an id finds its record for as long as one may come. A read of an id past the window answers `410 expired`; a create of one is refused as stale before any lookup.
+
+The sweep is lazy: a request runs it when one is due, at most once an hour, in bounded batches (20 statements of 500 rows), so no request waits long and a backlog is taken in parts. Past the window it deletes settled records, fences, ended runs (by start time, with their record) and the usage events that deduplicated their charges. It never touches a run still working or a record not yet settled; on a cold start, recovery ends those before the first sweep. Daily usage rollups (the budgets' history), the agents and the store epoch stay. A notify's record settles when its run ends, so it is terminal by the time the window passes.
+
 ## Checks
 
 ```sh
 cd relay-native
 npx tsc && npx tsc -p test
-npx vitest run test/managed-rules.test.ts test/managed.test.ts test/managed-provider.test.ts
+npx vitest run test/managed-rules.test.ts test/managed.test.ts test/managed-provider.test.ts test/managed-admission.test.ts
 python3 startup-budget.py
 ```
 
