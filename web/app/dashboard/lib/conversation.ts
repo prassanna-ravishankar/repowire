@@ -458,7 +458,7 @@ export interface SendResult {
   error?: string;
 }
 
-function newKey(): string {
+export function newSendKey(): string {
   try {
     if (typeof crypto !== "undefined" && "randomUUID" in crypto) return crypto.randomUUID();
   } catch {
@@ -471,8 +471,8 @@ function newKey(): string {
  * Sends one message as the human. A network failure is retried once with the
  * same idempotency key, so the daemon sends it at most once.
  */
-export async function sendConversation(apiBase: string, body: SendBody): Promise<SendResult> {
-  const payload = { ...body, idempotency_key: newKey(), surface: DASHBOARD_SURFACE };
+export async function sendConversation(apiBase: string, body: SendBody, key = newSendKey()): Promise<SendResult> {
+  const payload = { ...body, idempotency_key: key, surface: DASHBOARD_SURFACE };
   for (let attempt = 0; attempt < 2; attempt++) {
     let res: Response;
     try {

@@ -17,6 +17,7 @@ import { useSticky } from "../lib/sticky";
 import { Dot, EmptyState } from "../../ui";
 import { JumpToEnd } from "./JumpToEnd";
 import { isMac } from "./CommandPalette";
+import { useOutbox, useRecipientQueue, type RecipientQueue } from "./Outbox";
 import { MessageRow } from "./MessageRow";
 import { Composer, newestOpenAsk } from "./Composer";
 import { peerTone } from "./AgentView";
@@ -129,6 +130,8 @@ export function ChatView({
   switcherSignal?: number;
 }) {
   const current = agents.find((a) => a.peer === peer);
+  const remote = current?.row?.remote;
+  const queue = useRecipientQueue(apiBase, scopeKey, remote?.peer_id ?? peer, remote?.machine ?? current?.live?.readOn);
   const all = totals(rows);
   // What waits in the other agents: their asks, else (nothing needing you) their unread.
   const elsewhere = {
@@ -152,7 +155,7 @@ export function ChatView({
           <EmptyState icon={<Loader2 className="h-5 w-5 animate-spin" />} title="Loading">Reading the conversation</EmptyState>
         </div>
       ) : peer ? (
-        <Conversation key={`${scopeKey}|${peer}`} apiBase={apiBase} peer={peer} agent={current} signal={signal} onMarkRead={onMarkRead} scopeKey={scopeKey} onOpenTurn={current?.live && onOpenAgent ? (turn) => onOpenAgent(peer, turn) : undefined} />
+        <Conversation key={queue.key} queue={queue} apiBase={apiBase} peer={peer} agent={current} signal={signal} onMarkRead={onMarkRead} scopeKey={scopeKey} onOpenTurn={current?.live && onOpenAgent ? (turn) => onOpenAgent(peer, turn) : undefined} />
       ) : (
         <div className="flex-1">
           <EmptyState icon={<MessageSquare className="h-5 w-5" />} title="No agents yet">
@@ -164,21 +167,20 @@ export function ChatView({
   );
 }
 
-function Conversation({ apiBase, peer, agent, signal, onMarkRead, scopeKey, onOpenTurn }: { apiBase: string; peer: string; agent?: ChatAgent; signal: number; onMarkRead: (id: string) => void; scopeKey: string; onOpenTurn?: (turn: AgentTurn) => void }) {
+function Conversation({ queue, apiBase, peer, agent, signal, onMarkRead, scopeKey, onOpenTurn }: { queue: RecipientQueue; apiBase: string; peer: string; agent?: ChatAgent; signal: number; onMarkRead: (id: string) => void; scopeKey: string; onOpenTurn?: (turn: AgentTurn) => void }) {
   const nameOf = useNameOf();
   const handleOf = useHandleOf();
-  const conv = useConversation(apiBase, peer, signal, scopeKey);
+  const conv = useConversation(apiBase, peer, signal + queue.revision, scopeKey);
+  const outbox = useOutbox(apiBase, queue, conv.items);
   const earlier = useEarlierAsks(apiBase, peer, conv.openAsks, conv.items, scopeKey);
   const [replyTo, setReplyTo] = useState<ConvItem | null>(null);
-  // Bumped on each send: the thread goes to the end and follows it there.
-  const [sent, setSent] = useState(0);
+
   const party = rowParty(agent, peer);
   return (
     <>
-      <Thread apiBase={apiBase} items={conv.items} loading={conv.loading} error={conv.error} hasOlder={conv.hasOlder} loadingOlder={conv.loadingOlder} onLoadOlder={conv.loadOlder} onMarkRead={onMarkRead} onReply={setReplyTo} onOpenTurn={onOpenTurn} followSignal={sent} />
+      <Thread apiBase={apiBase} items={conv.items} loading={conv.loading} error={conv.error} hasOlder={conv.hasOlder} loadingOlder={conv.loadingOlder} onLoadOlder={conv.loadOlder} onMarkRead={onMarkRead} onReply={setReplyTo} onOpenTurn={onOpenTurn} bubbles={outbox.bubbles} />
       {earlier.length > 0 && <EarlierAsks items={earlier} apiBase={apiBase} onReply={setReplyTo} />}
       <Composer
-        apiBase={apiBase}
         peer={peer}
         to={agent?.row ? sendAddress(agent.row.peer, { remote: agent.row.remote }) : agent?.live ? sendAddress(peer, { address: agent.live.address }) : peer}
         peerName={nameOf(party)}
@@ -186,7 +188,7 @@ function Conversation({ apiBase, peer, agent, signal, onMarkRead, scopeKey, onOp
         openAsk={newestOpenAsk(conv.openAsks, peer)}
         replyTo={replyTo}
         onClearReply={() => setReplyTo(null)}
-        onSent={() => setSent((n) => n + 1)}
+        outbox={outbox}
       />
     </>
   );
@@ -378,7 +380,7 @@ function Thread({
   onMarkRead,
   onReply,
   onOpenTurn,
-  followSignal,
+  bubbles,
 }: {
   apiBase: string;
   items: ConvItem[];
@@ -391,19 +393,17 @@ function Thread({
   onReply: (item: ConvItem) => void;
   /** Open the agent's work at a turn (its summary line); absent for an agent not listed live. */
   onOpenTurn?: (turn: AgentTurn) => void;
-  followSignal: number;
+  bubbles: ReturnType<typeof useOutbox>["bubbles"];
 }) {
   const shown = useMemo(() => items.filter((item) => item.kind !== "activity"), [items]);
   const ids = useMemo(() => shown.map((item) => item.id), [shown]);
   // The human's own items never count as new: sending one jumps instead.
   const mine = useMemo(() => new Set(shown.filter(fromHuman).map((item) => item.id)), [shown]);
   const { scroller, content, atEnd, unseen, jump, keep, onScroll } = useSticky(ids, (id) => mine.has(id));
-  const followed = useRef(followSignal);
+  const lastSend = bubbles.at(-1)?.key;
   useEffect(() => {
-    if (followSignal === followed.current) return;
-    followed.current = followSignal;
-    jump();
-  }, [followSignal, jump]);
+    if (lastSend) jump();
+  }, [lastSend, jump]);
   const loadOlder = () => {
     keep();
     void onLoadOlder();
@@ -421,11 +421,12 @@ function Thread({
     [onMarkRead],
   );
 
+  const empty = shown.length === 0 && bubbles.length === 0;
   let body: ReactNode;
-  if (error === HOME_OFFLINE && shown.length === 0) body = <div data-testid="conversation-home-offline" />;
-  else if (error && shown.length === 0) body = <EmptyState icon={<X className="h-5 w-5" />} title="Conversation unavailable">{error}</EmptyState>;
-  else if (loading && shown.length === 0) body = <EmptyState icon={<Loader2 className="h-5 w-5 animate-spin" />} title="Loading">Reading the conversation</EmptyState>;
-  else if (shown.length === 0) body = <EmptyState icon={<MessageSquare className="h-5 w-5" />} title="Nothing here yet">Asks, answers and messages with you land here.</EmptyState>;
+  if (error === HOME_OFFLINE && empty) body = <div data-testid="conversation-home-offline" />;
+  else if (error && empty) body = <EmptyState icon={<X className="h-5 w-5" />} title="Conversation unavailable">{error}</EmptyState>;
+  else if (loading && empty) body = <EmptyState icon={<Loader2 className="h-5 w-5 animate-spin" />} title="Loading">Reading the conversation</EmptyState>;
+  else if (empty) body = <EmptyState icon={<MessageSquare className="h-5 w-5" />} title="Nothing here yet">Asks, answers and messages with you land here.</EmptyState>;
   else
     body = (
       <>
@@ -445,6 +446,7 @@ function Thread({
               </SeenItem>
             );
           })}
+          {bubbles.map(bubble => <li key={bubble.key}>{bubble}</li>)}
         </ol>
       </>
     );
