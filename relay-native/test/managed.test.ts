@@ -416,3 +416,58 @@ describe("a cold start", () => {
 		expect((await managedOf(o).usage("2000-01-01")).runs).toBe(0);
 	});
 });
+
+describe("the managed wait's timer", () => {
+	it("is cleared by the answer, and a late answer after the deadline is dropped", async () => {
+		const o = await owner();
+		const a = await on(o);
+		// Every timer the Tenant sets while it answers, and every one it clears.
+		const timers = { set: 0, cleared: 0 };
+		await runInDurableObject(o.stub, () => {
+			const setT = globalThis.setTimeout;
+			const clearT = globalThis.clearTimeout;
+			globalThis.setTimeout = ((fn: () => void, ms?: number) => {
+				timers.set++;
+				return setT(fn, ms);
+			}) as typeof setTimeout;
+			globalThis.clearTimeout = ((t: Parameters<typeof clearTimeout>[0]) => {
+				if (t !== undefined && t !== null) timers.cleared++;
+				return clearT(t);
+			}) as typeof clearTimeout;
+		});
+		const r = await request(a, "/remote/peers", { from: alpha });
+		expect(r.status).toBe(200);
+		expect(timers.set).toBeGreaterThan(0);
+		expect(timers.cleared).toBe(timers.set); // the deadline timer did not outlive the answer
+		await inside(o, (t) => expect(t.pending.size).toBe(0));
+		// An answer after the deadline: 504 first, and when it comes it finds
+		// no entry and is dropped. A call that fails at once: 502, no entry
+		// left, no timer left.
+		type Stubbed = { managedStub: () => unknown; machineDeadlineMs: number };
+		await runInDurableObject(o.stub, (t: Tenant) => {
+			const stubbed = t as unknown as Stubbed;
+			stubbed.machineDeadlineMs = 200;
+			stubbed.managedStub = () => ({
+				remote: () => new Promise((resolve) => setTimeout(() => resolve({ status: 200, body: new Uint8Array() }), 500)),
+			});
+		});
+		timers.set = timers.cleared = 0;
+		expect(await request(a, "/remote/peers", { from: alpha })).toEqual({ status: 504, body: { detail: "machine did not respond in time" } });
+		await inside(o, (t) => expect(t.pending.size).toBe(0));
+		await scheduler.wait(600); // the late answer lands on no entry
+		await inside(o, (t) => expect(t.pending.size).toBe(0));
+		await runInDurableObject(o.stub, (t: Tenant) => {
+			(t as unknown as Stubbed).managedStub = () => {
+				throw new Error("no binding");
+			};
+		});
+		timers.set = timers.cleared = 0;
+		expect(await request(a, "/remote/peers", { from: alpha })).toEqual({ status: 502, body: { detail: "managed machine failed" } });
+		expect(timers.cleared).toBe(timers.set);
+		await inside(o, (t) => expect(t.pending.size).toBe(0));
+		await runInDurableObject(o.stub, (t: Tenant) => {
+			delete (t as unknown as Partial<Stubbed>).managedStub;
+		});
+		expect((await request(a, "/remote/peers", { from: alpha })).status).toBe(200);
+	});
+});

@@ -835,21 +835,26 @@ export class Tenant extends DurableObject<Env> {
 			const bytes = decodeBody(body);
 			body = "";
 			// The wait is a pending entry under the relay id, as a daemon's
-			// is: the source going away resolves it (dropWork), and the
-			// deadline does; whichever comes first answers, and the hold on
-			// the body budget ends with the answer.
+			// is, and everything ends it through that entry's resolver: the
+			// answer, a failure, the source going away (dropWork) and the
+			// deadline. The resolver clears the deadline's timer, so no answer
+			// leaves a timer standing; an answer after the entry is gone (the
+			// deadline passed, or the source left) is dropped.
 			const ended = replyBy(deadline - Date.now(), (resolve) => this.pending.set(id, { conn: MANAGED, resolve }));
 			sent(id);
-			const asked = this.managedStub()
-				.remote(from, method, route, bytes, deadline)
-				.then(
-					(a): Frame => ({ type: proto.RelayHTTPResponse, status: a.status, body: encodeBody(a.body) }),
-					(e): Frame => {
-						console.error(`relay: managed machine failed a ${route} from ${from}: ${e}`);
-						return { type: "managed_failed" };
-					},
-				);
-			const response = await Promise.race([asked, ended]);
+			const settle = (frame: Frame) => this.pending.get(id)?.resolve(frame);
+			const failed = (e: unknown): void => {
+				console.error(`relay: managed machine failed a ${route} from ${from}: ${e}`);
+				settle({ type: "managed_failed" });
+			};
+			try {
+				this.managedStub()
+					.remote(from, method, route, bytes, deadline)
+					.then((a) => settle({ type: proto.RelayHTTPResponse, status: a.status, body: encodeBody(a.body) }), failed);
+			} catch (e) {
+				failed(e);
+			}
+			const response = await ended;
 			this.pending.delete(id);
 			if (response.type === "timeout") return answer(504, "machine did not respond in time");
 			if (response.type === SOURCE_GONE) return answer(502, "source disconnected");
