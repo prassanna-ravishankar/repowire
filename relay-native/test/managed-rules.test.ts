@@ -51,25 +51,26 @@ describe("ids and framing", () => {
 });
 
 describe("admission", () => {
-	const none = { ownerDay: 0, ownerMonth: 0, agentDay: 0, ownerInFlight: 0, agentInFlight: 0 };
+	const none = { ownerDay: 0, ownerMonth: 0, agentDay: 0, ownerHeld: 0, agentHeld: 0, ownerInFlight: 0 };
 
 	it("admits under every cap and names the first cap it would pass", () => {
-		expect(admission(none)).toBeNull();
-		expect(admission({ ...none, ownerDay: LIMITS.ownerUsdPerDay })).toMatch(/^budget_exceeded: owner spent \$2\.00 of \$2\.00/);
-		expect(admission({ ...none, ownerMonth: LIMITS.ownerUsdPerMonth })).toMatch(/^budget_exceeded: owner this month/);
-		expect(admission({ ...none, agentDay: LIMITS.agentUsdPerDay })).toMatch(/^budget_exceeded: agent spent/);
+		expect(admission(none, 0)).toBeNull();
+		expect(admission(none, 0.01)).toBeNull();
+		expect(admission({ ...none, ownerDay: LIMITS.ownerUsdPerDay }, 0.01)).toMatch(/^budget_exceeded: owner spent or holds \$2\.00 of \$2\.00/);
+		expect(admission({ ...none, ownerMonth: LIMITS.ownerUsdPerMonth }, 0.01)).toMatch(/^budget_exceeded: owner this month/);
+		expect(admission({ ...none, agentDay: LIMITS.agentUsdPerDay }, 0.01)).toMatch(/^budget_exceeded: agent spent or holds/);
 	});
 
-	it("counts a run in flight at its reserve, so a burst cannot pass a cap", () => {
-		// $1.90 spent: one more run's reserve fits, a second's does not.
-		expect(admission({ ...none, ownerDay: 1.9, ownerInFlight: 1 })).toBeNull();
-		expect(admission({ ...none, ownerDay: 1.9, ownerInFlight: 2 })).toMatch(/^budget_exceeded: owner/);
-		expect(admission({ ...none, agentDay: 0.9, agentInFlight: 1 })).toBeNull();
-		expect(admission({ ...none, agentDay: 0.9, agentInFlight: 2 })).toMatch(/^budget_exceeded: agent/);
+	it("counts the holds of runs in flight and this run's own, so a burst cannot pass a cap", () => {
+		// $1.90 spent, $0.05 held: a $0.05 hold fits exactly, $0.06 does not.
+		expect(admission({ ...none, ownerDay: 1.9, ownerHeld: 0.05, ownerInFlight: 1 }, 0.05)).toBeNull();
+		expect(admission({ ...none, ownerDay: 1.9, ownerHeld: 0.05, ownerInFlight: 1 }, 0.06)).toMatch(/^budget_exceeded: owner/);
+		expect(admission({ ...none, agentDay: 0.9, agentHeld: 0.05, ownerInFlight: 1 }, 0.05)).toBeNull();
+		expect(admission({ ...none, agentDay: 0.9, agentHeld: 0.05, ownerInFlight: 1 }, 0.06)).toMatch(/^budget_exceeded: agent/);
 	});
 
 	it("caps runs in flight for the owner", () => {
-		expect(admission({ ...none, ownerInFlight: LIMITS.runsInFlight - 1 })).toBeNull();
-		expect(admission({ ...none, ownerInFlight: LIMITS.runsInFlight })).toMatch(/^busy: 4 runs in flight/);
+		expect(admission({ ...none, ownerInFlight: LIMITS.runsInFlight - 1 }, 0)).toBeNull();
+		expect(admission({ ...none, ownerInFlight: LIMITS.runsInFlight }, 0)).toMatch(/^busy: 4 runs in flight/);
 	});
 });

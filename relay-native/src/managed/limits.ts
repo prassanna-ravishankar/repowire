@@ -6,11 +6,7 @@ export const LIMITS = {
 	ownerUsdPerDay: 2,
 	ownerUsdPerMonth: 20,
 	agentUsdPerDay: 1,
-	// A run admitted counts this much until it settles, so runs admitted
-	// together cannot take the budget past its cap by more than what a run
-	// costs above its reserve. A run's real cost replaces it at settle.
-	reserveUsdPerRun: 0.05,
-	// Runs an owner may have in flight at once: the most a burst can reserve.
+	// Runs an owner may have in flight at once.
 	runsInFlight: 4,
 	// Model requests one run may make, for a runtime that makes them.
 	stepsPerRun: 24,
@@ -24,20 +20,26 @@ export interface Spent {
 	ownerDay: number;
 	ownerMonth: number;
 	agentDay: number;
-	// Runs in flight for the owner and for the agent, each reserved.
+	// The holds of runs in flight: what each may cost at most, persisted at
+	// admission, for the owner and for the agent.
+	ownerHeld: number;
+	agentHeld: number;
 	ownerInFlight: number;
-	agentInFlight: number;
 }
 
-// admission is the refusal for a new run, or null when it may start. Spent
-// money and reserved runs count together against each cap.
-export function admission(spent: Spent, limits: Limits = LIMITS): string | null {
+// admission is the refusal for a new run whose hold is `hold` dollars, or
+// null when it may start. Money spent, money held by runs in flight and this
+// run's hold count together against each cap, so a burst admitted together
+// cannot pass a cap, and a run that ends with its outcome unknown is charged
+// its hold rather than freeing it. A cap reached admits nothing, whatever
+// the hold.
+export function admission(spent: Spent, hold: number, limits: Limits = LIMITS): string | null {
 	if (spent.ownerInFlight >= limits.runsInFlight) return `busy: ${spent.ownerInFlight} runs in flight, the most allowed`;
-	const reserve = limits.reserveUsdPerRun;
-	const owner = spent.ownerDay + spent.ownerInFlight * reserve;
-	const month = spent.ownerMonth + spent.ownerInFlight * reserve;
-	const agent = spent.agentDay + spent.agentInFlight * reserve;
 	const over = (label: string, used: number, cap: number, resets: string) =>
-		used + reserve > cap ? `budget_exceeded: ${label} spent $${used.toFixed(2)} of $${cap.toFixed(2)}; resets ${resets}` : null;
-	return over("owner", owner, limits.ownerUsdPerDay, "00:00 UTC") ?? over("owner this month", month, limits.ownerUsdPerMonth, "on the 1st (UTC)") ?? over("agent", agent, limits.agentUsdPerDay, "00:00 UTC");
+		used >= cap || used + hold > cap ? `budget_exceeded: ${label} spent or holds $${used.toFixed(2)} of $${cap.toFixed(2)}; resets ${resets}` : null;
+	return (
+		over("owner", spent.ownerDay + spent.ownerHeld, limits.ownerUsdPerDay, "00:00 UTC") ??
+		over("owner this month", spent.ownerMonth + spent.ownerHeld, limits.ownerUsdPerMonth, "on the 1st (UTC)") ??
+		over("agent", spent.agentDay + spent.agentHeld, limits.agentUsdPerDay, "00:00 UTC")
+	);
 }

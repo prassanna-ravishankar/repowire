@@ -14,6 +14,7 @@ export default defineConfig(async () => {
 	const migrations = await readD1Migrations(path.join(import.meta.dirname, "migrations"));
 	return {
 		plugins: [cloudflareTest({ wrangler: { configPath: "./wrangler.jsonc" }, miniflare: { bindings: { TEST_MIGRATIONS: migrations, MANAGED_ENABLED: "1" } } })],
-		test: { setupFiles: ["./test/setup.ts"] },
+		// test/smoke is the opt-in provider smoke (vitest.smoke.config.mts), run by hand.
+		test: { setupFiles: ["./test/setup.ts"], exclude: ["**/node_modules/**", "test/smoke/**"] },
 	};
 });

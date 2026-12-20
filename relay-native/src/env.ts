@@ -35,4 +35,7 @@ export interface Env extends PushEnv {
 	// ---- managed (src/managed): the hosted machine, off unless both are set ----
 	MANAGED?: DurableObjectNamespace<Managed>; // one per tenant, by the tenant's name; no binding in production
 	MANAGED_ENABLED?: string; // "1": a tenant may have managed on (unset in every deployed env)
+	MANAGED_PROVIDER?: string; // "workers-ai": runs go to the AI binding; unset: every run is refused (no_provider)
+	MANAGED_MODEL?: string; // a Workers AI model id priced in src/managed/provider.ts; unset: its default
+	AI?: unknown; // the Workers AI binding ("ai": {"binding": "AI"}); not bound in any env in this repo, see src/managed/README.md
 }

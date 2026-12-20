@@ -8,84 +8,11 @@ import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import type { Env } from "../src/env";
 import type { Managed } from "../src/managed/object";
-import type { Runtime } from "../src/managed/runtime";
+import { echoRuntime } from "../src/managed/runtime";
 import * as proto from "../src/proto.gen";
 import type { Tenant } from "../src/tenant";
-import { type Daemon, type Owner, call, dial, hello, owner, waitFor } from "./daemon";
-
-const bindings = env as unknown as Env;
-const managedOf = (o: Owner) => bindings.MANAGED!.getByName(o.tenant);
-const hex32 = () => [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join("");
-const askId = (at = Math.floor(Date.now() / 1000)) => `ask-${at}-${hex32()}`;
-const notifyId = () => `notif-${Math.floor(Date.now() / 1000)}-${hex32()}`;
-const alpha = { peer_id: "peer-alpha", display_name: "alpha-agent", circle: "research" };
-const human = { peer_id: "repow-human", display_name: "human", circle: "@human" };
-
-type Reply = { status: number; body: Record<string, unknown> };
-type Internals = { pending: Map<string, unknown>; work: Map<string, unknown>; budget: { inUse: number } };
-const inside = (o: Owner, fn: (t: Internals) => void) => runInDurableObject(o.stub, (t: Tenant) => fn(t as unknown as Internals));
-// restart drops the Managed object's loaded behaviour, so its next call
-// builds a fresh instance over the same storage: a cold start.
-const restart = (o: Owner) => runInDurableObject(managedOf(o), (m: Managed) => {
-	(m as unknown as { loaded?: unknown }).loaded = undefined;
-});
-const hanging = () => {
-	let finish!: () => void;
-	const gate = new Promise<void>((resolve) => (finish = resolve));
-	const runtime: Runtime = { async run() { await gate; return { status: "done", reason: null, text: "late", usage: { tokensIn: 0, tokensOut: 0, costUsd: 0 } }; } };
-	return { runtime, finish };
-};
-
-// request sends one machine_request from d to managed and waits for its answer.
-async function request(d: Daemon, path: string, body: unknown, machine = "managed"): Promise<Reply> {
-	const id = "r-" + hex32();
-	const before = d.frames.length;
-	d.ws.send(JSON.stringify({ type: "machine_request", id, machine, method: "POST", path, body: btoa(JSON.stringify(body)) }));
-	for (let i = 0; i < 500; i++) {
-		const f = d.frames.slice(before).find((f) => f.type === proto.RelayMachineResponse && f.id === id);
-		if (f) return { status: f.status as number, body: f.body ? (JSON.parse(atob(f.body as string)) as Record<string, unknown>) : {} };
-		await scheduler.wait(10);
-	}
-	throw new Error(`no answer to ${path}`);
-}
-
-// settledPushes answers every remote_request the relay sends d (the managed
-// machine's settlement pushes) with 200, and collects their bodies.
-function settledPushes(d: Daemon): { from: string; path: string; body: Record<string, unknown> }[] {
-	const seen: { from: string; path: string; body: Record<string, unknown> }[] = [];
-	d.ws.addEventListener("message", (e) => {
-		const f = JSON.parse(e.data as string) as Record<string, unknown>;
-		if (f.type !== proto.RelayRemoteRequest) return;
-		seen.push({ from: f.from_machine as string, path: f.path as string, body: JSON.parse(atob(f.body as string)) as Record<string, unknown> });
-		d.ws.send(JSON.stringify({ type: "http_response", request_id: f.request_id, status: 200, body: btoa("{}") }));
-		return undefined;
-	});
-	return seen;
-}
-
-async function until(check: () => boolean, tries = 300): Promise<void> {
-	for (let i = 0; i < tries && !check(); i++) await scheduler.wait(10);
-	expect(check()).toBe(true);
-}
-
-async function epochOf(d: Daemon): Promise<string> {
-	return (await request(d, "/remote/peers", { from: alpha })).body.store_epoch as string;
-}
-
-// on turns managed on for o with one agent in alpha's circle, and dials alpha.
-async function on(o: Owner, agents: { id: string; circle?: string }[] = [{ id: "helper" }]): Promise<Daemon> {
-	expect(await o.stub.managedSet(true)).toEqual({ status: 200 });
-	for (const a of agents) expect((await o.stub.managedCreateAgent({ ...a, circle: a.circle ?? "research" })).status).toBe(201);
-	return dial(o, "alpha", "ia");
-}
-
-function setRuntime(o: Owner, runtime: Runtime): Promise<void> {
-	return runInDurableObject(managedOf(o), async (m: Managed) => {
-		(await m.impl()).runtime = runtime;
-	});
-}
-
-const priced = (costUsd: number, text = "ok"): Runtime => ({ async run() { return { status: "done", reason: null, text, usage: { tokensIn: 10, tokensOut: 5, costUsd } }; } });
+import { type Daemon, call, dial, hello, owner, waitFor } from "./daemon";
+import { alpha, bindings, askId, epochOf, hanging, human, inside, managedOf, notifyId, on, priced, request, restart, setRuntime, settledPushes, until } from "./managed-helpers";
 
 describe("off by default", () => {
 	it("is not listed, cannot be asked, and leaves the name managed to any daemon", async () => {
@@ -174,7 +101,7 @@ describe("an ask", () => {
 		expect(reply).toContain("hello");
 		const read = await request(a, "/remote/asks/" + id, { from: alpha, wait: 0 });
 		expect(read.body).toMatchObject({ id, state: "settled", close_reason: "ack_with_msg", reply, responder: "helper" });
-		expect(await managedOf(o).usage("2000-01-01")).toEqual({ runs: 1, tokens_in: 0, tokens_out: 0, cost_usd: 0 });
+		expect(await managedOf(o).usage("2000-01-01")).toEqual({ runs: 1, tokens_in: 0, tokens_out: 0, cost_usd: 0, estimated_usd: 0 });
 	});
 
 	it("waits for the run on a read, within the relay's deadline", async () => {
@@ -182,7 +109,7 @@ describe("an ask", () => {
 		const a = await on(o);
 		let finish!: () => void;
 		const gate = new Promise<void>((resolve) => (finish = resolve));
-		await setRuntime(o, { async run() { await gate; return { status: "done", reason: null, text: "late", usage: { tokensIn: 0, tokensOut: 0, costUsd: 0 } }; } });
+		await setRuntime(o, { async run() { await gate; return { status: "done", reason: null, text: "late", usage: { tokensIn: 0, tokensOut: 0, costUsd: 0, basis: "reported" } }; } });
 		const id = askId();
 		await request(a, "/remote/ask", { id, from: alpha, to_peer: "helper", text: "x", expected_epoch: await epochOf(a) });
 		await runInDurableObject(o.stub, (t: Tenant) => {
@@ -244,7 +171,7 @@ describe("an ask", () => {
 		for (let i = 0; i < 100 && (await request(a, "/remote/asks/" + id, { from: alpha, wait: 1 })).body.state !== "settled"; i++);
 		expect(await request(a, "/remote/ask", body)).toMatchObject({ body: { state: "settled", close_reason: "ack_with_msg", reply: "ok" } });
 		expect(await request(a, "/remote/ask", { ...body, text: "different" })).toEqual({ status: 409, body: { detail: "request id already used for a different request" } });
-		expect(await managedOf(o).usage("2000-01-01")).toEqual({ runs: 1, tokens_in: 10, tokens_out: 5, cost_usd: 0.25 });
+		expect(await managedOf(o).usage("2000-01-01")).toEqual({ runs: 1, tokens_in: 10, tokens_out: 5, cost_usd: 0.25, estimated_usd: 0 });
 	});
 
 	it("settles unanswered with the error when the runtime fails, never silently", async () => {
@@ -287,7 +214,7 @@ describe("spend", () => {
 		};
 		expect(await ask()).toMatchObject({ close_reason: "ack_with_msg" });
 		expect(await ask()).toMatchObject({ close_reason: "ack_with_msg" });
-		expect(await ask()).toMatchObject({ state: "settled", close_reason: "budget_exceeded: agent spent $1.00 of $1.00; resets 00:00 UTC" });
+		expect(await ask()).toMatchObject({ state: "settled", close_reason: "budget_exceeded: agent spent or holds $1.00 of $1.00; resets 00:00 UTC" });
 		expect(await managedOf(o).usage("2000-01-01")).toMatchObject({ runs: 2, cost_usd: 1 });
 	});
 
@@ -303,7 +230,7 @@ describe("spend", () => {
 				peak = Math.max(peak, ++inFlight);
 				await gate;
 				inFlight--;
-				return { status: "done", reason: null, text: "ok", usage: { tokensIn: 0, tokensOut: 0, costUsd: 0 } };
+				return { status: "done", reason: null, text: "ok", usage: { tokensIn: 0, tokensOut: 0, costUsd: 0, basis: "reported" } };
 			},
 		});
 		const epoch = await epochOf(a);
@@ -368,7 +295,7 @@ describe("the source going away", () => {
 });
 
 describe("a cold start", () => {
-	it("ends the runs an earlier instance left working, frees their slots, charges nothing, and a retry reads the result", async () => {
+	it("ends the runs an earlier instance left working, frees their slots, and a retry reads the result", async () => {
 		const o = await owner();
 		const a = await on(o, [{ id: "h1" }, { id: "h2" }, { id: "h3" }, { id: "h4" }, { id: "h5" }]);
 		const pushes = settledPushes(a);
@@ -380,8 +307,9 @@ describe("a cold start", () => {
 		const fifth = askId();
 		expect((await request(a, "/remote/ask", { id: fifth, from: alpha, to_peer: "h5", text: "t", expected_epoch: epoch })).body).toMatchObject({ close_reason: "busy: 4 runs in flight, the most allowed" });
 		await restart(o);
-		// The next request wakes a fresh instance (echo runtime again), which
-		// has ended the four and owes their settlements to alpha.
+		// Installing echo wakes a fresh instance, which has ended the four and
+		// owes their settlements to alpha.
+		await setRuntime(o, echoRuntime);
 		const retry = await request(a, "/remote/ask", { id: old[0].id, from: alpha, to_peer: "h1", text: "t", expected_epoch: epoch });
 		expect(retry.body).toMatchObject({ state: "settled", close_reason: "interrupted" });
 		await until(() => pushes.length === 4);
@@ -392,8 +320,9 @@ describe("a cold start", () => {
 		const fresh = ["h1", "h2", "h3", "h4"].map((agent) => ({ agent, id: askId() }));
 		for (const { agent, id } of fresh) expect((await request(a, "/remote/ask", { id, from: alpha, to_peer: agent, text: "t", expected_epoch: epoch })).body).toMatchObject({ state: "open" });
 		for (const { id } of fresh) expect((await request(a, "/remote/asks/" + id, { from: alpha, wait: 5 })).body).toMatchObject({ state: "settled", close_reason: "ack_with_msg" });
-		// Charged: the four that ran, and nothing for the four interrupted.
-		expect((await managedOf(o).usage("2000-01-01")).runs).toBe(4);
+		// Every admitted run ended once: the four interrupted (their hold,
+		// nothing here) and the four that ran.
+		expect(await managedOf(o).usage("2000-01-01")).toEqual({ runs: 8, tokens_in: 0, tokens_out: 0, cost_usd: 0, estimated_usd: 0 });
 	});
 
 	it("settles a record left dispatching as not delivered: it never ran", async () => {

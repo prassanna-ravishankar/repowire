@@ -21,7 +21,9 @@ import { LEDGER_SCHEMA, Ledger, type Totals } from "./ledger";
 import { LIMITS } from "./limits";
 import { HUMAN_CIRCLE, type Kind, MANAGED, type Principal, framed, idTime, kindOf, principal, remoteResult, sharedCircle } from "./protocol";
 import { type Inbound, RECORDS_SCHEMA, Records } from "./records";
-import { type RunResult, type Runtime, echoRuntime } from "./runtime";
+import { type AiBinding, workersAI } from "./provider";
+import { providerRuntime } from "./provider_runtime";
+import { type RunResult, type Runtime, noProviderRuntime } from "./runtime";
 
 // The daemon's windows (hub/remote.go): how old an id may be at create, how
 // far ahead, and the longest one read may wait.
@@ -73,8 +75,9 @@ CREATE TABLE IF NOT EXISTS agents (
 const ID_RULE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 
 export class ManagedImpl {
-	// The runtime every agent runs on. A field, so a test can price it.
-	runtime: Runtime = echoRuntime;
+	// The runtime every agent runs on, from the Worker's configuration
+	// (runtimeFor). A field, so a test can install its own.
+	runtime: Runtime;
 	private records: Records;
 	private ledger: Ledger;
 	// Reads waiting on an ask's end, by id. Memory only: a read in flight
@@ -94,6 +97,7 @@ export class ManagedImpl {
 		ctx.storage.sql.exec(AGENTS_SCHEMA + RECORDS_SCHEMA + LEDGER_SCHEMA);
 		this.records = new Records(ctx.storage.sql, ctx.storage);
 		this.ledger = new Ledger(ctx.storage.sql);
+		this.runtime = runtimeFor(env);
 		this.recover();
 	}
 
@@ -299,9 +303,13 @@ export class ManagedImpl {
 	private dispatch(record: Inbound, late: () => boolean): Inbound {
 		const now = Date.now();
 		const sender = `${record.from_name}@${record.from_machine}`;
+		// The runtime's bound first: a request it would refuse never becomes a
+		// run, and the hold it names is what admission weighs and persists.
+		const bound = this.runtime.bound?.({ agent: record.to_agent, text: framed(sender, record.kind, record.id, record.text) }) ?? { holdUsd: 0 };
 		const settled = this.ctx.storage.transactionSync(() => {
 			if (late()) return this.records.settle(record.id, "not_delivered", null, now);
-			const admitted = this.ledger.admit(record.to_agent, record.id, sender, now);
+			if ("refusal" in bound) return this.records.settle(record.id, bound.refusal, null, now);
+			const admitted = this.ledger.admit(record.to_agent, record.id, sender, bound.holdUsd, now);
 			if (admitted.refusal) return this.records.settle(record.id, admitted.refusal, null, now);
 			this.records.advance(record.id, "dispatching", record.kind === "ask" ? "open" : "delivered");
 			return false;
@@ -326,7 +334,10 @@ export class ManagedImpl {
 				signal: controller.signal,
 			});
 		} catch (error) {
-			result = { status: "unanswered", reason: `error: ${error instanceof Error ? error.message : String(error)}`, text: null, usage: { tokensIn: 0, tokensOut: 0, costUsd: 0 } };
+			// The runtime threw past its own handling: whether the provider ran
+			// is unknown, so the run's hold is charged, as an estimate.
+			const hold = this.ledger.run(record.to_agent, record.id)?.hold_usd ?? 0;
+			result = { status: "unanswered", reason: `error: ${error instanceof Error ? error.message : String(error)}`, text: null, usage: { tokensIn: 0, tokensOut: 0, costUsd: hold, basis: "estimated" } };
 		}
 		const now = Date.now();
 		const [reason, reply] = remoteResult(result.status, result.reason, result.text);
@@ -359,6 +370,21 @@ export class ManagedImpl {
 			if (this.waiters.get(id)?.size === 0) this.waiters.delete(id);
 		});
 	}
+}
+
+// runtimeFor is the runtime the Worker's configuration names: Workers AI
+// through the AI binding when MANAGED_PROVIDER is workers-ai and the binding
+// is bound (model from MANAGED_MODEL, or the default), else a runtime that
+// refuses every run and says why. Echo is never chosen here.
+export function runtimeFor(env: Env): Runtime {
+	if (env.MANAGED_PROVIDER === "workers-ai") {
+		if (!env.AI) {
+			console.error("managed: MANAGED_PROVIDER is workers-ai but the AI binding is not bound; runs are refused");
+			return noProviderRuntime;
+		}
+		return providerRuntime(workersAI(env.AI as AiBinding, env.MANAGED_MODEL || undefined));
+	}
+	return noProviderRuntime;
 }
 
 function answer(status: number, value: unknown): Answer {
