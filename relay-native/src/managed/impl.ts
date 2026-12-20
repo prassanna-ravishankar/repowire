@@ -81,6 +81,10 @@ export class ManagedImpl {
 	// keeps the object awake, and a run's end wakes it.
 	private waiters = new Map<string, Set<() => void>>();
 
+	// Settlements owed to source machines from recovery, pushed on the first
+	// request after a cold start (a request-driven trigger, no timer).
+	private owed: (Settled & { from_machine: string })[] = [];
+
 	constructor(
 		private ctx: DurableObjectState,
 		private env: Env,
@@ -90,6 +94,50 @@ export class ManagedImpl {
 		ctx.storage.sql.exec(AGENTS_SCHEMA + RECORDS_SCHEMA + LEDGER_SCHEMA);
 		this.records = new Records(ctx.storage.sql, ctx.storage);
 		this.ledger = new Ledger(ctx.storage.sql);
+		this.recover();
+	}
+
+	// recover gives every run and record an earlier instance left open an
+	// explicit end, once, on a cold start. A run's runtime promise died with
+	// that instance, so it ends unanswered with reason interrupted and its
+	// ask settles the same; nothing is charged, and a retry of the ask reads
+	// that result instead of running again. A record still dispatching was
+	// never admitted, so it settles not_delivered. The slots those runs held
+	// are free again.
+	private recover(): void {
+		const now = Date.now();
+		this.owed = this.ctx.storage.transactionSync(() => {
+			const owed: (Settled & { from_machine: string })[] = [];
+			for (const run of this.ledger.interrupt(now)) {
+				const record = this.records.get(run.op);
+				if (!record || record.kind !== "ask" || record.to_agent !== run.agent) continue;
+				if (this.records.settle(record.id, "interrupted", null, now)) owed.push(this.settledOf(record.id, "interrupted", null));
+			}
+			for (const record of this.records.stuck()) this.records.settle(record.id, "not_delivered", null, now);
+			return owed;
+		});
+	}
+
+	private settledOf(id: string, reason: string, reply: string | null): Settled & { from_machine: string } {
+		return { id, close_reason: reason, ...(reply !== null ? { reply } : {}), store_epoch: this.records.storeEpoch(), from_machine: this.records.get(id)?.from_machine ?? "" };
+	}
+
+	// pushOwed sends the settlements recovery owes, once each, off the
+	// caller's path. A lost push is read back by the source, as any is.
+	private pushOwed(): void {
+		const owed = this.owed;
+		this.owed = [];
+		for (const settled of owed) this.ctx.waitUntil(this.pushSettled(settled));
+	}
+
+	private async pushSettled(settled: Settled & { from_machine: string }): Promise<void> {
+		const { from_machine, ...body } = settled;
+		try {
+			const status = await this.env.TENANT.getByName(this.owner).managedSettled(from_machine, body);
+			if (status !== 200) console.warn(`managed: settlement push of ${body.id} to ${from_machine} answered ${status}; the source reads it back`);
+		} catch (error) {
+			console.warn(`managed: settlement push of ${body.id} to ${from_machine} failed; the source reads it back: ${error}`);
+		}
 	}
 
 	// owner is the tenant: the name the Tenant addressed this object by. An
@@ -155,6 +203,7 @@ export class ManagedImpl {
 		}
 		const late = () => Date.now() >= deadline;
 		if (late()) return refuse(504, "the request deadline passed before it was handled; nothing was done");
+		this.pushOwed();
 		const nowS = Math.floor(Date.now() / 1000);
 		const epoch = this.records.storeEpoch();
 
@@ -290,13 +339,7 @@ export class ManagedImpl {
 		if (!won || record.kind !== "ask") return;
 		// One push to the source, after the commit. A lost push is recovered
 		// by the source reading the record back.
-		const settled: Settled = { id: record.id, close_reason: reason, ...(reply !== null ? { reply } : {}), store_epoch: this.records.storeEpoch() };
-		try {
-			const status = await this.env.TENANT.getByName(this.owner).managedSettled(record.from_machine, settled);
-			if (status !== 200) console.warn(`managed: settlement push of ${record.id} to ${record.from_machine} answered ${status}; the source reads it back`);
-		} catch (error) {
-			console.warn(`managed: settlement push of ${record.id} to ${record.from_machine} failed; the source reads it back: ${error}`);
-		}
+		await this.pushSettled(this.settledOf(record.id, reason, reply));
 	}
 
 	// settledWithin resolves when the ask settles or after ms, whichever is

@@ -112,6 +112,12 @@ export class Records {
 		});
 	}
 
+	// stuck is every record left mid-dispatch: recorded, but the step that
+	// admits it never committed. Nothing ran, so each settles not_delivered.
+	stuck(): Inbound[] {
+		return this.sql.exec("SELECT * FROM remote_inbound WHERE state = 'dispatching'").toArray() as unknown as Inbound[];
+	}
+
 	get(id: string): Inbound | null {
 		return (this.sql.exec("SELECT * FROM remote_inbound WHERE id = ?", id).toArray()[0] as unknown as Inbound | undefined) ?? null;
 	}

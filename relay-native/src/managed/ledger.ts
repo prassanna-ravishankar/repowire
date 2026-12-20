@@ -105,6 +105,15 @@ export class Ledger {
 		return changed;
 	}
 
+	// interrupt ends every run left working by an earlier instance of the
+	// object: their runtime promises died with it, so they end unanswered,
+	// reason interrupted, and nothing is charged. Returns the runs ended.
+	interrupt(now: number): { agent: string; op: string }[] {
+		const rows = this.sql.exec("SELECT agent, op FROM runs WHERE status = 'working'").toArray() as { agent: string; op: string }[];
+		if (rows.length) this.sql.exec("UPDATE runs SET settled_at = ?, status = 'unanswered', reason = 'interrupted' WHERE status = 'working'", now);
+		return rows;
+	}
+
 	// meter records one usage event once; the day's rollup moves only when
 	// the event is new.
 	private meter(id: string, agent: string, kind: string, usage: Usage, now: number, detail: string | null): void {

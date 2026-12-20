@@ -822,39 +822,46 @@ export class Tenant extends DurableObject<Env> {
 	// and waits for its answer under one deadline that starts now. A daemon
 	// is asked over its socket as remote_request; the managed machine, while
 	// this tenant has it on, is asked in process (src/managed), under the
-	// same deadline and frame limit, and with the same source identity: from
+	// same deadline and body limit, and with the same source identity: from
 	// is the sending connection's id, never anything the frame said. sent is
-	// told the relay id a daemon was asked under, so the source's disconnect
-	// can end it; an in-process ask has none.
+	// told the relay id the request runs under, so the source's disconnect
+	// ends the wait (dropWork): for a daemon its answer then finds nothing,
+	// for managed the work it admitted goes on and the source reads it back.
 	private async crossTo(from: string, machine: string, method: string, route: string, body: string, sent: (id: string) => void = () => {}): Promise<Answer> {
 		const deadline = Date.now() + this.machineDeadlineMs;
 		const id = "mreq_" + crypto.randomUUID().replaceAll("-", "");
-		// The body passes through as the source sent it: never decoded here.
-		let text = remoteRequest(id, from, method, route, body, deadline);
-		if (byteLength(text) > proto.RelayFrameLimit) return answer(413, "request is larger than the tunnel carries");
 		if (machine === MANAGED && this.managedOn()) {
+			if (byteLength(body) > proto.RelayFrameLimit) return answer(413, "request is larger than the tunnel carries");
 			const bytes = decodeBody(body);
-			body = text = "";
-			const stub = this.managedStub();
-			let timer: ReturnType<typeof setTimeout> | null = null;
-			const timeout = new Promise<Answer>((resolve) => {
-				timer = setTimeout(() => resolve(answer(504, "machine did not respond in time")), deadline - Date.now());
-			});
-			try {
-				return await Promise.race([
-					stub.remote(from, method, route, bytes, deadline).then(
-						(a) => ({ status: a.status, body: encodeBody(a.body) }),
-						(e) => answer(502, `managed machine failed: ${e}`),
-					),
-					timeout,
-				]);
-			} finally {
-				if (timer !== null) clearTimeout(timer);
-			}
+			body = "";
+			// The wait is a pending entry under the relay id, as a daemon's
+			// is: the source going away resolves it (dropWork), and the
+			// deadline does; whichever comes first answers, and the hold on
+			// the body budget ends with the answer.
+			const ended = replyBy(deadline - Date.now(), (resolve) => this.pending.set(id, { conn: MANAGED, resolve }));
+			sent(id);
+			const asked = this.managedStub()
+				.remote(from, method, route, bytes, deadline)
+				.then(
+					(a): Frame => ({ type: proto.RelayHTTPResponse, status: a.status, body: encodeBody(a.body) }),
+					(e): Frame => {
+						console.error(`relay: managed machine failed a ${route} from ${from}: ${e}`);
+						return { type: "managed_failed" };
+					},
+				);
+			const response = await Promise.race([asked, ended]);
+			this.pending.delete(id);
+			if (response.type === "timeout") return answer(504, "machine did not respond in time");
+			if (response.type === SOURCE_GONE) return answer(502, "source disconnected");
+			if (response.type !== proto.RelayHTTPResponse) return answer(502, "managed machine failed");
+			return { status: response.status as number, body: response.body as string };
 		}
-		body = "";
 		const to = this.connected(machine);
 		if (!to) return answer(404, "machine offline");
+		// The body passes through as the source sent it: never decoded here.
+		let text = remoteRequest(id, from, method, route, body, deadline);
+		body = "";
+		if (byteLength(text) > proto.RelayFrameLimit) return answer(413, "request is larger than the tunnel carries");
 		const reply = replyBy(deadline - Date.now(), (resolve) => this.pending.set(id, { conn: to.conn.id, resolve }));
 		sent(id);
 		const ok = send(to.ws, {}, text);
