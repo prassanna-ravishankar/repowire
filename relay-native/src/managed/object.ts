@@ -5,16 +5,13 @@
 // waits for, never compiles it (startup-budget.py). Only the tenant's own
 // Tenant object reaches it, by the same name.
 import { DurableObject } from "cloudflare:workers";
+import { managedModule } from "../managed-module";
 import type { Env } from "../env";
 import type { AgentSpec, Answer, ManagedImpl } from "./impl";
 import { pilotOwner } from "./owner";
 import type { Totals } from "./ledger";
 
 export type { Agent, AgentSpec, Answer, Settled } from "./impl";
-
-// The separately built module. Wrangler leaves the specifier as written and
-// the runtime resolves it against the Worker's main module (as src/mcp-server.ts).
-const managedModule = { load: () => import("../gen/managed.mjs") };
 
 export class Managed extends DurableObject<Env> {
 	private loaded?: Promise<ManagedImpl>;
