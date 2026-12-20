@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
 import { Paperclip } from "lucide-react";
 import { fromHuman, newSendKey, sendConversation, type ConvItem, type SendBody, type SendResult } from "../lib/conversation";
 import { uploadAll } from "../lib/uploads";
@@ -16,6 +16,36 @@ interface Outgoing {
   receipt?: SendResult;
 }
 
+interface Queue {
+  sends: Outgoing[];
+  receipt?: SendResult;
+  revision: number;
+}
+
+const empty: Queue = { sends: [], revision: 0 };
+function useQueues() {
+  return useState<Record<string, Queue>>({});
+}
+const Queues = createContext<ReturnType<typeof useQueues> | null>(null);
+
+// The dashboard owns in-flight sends, including File objects, for this tab.
+// Both views of a recipient see the same queue, even after switching away.
+export function OutboxProvider({ children }: { children: ReactNode }) {
+  return <Queues.Provider value={useQueues()}>{children}</Queues.Provider>;
+}
+
+export function useRecipientQueue(apiBase: string, scope: string | null, peer: string | null, machine?: string) {
+  const local = useQueues();
+  const [queues, setQueues] = useContext(Queues) ?? local;
+  const key = JSON.stringify([apiBase, scope, machine, peer]);
+  const change = useCallback((update: (queue: Queue) => Queue) => {
+    setQueues(previous => ({ ...previous, [key]: update(previous[key] ?? empty) }));
+  }, [setQueues, key]);
+  return { ...(queues[key] ?? empty), change, key };
+}
+
+export type RecipientQueue = ReturnType<typeof useRecipientQueue>;
+
 // The conversation event can arrive before the POST response. Only count a
 // new echo, never an older identical message already visible at submission.
 function echoed(send: Outgoing, items: ConvItem[]) {
@@ -29,21 +59,23 @@ function echoed(send: Outgoing, items: ConvItem[]) {
   });
 }
 
-export function useOutbox(apiBase: string, onSent: (result: SendResult) => void, items?: ConvItem[]) {
-  const [receipt, setReceipt] = useState<SendResult>();
-  const [sends, setSends] = useState<Outgoing[]>([]);
-  // Once a receipt matches a server row, release its files and never show
-  // it again when the conversation's loaded window moves beyond that row.
-  const pending = items ? sends.filter(send => !send.receipt || !echoed(send, items)) : sends;
-  if (pending.length !== sends.length) setSends(pending);
-  const visible = items ? pending.filter(send => send.receipt || !echoed(send, items)) : pending;
+export function useOutbox(apiBase: string, queue: RecipientQueue, items?: ConvItem[]) {
+  const { sends, receipt, change } = queue;
+  const visible = items ? sends.filter(send => !echoed(send, items)) : sends.filter(send => !send.receipt);
+  // Only an exact receipt can retire a send. A text match before the POST
+  // returns is provisional: a later failure must still be retryable.
+  useEffect(() => {
+    if (!items) return;
+    const retired = new Set(sends.filter(send => send.receipt && echoed(send, items)).map(send => send.key));
+    if (retired.size) change(prev => ({ ...prev, sends: prev.sends.filter(send => !retired.has(send.key)) }));
+  }, [sends, items, change]);
   const sending = sends.some(send => !send.receipt && !send.error);
-  const remove = (key: string) => setSends(prev => prev.filter(send => send.key !== key));
+  const remove = (key: string) => change(prev => ({ ...prev, sends: prev.sends.filter(send => send.key !== key) }));
 
   async function deliver(send: Outgoing) {
-    const update = (patch: Partial<Outgoing>) => setSends(prev =>
-      prev.map(entry => entry.key === send.key ? { ...entry, ...patch } : entry)
-    );
+    const update = (patch: Partial<Outgoing>) => change(prev => ({
+      ...prev, sends: prev.sends.map(entry => entry.key === send.key ? { ...entry, ...patch } : entry),
+    }));
     update({ error: undefined, progress: undefined });
     let body = send.body;
     if (send.files.length) {
@@ -65,14 +97,14 @@ export function useOutbox(apiBase: string, onSent: (result: SendResult) => void,
     const earlierAnswer = result.answered && result.id && !send.existing.has(result.id);
     if (items && result.id && !earlierAnswer) update({ receipt: result });
     else remove(send.key);
-    setReceipt(earlierAnswer ? { ...result, id: undefined } : result);
-    onSent(result);
+    change(prev => ({
+      ...prev, receipt: earlierAnswer ? { ...result, id: undefined } : result, revision: prev.revision + 1,
+    }));
   }
 
   function submit(body: SendBody, files: File[]) {
-    setReceipt(undefined);
     const send = { key: newSendKey(), body, files, existing: new Set(items?.map(item => item.id)) };
-    setSends(previous => [...previous, send]);
+    change(prev => ({ ...prev, receipt: undefined, sends: [...prev.sends, send] }));
     void deliver(send);
   }
 

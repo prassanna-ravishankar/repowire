@@ -6,6 +6,7 @@ import { BroadcastDialog } from "./components/BroadcastDialog";
 import { ChatView, chatAgents, defaultAgent, totals } from "./components/ChatView";
 import { SettingsDialog, SpawnDialog } from "./components/DashboardDialogs";
 import { AgentsView } from "./components/AgentsView";
+import { OutboxProvider } from "./components/Outbox";
 import { AgentView } from "./components/AgentView";
 import { MachinesView } from "./components/MachinesView";
 import { keepUnread, mergePeers, peersEverywhere, peersOn, targetOf, useMachines } from "./lib/machines";
@@ -47,7 +48,7 @@ export default function Dashboard() {
   }, [redirecting]);
 
   if (redirecting) return null;
-  return <DashboardInner />;
+  return <OutboxProvider><DashboardInner /></OutboxProvider>;
 }
 
 function DashboardInner() {

@@ -11,7 +11,7 @@ import { cn } from "../lib/utils";
 import { type ConvItem, type OpenAsk } from "../lib/conversation";
 import { noAddressText } from "../lib/machines";
 import { useHandleOf, useNameOf, type Party } from "../lib/names";
-import { useOutbox } from "./Outbox";
+import { useOutbox, type RecipientQueue } from "./Outbox";
 import { attachmentLimitError } from "../lib/uploads";
 
 /**
@@ -222,18 +222,18 @@ export function AgentComposer({
   to,
   party,
   openAsks,
-  onSent,
+  queue,
 }: {
   apiBase: string;
   peer: string;
   to: string | null;
   party: Party;
   openAsks: OpenAsk[];
-  onSent?: () => void;
+  queue: RecipientQueue;
 }) {
   const nameOf = useNameOf();
   const handleOf = useHandleOf();
-  const outbox = useOutbox(apiBase, () => onSent?.());
+  const outbox = useOutbox(apiBase, queue);
   return (
     <Composer
       peer={peer}

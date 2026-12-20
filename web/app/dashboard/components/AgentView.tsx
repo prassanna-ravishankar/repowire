@@ -15,6 +15,7 @@ import { RestartPeerControl, UnregisterPeerControl } from "./AgentActions";
 import { JumpToEnd } from "./JumpToEnd";
 import { ViewSwitch } from "./ViewSwitch";
 import { MessageBody } from "./MessageBody";
+import { useRecipientQueue } from "./Outbox";
 import { AgentComposer } from "./Composer";
 import { MessageRow } from "./MessageRow";
 import { useEarlierAsks, useOpenAsks, type ConvItem } from "../lib/conversation";
@@ -73,7 +74,8 @@ export function AgentView({
   // send or answer here. Text asks are answered by the composer; a choice or
   // approval needs its chips, so it is shown above the composer as Chat's card.
   const [asked, setAsked] = useState(0);
-  const openAsks = useOpenAsks(apiBase, peer.peer_id, conversationSignal + asked, scopeKey);
+  const queue = useRecipientQueue(apiBase, scopeKey ?? apiBase, peer.peer_id, target);
+  const openAsks = useOpenAsks(apiBase, peer.peer_id, conversationSignal + asked + queue.revision, scopeKey);
   const chipAsks = useMemo(() => openAsks.filter((a) => a.peer === peer.peer_id && (a.question_kind === "choice" || a.question_scope === "tool_permission")), [openAsks, peer.peer_id]);
   const needsChips = useEarlierAsks(apiBase, peer.peer_id, chipAsks, NONE, scopeKey);
   const items = useMemo(() => timeline.items.filter((item) => item.role === "user" || item.text || item.tool_calls.length > 0), [timeline.items]);
@@ -188,13 +190,13 @@ export function AgentView({
       </div>
       {needsChips.length > 0 && <NeedsYou items={needsChips} apiBase={apiBase} onAnswered={() => setAsked((n) => n + 1)} />}
       <AgentComposer
-        key={JSON.stringify([scopeKey, apiBase, target, peer.peer_id])}
+        key={queue.key}
+        queue={queue}
         apiBase={apiBase}
         peer={peer.peer_id}
         to={sendAddress(peer.peer_id, { address: peer.address, elsewhere: Boolean(target) })}
         party={{ name: peer.display_name, label: peer.label, peer_id: peer.peer_id }}
         openAsks={openAsks}
-        onSent={() => setAsked((n) => n + 1)}
       />
     </div>
   );

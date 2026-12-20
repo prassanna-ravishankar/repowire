@@ -1,6 +1,8 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ChatView, chatAgents, defaultAgent, totals } from "./ChatView";
+import { AgentView } from "./AgentView";
+import { OutboxProvider } from "./Outbox";
 import { turnLineText } from "./MessageRow";
 import type { ConversationRow } from "../lib/conversation";
 import type { Peer } from "../types";
@@ -153,6 +155,61 @@ describe("ChatView", () => {
     expect(screen.getAllByText("First draft")).toHaveLength(1);
     expect(screen.queryByText("Sending…")).toBeNull();
     expect(composer).toHaveValue("Next draft");
+  });
+
+  it("keeps a delayed upload's failed send and retry key only with its original agent across views", async () => {
+    const remote = { machine: "desk", peer_id: "p-orch", address: "p-orch@desk" };
+    const rows = [row("opaque", 0, 0, { remote }), row("p-builder", 0, 0)];
+    let finish!: (response: Response) => void;
+    let uploads = 0;
+    const posts: Record<string, unknown>[] = [];
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      if (url === "/attachments") {
+        uploads++;
+        return new Promise<Response>(resolve => { finish = resolve; });
+      }
+      if (url === "/conversation") {
+        posts.push(JSON.parse(String(init?.body)));
+        return posts.length === 1 ? Response.json({ detail: "Offline" }, { status: 503 }) : Response.json({ ok: true, id: "inb-7" });
+      }
+      return Response.json({ items: [], open_asks: [] });
+    });
+    const chat = (peer: string, scopeKey = "home") => <OutboxProvider>
+      <ChatView apiBase="" scopeKey={scopeKey} signal={0} agents={chatAgents(rows, [BUILDER])} rows={rows}
+        peer={peer} onPeer={() => {}} onMarkRead={() => {}} />
+    </OutboxProvider>;
+    const expanded = (target: string) => <OutboxProvider>
+      <AgentView apiBase="" scopeKey="home" peer={{ ...ORCH, address: "p-orch@" + target }} target={target}
+        signal={0} onBack={() => {}} onMessage={() => {}} onChanged={() => {}} />
+    </OutboxProvider>;
+    const { rerender } = render(chat("opaque"));
+    await screen.findByText("Nothing here yet");
+    const composer = screen.getByTestId("composer");
+    fireEvent.change(composer, { target: { value: "Only for desk" } });
+    fireEvent.paste(composer, { clipboardData: { files: [new File(["abc"], "private.txt")] } });
+    fireEvent.click(screen.getByLabelText("Send"));
+    expect(screen.getByText("Uploading 1 of 1…")).toBeVisible();
+    rerender(chat("p-builder"));
+    const attachment = { id: "file-1", name: "private.txt" };
+    await act(async () => finish(Response.json(attachment)));
+    expect(posts[0]).toMatchObject({ to: remote.address, text: "Only for desk", attachments: [attachment] });
+    expect(posts[0].idempotency_key).toBeTruthy();
+    expect(screen.queryByText("Only for desk")).toBeNull();
+    expect(screen.queryByText("private.txt")).toBeNull();
+    expect(screen.queryByText("Retry")).toBeNull();
+    await act(async () => rerender(chat("opaque", "other-home")));
+    expect(screen.queryByText("Retry")).toBeNull();
+    await act(async () => rerender(expanded("laptop")));
+    expect(screen.queryByText("Retry")).toBeNull();
+    await act(async () => rerender(chat("opaque")));
+    expect(screen.getByText("Only for desk")).toBeVisible();
+    expect(screen.getByText("private.txt")).toBeVisible();
+    expect(screen.getByRole("alert")).toHaveTextContent("Offline");
+    await act(async () => rerender(expanded("desk")));
+    fireEvent.click(screen.getByText("Retry"));
+    expect(await screen.findByText("Sent")).toBeVisible();
+    expect(uploads).toBe(1);
+    expect(posts).toEqual([posts[0], posts[0]]);
   });
 
   it("retires a confirmed bubble when its server row later leaves the loaded page", async () => {

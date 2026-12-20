@@ -17,7 +17,7 @@ import { useSticky } from "../lib/sticky";
 import { Dot, EmptyState } from "../../ui";
 import { JumpToEnd } from "./JumpToEnd";
 import { isMac } from "./CommandPalette";
-import { useOutbox } from "./Outbox";
+import { useOutbox, useRecipientQueue, type RecipientQueue } from "./Outbox";
 import { MessageRow } from "./MessageRow";
 import { Composer, newestOpenAsk } from "./Composer";
 import { peerTone } from "./AgentView";
@@ -130,6 +130,8 @@ export function ChatView({
   switcherSignal?: number;
 }) {
   const current = agents.find((a) => a.peer === peer);
+  const remote = current?.row?.remote;
+  const queue = useRecipientQueue(apiBase, scopeKey, remote?.peer_id ?? peer, remote?.machine ?? current?.live?.readOn);
   const all = totals(rows);
   // What waits in the other agents: their asks, else (nothing needing you) their unread.
   const elsewhere = {
@@ -153,7 +155,7 @@ export function ChatView({
           <EmptyState icon={<Loader2 className="h-5 w-5 animate-spin" />} title="Loading">Reading the conversation</EmptyState>
         </div>
       ) : peer ? (
-        <Conversation key={`${scopeKey}|${peer}`} apiBase={apiBase} peer={peer} agent={current} signal={signal} onMarkRead={onMarkRead} scopeKey={scopeKey} onOpenTurn={current?.live && onOpenAgent ? (turn) => onOpenAgent(peer, turn) : undefined} />
+        <Conversation key={queue.key} queue={queue} apiBase={apiBase} peer={peer} agent={current} signal={signal} onMarkRead={onMarkRead} scopeKey={scopeKey} onOpenTurn={current?.live && onOpenAgent ? (turn) => onOpenAgent(peer, turn) : undefined} />
       ) : (
         <div className="flex-1">
           <EmptyState icon={<MessageSquare className="h-5 w-5" />} title="No agents yet">
@@ -165,12 +167,11 @@ export function ChatView({
   );
 }
 
-function Conversation({ apiBase, peer, agent, signal, onMarkRead, scopeKey, onOpenTurn }: { apiBase: string; peer: string; agent?: ChatAgent; signal: number; onMarkRead: (id: string) => void; scopeKey: string; onOpenTurn?: (turn: AgentTurn) => void }) {
+function Conversation({ queue, apiBase, peer, agent, signal, onMarkRead, scopeKey, onOpenTurn }: { queue: RecipientQueue; apiBase: string; peer: string; agent?: ChatAgent; signal: number; onMarkRead: (id: string) => void; scopeKey: string; onOpenTurn?: (turn: AgentTurn) => void }) {
   const nameOf = useNameOf();
   const handleOf = useHandleOf();
-  const [refresh, setRefresh] = useState(0);
-  const conv = useConversation(apiBase, peer, signal + refresh, scopeKey);
-  const outbox = useOutbox(apiBase, () => setRefresh(n => n + 1), conv.items);
+  const conv = useConversation(apiBase, peer, signal + queue.revision, scopeKey);
+  const outbox = useOutbox(apiBase, queue, conv.items);
   const earlier = useEarlierAsks(apiBase, peer, conv.openAsks, conv.items, scopeKey);
   const [replyTo, setReplyTo] = useState<ConvItem | null>(null);
 
