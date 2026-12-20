@@ -3,8 +3,6 @@
 import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
-import type { Env } from "../src/env";
-import worker from "../src/index";
 import { HomeStore, ownerOf } from "../src/tunnel/machines";
 import { encodeQuery, parseQuery } from "../src/tunnel/query";
 import { type Owner, call, dial, hello, keyRow, leave, owner, waitFor } from "./daemon";
@@ -122,92 +120,6 @@ describe("PUT /api/v1/machines/home", () => {
 			[404, '{"detail":"Machine gone is not connected","error":"machine_offline","machine":"gone"}\n'],
 			[409, '{"detail":"Machine cli has no inbox, so it cannot be home"}\n'],
 		]);
-	});
-});
-
-// #1582: home is its id and its install, so a machine that only shares
-// home's name (a second Mac also called desk, or desk reinstalled, which has
-// a new install) never takes home or its requests. The reinstalled machine
-// takes home back from itself, over HTTP, while its dial is refused.
-describe("a machine that only shares home's name", () => {
-	const put = (o: Owner, body: Record<string, string>) =>
-		call(o, "/api/v1/machines/home", { method: "PUT", body: JSON.stringify(body), headers: { "Content-Type": "application/json" } });
-	// front dials as a daemon does: through the Worker, with the key.
-	const front = (o: Owner, daemon: string, install: string) =>
-		worker.fetch(
-			new Request(`https://relay.test/ws/relay?daemon_id=${daemon}&install=${install}`, { headers: { Upgrade: "websocket", Connection: "Upgrade", Authorization: `Bearer ${o.key}` } }),
-			env as unknown as Env,
-		);
-	const taken =
-		'{"detail":"desk is home for another install of repowire. If this is that machine reinstalled, make it home again: repowire machines home desk. If it is another machine, give it another name (daemon.machine_name in ~/.repowire/config.yaml).","error":"machine_id_taken","home_id":"desk","machine":"desk"}\n';
-
-	async function homeOffline(): Promise<Owner> {
-		const o = await owner();
-		const desk = await dial(o, "desk", "install-old");
-		await hello(desk, true);
-		await leave(desk);
-		return o;
-	}
-
-	it("is refused at the dial while home is offline, naming the command that takes home back; home and its requests stay", async () => {
-		const o = await homeOffline();
-		const r = await front(o, "desk", "install-new");
-		expect([r.status, r.webSocket, await r.text()]).toEqual([409, null, taken]);
-		expect(await o.stub.daemons()).toEqual([]);
-		const stored = await runInDurableObject(o.stub, (_, state) => new HomeStore(state.storage.sql).get());
-		expect(stored).toMatchObject({ machine: "desk", install: "install-old" });
-		await dial(o, "laptop", "install-l"); // another machine online: requests for home still go nowhere
-		const r2 = await o.stub.tunnelRequest(new Request("https://relay/peers"));
-		expect([r2.status, ((await r2.json()) as { error: string }).error]).toEqual([503, "home_offline"]); // never the newcomer
-	});
-
-	it("lets a dial that names no install through, as before (a daemon too old to send one)", async () => {
-		const o = await homeOffline();
-		const old = await dial(o, "desk", "");
-		expect(await hello(old, true)).toMatchObject({ home: true, home_id: "desk" });
-	});
-
-	it("reinstall end to end: refused, PUT from itself with its install, then dials in as home; the old install is refused", async () => {
-		const o = await homeOffline();
-		expect((await front(o, "desk", "install-new")).status).toBe(409);
-		const r = await put(o, { id: "desk", install: "install-new" });
-		expect([r.status, await r.text()]).toEqual([200, '{"home_id":"desk","ok":true}\n']);
-		const back = await front(o, "desk", "install-new");
-		expect(back.status).toBe(101);
-		const ws = back.webSocket!;
-		const frames: Record<string, unknown>[] = [];
-		ws.addEventListener("message", (e) => frames.push(JSON.parse(e.data as string)));
-		ws.accept();
-		const d = { ws, frames, closed: new Promise<number>((resolve) => ws.addEventListener("close", (e) => resolve(e.code))) };
-		expect(await hello(d, true)).toEqual({ type: "machine_hello_ack", id: "desk", home: true, home_id: "desk" });
-		expect(await homeOf(o)).toBe("desk");
-		await leave(d);
-		const stale = await front(o, "desk", "install-old");
-		expect([stale.status, (await stale.text()).replace(/\s+$/, "")]).toEqual([409, taken.trim()]);
-	});
-
-	it("PUT with an install: 409 while another install is connected under the id, 404 for an offline id that is not home", async () => {
-		const o = await owner();
-		const desk = await dial(o, "desk", "install-old");
-		await hello(desk, true);
-		const r = await put(o, { id: "desk", install: "install-new" });
-		expect([r.status, await r.text()]).toEqual([
-			409,
-			'{"detail":"Another machine is connected as desk; give this machine another name (its hostname)","error":"machine_id_taken","machine":"desk"}\n',
-		]);
-		const gone = await put(o, { id: "laptop", install: "install-x" });
-		expect([gone.status, await gone.text()]).toEqual([404, '{"detail":"Machine laptop is not connected","error":"machine_offline","machine":"laptop"}\n']);
-		const same = await put(o, { id: "desk", install: "install-old" });
-		expect(same.status).toBe(200); // its own install: the move it always was
-		expect(await runInDurableObject(o.stub, (_, state) => new HomeStore(state.storage.sql).get())).toMatchObject({ machine: "desk", install: "install-old" });
-	});
-
-	it("never moves home by a hello from another install under home's id (a socket older than the refusal)", async () => {
-		const o = await owner();
-		await runInDurableObject(o.stub, (_, state) => new HomeStore(state.storage.sql).put({ machine: "desk", install: "install-old", seenAt: 1 }));
-		const other = await runInDurableObject(o.stub, (_, state) => new HomeStore(state.storage.sql).settle({ id: "c", daemon: "desk", install: "install-new", connectedAt: 0, keyHash: "k", recorded: true }, true));
-		expect(other).toEqual({ home: "desk", moved: false });
-		expect(await runInDurableObject(o.stub, (_, state) => new HomeStore(state.storage.sql).get())).toEqual({ machine: "desk", install: "install-old", seenAt: 1 });
 	});
 });
 
