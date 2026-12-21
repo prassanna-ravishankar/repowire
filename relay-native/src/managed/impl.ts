@@ -17,8 +17,9 @@
 // the Worker compares against).
 import type { Env } from "../env";
 import { goMarshal } from "../wire";
-import { LEDGER_SCHEMA, Ledger, type Totals } from "./ledger";
-import { LIMITS } from "./limits";
+import { BUDGET_SCHEMA, Budget, type Caps, DEFAULT_CAPS, validate } from "./budget";
+import { LEDGER_SCHEMA, Ledger, type Standing, type Totals } from "./ledger";
+import { LIMITS, utcDay } from "./limits";
 import { HUMAN_CIRCLE, type Kind, MANAGED, type Principal, framed, idTime, kindOf, principal, remoteResult, sharedCircle } from "./protocol";
 import { type AiBinding, workersAI } from "./provider";
 import { providerRuntime } from "./provider_runtime";
@@ -44,6 +45,17 @@ export interface AgentSpec {
 	display_name?: string;
 	circle?: string;
 	description?: string;
+}
+
+// BudgetView: the caps and what stands against them, for the dashboard.
+export interface BudgetView {
+	caps: Caps;
+	defaults: Caps;
+	updated_at: number | null;
+	day: string;
+	resets: { day: string; month: string };
+	owner: Standing;
+	agents: (Standing & { agent: string })[];
 }
 
 export interface Agent {
@@ -82,6 +94,7 @@ export class ManagedImpl {
 	runtime: Runtime;
 	private records: Records;
 	private ledger: Ledger;
+	private budget: Budget;
 	private rate: Rate;
 	private retention: Retention;
 	// Reads waiting on an ask's end, by id. Memory only: a read in flight
@@ -98,9 +111,10 @@ export class ManagedImpl {
 	) {
 		// The object exists only once its Tenant turned managed on, so its
 		// tables are made on its first wake.
-		ctx.storage.sql.exec(AGENTS_SCHEMA + RECORDS_SCHEMA + LEDGER_SCHEMA + RATE_SCHEMA);
+		ctx.storage.sql.exec(AGENTS_SCHEMA + RECORDS_SCHEMA + LEDGER_SCHEMA + RATE_SCHEMA + BUDGET_SCHEMA);
 		this.records = new Records(ctx.storage.sql, ctx.storage);
-		this.ledger = new Ledger(ctx.storage.sql);
+		this.budget = new Budget(ctx.storage.sql);
+		this.ledger = new Ledger(ctx.storage.sql, () => this.budget.limits());
 		this.rate = new Rate(ctx.storage.sql);
 		this.retention = new Retention(ctx.storage.sql, ctx.storage.kv);
 		this.runtime = runtimeFor(env);
@@ -192,6 +206,10 @@ export class ManagedImpl {
 	}
 
 	async agents(): Promise<Agent[]> {
+		return this.agentRows();
+	}
+
+	private agentRows(): Agent[] {
 		return this.ctx.storage.sql.exec("SELECT * FROM agents ORDER BY id").toArray() as unknown as Agent[];
 	}
 
@@ -199,6 +217,33 @@ export class ManagedImpl {
 	// a later usage view.
 	async usage(sinceDay: string): Promise<Totals> {
 		return this.ledger.totals(sinceDay);
+	}
+
+	// budgetView is the caps in force, the defaults they came from, and what
+	// stands against them now: the owner's and each agent's charges and the
+	// holds of their runs in flight. The dashboard's read.
+	budgetView(): BudgetView {
+		const now = Date.now();
+		return {
+			caps: this.budget.caps(),
+			defaults: { ...DEFAULT_CAPS },
+			updated_at: this.budget.updatedAt(),
+			day: utcDay(now),
+			resets: { day: "00:00 UTC", month: "on the 1st (UTC)" },
+			owner: this.ledger.standing(now),
+			agents: this.agentRows().map((a) => ({ agent: a.id, ...this.ledger.standing(now, a.id) })),
+		};
+	}
+
+	// budgetSet applies the owner's patch (budget.ts validate) and answers
+	// the view afterwards; 400 with the reason when the patch is not one. The
+	// edit is one synchronous step against admissions: a request admitted
+	// before it was weighed against the old caps and keeps running.
+	budgetSet(patch: unknown): { status: number; budget?: BudgetView; detail?: string } {
+		const checked = validate(patch);
+		if ("detail" in checked) return { status: 400, detail: checked.detail };
+		this.ctx.storage.transactionSync(() => this.budget.set(checked.caps, Date.now()));
+		return { status: 200, budget: this.budgetView() };
 	}
 
 	private agent(id: string): Agent | null {
