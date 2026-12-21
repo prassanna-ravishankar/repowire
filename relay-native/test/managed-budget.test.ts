@@ -43,6 +43,13 @@ describe("budget patch validation", () => {
 	it("accepts cent amounts, whole runs and null for the default, and refuses the rest unclamped", () => {
 		expect(validate({ ownerUsdPerDay: 0, agentUsdPerDay: 0.05, ownerUsdPerMonth: CAP_BOUNDS.maxUsd, runsInFlight: null })).toEqual({ caps: { ownerUsdPerDay: 0, agentUsdPerDay: 0.05, ownerUsdPerMonth: CAP_BOUNDS.maxUsd, runsInFlight: null } });
 		expect(validate({ runsInFlight: 0 })).toEqual({ caps: { runsInFlight: 0 } });
+		// Cents that floating point cannot scale exactly (0.29 * 100 is 28.999…).
+		for (const cents of [0.29, 0.57, 1.15, 4.35, 8.2]) expect(validate({ ownerUsdPerDay: cents }), String(cents)).toEqual({ caps: { ownerUsdPerDay: cents } });
+		// A run's cap goes below a cent, to the hundredth of one.
+		expect(validate({ runUsdMax: 0.008 })).toEqual({ caps: { runUsdMax: 0.008 } });
+		expect(validate({ runUsdMax: 0.0083 })).toEqual({ caps: { runUsdMax: 0.0083 } });
+		expect(validate({ runUsdMax: 0 })).toEqual({ caps: { runUsdMax: 0 } });
+		expect(validate({ agents: { helper: 0.5, scout: null } }, (id) => id === "helper" || id === "scout")).toEqual({ caps: { agents: { helper: 0.5, scout: null } } });
 		const refused = [
 			{},
 			[],
@@ -58,8 +65,17 @@ describe("budget patch validation", () => {
 			{ runsInFlight: CAP_BOUNDS.maxRunsInFlight + 1 },
 			{ stepsPerRun: 1 },
 			{ ownerUsdPerDay: 1, ownerUsdPerDa: 1 },
+			{ runUsdMax: 0.00831 },
+			{ runUsdMax: CAP_BOUNDS.maxRunUsd + 0.01 },
+			{ runUsdMax: -0.01 },
+			{ agents: {} },
+			{ agents: [] },
+			{ agents: { helper: 0.001 } },
+			{ agents: { helper: "1" } },
+			{ agents: { "Not An Id": 1 } },
 		];
 		for (const patch of refused) expect(validate(patch), JSON.stringify(patch)).toHaveProperty("detail");
+		expect(validate({ agents: { stranger: 1 } }, (id) => id === "helper")).toEqual({ detail: "budget: unknown agent stranger" });
 	});
 });
 
@@ -74,10 +90,10 @@ describe("managed budget", () => {
 		expect(v.defaults).toEqual(DEFAULT_CAPS);
 		expect(v.updated_at).toBeNull();
 		expect(v.owner).toEqual({ spent_day_usd: 0, estimated_day_usd: 0, spent_month_usd: 0, held_usd: 0, in_flight: 0 });
-		expect(v.agents).toEqual([{ agent: "helper", spent_day_usd: 0, estimated_day_usd: 0, spent_month_usd: 0, held_usd: 0, in_flight: 0 }]);
+		expect(v.agents).toEqual([{ agent: "helper", usd_per_day: DEFAULT_CAPS.agentUsdPerDay, own_cap: false, spent_day_usd: 0, estimated_day_usd: 0, spent_month_usd: 0, held_usd: 0, in_flight: 0 }]);
 
 		const bad = await o.stub.managedBudgetSet({ ownerUsdPerDay: -1 });
-		expect(bad).toEqual({ status: 400, detail: "budget: ownerUsdPerDay must be a number of at least 0, or null for the default" });
+		expect(bad).toEqual({ status: 400, detail: "budget: ownerUsdPerDay must be dollars to the cent, at most $10000.00, or null for the default" });
 		expect((await view(o)).caps).toEqual(DEFAULT_CAPS);
 
 		const edited = await set(o, { ownerUsdPerDay: 0.5, runsInFlight: 2 });
@@ -110,7 +126,9 @@ describe("managed budget", () => {
 		expect((await ask(d, "c")).body.close_reason).toMatch(/^budget_exceeded: agent spent or holds \$0\.00 of \$0\.00/);
 		await set(o, { agentUsdPerDay: null, runsInFlight: 0 });
 		expect((await ask(d, "d")).body.close_reason).toBe("busy: 0 runs in flight, the most allowed");
-		await set(o, { runsInFlight: null });
+		await set(o, { runsInFlight: null, runUsdMax: 0 });
+		expect((await ask(d, "d2")).body.close_reason).toBe("run_cap: this run could cost $0.0000; the most allowed a run is $0.0000");
+		await set(o, { runUsdMax: null });
 		expect((await ask(d, "e")).body.state).toBe("open");
 		// The refusals were metered as limits, not runs: nothing was spent.
 		expect((await view(o)).owner.spent_day_usd).toBe(0);
@@ -121,6 +139,7 @@ describe("managed budget", () => {
 		const d = await on(o);
 		const gate = holding(0.4, 0.3);
 		await setRuntime(o, gate.runtime);
+		await set(o, { runUsdMax: 1 });
 		const open = await ask(d, "slow");
 		expect(open.body.state).toBe("open");
 		let v = await view(o);
@@ -168,7 +187,7 @@ describe("managed budget", () => {
 		const gate = holding(0.2, 0.1);
 		await setRuntime(o, gate.runtime);
 		// 0.5 admits two holds of 0.2 (0.4) and refuses the third (0.6).
-		await set(o, { agentUsdPerDay: 0.5 });
+		await set(o, { agentUsdPerDay: 0.5, runUsdMax: 1 });
 		const answers = await Promise.all([1, 2, 3, 4].map((i) => ask(d, `burst ${i}`)));
 		const states = answers.map((a) => a.body.state);
 		expect(states.filter((s) => s === "open")).toHaveLength(2);
@@ -178,6 +197,67 @@ describe("managed budget", () => {
 		gate.finish();
 		for (const a of answers.filter((a) => a.body.state === "open")) expect((await read(d, a.body.id)).body.state).toBe("settled");
 		expect((await view(o)).agents[0]).toMatchObject({ spent_day_usd: 0.2, held_usd: 0, in_flight: 0 });
+	});
+
+	it("refuses a run whose hold passes the per-run cap before the provider is called, below a cent included", async () => {
+		const o = await owner();
+		const d = await on(o);
+		let calls = 0;
+		const runtime: Runtime = {
+			bound: () => ({ holdUsd: 0.0083 }),
+			async run() {
+				calls++;
+				return { status: "done", reason: null, text: "ok", usage: { tokensIn: 1, tokensOut: 1, costUsd: 0.001, basis: "reported" } };
+			},
+		};
+		await setRuntime(o, runtime);
+		// The default $0.01 admits a hold of $0.0083.
+		expect((await view(o)).caps.runUsdMax).toBe(0.01);
+		const first = await ask(d, "a");
+		expect(first.body.state).toBe("open");
+		await read(d, first.body.id);
+		expect(calls).toBe(1);
+		await set(o, { runUsdMax: 0.008 });
+		expect((await ask(d, "b")).body).toMatchObject({ state: "settled", close_reason: "run_cap: this run could cost $0.0083; the most allowed a run is $0.0080" });
+		expect(calls).toBe(1);
+		// A refusal is a limit event, not spend; the cap applies to the next run only.
+		expect((await view(o)).owner.spent_day_usd).toBeCloseTo(0.001, 10);
+		await set(o, { runUsdMax: 0.0083 });
+		const third = await ask(d, "c");
+		expect(third.body.state).toBe("open");
+		await read(d, third.body.id);
+		expect(calls).toBe(2);
+	});
+
+	it("gives two agents separate daily caps that act on each alone", async () => {
+		const o = await owner();
+		const d = await on(o, [{ id: "helper" }, { id: "scout" }]);
+		await setRuntime(o, priced(0.3));
+		const v = await set(o, { agents: { scout: 0.25 } });
+		expect(v.caps.agents).toEqual({ scout: 0.25 });
+		expect(v.agents.map((a) => [a.agent, a.usd_per_day, a.own_cap])).toEqual([["helper", DEFAULT_CAPS.agentUsdPerDay, false], ["scout", 0.25, true]]);
+		expect((await o.stub.managedBudgetSet({ agents: { nobody: 1 } })).detail).toBe("budget: unknown agent nobody");
+
+		// Each spends 0.3: under helper's $1, over scout's $0.25. Each spend is its agent's alone.
+		const h = await ask(d, "h", "helper");
+		await read(d, h.body.id);
+		const after = await view(o);
+		expect(after.agents.map((a) => [a.agent, a.spent_day_usd])).toEqual([["helper", 0.3], ["scout", 0]]);
+		const sc = await ask(d, "s", "scout");
+		expect(sc.body.state).toBe("open");
+		await read(d, sc.body.id);
+		expect((await view(o)).agents.map((a) => [a.agent, a.spent_day_usd])).toEqual([["helper", 0.3], ["scout", 0.3]]);
+		// scout's own cap bites (0.3 >= 0.25); helper's does not.
+		expect((await ask(d, "s2", "scout")).body.close_reason).toBe("budget_exceeded: agent spent or holds $0.30 of $0.25; resets 00:00 UTC");
+		expect((await ask(d, "h2", "helper")).body.state).toBe("open");
+		// Lowering the shared cap changes helper, not scout; null returns scout to the shared cap.
+		await set(o, { agentUsdPerDay: 0.1 });
+		expect((await ask(d, "h3", "helper")).body.close_reason).toMatch(/^budget_exceeded: agent spent or holds \$0\.60 of \$0\.10/);
+		await set(o, { agents: { scout: null }, agentUsdPerDay: 5 });
+		const reset = await view(o);
+		expect(reset.caps.agents).toEqual({});
+		expect(reset.agents.map((a) => [a.agent, a.usd_per_day, a.own_cap])).toEqual([["helper", 5, false], ["scout", 5, false]]);
+		expect((await ask(d, "s3", "scout")).body.state).toBe("open");
 	});
 
 	it("serves the pilot owner in owner mode and no one else", async () => {

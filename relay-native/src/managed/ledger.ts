@@ -58,10 +58,11 @@ export interface Standing {
 
 export class Ledger {
 	// limits is read on every admission, in its synchronous block: the caps
-	// the owner has set by then (budget.ts), the defaults otherwise.
+	// the owner has set by then for that agent (budget.ts), the defaults
+	// otherwise.
 	constructor(
 		private sql: SqlStorage,
-		private limits: () => Limits = () => LIMITS,
+		private limits: (agent: string) => Limits = () => LIMITS,
 	) {}
 
 	private spent(where: string, ...args: SqlStorageValue[]): { usd: number; estimated: number } {
@@ -110,7 +111,7 @@ export class Ledger {
 		const refusal = admission(
 			{ ownerDay: owner.spent_day_usd, ownerMonth: owner.spent_month_usd, agentDay: mine.spent_day_usd, ownerHeld: owner.held_usd, agentHeld: mine.held_usd, ownerInFlight: owner.in_flight },
 			holdUsd,
-			this.limits(),
+			this.limits(agent),
 		);
 		if (refusal) {
 			this.meter(`limit:${agent}:${op}`, agent, "limit", { tokensIn: 0, tokensOut: 0, costUsd: 0, basis: "reported" }, now, refusal);

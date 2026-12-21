@@ -6,6 +6,10 @@ export const LIMITS = {
 	ownerUsdPerDay: 2,
 	ownerUsdPerMonth: 20,
 	agentUsdPerDay: 1,
+	// The most one run may hold (its worst case, before dispatch). The
+	// owner's cap; the platform's own (provider_runtime BOUNDS.maxRunUsd)
+	// is separate and refuses first.
+	runUsdMax: 0.01,
 	// Runs an owner may have in flight at once.
 	runsInFlight: 4,
 	// Model requests one run may make, for a runtime that makes them.
@@ -49,6 +53,7 @@ export interface Spent {
 // its hold rather than freeing it. A cap reached admits nothing, whatever
 // the hold.
 export function admission(spent: Spent, hold: number, limits: Limits = LIMITS): string | null {
+	if (limits.runUsdMax <= 0 || hold > limits.runUsdMax) return `run_cap: this run could cost $${hold.toFixed(4)}; the most allowed a run is $${limits.runUsdMax.toFixed(4)}`;
 	if (spent.ownerInFlight >= limits.runsInFlight) return `busy: ${spent.ownerInFlight} runs in flight, the most allowed`;
 	const over = (label: string, used: number, cap: number, resets: string) =>
 		used >= cap || used + hold > cap ? `budget_exceeded: ${label} spent or holds $${used.toFixed(2)} of $${cap.toFixed(2)}; resets ${resets}` : null;

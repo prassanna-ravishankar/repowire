@@ -55,7 +55,9 @@ export interface BudgetView {
 	day: string;
 	resets: { day: string; month: string };
 	owner: Standing;
-	agents: (Standing & { agent: string })[];
+	// Each agent with the daily cap in force for it and whether it is the
+	// agent's own (caps.agents) or the shared agentUsdPerDay.
+	agents: (Standing & { agent: string; usd_per_day: number; own_cap: boolean })[];
 }
 
 export interface Agent {
@@ -114,7 +116,7 @@ export class ManagedImpl {
 		ctx.storage.sql.exec(AGENTS_SCHEMA + RECORDS_SCHEMA + LEDGER_SCHEMA + RATE_SCHEMA + BUDGET_SCHEMA);
 		this.records = new Records(ctx.storage.sql, ctx.storage);
 		this.budget = new Budget(ctx.storage.sql);
-		this.ledger = new Ledger(ctx.storage.sql, () => this.budget.limits());
+		this.ledger = new Ledger(ctx.storage.sql, (agent) => this.budget.limits(agent));
 		this.rate = new Rate(ctx.storage.sql);
 		this.retention = new Retention(ctx.storage.sql, ctx.storage.kv);
 		this.runtime = runtimeFor(env);
@@ -224,14 +226,15 @@ export class ManagedImpl {
 	// holds of their runs in flight. The dashboard's read.
 	budgetView(): BudgetView {
 		const now = Date.now();
+		const caps = this.budget.caps();
 		return {
-			caps: this.budget.caps(),
+			caps,
 			defaults: { ...DEFAULT_CAPS },
 			updated_at: this.budget.updatedAt(),
 			day: utcDay(now),
 			resets: { day: "00:00 UTC", month: "on the 1st (UTC)" },
 			owner: this.ledger.standing(now),
-			agents: this.agentRows().map((a) => ({ agent: a.id, ...this.ledger.standing(now, a.id) })),
+			agents: this.agentRows().map((a) => ({ agent: a.id, usd_per_day: caps.agents[a.id] ?? caps.agentUsdPerDay, own_cap: a.id in caps.agents, ...this.ledger.standing(now, a.id) })),
 		};
 	}
 
@@ -240,7 +243,7 @@ export class ManagedImpl {
 	// edit is one synchronous step against admissions: a request admitted
 	// before it was weighed against the old caps and keeps running.
 	budgetSet(patch: unknown): { status: number; budget?: BudgetView; detail?: string } {
-		const checked = validate(patch);
+		const checked = validate(patch, (id) => this.agent(id) !== null);
 		if ("detail" in checked) return { status: 400, detail: checked.detail };
 		this.ctx.storage.transactionSync(() => this.budget.set(checked.caps, Date.now()));
 		return { status: 200, budget: this.budgetView() };
