@@ -234,7 +234,10 @@ export class ManagedImpl {
 			day: utcDay(now),
 			resets: { day: "00:00 UTC", month: "on the 1st (UTC)" },
 			owner: this.ledger.standing(now),
-			agents: this.agentRows().map((a) => ({ agent: a.id, usd_per_day: caps.agents[a.id] ?? caps.agentUsdPerDay, own_cap: a.id in caps.agents, ...this.ledger.standing(now, a.id) })),
+			agents: this.agentRows().map(({ id }) => {
+				const own = Object.hasOwn(caps.agents, id);
+				return { agent: id, usd_per_day: own ? caps.agents[id] : caps.agentUsdPerDay, own_cap: own, ...this.ledger.standing(now, id) };
+			}),
 		};
 	}
 

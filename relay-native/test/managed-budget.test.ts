@@ -66,6 +66,7 @@ describe("budget patch validation", () => {
 			{ stepsPerRun: 1 },
 			{ ownerUsdPerDay: 1, ownerUsdPerDa: 1 },
 			{ runUsdMax: 0.00831 },
+			{ runUsdMax: 1e-12 },
 			{ runUsdMax: CAP_BOUNDS.maxRunUsd + 0.01 },
 			{ runUsdMax: -0.01 },
 			{ agents: {} },
@@ -227,6 +228,14 @@ describe("managed budget", () => {
 		expect(third.body.state).toBe("open");
 		await read(d, third.body.id);
 		expect(calls).toBe(2);
+	});
+
+	it("uses only stored daily overrides even when an agent ID names an Object property", async () => {
+		const o = await owner();
+		const d = await on(o, [{ id: "constructor" }]);
+		const v = await set(o, { agentUsdPerDay: 0 });
+		expect(v.agents[0]).toMatchObject({ own_cap: false, usd_per_day: 0 });
+		expect((await ask(d, "paused", "constructor")).body.close_reason).toMatch(/^budget_exceeded/);
 	});
 
 	it("gives two agents separate daily caps that act on each alone", async () => {

@@ -34,11 +34,11 @@ export type CapsPatch = Partial<Record<CapKey, number | null>> & { agents?: Reco
 const COLUMN: Record<CapKey, string> = { ownerUsdPerDay: "owner_usd_per_day", ownerUsdPerMonth: "owner_usd_per_month", agentUsdPerDay: "agent_usd_per_day", runUsdMax: "run_usd_max", runsInFlight: "runs_in_flight" };
 
 // usd: a finite amount from 0 to max with no more than `decimals` decimals.
-// Scaled with a tolerance, since 0.29 * 100 is not 29 in floating point.
+// Round-trip through decimal units so 0.29 passes but fractional units never do.
 const usd = (value: unknown, decimals: number, max: number): boolean => {
 	if (typeof value !== "number" || !Number.isFinite(value) || value < 0 || value > max) return false;
 	const scaled = value * 10 ** decimals;
-	return Math.abs(scaled - Math.round(scaled)) < 1e-6;
+	return Math.round(scaled) / 10 ** decimals === value;
 };
 
 // validate is the patch as CapsPatch, or the reason it is not. Zero is
@@ -119,7 +119,7 @@ export class Budget {
 	// agent's own daily amount where it has one.
 	limits(agent: string): Limits {
 		const { agents, ...caps } = this.caps();
-		return { ...LIMITS, ...caps, agentUsdPerDay: agents[agent] ?? caps.agentUsdPerDay };
+		return { ...LIMITS, ...caps, agentUsdPerDay: Object.hasOwn(agents, agent) ? agents[agent] : caps.agentUsdPerDay };
 	}
 
 	// updatedAt is when the owner last set a cap, null when never.

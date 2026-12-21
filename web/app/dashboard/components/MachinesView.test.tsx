@@ -74,3 +74,12 @@ describe("MachinesView", () => {
     expect(screen.queryByText(/Make home/)).toBeNull();
   });
 });
+
+it("offers spending controls only for the managed machine, without a home action", () => {
+  render(<MachinesView apiBase="" state={state({machines:[
+    { id: "laptop", kind: "daemon", home: true, backends: [], capabilities: {} },
+    { id: "managed", kind: "managed", backends: ["managed"], capabilities: {} },
+  ]})} />);
+  expect(screen.getAllByText("Spending limits")).toHaveLength(1);
+  expect(screen.queryByText("Make home…")).toBeNull();
+});
