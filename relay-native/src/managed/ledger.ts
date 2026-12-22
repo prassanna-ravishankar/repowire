@@ -47,11 +47,46 @@ export interface Totals {
 	estimated_usd: number;
 }
 
+// Standing: the amounts weighed against the caps at one moment.
+export interface Standing {
+	spent_day_usd: number;
+	estimated_day_usd: number;
+	spent_month_usd: number;
+	held_usd: number;
+	in_flight: number;
+}
+
 export class Ledger {
+	// limits is read on every admission, in its synchronous block: the caps
+	// the owner has set by then for that agent (budget.ts), the defaults
+	// otherwise.
 	constructor(
 		private sql: SqlStorage,
-		private limits: Limits = LIMITS,
+		private limits: (agent: string) => Limits = () => LIMITS,
 	) {}
+
+	private spent(where: string, ...args: SqlStorageValue[]): { usd: number; estimated: number } {
+		const row = this.sql.exec(`SELECT COALESCE(SUM(cost_usd), 0) AS usd, COALESCE(SUM(estimated_usd), 0) AS estimated FROM usage_day WHERE kind = 'model' AND ${where}`, ...args).one();
+		return { usd: Number(row.usd), estimated: Number(row.estimated) };
+	}
+
+	private held(where: string, ...args: SqlStorageValue[]): { usd: number; runs: number } {
+		const row = this.sql.exec(`SELECT COALESCE(SUM(hold_usd), 0) AS usd, COUNT(*) AS runs FROM runs WHERE status = 'working' AND ${where}`, ...args).one();
+		return { usd: Number(row.usd), runs: Number(row.runs) };
+	}
+
+	// standing is what counts against the caps right now, for the owner
+	// (agent undefined) or one agent: the day's and month's charges, with the
+	// estimated part of the day's, and the holds of runs in flight.
+	standing(now: number, agent?: string): Standing {
+		const day = utcDay(now);
+		const scope = agent === undefined ? "1" : "agent = ?";
+		const args = agent === undefined ? [] : [agent];
+		const today = this.spent(`day = ? AND ${scope}`, day, ...args);
+		const month = this.spent(`day >= ? AND ${scope}`, utcMonthStart(day), ...args);
+		const held = this.held(scope, ...args);
+		return { spent_day_usd: today.usd, estimated_day_usd: today.estimated, spent_month_usd: month.usd, held_usd: held.usd, in_flight: held.runs };
+	}
 
 	run(agent: string, op: string): Run | null {
 		return (this.sql.exec("SELECT * FROM runs WHERE agent = ? AND op = ?", agent, op).toArray()[0] as unknown as Run | undefined) ?? null;
@@ -71,20 +106,12 @@ export class Ledger {
 	// refusal, if any, is metered as a limit event so it shows in usage.
 	admit(agent: string, op: string, source: string | null, holdUsd: number, now: number): { started: boolean; refusal: string | null } {
 		if (this.run(agent, op)) return { started: false, refusal: null };
-		const day = utcDay(now);
-		const spent = (where: string, ...args: SqlStorageValue[]) => Number(this.sql.exec(`SELECT COALESCE(SUM(cost_usd), 0) AS usd FROM usage_day WHERE kind = 'model' AND ${where}`, ...args).one().usd);
-		const held = (where: string, ...args: SqlStorageValue[]) => Number(this.sql.exec(`SELECT COALESCE(SUM(hold_usd), 0) AS usd FROM runs WHERE status = 'working' AND ${where}`, ...args).one().usd);
+		const owner = this.standing(now);
+		const mine = this.standing(now, agent);
 		const refusal = admission(
-			{
-				ownerDay: spent("day = ?", day),
-				ownerMonth: spent("day >= ?", utcMonthStart(day)),
-				agentDay: spent("day = ? AND agent = ?", day, agent),
-				ownerHeld: held("1"),
-				agentHeld: held("agent = ?", agent),
-				ownerInFlight: this.working(),
-			},
+			{ ownerDay: owner.spent_day_usd, ownerMonth: owner.spent_month_usd, agentDay: mine.spent_day_usd, ownerHeld: owner.held_usd, agentHeld: mine.held_usd, ownerInFlight: owner.in_flight },
 			holdUsd,
-			this.limits,
+			this.limits(agent),
 		);
 		if (refusal) {
 			this.meter(`limit:${agent}:${op}`, agent, "limit", { tokensIn: 0, tokensOut: 0, costUsd: 0, basis: "reported" }, now, refusal);

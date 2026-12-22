@@ -8,10 +8,11 @@ import { DurableObject } from "cloudflare:workers";
 import { managedModule } from "../managed-module";
 import type { Env } from "../env";
 import type { AgentSpec, Answer, ManagedImpl } from "./impl";
+import type { BudgetView } from "./impl";
 import { pilotOwner } from "./owner";
 import type { Totals } from "./ledger";
 
-export type { Agent, AgentSpec, Answer, Settled } from "./impl";
+export type { Agent, AgentSpec, Answer, BudgetView, Settled } from "./impl";
 
 export class Managed extends DurableObject<Env> {
 	private loaded?: Promise<ManagedImpl>;
@@ -48,6 +49,14 @@ export class Managed extends DurableObject<Env> {
 
 	async usage(sinceDay: string): Promise<Totals> {
 		return (await this.impl()).usage(sinceDay);
+	}
+
+	async budget(): Promise<BudgetView> {
+		return (await this.impl()).budgetView();
+	}
+
+	async budgetSet(patch: unknown): Promise<ReturnType<ManagedImpl["budgetSet"]>> {
+		return (await this.impl()).budgetSet(patch);
 	}
 
 	async remote(fromMachine: string, method: string, path: string, body: Uint8Array, deadline: number): Promise<Answer> {

@@ -20,7 +20,7 @@ import { Budget } from "./tunnel/budget";
 import { type KeyState, RegistryUnavailable, keyStates } from "./keys";
 import { byteLength, goError, goJSON, goMarshal, rfc3339Nano } from "./wire";
 import { encodeQuery, parseQuery } from "./tunnel/query";
-import type { Agent, AgentSpec, Managed, Settled } from "./managed/object";
+import type { Agent, AgentSpec, BudgetView, Managed, Settled } from "./managed/object";
 import { pilotOwner } from "./managed/owner";
 import { MANAGED, ManagedSwitch } from "./managed/switch";
 
@@ -922,6 +922,23 @@ export class Tenant extends DurableObject<Env> {
 		this.refuseHeld();
 		if (this.env.MANAGED_ENABLED !== "1" || !this.managedOn()) return { status: 503, detail: "managed is off for this account" };
 		return this.managedStub().createAgent(spec);
+	}
+
+	// managedBudget is the owner's spend caps and what stands against them
+	// (src/managed/budget.ts), for the dashboard; managedBudgetSet changes
+	// the caps. Both are internal RPCs of this tenant's object, so the owner
+	// whose token woke it is the only one who reaches them; no route serves
+	// them yet. They work in owner mode and in the fixture mode alike.
+	async managedBudget(): Promise<{ status: number; budget?: BudgetView; detail?: string }> {
+		this.refuseHeld();
+		if (!this.managedOn()) return { status: 503, detail: "managed is off for this account" };
+		return { status: 200, budget: await this.managedStub().budget() };
+	}
+
+	async managedBudgetSet(patch: unknown): Promise<{ status: number; budget?: BudgetView; detail?: string }> {
+		this.refuseHeld();
+		if (!this.managedOn()) return { status: 503, detail: "managed is off for this account" };
+		return this.managedStub().budgetSet(patch);
 	}
 
 	// managedSettled is the managed machine reporting one of its asks
