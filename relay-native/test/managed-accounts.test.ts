@@ -16,18 +16,19 @@ const env = {
 	GITHUB_CLIENT_SECRET: "test",
 };
 const db = env.RELAY_DB;
-function call(path: string, cookie = "", body?: object, from = origin, target: Env = env) {
+function call(path: string, cookie = "", body?: object, from = origin, target: Env = env, ip = "192.0.2.1") {
 	return worker.fetch(
 		new Request(origin + path, {
 			method: body ? "POST" : "GET",
-			headers: { Cookie: cookie, Origin: from, "Content-Type": "application/json" },
+			headers: { "CF-Connecting-IP": ip, Cookie: cookie, Origin: from, "Content-Type": "application/json" },
 			body: body ? JSON.stringify(body) : undefined,
 		}),
 		target,
 	);
 }
 async function signin(id: number, login: string) {
-	const start = await call("/managed/github/start");
+	const start = await call("/managed/github/start", "", undefined, origin, env, "192.0.2." + id);
+	expect(start.status).toBe(303);
 	const auth = new URL(start.headers.get("Location")!);
 	expect(auth.hostname).toBe("github.com");
 	expect(auth.searchParams.get("scope")).toBe("");
@@ -134,9 +135,9 @@ it("cannot link a paired device or claim a relay twice", async () => {
 	expect((await call("/managed/link", second + "; rw_token=" + o.key, { github_id: "112" })).status).toBe(409);
 	expect((await call("/dashboard/managed-budget", first + "; rw_token=" + o.key)).status).toBe(403);
 });
-it("keeps the existing pilot available through private enrollment and relay-first cutover", async () => {
+it("keeps the existing pilot available through public enrollment and relay-first cutover", async () => {
 	const o = await owner();
-	const pilot = { ...env, MANAGED_ENABLED: "owner", MANAGED_ENROLLMENT: "1", MANAGED_OWNER: o.tenant };
+	const pilot = { ...env, MANAGED_ENABLED: "owner", MANAGED_ENROLLMENT: "public", MANAGED_OWNER: o.tenant };
 	const key = "rw_token=" + o.key;
 	const enroll = (path: string, cookie = "", body?: object) => call(path, cookie, body, origin, pilot);
 	const relay = (target: Env) =>
@@ -149,8 +150,20 @@ it("keeps the existing pilot available through private enrollment and relay-firs
 		});
 	await relay(pilot);
 	await service(pilot);
-	expect((await enroll("/managed")).status).toBe(404);
-	expect((await enroll("/managed/github/start", "rw_token=" + (await owner()).key)).status).toBe(404);
+	expect((await enroll("/managed")).status).toBe(200);
+	expect((await enroll("/managed/github/start")).headers.get("Location")).toContain("github.com/login");
+	expect((await call("/managed", "", undefined, origin, { ...pilot, MANAGED_OWNER: undefined })).status).toBe(404);
+	const other = await owner();
+	const applicant = (await signin(203, "applicant")) + "; rw_token=" + other.key;
+	expect((await enroll("/managed/link", applicant, { github_id: "203" })).status).toBe(200);
+	expect(await (await enroll("/managed/me", applicant)).json()).toMatchObject({
+		linked: true,
+		status: "pending",
+		role: "member",
+		link_blocked: false,
+	});
+	expect((await enroll("/dashboard/managed-budget", applicant)).status).toBe(404);
+	expect((await enroll("/managed/admin", applicant)).status).toBe(403);
 	expect((await call("/managed", key, undefined, origin, { ...pilot, MANAGED_ENROLLMENT: undefined })).status).toBe(
 		404,
 	);
@@ -163,7 +176,9 @@ it("keeps the existing pilot available through private enrollment and relay-firs
 	expect((await enroll("/managed/link", member, link)).status).toBe(403);
 	await db.prepare("UPDATE managed_accounts SET role='admin',revision=revision+1 WHERE github_id='201'").run();
 	expect((await enroll("/managed/me", member)).status).toBe(401);
-	const admin = (await signin(201, "pilot")) + "; " + key;
+	const verified = await signin(201, "pilot");
+	expect((await enroll("/managed/link", verified + "; rw_token=" + other.key, link)).status).toBe(403);
+	const admin = verified + "; " + key;
 	expect((await enroll("/managed/link", admin, link)).status).toBe(200);
 	const grant = { ...link, revision: 2, status: "approved", monthly_cents: 500 };
 	await signin(202, "another");
@@ -182,6 +197,8 @@ it("keeps the existing pilot available through private enrollment and relay-firs
 	await verify();
 	await service(env);
 	await verify();
+	expect((await call(budget, applicant)).status).toBe(403);
+	expect((await call("/managed/admin", admin, { ...grant, github_id: "203", revision: 1 })).status).toBe(200);
 	expect(
 		(
 			await call("/managed/admin", admin, {
