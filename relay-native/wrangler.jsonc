@@ -75,6 +75,8 @@
       "preview_urls": false,
       "vars": {
         "OAUTH_ISSUER": "https://relay.repowire.io",
+        "MANAGED_ORIGIN": "https://relay.repowire.io",
+        "MANAGED_ENROLLMENT": "public",
         "MANAGED_ENABLED": "owner"
       },
       // Not inherited either: request log lines carry the deployed version.
