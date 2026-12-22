@@ -27,11 +27,11 @@ export async function accountGrant(db: D1Database | undefined, tenant: string | 
 	let row: { monthly_cents: unknown } | null;
 	try {
 		row = await db.prepare("SELECT monthly_cents FROM managed_accounts WHERE tenant = ? AND status = 'approved'").bind(tenant).first<{ monthly_cents: unknown }>();
-	} catch (error) {
-		console.error(`relay: managed grant lookup failed, denied: ${error instanceof Error ? error.message : String(error)}`);
+	} catch {
+		console.error("relay: managed grant lookup failed, denied");
 		return null;
 	}
 	const cents = row?.monthly_cents;
-	if (typeof cents !== "number" || !Number.isInteger(cents) || cents < 0) return null;
+	if (typeof cents !== "number" || !Number.isInteger(cents) || cents < 0 || cents > 1000000) return null;
 	return { ceilingUsdPerMonth: cents / 100 };
 }
