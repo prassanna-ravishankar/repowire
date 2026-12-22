@@ -10,6 +10,7 @@ type Account = {
   linked: boolean;
   owner_session?: boolean;
   enrolling?: boolean;
+  link_blocked?: boolean;
   role: "admin" | "member";
   revision: number;
   monthly_cents: number;
@@ -361,8 +362,9 @@ export default function ManagedPage() {
             <h1 className="break-all font-headline text-3xl font-semibold">@{me.login}</h1>
             {me.enrolling && (
               <p className="mt-4 rounded border border-border p-3 text-sm text-fg-muted">
-                Private enrollment. Access changes and the administrator ceiling take effect when account mode goes
-                live. Existing pilot limits still apply.
+                {me.role === "admin"
+                  ? "Approve the pilot first. Existing limits apply until the switch."
+                  : "Requests are open. Hosted agents require administrator approval and a monthly spending limit."}
               </p>
             )}
             <section className="mt-5 space-y-3 rounded-lg border border-border bg-sunken p-5 text-sm">
@@ -384,8 +386,11 @@ export default function ManagedPage() {
                   </button>
                   .
                 </p>
-              ) : me.enrolling && me.role !== "admin" ? (
-                <p>Waiting for the operator to verify your GitHub ID. Sign in again after verification.</p>
+              ) : me.link_blocked ? (
+                <p>
+                  This relay is reserved for a different account. Check your dashboard login or sign in again after
+                  administrator verification.
+                </p>
               ) : !me.linked ? (
                 <>
                   <p>

@@ -26,6 +26,11 @@ const scope = (a: Account) => ({
 	linked: !!a.tenant,
 });
 
+// During transition reserve the pilot for the verified first admin in both directions.
+function linkAllowed(env: Env, account: Account, tenant: string) {
+	return env.MANAGED_ENABLED !== "owner" || (account.role === "admin") === (tenant === env.MANAGED_OWNER);
+}
+
 async function dispatch(req: Request, env: Env, url: URL, send: typeof fetch) {
 	const db = env.RELAY_DB;
 	const path = url.pathname;
@@ -64,14 +69,15 @@ async function dispatch(req: Request, env: Env, url: URL, send: typeof fetch) {
 		const relay = await validate(env, cookieKey(req));
 		return Response.json({
 			...scope(a),
+			link_blocked: !!relay && !relay.device && !linkAllowed(env, a, relay.tenant),
 			enrolling: env.MANAGED_ENABLED === "owner",
 			owner_session: !!relay && !relay.device && (!a.tenant || relay.tenant === a.tenant),
 		});
 	}
 	if (path === "/managed/link" && method === "POST") {
 		const relay = await validate(env, cookieKey(req));
-		if (env.MANAGED_ENABLED === "owner" && a.role !== "admin") return fail(403);
-		if (!relay || relay.device || body.github_id !== a.github_id) return fail(403);
+		if (!relay || relay.device || !linkAllowed(env, a, relay.tenant) || body.github_id !== a.github_id)
+			return fail(403);
 		const result = await db
 			.prepare(
 				"UPDATE OR IGNORE managed_accounts SET tenant=?,revision=revision+1,changed_at=?,actor=? WHERE github_id=? AND tenant IS NULL AND status='pending' AND github_id=(" +
