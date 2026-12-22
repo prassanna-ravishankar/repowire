@@ -176,7 +176,13 @@ const budget: Handler = async (request, env, url) => {
 };
 
 const accounts: Handler = async (request, env, url) => {
-	if (env.MANAGED_ENABLED !== "accounts" || url.origin !== env.MANAGED_ORIGIN) return notFound();
+	if (url.origin !== env.MANAGED_ORIGIN) return notFound();
+	// Enroll before switching runtime modes. This cannot enable paid access.
+	if (env.MANAGED_ENABLED !== "accounts") {
+		if (env.MANAGED_ENABLED !== "owner" || env.MANAGED_ENROLLMENT !== "1") return notFound();
+		const key = await validKey(env, cookieKey(request));
+		if (!key || key.device || !pilotOwner(env.MANAGED_OWNER, key.tenant)) return notFound();
+	}
 	if (url.pathname === "/managed") return request.method === "GET" ? dashboardPage(request, env, url) : notFound();
 	return (await accountsModule.load()).handle(request, env, url);
 };

@@ -939,8 +939,8 @@ export class Tenant extends DurableObject<Env> {
 	// managedBudget is the owner's spend caps and what stands against them
 	// (src/managed/budget.ts), for the dashboard; managedBudgetSet changes
 	// the caps. Both are internal RPCs of this tenant's object, so the owner
-	// whose token woke it is the only one who reaches them; no route serves
-	// them yet. They work in every mode; in accounts mode the view carries
+	// whose token woke it is the only one who reaches them. The dashboard
+	// checks the owner session. In accounts mode the view carries
 	// the admin ceiling the grant named.
 	async managedBudget(): Promise<{ status: number; budget?: BudgetView; detail?: string }> {
 		this.refuseHeld();

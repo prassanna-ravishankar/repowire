@@ -1,14 +1,15 @@
 # GitHub sign-in for Managed
 
-This code is dormant unless the relay uses `MANAGED_ENABLED=accounts` and the request matches `MANAGED_ORIGIN` exactly. The owner-only deployment remains independent. The administrative role and access to compute are separate.
+The portal requires an exact match for `MANAGED_ORIGIN`. It opens in accounts mode or during explicit private enrollment. The administrative role and access to compute are separate.
 
 ## Provisioning
 
 1. Register a dedicated GitHub OAuth App with homepage `https://relay.repowire.io/managed` and callback `https://relay.repowire.io/managed/github/callback`. Use a separate app and HTTPS origin for staging. Leave device flow off. No repository or email scope is needed. The OAuth credentials for remote MCP are unrelated.
 2. Store the dedicated client ID and secret in the operator vault. Bind `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET` on the relay only. Never put the secret into web build variables, arguments or output. Set `MANAGED_ORIGIN` to the canonical origin without a trailing slash. Ensure URL logging is off for callback paths including downstream proxies.
-3. Apply the reviewed D1 migration `0501_managed_accounts.sql` once. The relay reads current grants before each operation and passes the monthly ceiling to the private service. Only the relay should have a binding to the Managed namespace. The service must stay private. Rehearse on isolated infrastructure first. Do not mix the pilot and accounts modes across services during a live switch.
-4. Sign in through GitHub. Verify the numeric GitHub ID with the operator independently. Run the operator-only `bootstrap.sql` once on the target database, binding the verified ID as text. Require one returned row. It cannot grant a second initial admin. A new login is required after role changes.
-5. For compute, open the relay dashboard with an owner key. Return to Managed and explicitly link it. Verify the intended owner and existing pilot budgets before approving a monthly ceiling. Never enable the accounts mode as a blind replacement for the existing pilot. Keep the existing machine home configuration and plan a fail-closed rollback.
+3. Apply the reviewed D1 migration `0501_managed_accounts.sql` once. The relay reads current grants before each operation and passes the monthly ceiling to the private service. Only the relay should have a binding to the Managed namespace. The service must stay private. Rehearse on isolated infrastructure first.
+4. Deploy the updated private service in owner mode first. Rebuild the web assets and deploy the updated relay in owner mode with `MANAGED_ENROLLMENT=1`. Only the pilot's owner cookie opens the portal, including the callback. Existing pilot budgets continue to apply. No other tenant can receive access during enrollment.
+5. Sign into the dashboard with the pilot owner key, then use GitHub at `/managed` in the same browser. Independently verify the numeric GitHub ID. Run the operator-only `bootstrap.sql` once with that ID bound as text. Require one returned row. Sign in again because the role change invalidates sessions. Only the verified admin can now link the pilot and approve its own monthly ceiling.
+6. Verify the only approved row belongs to the pilot, the ceiling is correct and Scout is available. Switch the relay to `MANAGED_ENABLED=accounts` first and remove `MANAGED_ENROLLMENT`. The updated owner service accepts the relay's ceiling for the pilot. Verify it via the dashboard, then switch the private service to accounts and verify again. Defer other approvals until both services are in accounts mode. Switching the service first would deny the pilot's requests without a grant. If recovery is needed, disable Managed while fixing the issue. Returning to owner mode would bypass suspensions and account ceilings.
 
 ## Operation
 

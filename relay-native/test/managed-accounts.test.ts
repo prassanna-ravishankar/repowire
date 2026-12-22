@@ -16,14 +16,14 @@ const env = {
 	GITHUB_CLIENT_SECRET: "test",
 };
 const db = env.RELAY_DB;
-function call(path: string, cookie = "", body?: object, from = origin) {
+function call(path: string, cookie = "", body?: object, from = origin, target: Env = env) {
 	return worker.fetch(
 		new Request(origin + path, {
 			method: body ? "POST" : "GET",
 			headers: { Cookie: cookie, Origin: from, "Content-Type": "application/json" },
 			body: body ? JSON.stringify(body) : undefined,
 		}),
-		env,
+		target,
 	);
 }
 async function signin(id: number, login: string) {
@@ -72,8 +72,12 @@ it("stores roles independently of compute and revokes privileged sessions", asyn
 	const grant = { github_id: "102", revision: 0, status: "approved", monthly_cents: 500 };
 	expect((await call("/managed/admin", admin, grant)).status).toBe(409);
 	const o = await owner();
-	await runInDurableObject(o.stub, (t) => { (t as unknown as { env: Env }).env = env; });
-	await runInDurableObject(managedOf(o), (m) => { (m as unknown as { env: Env }).env = env; });
+	await runInDurableObject(o.stub, (t) => {
+		(t as unknown as { env: Env }).env = env;
+	});
+	await runInDurableObject(managedOf(o), (m) => {
+		(m as unknown as { env: Env }).env = env;
+	});
 	const c = member + "; rw_token=" + o.key;
 	const link = { github_id: "102" };
 	expect((await call("/managed/link", member, link)).status).toBe(403);
@@ -84,11 +88,13 @@ it("stores roles independently of compute and revokes privileged sessions", asyn
 	expect((await update({ ...grant, revision: 1, monthly_cents: -1 })).status).toBe(400);
 	expect((await update({ ...grant, revision: 1 })).status).toBe(200);
 	expect((await update({ ...grant, revision: 1 })).status).toBe(409);
-	expect(await (await call("/dashboard/managed-budget",c)).json()).toMatchObject({budget:{ceiling_usd_per_month:5,agents:[{agent:"scout"}]}});
-	expect((await call("/dashboard/managed-budget",member+"; rw_token="+(await owner()).key)).status).toBe(403);
-	expect((await call("/dashboard/managed-budget","rw_token="+o.key)).status).toBe(401);
+	expect(await (await call("/dashboard/managed-budget", c)).json()).toMatchObject({
+		budget: { ceiling_usd_per_month: 5, agents: [{ agent: "scout" }] },
+	});
+	expect((await call("/dashboard/managed-budget", member + "; rw_token=" + (await owner()).key)).status).toBe(403);
+	expect((await call("/dashboard/managed-budget", "rw_token=" + o.key)).status).toBe(401);
 	expect((await update({ ...grant, revision: 2, status: "suspended" })).status).toBe(200);
-	expect((await call("/dashboard/managed-budget",c)).status).toBe(403);
+	expect((await call("/dashboard/managed-budget", c)).status).toBe(403);
 	expect((await o.stub.managedBudget()).status).toBe(503);
 	expect((await update({ ...grant, revision: 3, status: "revoked" })).status).toBe(200);
 	expect(await (await call("/managed/me", member)).json()).toMatchObject({ status: "revoked", monthly_cents: 0 });
@@ -127,4 +133,64 @@ it("cannot link a paired device or claim a relay twice", async () => {
 	expect((await call("/managed/link", first + "; rw_token=" + o.key, { github_id: "111" })).status).toBe(200);
 	expect((await call("/managed/link", second + "; rw_token=" + o.key, { github_id: "112" })).status).toBe(409);
 	expect((await call("/dashboard/managed-budget", first + "; rw_token=" + o.key)).status).toBe(403);
+});
+it("keeps the existing pilot available through private enrollment and relay-first cutover", async () => {
+	const o = await owner();
+	const pilot = { ...env, MANAGED_ENABLED: "owner", MANAGED_ENROLLMENT: "1", MANAGED_OWNER: o.tenant };
+	const key = "rw_token=" + o.key;
+	const enroll = (path: string, cookie = "", body?: object) => call(path, cookie, body, origin, pilot);
+	const relay = (target: Env) =>
+		runInDurableObject(o.stub, (t) => {
+			(t as unknown as { env: Env }).env = target;
+		});
+	const service = (target: Env) =>
+		runInDurableObject(managedOf(o), (m) => {
+			(m as unknown as { env: Env }).env = target;
+		});
+	await relay(pilot);
+	await service(pilot);
+	expect((await enroll("/managed")).status).toBe(404);
+	expect((await enroll("/managed/github/start", "rw_token=" + (await owner()).key)).status).toBe(404);
+	expect((await call("/managed", key, undefined, origin, { ...pilot, MANAGED_ENROLLMENT: undefined })).status).toBe(
+		404,
+	);
+	expect((await enroll("/managed", key)).status).toBe(200);
+	const budget = "/dashboard/managed-budget";
+	expect((await enroll(budget, key)).status).toBe(200);
+	const member = (await signin(201, "pilot")) + "; " + key;
+	const link = { github_id: "201" };
+	expect(await (await enroll("/managed/me", member)).json()).toMatchObject({ enrolling: true });
+	expect((await enroll("/managed/link", member, link)).status).toBe(403);
+	await db.prepare("UPDATE managed_accounts SET role='admin',revision=revision+1 WHERE github_id='201'").run();
+	expect((await enroll("/managed/me", member)).status).toBe(401);
+	const admin = (await signin(201, "pilot")) + "; " + key;
+	expect((await enroll("/managed/link", admin, link)).status).toBe(200);
+	const grant = { ...link, revision: 2, status: "approved", monthly_cents: 500 };
+	await signin(202, "another");
+	const post = (body: object) => enroll("/managed/admin", admin, body);
+	expect((await post({ ...grant, github_id: "202", revision: 0 })).status).toBe(403);
+	expect((await post({ ...grant, status: "revoked" })).status).toBe(403);
+	expect((await post(grant)).status).toBe(200);
+	expect(await (await enroll(budget, key)).json()).toMatchObject({
+		budget: { ceiling_usd_per_month: null, agents: [{ agent: "scout" }] },
+	});
+	await relay(env);
+	const verify = async () =>
+		expect(await (await call(budget, admin)).json()).toMatchObject({
+			budget: { ceiling_usd_per_month: 5, agents: [{ agent: "scout" }] },
+		});
+	await verify();
+	await service(env);
+	await verify();
+	expect(
+		(
+			await call("/managed/admin", admin, {
+				...grant,
+				github_id: "202",
+				revision: 0,
+				status: "revoked",
+				monthly_cents: 0,
+			})
+		).status,
+	).toBe(409);
 });
