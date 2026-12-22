@@ -104,7 +104,8 @@ export class Ledger {
 	// on the row, so an instance that dies with the run in flight leaves the
 	// amount to charge (interrupt). A known op is not started again. The
 	// refusal, if any, is metered as a limit event so it shows in usage.
-	admit(agent: string, op: string, source: string | null, holdUsd: number, now: number): { started: boolean; refusal: string | null } {
+	// ceiling is the admin's monthly ceiling over the owner's cap (grant.ts).
+	admit(agent: string, op: string, source: string | null, holdUsd: number, now: number, ceiling: number | null = null): { started: boolean; refusal: string | null } {
 		if (this.run(agent, op)) return { started: false, refusal: null };
 		const owner = this.standing(now);
 		const mine = this.standing(now, agent);
@@ -112,6 +113,7 @@ export class Ledger {
 			{ ownerDay: owner.spent_day_usd, ownerMonth: owner.spent_month_usd, agentDay: mine.spent_day_usd, ownerHeld: owner.held_usd, agentHeld: mine.held_usd, ownerInFlight: owner.in_flight },
 			holdUsd,
 			this.limits(agent),
+			ceiling,
 		);
 		if (refusal) {
 			this.meter(`limit:${agent}:${op}`, agent, "limit", { tokensIn: 0, tokensOut: 0, costUsd: 0, basis: "reported" }, now, refusal);
