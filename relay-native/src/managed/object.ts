@@ -25,7 +25,9 @@ export class Managed extends DurableObject<Env> {
 	impl(grant?: Grant): Promise<ManagedImpl> {
 		const mode = this.env.MANAGED_ENABLED;
 		const provisioned = mode === "owner" || mode === ACCOUNTS;
-		const open = mode === "owner" ? pilotOwner(this.env.MANAGED_OWNER, this.ctx.id.name) : mode === ACCOUNTS ? grant !== undefined : mode === "1";
+		const cap = grant?.ceilingUsdPerMonth;
+		const granted = typeof cap === "number" && Number.isFinite(cap) && cap >= 0 && cap <= 10000;
+		const open = mode === "owner" ? pilotOwner(this.env.MANAGED_OWNER, this.ctx.id.name) : mode === ACCOUNTS ? granted : mode === "1";
 		if (this.env.RELAY_HOLD === "1" || !open) throw new Error("managed unavailable");
 		this.loaded ??= managedModule.load().then(async (m) => {
 			const impl = new m.ManagedImpl(this.ctx, this.env);

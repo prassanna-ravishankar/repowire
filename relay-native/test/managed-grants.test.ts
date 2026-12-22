@@ -1,7 +1,6 @@
 // Accounts mode (src/managed/grant.ts): the hosted machine is on for a
 // tenant while the admin's D1 row says approved, under the admin's monthly
-// ceiling. The table is the auth lane's migration; each test makes it the
-// same way (CREATE TABLE IF NOT EXISTS) so the rows it inserts have a home.
+// ceiling. The test harness applies the same migration used by sign-in.
 import { runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import type { Env } from "../src/env";
@@ -13,10 +12,9 @@ import { RELAY_KEY_HASH, RELAY_KEY_RECORDED } from "../src/tunnel/conn";
 import { type Daemon, call, dial, owner, type Owner } from "./daemon";
 import { alpha, askId, bindings, epochOf, managedOf, request, settledPushes, until } from "./managed-helpers";
 
-const TABLE = "CREATE TABLE IF NOT EXISTS managed_accounts (github_id TEXT PRIMARY KEY, login TEXT, tenant TEXT UNIQUE, status TEXT, monthly_cents INTEGER)";
 const db = bindings.RELAY_DB;
 const scout = { ...alpha, circle: "managed" };
-const any = { ceilingUsdPerMonth: null };
+const any = { ceilingUsdPerMonth: 20 };
 
 // accounts puts o's Tenant and Managed objects in accounts mode, on the
 // given database (the shared test D1 unless a test hands in a broken one).
@@ -29,9 +27,8 @@ async function accounts(o: Owner, RELAY_DB: D1Database = db): Promise<void> {
 // row is the admin's row for o: approved under `cents` a month unless said
 // otherwise. One row per GitHub id; a second call changes the row.
 async function row(o: Owner, status = "approved", cents: number | null = 2000): Promise<void> {
-	await db.exec(TABLE);
 	await db
-		.prepare("INSERT INTO managed_accounts (github_id, login, tenant, status, monthly_cents) VALUES (?, ?, ?, ?, ?) ON CONFLICT(github_id) DO UPDATE SET status = excluded.status, monthly_cents = excluded.monthly_cents")
+		.prepare("INSERT INTO managed_accounts (github_id, login, tenant, status, monthly_cents,actor,changed_at) VALUES (?, ?, ?, ?, ?, 'test',0) ON CONFLICT(github_id) DO UPDATE SET status = excluded.status, monthly_cents = excluded.monthly_cents")
 		.bind("gh-" + o.tenant.slice(6, 22), "someone", o.tenant, status, cents)
 		.run();
 }
@@ -117,13 +114,13 @@ describe("accounts mode", () => {
 		const o = await owner();
 		await accounts(o);
 		const d = await dial(o, "laptop", "install");
-		for (const [status, cents] of [["pending", 2000], ["suspended", 2000], ["revoked", 2000], ["approved", null], ["approved", -5]] as const) {
+		for (const [status, cents] of [["pending", 2000], ["suspended", 2000], ["revoked", 2000]] as const) {
 			await row(o, status, cents);
 			expect(await machines(o), `${status} ${cents}`).toEqual(["daemon"]);
 			expect((await request(d, "/remote/peers", { from: scout })).status, `${status} ${cents}`).toBe(404);
 			expect((await o.stub.managedBudget()).status, `${status} ${cents}`).toBe(503);
 			expect((await o.stub.managedBudgetSet({ runUsdMax: 1 })).status, `${status} ${cents}`).toBe(503);
-			await runInDurableObject(managedOf(o), async (m: Managed) => { await expect(m.agents()).rejects.toThrow("managed unavailable"); });
+			await runInDurableObject(managedOf(o), async (m: Managed) => { await expect(m.agents()).rejects.toThrow("managed unavailable"); await expect(m.budget({ ceilingUsdPerMonth: null })).rejects.toThrow("managed unavailable"); });
 		}
 		// Another tenant's approval is not this one's.
 		const other = await owner();

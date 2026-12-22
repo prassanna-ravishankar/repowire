@@ -5,6 +5,7 @@ import { Button, inputClass, labelClass, Modal } from "../../ui";
 
 type Usage = { spent_day_usd: number; spent_month_usd: number; estimated_day_usd: number; held_usd: number };
 type Budget = {
+  ceiling_usd_per_month?: number | null;
   caps: { ownerUsdPerDay: number; ownerUsdPerMonth: number; agentUsdPerDay: number; runUsdMax: number };
   owner: Usage;
   agents: (Usage & { agent: string; usd_per_day: number; own_cap: boolean })[];
@@ -51,6 +52,7 @@ export function ManagedBudget() {
         cache: "no-store", credentials: "same-origin",
         ...(patch && { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(patch) }),
       });
+      if (response.status === 401 || response.status === 403) throw new Error("Open the Managed account page and check your GitHub sign-in and linked relay.");
       if (response.status === 404) throw new Error("Open the relay dashboard with the owner key to manage spending.");
       if (response.status === 400) throw new Error("Check the amounts and agent names, then try again.");
       if (!response.ok) throw new Error();
@@ -102,7 +104,8 @@ export function ManagedBudget() {
       {open && <Modal title="Managed spending" onClose={() => { if (!busy) setOpen(false); }}>
         {budget && <form className="space-y-4 text-xs text-fg" onSubmit={e => { e.preventDefault(); save(); }}>
           <UsageRow label="Today" cap={budget.caps.ownerUsdPerDay} spent={budget.owner.spent_day_usd} held={budget.owner.held_usd} />
-          <UsageRow label="This month" cap={budget.caps.ownerUsdPerMonth} spent={budget.owner.spent_month_usd} held={budget.owner.held_usd} />
+          <UsageRow label="This month" cap={Math.min(budget.caps.ownerUsdPerMonth, budget.ceiling_usd_per_month ?? Infinity)} spent={budget.owner.spent_month_usd} held={budget.owner.held_usd} />
+          {budget.ceiling_usd_per_month != null && <p>Administrator ceiling {usd(budget.ceiling_usd_per_month)}/month. The lower limit applies.</p>}
           {budget.owner.estimated_day_usd > 0 && <p>Today includes {usd(budget.owner.estimated_day_usd)} in estimated usage.</p>}
           <fieldset disabled={busy} className="space-y-3">
             <legend className="font-semibold">Model limits in USD</legend>
@@ -123,7 +126,7 @@ export function ManagedBudget() {
         </form>}
         {busy && <p role="status">{budget ? "Saving…" : "Loading…"}</p>}
         {saved && <p role="status" className="mt-2 text-sm">Limits saved.</p>}
-        {error && <p role="alert" className="mt-2 text-sm text-danger">{error}</p>}
+        {error && <p role="alert" className="mt-2 text-sm text-danger">{error}{error.startsWith("Open the Managed") && <a className="ml-1 underline" href="/managed">Managed account</a>}</p>}
       </Modal>}
     </div>
   );
