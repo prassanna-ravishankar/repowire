@@ -64,11 +64,13 @@ async function dispatch(req: Request, env: Env, url: URL, send: typeof fetch) {
 		const relay = await validate(env, cookieKey(req));
 		return Response.json({
 			...scope(a),
+			enrolling: env.MANAGED_ENABLED === "owner",
 			owner_session: !!relay && !relay.device && (!a.tenant || relay.tenant === a.tenant),
 		});
 	}
 	if (path === "/managed/link" && method === "POST") {
 		const relay = await validate(env, cookieKey(req));
+		if (env.MANAGED_ENABLED === "owner" && a.role !== "admin") return fail(403);
 		if (!relay || relay.device || body.github_id !== a.github_id) return fail(403);
 		const result = await db
 			.prepare(
@@ -126,6 +128,11 @@ async function dispatch(req: Request, env: Env, url: URL, send: typeof fetch) {
 		!Number.isSafeInteger(revision)
 	)
 		return fail(400);
+	if (
+		env.MANAGED_ENABLED === "owner" &&
+		(github_id !== a.github_id || a.tenant !== env.MANAGED_OWNER || status !== "approved")
+	)
+		return fail(403);
 	const args = [a.github_id, Date.now(), github_id, revision, digest, Date.now()];
 	const where = "actor=?,changed_at=?,revision=revision+1 WHERE github_id=? AND revision=? AND " + admin;
 	let write: D1PreparedStatement;
@@ -149,10 +156,8 @@ async function dispatch(req: Request, env: Env, url: URL, send: typeof fetch) {
 		)
 			return fail(400);
 		write = db
-			.prepare(
-				"UPDATE managed_accounts SET status=?,monthly_cents=?," + where + " AND (tenant IS NOT NULL OR ?='revoked')",
-			)
-			.bind(status, status === "revoked" ? 0 : monthly_cents, ...args, status);
+			.prepare("UPDATE managed_accounts SET status=?,monthly_cents=?," + where + " AND tenant IS NOT NULL")
+			.bind(status, status === "revoked" ? 0 : monthly_cents, ...args);
 	}
 	const result = await write.run();
 	return result.meta.changes ? Response.json({ saved: true }) : fail(409);

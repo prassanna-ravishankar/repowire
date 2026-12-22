@@ -9,6 +9,7 @@ type Account = {
   login: string;
   linked: boolean;
   owner_session?: boolean;
+  enrolling?: boolean;
   role: "admin" | "member";
   revision: number;
   monthly_cents: number;
@@ -31,12 +32,14 @@ async function api<T>(path: string, body?: object): Promise<T> {
 function AccessEditor({
   person,
   self,
+  enrolling,
   close,
   save,
   busy,
 }: {
   person: Account;
   self: boolean;
+  enrolling?: boolean;
   close: () => void;
   save: (patch: object) => void;
   busy: boolean;
@@ -127,8 +130,10 @@ function AccessEditor({
             <p className="text-sm text-fg-muted">The user needs to link a relay before you can approve compute.</p>
           )}
           <div className="flex flex-wrap gap-2 border-t border-border pt-4">
-            {person.status === "approved" && <Button onClick={() => setAction("suspended")}>Suspend access</Button>}
-            {person.status !== "revoked" && person.linked && (
+            {!enrolling && person.status === "approved" && (
+              <Button onClick={() => setAction("suspended")}>Suspend access</Button>
+            )}
+            {!enrolling && person.status !== "revoked" && person.linked && (
               <Button onClick={() => setAction("revoked")}>Revoke access</Button>
             )}
             {!self && <Button onClick={() => setAction("role")}>{operations.role.label}</Button>}
@@ -211,7 +216,11 @@ function Panel({
                   <StatusBadge tone={statusTone[a.status]}>{a.status}</StatusBadge>
                 </span>
                 <span className="font-mono text-sm">{dollars(a.monthly_cents)}/mo</span>
-                <Button aria-label={"Manage " + a.login} onClick={() => edit(a)}>
+                <Button
+                  disabled={!!me.enrolling && me.github_id !== a.github_id}
+                  aria-label={"Manage " + a.login}
+                  onClick={() => edit(a)}
+                >
                   Manage
                 </Button>
               </div>
@@ -350,6 +359,12 @@ export default function ManagedPage() {
               <UserRound size={15} /> GitHub #{me.github_id} · {me.role}
             </div>
             <h1 className="break-all font-headline text-3xl font-semibold">@{me.login}</h1>
+            {me.enrolling && (
+              <p className="mt-4 rounded border border-border p-3 text-sm text-fg-muted">
+                Private enrollment. Access changes and the administrator ceiling take effect when account mode goes
+                live. Existing pilot limits still apply.
+              </p>
+            )}
             <section className="mt-5 space-y-3 rounded-lg border border-border bg-sunken p-5 text-sm">
               <div className="flex flex-wrap items-center gap-3">
                 <strong>Hosted agents</strong>
@@ -369,6 +384,8 @@ export default function ManagedPage() {
                   </button>
                   .
                 </p>
+              ) : me.enrolling && me.role !== "admin" ? (
+                <p>Waiting for the operator to verify your GitHub ID. Sign in again after verification.</p>
               ) : !me.linked ? (
                 <>
                   <p>
@@ -392,6 +409,7 @@ export default function ManagedPage() {
             {edit && (
               <AccessEditor
                 person={edit}
+                enrolling={me.enrolling}
                 self={edit.github_id === me.github_id}
                 busy={busy}
                 close={() => {

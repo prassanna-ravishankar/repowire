@@ -36,6 +36,7 @@ export interface Env extends PushEnv {
 	MANAGED?: DurableObjectNamespace<Managed>; // one per tenant, by the tenant's name; cross-Worker in production
 	MANAGED_ENABLED?: string; // "owner": private pilot. "1": local test fixtures only.
 	MANAGED_ORIGIN?: string;
+	MANAGED_ENROLLMENT?: string; // "1" opens the portal to the existing pilot owner only.
 	GITHUB_CLIENT_ID?: string;
 	GITHUB_CLIENT_SECRET?: string;
 	MANAGED_OWNER?: string; // exact internal tenant name, a Worker secret
