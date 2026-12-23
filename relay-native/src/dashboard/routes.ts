@@ -16,7 +16,7 @@ const FORM_LIMIT = 10 << 20;
 // RFC 6265 cookie-octet.
 const COOKIE_VALUE = /^[\x21\x23-\x2B\x2D-\x3A\x3C-\x5B\x5D-\x7E]+$/;
 
-// The headers repowire-web sends (web-image/security-headers.conf).
+// The headers repowire-web sends (deploy/sites/headers).
 const SECURITY_HEADERS: Record<string, string> = {
 	"X-Content-Type-Options": "nosniff",
 	"Referrer-Policy": "strict-origin-when-cross-origin",

@@ -842,8 +842,8 @@ func registerDashboardRoutes(mux *http.ServeMux, webOut string) {
 	})
 }
 
-// serveExport serves the Next.js `output: export` tree, mirroring the hosted
-// nginx config (web-image/nginx.conf): `try_files $uri $uri.html
+// serveExport serves the Next.js `output: export` tree, mirroring the original
+// nginx lookup order: `try_files $uri $uri.html
 // $uri/index.html =404` with `error_page 404 /404.html`. A bare
 // http.FileServer 404s (or 301s into a dead dir) on extensionless routes like
 // /docs/concepts, whose export file is docs/concepts.html — so resolve the

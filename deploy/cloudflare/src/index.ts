@@ -1,7 +1,7 @@
 // The hosted relay on Cloudflare: the Go relay (`repowire advanced relay start`) in a
 // Container, started and fronted by one Durable Object. This Worker holds no
-// relay logic. It serves the dashboard's static files the way repowire-web's
-// nginx does on GKE (web-image/nginx.conf), and passes everything else,
+// relay logic. It serves the dashboard's static files from its own
+// asset binding, and passes everything else,
 // WebSocket upgrades included, to the relay with the caller's address vouched
 // for by the edge secret (REPOWIRE_RELAY_OAUTH_PROXY_MODE=cloudflare-worker).
 import { DurableObject } from "cloudflare:workers";
@@ -81,7 +81,7 @@ const START_BACKOFF_MAX_MS = 5 * 60_000;
 // StartFailed is a start whose relay exited before it was ready.
 class StartFailed extends Error {}
 
-// The same headers repowire-web sends (web-image/security-headers.conf).
+// The same headers repowire-web sends (deploy/sites/headers).
 const SECURITY_HEADERS: Record<string, string> = {
 	"X-Content-Type-Options": "nosniff",
 	"Referrer-Policy": "strict-origin-when-cross-origin",
