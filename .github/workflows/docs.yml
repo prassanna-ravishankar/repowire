@@ -1,8 +1,7 @@
 name: Docs
 
 # The site describes the released binary, so it deploys from a release tag,
-# never from main. Pull requests only build it. A manual run deploys the ref
-# it is started on: pick a tag.
+# never from main. Pull requests only build it. Manual deployments also require a release tag.
 on:
   push:
     tags: ["v*"]
@@ -10,10 +9,12 @@ on:
   pull_request:
     paths:
       - "docs/**"
-      - "docs-image/**"
-      - "charts/repowire-docs/**"
+      - "deploy/sites/**"
       - "mkdocs.yml"
       - ".github/workflows/docs.yml"
+
+permissions:
+  contents: read
 
 jobs:
   build:
@@ -25,6 +26,9 @@ jobs:
       - name: Build site
         run: uvx --from zensical==0.0.43 zensical build --strict
 
+      - name: Prepare static assets
+        run: node deploy/sites/prepare.mjs docs site
+
       - name: Upload site artifact
         uses: actions/upload-artifact@v4
         with:
@@ -33,51 +37,28 @@ jobs:
           retention-days: 7
 
   deploy:
-    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    if: github.event_name != 'pull_request' && startsWith(github.ref, 'refs/tags/v') && vars.SITES_DEPLOY_ENABLED == 'true'
     needs: build
     runs-on: ubuntu-latest
+    environment: static-sites
     concurrency:
-      group: docs-deploy
+      group: sites-docs
       cancel-in-progress: false
-    permissions:
-      contents: read
-      id-token: write
     steps:
       - uses: actions/checkout@v5
-
-      - id: auth
-        uses: google-github-actions/auth@v2
         with:
-          workload_identity_provider: ${{ secrets.GCP_WIF_PROVIDER }}
-          service_account: ${{ secrets.GCP_WIF_SERVICE_ACCOUNT }}
-
-      - uses: google-github-actions/setup-gcloud@v2
-
-      - name: Configure Docker for Artifact Registry
-        run: gcloud auth configure-docker us-docker.pkg.dev --quiet
-
-      - name: Build and push
-        uses: docker/build-push-action@v6
+          persist-credentials: false
+      - uses: actions/setup-node@v4
         with:
-          context: .
-          file: docs-image/Dockerfile
-          push: true
-          platforms: linux/amd64
-          tags: |
-            us-docker.pkg.dev/${{ secrets.GCP_PROJECT_ID }}/gcr.io/repowire-docs:${{ github.sha }}
-            us-docker.pkg.dev/${{ secrets.GCP_PROJECT_ID }}/gcr.io/repowire-docs:latest
-          cache-from: type=registry,ref=us-docker.pkg.dev/${{ secrets.GCP_PROJECT_ID }}/gcr.io/repowire-docs:latest
-          cache-to: type=inline
-
-      - uses: google-github-actions/get-gke-credentials@v2
+          node-version: "22"
+      - name: Install pinned Wrangler without credentials
+        run: npm ci --ignore-scripts --prefix relay-native
+      - uses: actions/download-artifact@v4
         with:
-          cluster_name: ${{ secrets.GKE_CLUSTER }}
-          location: ${{ secrets.GKE_REGION }}
-
-      - name: Deploy
-        run: |
-          helm upgrade --install repowire-docs charts/repowire-docs \
-            --namespace repowire \
-            --set image.tag=${{ github.sha }} \
-            --wait --timeout 5m
-          kubectl rollout status deployment/repowire-docs -n repowire --timeout=120s
+          name: site
+          path: site
+      - name: Deploy assets
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: relay-native/node_modules/.bin/wrangler deploy --config deploy/sites/docs.jsonc
