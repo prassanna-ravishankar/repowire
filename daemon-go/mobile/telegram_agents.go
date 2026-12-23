@@ -249,7 +249,7 @@ func agentPage(token string, p *agentPicker, page int) (string, any) {
 		}
 		// Index makes even identical or truncated labels distinguishable; full
 		// destination is shown before any composition can be submitted.
-		label := fmt.Sprintf("%d · %s · %s", i+1, shortAgent(t.label, 28), shortAgent(machine, 16))
+		label := fmt.Sprintf("%d · %s · %s", i+1, shortAgent(t.label, 40), shortAgent(machine, 16))
 		if t.status == "busy" {
 			label += " · busy"
 		}

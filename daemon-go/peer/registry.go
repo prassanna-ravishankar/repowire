@@ -1602,6 +1602,16 @@ func (r *Registry) UpdateDisplayName(ctx context.Context, id proto.PeerID, name 
 // reported, so a report that did not change is not re-derived.
 const nativeNameKey = "native_name"
 
+// NativeName is the session name the peer's runtime last reported, as
+// written, or "" when it reported none. The display name is derived from it.
+func NativeName(p *proto.Peer) string {
+	if p == nil || p.Metadata == nil {
+		return ""
+	}
+	name, _ := p.Metadata[nativeNameKey].(string)
+	return name
+}
+
 // humanSurfaceNames are the addresses agents are told speak for the human
 // (@dashboard, @telegram, @slack). No peer is renamed to one of them, nor to
 // "human" or the human peer's own name (see reservedNameLocked), so an agent
@@ -1643,10 +1653,19 @@ func (r *Registry) ApplyNativeName(ctx context.Context, id proto.PeerID, native 
 		ps.peer.Metadata = map[string]any{}
 	}
 	ps.peer.Metadata[nativeNameKey] = native
+	was := ps.peer.DisplayName
 	base := NormalizeDisplayName(native)
 	name := base
 	for suffix := 2; !r.renameLocked(ctx, ps, name); suffix++ {
 		name = proto.DisplayName(fmt.Sprintf("%s-%d", base, suffix))
+	}
+	if name == was {
+		// The address stayed, so renameLocked said nothing, yet the label a
+		// person reads comes from the native name and has changed ("Fix the
+		// login flow" to "Fix: the login flow"). Open rosters refresh on
+		// peer_updated.
+		r.appendEvent(ctx, Event{Type: "peer_updated", Timestamp: time.Now().UTC(), PeerID: id, PeerName: name, SessionID: id,
+			Payload: map[string]any{"native_name": native}})
 	}
 	return name, true
 }
