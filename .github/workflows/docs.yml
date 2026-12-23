@@ -36,6 +36,10 @@ jobs:
           path: site/
           retention-days: 7
 
+      - name: Report manual publication
+        if: github.event_name != 'pull_request' && vars.SITES_DEPLOY_ENABLED != 'true'
+        run: echo "::warning::Automatic site publication is disabled. See deploy/sites/README.md for manual deployment."
+
   deploy:
     if: github.event_name != 'pull_request' && startsWith(github.ref, 'refs/tags/v') && vars.SITES_DEPLOY_ENABLED == 'true'
     needs: build
