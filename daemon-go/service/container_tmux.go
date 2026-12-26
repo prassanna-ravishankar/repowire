@@ -9,8 +9,11 @@ import (
 	"log"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/repowire/repowire/daemon-go/proto"
 )
@@ -132,11 +135,39 @@ func (tmuxContainer) Stop(paneID string) bool {
 	return cmd.Run() == nil
 }
 
+// tmuxFormat matches what new-session -s expands in a name; any other "#" stays.
+var tmuxFormat = regexp.MustCompile(`#[({},#DFHIPSTWh]`)
+
+// tmuxRewritesName reports whether new-session would give the session another
+// name than the one asked for. "." and ":" are ensureSession's own check.
+func tmuxRewritesName(name string) bool {
+	return !utf8.ValidString(name) || strings.Contains(name, `\`) ||
+		strings.ContainsFunc(name, unicode.IsControl) || tmuxFormat.MatchString(name)
+}
+
+// circleNameRefusal says that no tmux session can be named after the circle.
+// The agent would register in the circle its session's real name gives.
+func circleNameRefusal(circle string) error {
+	return &SpawnError{Status: 422, Detail: map[string]any{
+		"error": "circle_unsupported", "container": "tmux", "circle": circle,
+		"hint": fmt.Sprintf("tmux cannot name a session %q, so the agent would join another circle. "+
+			"Use a circle name without \".\", \":\", \"\\\", control characters or tmux formats such as \"#{...}\", or spawn with container rex.", circle),
+	}}
+}
+
 // ensureSession returns the first pane of a new session, or an empty string
 // when the exact session already exists.
 func ensureSession(session, dir, windowName string) (string, error) {
+	// No session has one of these, and has-session would read "v1.0" as pane 0
+	// of a window named v1.
+	if strings.ContainsAny(session, ".:") {
+		return "", circleNameRefusal(session)
+	}
 	if _, err := tmuxQuery("has-session", "-t", "="+session); err == nil {
 		return "", nil
+	}
+	if tmuxRewritesName(session) {
+		return "", circleNameRefusal(session)
 	}
 	paneID, err := tmuxQuery("new-session", "-d", "-P", "-F", "#{pane_id}", "-s", session, "-c", dir, "-n", windowName)
 	if err != nil {
