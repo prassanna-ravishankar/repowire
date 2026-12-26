@@ -56,7 +56,7 @@ func TestLazyRepairSparesAPeerWhoseSocketIsAttaching(t *testing.T) {
 		t.Fatalf("attaching: status = %s, want online", p.Status)
 	}
 
-	r.SocketAttached(id) // the attach failed to stick: no socket after all
+	r.SocketAttached(id, 1) // the attach failed to stick: no socket after all
 	r.repairMu.Lock()
 	r.lastRepair = time.Time{}
 	r.repairMu.Unlock()

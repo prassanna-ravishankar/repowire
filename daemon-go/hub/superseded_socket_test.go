@@ -2,6 +2,7 @@ package hub
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/repowire/repowire/daemon-go/peer"
 	"github.com/repowire/repowire/daemon-go/proto"
 	"github.com/repowire/repowire/daemon-go/service"
 )
@@ -91,4 +93,34 @@ func newReplacementSocket(t *testing.T) *websocket.Conn {
 		srv.Close()
 	})
 	return <-conns
+}
+
+// A reconnect stamps the peer with its own socket's generation, so a report
+// the hub already let through for the old socket is refused where it is
+// written, not only where it is checked (#1371).
+func TestAReconnectMakesTheRegistryRefuseTheOldSocketsReport(t *testing.T) {
+	s := newMailStack(t)
+	ctx := context.Background()
+	oc := s.runtime(t, "oc-opencode", "opencode", "")
+	gen, ok := s.h.transport.ConnectionGeneration(oc.id, s.h.transport.CurrentConn(oc.id))
+	if !ok {
+		t.Fatal("no generation for the current socket")
+	}
+	// The old report has passed its check here; the reconnect lands now.
+	again := s.connect(t, map[string]any{"peer_id": string(oc.id), "display_name": "oc-opencode", "circle": "1",
+		"backend": "opencode", "role": "agent", "path": "/work/oc-opencode"}, nil)
+	if again.id != oc.id {
+		t.Fatalf("reconnected as %s, want %s", again.id, oc.id)
+	}
+	busy, working := proto.StatusBusy, proto.TurnWorking
+	if err := s.h.reg.ReportStatus(ctx, oc.id, &busy, &working); err != nil {
+		t.Fatal(err)
+	}
+	online, idle := proto.StatusOnline, proto.TurnIdle
+	if err := s.h.reg.ReportSocketStatus(ctx, oc.id, gen, &online, &idle); !errors.Is(err, peer.ErrSupersededSocket) {
+		t.Fatalf("the old socket's report: err = %v, want ErrSupersededSocket", err)
+	}
+	if p, _ := s.h.reg.GetPeer(oc.id); p.Status != proto.StatusBusy || p.TurnState != proto.TurnWorking {
+		t.Fatalf("the old socket's report landed: %s %s", p.Status, p.TurnState)
+	}
 }
