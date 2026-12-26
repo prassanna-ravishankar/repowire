@@ -2,6 +2,7 @@ package peer
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -133,4 +134,48 @@ func TestStaleBusyRepairCarriesIdleTurn(t *testing.T) {
 	if last == nil || last["reason"] != "stale_busy_repair" || last["status"] != "online" || last["turn_state"] != "idle" {
 		t.Fatalf("repair event = %+v", last)
 	}
+}
+
+// Once a newer socket is attached, a report from the older one changes
+// nothing, whichever of the two attached last (#1371). A report that came
+// from no socket still applies.
+func TestReportSocketStatusRefusesAnOlderSocket(t *testing.T) {
+	r, _ := newRegistry(t)
+	ctx := context.Background()
+	path := "/w/a"
+	id, _, err := r.AllocateAndRegister(ctx, AllocateParams{Circle: "c", Backend: proto.AgentOpenCode, Path: &path, Role: proto.RoleAgent})
+	if err != nil {
+		t.Fatal(err)
+	}
+	online, busy := proto.StatusOnline, proto.StatusBusy
+	idle, working := proto.TurnIdle, proto.TurnWorking
+	want := func(when string, status proto.PeerStatus, turn proto.TurnState) {
+		t.Helper()
+		if p, _ := r.GetPeer(id); p.Status != status || p.TurnState != turn {
+			t.Fatalf("%s: %s %s, want %s %s", when, p.Status, p.TurnState, status, turn)
+		}
+	}
+
+	r.SocketAttached(id, 1)
+	if err := r.ReportSocketStatus(ctx, id, 1, &online, &idle); err != nil {
+		t.Fatal(err)
+	}
+	r.SocketAttached(id, 2)
+	r.SocketAttached(id, 1) // a connect that lost the race reports in late
+	if err := r.ReportSocketStatus(ctx, id, 2, &busy, &working); err != nil {
+		t.Fatal(err)
+	}
+	for _, stale := range []struct {
+		status *proto.PeerStatus
+		turn   *proto.TurnState
+	}{{&online, &idle}, {&online, nil}, {nil, &idle}} {
+		if err := r.ReportSocketStatus(ctx, id, 1, stale.status, stale.turn); !errors.Is(err, ErrSupersededSocket) {
+			t.Fatalf("a report from the older socket: err = %v, want ErrSupersededSocket", err)
+		}
+		want("after a report from the older socket", busy, working)
+	}
+	if err := r.ReportStatus(ctx, id, &online, &idle); err != nil {
+		t.Fatal(err)
+	}
+	want("after a report from no socket", online, idle)
 }

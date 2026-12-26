@@ -66,6 +66,10 @@ type ConnectionInfo struct {
 	// its connected frame. Without it the socket is ready on Connect.
 	AwaitReady bool
 
+	// gen orders the connections: a later Connect has a higher one. Set by
+	// Connect.
+	gen uint64
+
 	// life is the socket's lifetime as the peer's connection: it ends when
 	// the socket is replaced, disconnected or closed, and every wait and
 	// every write on the socket ends with it (#1365). ready closes once the
@@ -104,6 +108,8 @@ type WebSocketTransport struct {
 	conns map[proto.PeerID]*ConnectionInfo
 	pongs map[proto.PeerID][]pongWaiter // every Ping waiting on the peer
 	acks  map[ackKey]chan map[string]any
+	// lastGen is the generation of the newest connection of any peer.
+	lastGen uint64
 }
 
 var _ peer.Transport = (*WebSocketTransport)(nil)
@@ -134,6 +140,8 @@ func (t *WebSocketTransport) Connect(ctx context.Context, info *ConnectionInfo) 
 		}
 	}
 	t.mu.Lock()
+	t.lastGen++
+	info.gen = t.lastGen
 	old := t.conns[info.SessionID]
 	t.conns[info.SessionID] = info
 	t.mu.Unlock()
@@ -674,6 +682,19 @@ func extractDeliveryID(v any) (string, bool) {
 		return "", false
 	}
 	return "", false
+}
+
+// ConnectionGeneration returns the generation of id's current connection when
+// ws is that connection's socket. Of two connections the later one has the
+// higher generation.
+func (t *WebSocketTransport) ConnectionGeneration(id proto.PeerID, ws *websocket.Conn) (uint64, bool) {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	c := t.conns[id]
+	if ws == nil || c == nil || c.WS != ws {
+		return 0, false
+	}
+	return c.gen, true
 }
 
 // IsCurrentConnection rejects frames from a replaced socket sharing a peer ID.
