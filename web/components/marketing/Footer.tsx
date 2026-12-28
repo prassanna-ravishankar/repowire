@@ -29,8 +29,7 @@ export default function Footer() {
             <span className="brand-mark" aria-hidden />
             <span>Repowire</span>
           </div>
-          <p>Repowire Remote lets you message your coding agents from ChatGPT.</p>
-          <p>Operated by Prassanna Ravishankar in the UK.</p>
+          <p>A mesh for the coding agents you already run.</p>
         </div>
         <div className="footer-cols">
           {COLS.map((col) => (
