@@ -1,25 +1,32 @@
 # Repowire Remote privacy notice
 
-**Draft for review only.** [Operator to supply address and effective date.]
+**Draft for review only.** [Operator to supply postal address and effective date.]
 
-Prassanna Ravishankar operates Repowire Remote.
+Prassanna Ravishankar operates Repowire Remote from the United Kingdom and is the controller for the personal data described here. Contact: [support@repowire.io](mailto:support@repowire.io).
 
-This notice covers the Repowire plugin at `https://relay.repowire.io/mcp`. Your OpenAI client sends tool arguments to the hosted relay. The relay reads and routes requests through a connection opened by the Repowire daemon on your machine. Results travel back through the relay to your client.
+## Scope
+
+This notice covers the Repowire Remote plugin: the MCP endpoint at `https://relay.repowire.io/mcp`, the relay’s sign-in, consent and [Connected apps](https://relay.repowire.io/oauth/connections) pages, and support requests about the plugin. It does not cover self-hosted relays, Repowire’s hosted Managed agents, or the Repowire daemon and agents on your machines, which you or your administrator control.
+
+Your OpenAI client sends tool arguments to the hosted relay. The relay routes requests through a connection opened by the Repowire daemon on your machine. Results travel back through the relay to your client.
 
 ## What we process and why
 
 - **Connecting your account.** To authenticate you and enforce permissions, the relay processes your browser session or relay key, app name and ID, redirect addresses, account and key identifiers, consent, scopes, grant IDs, tokens and timestamps. The app receives OAuth credentials. Keep your relay key out of chat.
 - **Finding agents.** To show where you can send work, the relay returns machine IDs, capabilities and home selection. Agent listings can include names, IDs, groups, descriptions, status, model, backend, project and filesystem path. Even a path can reveal a username or confidential project.
-- **Delivering work.** To route messages and retrieve results, the service processes the recipient, request ID, text, follow-ups, times, status, responder, closure reason and replies. The connection’s inbox can return original requests and reply previews. Full answers can include code or other information the agent can access. The relay passes requests and results between your client and your daemon. It does not write their text to its own storage.
-- **Operating the relay.** To limit abuse, the relay counts new relay keys and device pairing attempts per IP address (an IPv6 address is grouped by its /64 network). Device pairing records keep the IP addresses of both devices. A refused relay key is logged with its key and account IDs and the caller’s network (IPv4 /24 or IPv6 /64). The relay writes one log line per request with the route pattern, method, status, outcome, duration and software version, plus the machine ID when a daemon connects. These lines never contain the full URL, and requests whose URL carries a secret are not logged. The relay also logs errors, including a failed tool call’s error, and the grant ID when it revokes a grant because a used refresh token was presented again. [Operator to confirm which request details the hosting platform's log service attaches to these lines and its retention.]
+- **Delivering work.** To route messages and retrieve results, the service processes the recipient, request ID, text, follow-ups, times, status, responder, closure reason and replies. The connection’s inbox can return original requests and reply previews. Full answers can include code or other information the agent can access. The relay passes requests and results between your client and your daemon and does not save their text in its databases. Error logs can include parts of a failed request’s error.
+- **Operating the relay.** To limit abuse, the relay counts new relay keys and device pairing attempts per IP address (an IPv6 address is grouped by its /64 network). Device pairing records keep the IP addresses of both devices. A refused relay key is logged with its key and account IDs and the caller’s network (IPv4 /24 or IPv6 /64). The relay writes a log line for most requests with the route pattern, method, status, outcome, duration and software version, plus the machine ID when a daemon connects. It omits that line when the request URL carries a secret. Cloudflare’s logging service can attach details of the request being handled, such as its URL, to log lines. The relay also logs errors and the grant ID when it revokes a grant because a used refresh token was presented again.
+- **Support.** To answer you, we process your email address, the content of your message and anything you attach.
+
+[Counsel to confirm lawful bases. Proposed: performance of a contract for connecting, finding agents and delivering work; legitimate interests in security and abuse prevention for operating the relay; legitimate interests in answering support requests.]
 
 ## Who receives information
 
-Your OpenAI client receives tool results. The relay runs on Cloudflare (Workers, Durable Objects, D1, Workers KV and Workers Logs), which processes and stores the relay data described here. The selected machine and recipient agent receive messages. If work moves to another agent, follow-ups can reach that agent. Agents may send instructions, code and local context to their configured model providers or other tools and services. If your administrator enables routing evaluations, additional providers may process request and agent data even when you name a recipient. Check their permissions and data policies before sending work.
+Your OpenAI client receives tool results. The relay runs on Cloudflare (Workers, Durable Objects, D1, Workers KV and Workers Logs), which processes and stores the relay data described here. Email to support@repowire.io passes through Cloudflare Email Routing and is delivered to a Google mailbox. Public support issues are hosted by GitHub.
 
-Public support issues are hosted by GitHub. Repowire’s hosted Managed agents are limited to a private operator pilot and are not reachable from other accounts, so no managed model service processes your plugin requests.
+The selected machine and recipient agent receive messages. If work moves to another agent, follow-ups can reach that agent. Agents may send instructions, code and local context to their configured model providers or other tools and services. If your administrator enables routing evaluations, additional providers may process request and agent data even when you name a recipient. Check their permissions and data policies before sending work. Repowire’s hosted Managed agents are limited to a private operator pilot and are not reachable from other accounts.
 
-[Operator to identify authorized personnel, processing locations, transfer arrangements and any additional uses.]
+Cloudflare and Google can process data outside the United Kingdom. [Operator and counsel to state the transfer safeguards relied on for each provider.]
 
 ## How long data lasts
 
@@ -28,12 +35,15 @@ Public support issues are hosted by GitHub. Repowire’s hosted Managed agents a
 | Browser and app access | The consent prompt expires after 10 minutes. Approval sets a relay sign-in cookie, holding your relay key, for up to 30 days. Access tokens last 15 minutes. A connection ends 30 days after you approve it. Refreshing tokens does not extend it. |
 | App registrations | A registered app’s record expires after 90 days and is renewed while the app keeps refreshing tokens. |
 | Security records | Used refresh token hashes and individual grant revocations receive 30-day expiry times. Single-use consent records expire with the 10-minute prompt. Cleanup runs in batches on later activity, so expired rows can remain longer. |
-| Account records | Records of rotated, expired or revoked relay keys, the time of any account-wide revocation, and your home machine’s ID and last-seen time are kept with no automatic expiry. |
+| Account records | Records of rotated, expired or revoked relay keys, the time of any account-wide revocation, and your home machine’s ID and last-seen time have no automatic expiry. |
 | Abuse controls | A rate-limit counter is discarded once it has refilled. A pairing code expires after 5 minutes. Its record is deleted when a later pairing starts at least 24 hours after that. |
+| Relay logs | Cloudflare Workers Logs keeps log lines for up to 7 days. |
+| Recovery copies | Cloudflare keeps restore history for the relay’s D1 database and Durable Objects. Deleted or expired relay data can remain restorable for up to 30 days. Deletions in Workers KV can take a minute or more to reach every Cloudflare location. |
+| Support email | Kept in the support mailbox until deleted. [Operator to set a support retention period.] |
 | Requests on your machine | The daemon normally tracks requests for 24 hours from creation. It can save open requests to disk and restore them after restart. Closing a request removes it from the open-request store on a successful update. Messages for an offline agent wait in the daemon’s queue for up to 24 hours, at most 100 per agent. |
 | Local history | Defaults are 7 days for message content and 180 days for activity records. Cleanup runs at startup and on qualifying later writes. Live state, delayed cleanup and separate backups can extend storage. The pre-retention backup can remain indefinitely. |
 
-[Operator to supply hosted log, platform backup and support data retention, and how account records are deleted on request.] Your client, agents and downstream services may keep independent copies under their own settings.
+Your client, agents and downstream services may keep independent copies under their own settings.
 
 ## Your choices
 
@@ -43,4 +53,10 @@ Use [Connected apps](https://relay.repowire.io/oauth/connections) to disconnect 
 
 On your machine, run `repowire status --check` to see the local policy. Administrators can adjust `retention.content_days` and `retention.records_days`. Zero disables that class’s age limit. Removing a record also removes its content. The request lifetime sets a minimum for both windows. Manage backups and agent histories separately.
 
-For access, correction or deletion requests, contact [support@repowire.io](mailto:support@repowire.io). [Operator and counsel to specify verification steps, scope, applicable rights, legal bases, exceptions and escalation options.] Never include credentials or private messages in a public issue.
+## Your rights
+
+Under UK data protection law you can ask for access to, correction or deletion of your personal data, ask us to restrict or stop processing it, and ask for a copy in a portable format. Some rights apply only in certain circumstances. Email [support@repowire.io](mailto:support@repowire.io) and never include credentials or private messages. We may ask for information to confirm your identity before acting. Requests are free unless they are manifestly unfounded or excessive.
+
+We hold no name or email address for plugin accounts. An account is identified by its relay key, so we may ask you to show you control the key or a connected machine. We cannot delete copies held by your OpenAI client, your machines, your agents or their providers.
+
+If you have a concern about how we handle your data, contact us first. We will acknowledge a complaint within 30 days. You can also complain to the UK data protection regulator. [Operator to confirm the regulator’s current name and complaint page before publication.]
