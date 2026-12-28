@@ -1,6 +1,8 @@
 # Repowire Remote privacy notice
 
-**Draft for review only.** [Operator to supply legal name, address, effective date and private privacy contact.]
+**Draft for review only.** [Operator to supply address, effective date and private privacy contact.]
+
+Prassanna Ravishankar operates Repowire Remote.
 
 This notice covers the Repowire plugin at `https://relay.repowire.io/mcp`. Your OpenAI client sends tool arguments to the hosted relay. The relay reads and routes requests through a connection opened by the Repowire daemon on your machine. Results travel back through the relay to your client.
 
