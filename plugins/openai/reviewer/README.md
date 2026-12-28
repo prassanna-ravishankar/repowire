@@ -83,3 +83,17 @@ Decline cross-account access without querying the mesh.
 Finish in Connected apps. Show where to revoke the recording grant and
 preserve the separate reviewer connection. Leave every live outcome unmarked
 until observed, including consent, write approvals, timing and negative traces.
+
+## Local end-to-end rehearsal
+
+From the repository root, with Node 26, Python 3.11+, Go and uv installed, first run npm ci in relay-native and build the web site in web. Use a clean development checkout without relay-native/.dev.vars or .env files.
+
+```sh
+python3 plugins/openai/build.py
+(cd daemon-go && go build -o ../plugins/openai/dist/rehearsal-daemon .)
+uv run --with httpx --with 'websockets>=15' python plugins/openai/reviewer/rehearse.py
+```
+
+The test starts a local Worker with a temporary D1 and KV store, a daemon with a fresh home and database, and a scripted WebSocket peer. It uses only ephemeral loopback ports and independent OAuth grants. The two tracked requests go through the actual relay MCP endpoints. The peer returns the failing test name from sample-report.json. A follow-up to an open request returns an added outcome and delivered state. A second grant sees no requests, cannot send with read-only scope, and the original token stops working after revocation.
+
+Pass `--walkthrough` to see the sanitized steps at reading speed. This is a technical rehearsal. It does not show the ChatGPT UI, test whether the model selects the plugin or provide a hosted test account. Leave those checks pending until tested separately. The runner has no option for using a remote relay.

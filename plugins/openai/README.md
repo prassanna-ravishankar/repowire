@@ -26,3 +26,7 @@ Run `python3 plugins/openai/preview.py`. In the temporary directory it prints, r
 4. Verify the publisher name, permissions, availability, pricing, support links, review cases and release notes. Resolve scan findings. The owner makes attestations and submits.
 
 [Submission guide](https://developers.openai.com/plugins/deploy/submission) · [Guidelines](https://developers.openai.com/plugins/plugin-guidelines)
+
+## Verify before handoff
+
+Run `python3 plugins/openai/preflight.py` for an anonymous, read-only check of the public relay, its OAuth endpoints, policy URLs and demo URL configuration. It exits nonzero while any checked item is open. It cannot verify organization identity, credentials or automated portal scans. The [local rehearsal](reviewer/README.md#local-end-to-end-rehearsal) exercises OAuth and all six tools using an isolated daemon without external accounts.

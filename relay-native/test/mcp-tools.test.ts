@@ -108,7 +108,7 @@ it("discovers a reviewer, follows up, then reads the answer without resending", 
 		["GET /peers/" + peer]: ok({ peer_id: peer }),
 		"GET /health": ok({ capabilities: { ask_pull_delivery: true, asker_follow_up: true, ask_answered_listing: true } }),
 		"POST /ask": ok({ correlation_id: thread.correlation_id }),
-		"POST /reply": ok({ outcome: "sent", sent: { to: peer, state: "delivered" } }),
+		"POST /reply": ok({ outcome: "added", sent: { to: peer, state: "delivered" } }),
 		"POST /asks/ask-1/wait": ok({ ...thread, status: "resolved", reply: answer }),
 		"GET /asks/pending?direction=outbound&include=answered&peer_id=SENDER": ok({ asks: [{ ...thread, status: "answered", reply_preview: answer }] }),
 	} };
@@ -121,7 +121,7 @@ it("discovers a reviewer, follows up, then reads the answer without resending", 
 	expect((await run("peers")).peers).toContainEqual(expect.objectContaining({ peer_id: peer }));
 	const { message_id, status } = await run("send", { to: peer, message: thread.text, expect_reply: true });
 	expect(status).toBe("pending");
-	expect((await run("reply", { message_id, message: "Only the failing test name" })).delivery_state).toBe("delivered");
+	expect(await run("reply", { message_id, message: "Only the failing test name" })).toMatchObject({ outcome: "added", delivery_state: "delivered" });
 	expect((await run("wait", { message_id })).reply).toBe(answer);
 	expect((await run("inbox")).threads).toContainEqual(expect.objectContaining({ message_id, reply_preview: answer }));
 	expect((await run("wait", { message_id })).reply).toBe(answer);
