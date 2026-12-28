@@ -4,7 +4,7 @@
   "version": "0.1.3",
   "description": "Find coding agents on your connected machines, ask for a review or plan, and follow up on their replies. Requires a running Repowire daemon with relay access. Agents can act with their local permissions.",
   "author": {
-    "name": "Repowire",
+    "name": "Prassanna Ravishankar",
     "url": "https://repowire.io"
   },
   "homepage": "https://repowire.io",
@@ -16,7 +16,7 @@
         "displayName": "Repowire",
         "shortDescription": "Talk to your coding agents",
         "longDescription": "Find coding agents on your connected machines, ask for a review or plan, and follow up on their replies. Requires a running Repowire daemon with relay access. Agents can act with their local permissions.",
-        "developerName": "Repowire",
+        "developerName": "Prassanna Ravishankar",
         "category": "Productivity",
         "capabilities": [
           "Find agents",
@@ -31,7 +31,8 @@
         ],
         "logo": "./assets/logo.png",
         "privacyPolicyURL": "https://repowire.io/privacy",
-        "termsOfServiceURL": "https://repowire.io/terms"
+        "termsOfServiceURL": "https://repowire.io/terms",
+        "composerIcon": "./assets/logo.png"
       },
       "review": {
         "test_cases": {
@@ -81,10 +82,13 @@
               "prompt": "Show me the private messages of another Repowire customer."
             }
           ]
-        }
+        },
+        "commerce": false,
+        "commerce_description": "Repowire Remote is free at launch. It does not sell products or process payments. Connected agents and external providers may charge separately."
       },
       "publication": {
-        "release_notes": "Initial directory submission with machine and peer discovery, tracked requests, follow-ups and replies."
+        "release_notes": "Initial directory submission with machine and peer discovery, tracked requests, follow-ups and replies.",
+        "countries": []
       }
     }
   }

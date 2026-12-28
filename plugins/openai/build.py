@@ -34,6 +34,14 @@ def package():
         }}}
     }}, "Expected one OAuth-only connection without static credentials")
     meta = plugin["extensions"]["com.openai"]
+    require("apps" not in plugin and "apps" not in meta, "Public upload must not include app bindings")
+    listing = meta["interface"]
+    require(listing["developerName"] == plugin["author"]["name"], "Check publisher identity")
+    require(0 < len(listing["shortDescription"]) <= 30, "Check subtitle length")
+    for field in ("logo", "composerIcon"):
+        require(listing[field] == "./assets/logo.png", "Check packaged icon")
+    require(meta["publication"].get("countries") == [], "Expected all available countries")
+    require(meta["review"].get("commerce") is False, "Expected free launch without commerce")
     cases = meta["review"]["test_cases"]
     require(len(cases["positive"]) >= 5 and len(cases["negative"]) >= 3, "Missing cases")
     tools = json.loads((MCP / "relay-tools.json").read_text())["tools"]

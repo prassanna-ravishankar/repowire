@@ -14,6 +14,10 @@ The workflow checks pull requests. A manual run also stores a draft artifact for
 
 Edit the two manifests here. The builder reads the four skills and tool declarations from relay-native/src/mcp. The logo is a square PNG exported from web/public/brand/logo-mark.svg. The ZIP file list deliberately excludes tests, evidence, credentials, policy drafts and reviewer data. Use the OpenAI portal to validate the documented OAuth extension. A generic MCP schema alone does not support that extension.
 
+## Launch settings
+
+Prassanna Ravishankar operates Repowire Remote from the UK. The plugin is free at launch. The manifest explicitly sets `publication.countries` to an empty array for all countries available in the directory. Confirm the selected verified identity and the imported country setting in the portal. A connected agent may have its own provider charges.
+
 ## Website preview
 
 Run `python3 plugins/openai/preview.py`. In the temporary directory it prints, run `npm ci && npm run build` and inspect the three exported pages in out/. The ordinary site build does not include them. Resolve every bracketed instruction, confirm support and retention details, approve the final wording and then move the reviewed Policy component and generated routes into web/app. Verify all three public links while signed out before using the package.
