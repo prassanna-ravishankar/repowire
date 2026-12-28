@@ -1,6 +1,6 @@
 # Repowire Remote support
 
-**Draft for review only.** [Confirm monitored public and private channels before release.]
+**Draft for review only.** [Operator to supply and confirm monitoring of the private channel before release.]
 
 For general bugs, use [GitHub Issues](https://github.com/prassanna-ravishankar/repowire/issues). Anyone can read a public issue. Include the client, daemon version, tool name, approximate time with time zone, sanitized error and steps using sample data.
 

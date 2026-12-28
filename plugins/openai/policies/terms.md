@@ -1,6 +1,6 @@
 # Repowire Remote terms of use
 
-**Draft for review only.** [Confirm contracting entity, effective date, eligibility, availability, fees and contact.]
+**Draft for review only.** [Operator to supply contracting entity, effective date, eligibility, availability, fees and contact.]
 
 These terms cover use of the hosted Repowire relay through the remote plugin. You need a running, relay-connected daemon and an authorized account. Review the [privacy notice](privacy.md) before connecting.
 
@@ -14,7 +14,7 @@ An agent can use its own permissions to read files, change code, run commands or
 
 Only send material you have permission to share with all recipients. Exclude credentials, payment card information, protected health information, government identifiers and sensitive personal data from messages, agent descriptions and results. Do not bypass access controls, interfere with service, send abusive messages or direct agents to perform unauthorized actions.
 
-Your client, agent and external providers may have separate terms and usage charges. [Confirm service pricing and any content permissions needed for routing and storage.]
+Your client, agent and external providers may have separate terms and usage charges. [Operator and counsel to state relay pricing and any content permissions needed for routing and storage. The repository documents no relay pricing.]
 
 ## Delivery and ending access
 
