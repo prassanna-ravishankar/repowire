@@ -12,6 +12,16 @@ Deploy the private service first using `wrangler.managed.jsonc`, then the relay 
 
 For the isolated client see [pilot instructions](../../pilot/client/README.md). Local fixtures use MANAGED_ENABLED=1 and explicit per-tenant RPCs. These fixture calls cannot enable or provision agents in owner mode. Local tests use a fake provider. Run the paid smoke separately.
 
+## Accounts
+
+`MANAGED_ENABLED=accounts` on both Workers opens the machine to the accounts an admin approved (`src/managed/grant.ts`). The grant is a row of the D1 table `managed_accounts` (the sign-in lane's migration: `github_id`, `login`, `tenant`, `status`, `monthly_cents`) whose `tenant` is the exact internal tenant id and whose `status` is `approved`; `monthly_cents` is the admin's ceiling on that account's spend a month, a whole number of cents, zero admitting nothing. No row, any other status, a missing or malformed amount, a missing table or a failed read all deny; the failure is logged without the tenant. Nothing else grants access, and the fixture RPCs stay fixture-only.
+
+The Tenant reads the row on every gate: the machine's row in the machines list, the reservation of the name `managed` at dial, every request routed to the machine, and the budget RPCs. Nothing holds a grant past the request that read it, so the admin's change is in force for the next request. Each call hands the grant to the Managed object, which in this mode opens only to a call carrying one; the private service needs no database binding. The object provisions `scout@managed` as the pilot does.
+
+Suspending or revoking an account (any status but `approved`) admits no new run and takes the machine out of the tenant's view and routing at once. A run the machine admitted before that finishes inside it and is charged as any run; its settlement push is refused by the Tenant (the account has no machine to push to), and the source reads the answer back once the account is approved again. The name `managed` is any daemon's while the account has no grant, and a daemon connected as it keeps the name when the grant returns, managed staying off until it goes.
+
+The ceiling stands over the owner's own monthly cap: the lower of `monthly_cents` and `ownerUsdPerMonth` is the month's cap at admission, and a refusal names which one bound (`the account's monthly ceiling` or `owner this month`). The budget read carries it apart from the caps as `ceiling_usd_per_month` (`null` in the owner and fixture modes, which have none); the owner's caps are never clamped to it.
+
 ## A run
 
 One request from a peer (`/remote/ask` or `/remote/notify` at machine `managed`) is one run of the target agent: one model call, single turn, no tools, no memory. The call carries a fixed system text (`SYSTEM` in `provider_runtime.ts`) and the peer's message framed as `<peer-message>`, as the daemon's hooks frame it. The answer is the ask's reply.
