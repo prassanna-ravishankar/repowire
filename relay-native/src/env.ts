@@ -22,6 +22,7 @@ export interface Env extends PushEnv {
 	BELL: DurableObjectNamespace<Bell>; // pairing long-poll wake-ups
 
 	// ---- lane C (OAuth) ----
+	OPENAI_APPS_CHALLENGE?: string; // Public domain proof, only set on the verified host.
 	OAUTH_ISSUER?: string; // this relay's public origin, as the Go relay's REPOWIRE_RELAY_OAUTH_ISSUER
 	MCP_TEST_AUTH?: string; // "1": a relay key is an MCP bearer (dev and CI only; src/mcp/auth.ts fails closed)
 	OAUTH_KEY?: string; // secret: signs consent requests and keys grant user ids (src/oauth/server.ts hmac)
