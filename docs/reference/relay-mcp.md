@@ -99,8 +99,9 @@ exactly-once guarantee. A request answered and closed takes no more replies;
 start a new `send` that includes the prior context. Tools expose no spawn, kill,
 shell, file-read, broadcast, or approval capability.
 
-Requests live in the local daemon's in-memory ask tracker and follow its retention
-rules. A daemon restart can lose them. OAuth refresh preserves the connection's
+The daemon tracks requests locally. It can restore open requests after a restart
+from asynchronous storage. A restart can lose recent changes and closed replies.
+The default tracking window is 24 hours, separate from message history retention. OAuth refresh preserves the connection's
 asker identity; a newly authorized grant receives a different identity and cannot
 retrieve the old grant's replies. This version does not push unsolicited agent
 messages into an idle ChatGPT conversation.

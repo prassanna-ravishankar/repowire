@@ -1,0 +1,22 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+  "mcpServers": {
+    "repowire-remote": {
+      "type": "streamable-http",
+      "url": "https://relay.repowire.io/mcp",
+      "extensions": {
+        "com.openai": {
+          "auth": {
+            "type": "oauth",
+            "authorizationUrl": "https://relay.repowire.io/oauth/authorize",
+            "tokenUrl": "https://relay.repowire.io/oauth/token",
+            "registrationUrl": "https://relay.repowire.io/oauth/register",
+            "client": {
+              "mode": "dcr"
+            }
+          }
+        }
+      }
+    }
+  }
+}

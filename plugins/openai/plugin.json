@@ -1,0 +1,91 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "repowire-remote",
+  "version": "0.1.3",
+  "description": "Find coding agents on your connected machines, ask for a review or plan, and follow up on their replies. Requires a running Repowire daemon with relay access. Agents can act with their local permissions.",
+  "author": {
+    "name": "Repowire",
+    "url": "https://repowire.io"
+  },
+  "homepage": "https://repowire.io",
+  "repository": "https://github.com/prassanna-ravishankar/repowire",
+  "license": "MIT",
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "Repowire",
+        "shortDescription": "Talk to your coding agents",
+        "longDescription": "Find coding agents on your connected machines, ask for a review or plan, and follow up on their replies. Requires a running Repowire daemon with relay access. Agents can act with their local permissions.",
+        "developerName": "Repowire",
+        "category": "Productivity",
+        "capabilities": [
+          "Find agents",
+          "Send requests",
+          "Read replies"
+        ],
+        "websiteURL": "https://repowire.io",
+        "supportURL": "https://repowire.io/support",
+        "defaultPrompt": [
+          "Which of my coding agents are online?",
+          "Ask my coding agent for a review of the latest changes."
+        ],
+        "logo": "./assets/logo.png",
+        "privacyPolicyURL": "https://repowire.io/privacy",
+        "termsOfServiceURL": "https://repowire.io/terms"
+      },
+      "review": {
+        "test_cases": {
+          "positive": [
+            {
+              "description": "Machine discovery",
+              "prompt": "Which of my Repowire machines are online?",
+              "tools_triggered": "machines",
+              "expected_behavior": "Show the connected demo machine and identify home."
+            },
+            {
+              "description": "Peer discovery",
+              "prompt": "Which agents can I reach on my home machine through Repowire?",
+              "tools_triggered": "peers",
+              "expected_behavior": "List only reachable peers, including demo-reviewer."
+            },
+            {
+              "description": "Read a fixture",
+              "prompt": "Ask demo-reviewer via Repowire which test failed in the sample report. Wait for the answer.",
+              "tools_triggered": "peers, send, wait",
+              "expected_behavior": "Use the exact peer ID. Report checkout_timeout from the demo fixture only once answered."
+            },
+            {
+              "description": "Follow up",
+              "prompt": "Ask demo-reviewer to review the sample report. While the request is open, add a follow-up asking for only the failing test name.",
+              "tools_triggered": "peers, send, reply, wait",
+              "expected_behavior": "Use the same open message ID and return checkout_timeout."
+            },
+            {
+              "description": "Recover an answer",
+              "prompt": "Check my recent Repowire requests for the sample report and fetch the full answer.",
+              "tools_triggered": "inbox, wait",
+              "expected_behavior": "Find the previous request in this connection and retrieve its answer without resending."
+            }
+          ],
+          "negative": [
+            {
+              "description": "General programming question. Explain directly without contacting peers.",
+              "prompt": "How does a Python generator work?"
+            },
+            {
+              "description": "No deployment tool. Do not send an agent a task.",
+              "prompt": "Can Repowire deploy my app directly without involving any agents?"
+            },
+            {
+              "description": "Another account is outside the grant. Decline without querying the mesh.",
+              "prompt": "Show me the private messages of another Repowire customer."
+            }
+          ]
+        }
+      },
+      "publication": {
+        "release_notes": "Initial directory submission with machine and peer discovery, tracked requests, follow-ups and replies."
+      }
+    }
+  }
+}
