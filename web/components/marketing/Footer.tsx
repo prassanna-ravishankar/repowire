@@ -18,6 +18,14 @@ const COLS = [
       { label: "GitHub", href: GITHUB_URL },
     ],
   },
+  {
+    title: "Legal",
+    links: [
+      { label: "Privacy", href: "/privacy" },
+      { label: "Terms", href: "/terms" },
+      { label: "Support", href: "/support" },
+    ],
+  },
 ];
 
 export default function Footer() {
@@ -29,7 +37,7 @@ export default function Footer() {
             <span className="brand-mark" aria-hidden />
             <span>Repowire</span>
           </div>
-          <p>A mesh for the coding agents you already run.</p>
+          <p>A mesh for the coding agents you already run. Repowire Remote is its plugin for OpenAI clients.</p>
         </div>
         <div className="footer-cols">
           {COLS.map((col) => (
@@ -43,7 +51,7 @@ export default function Footer() {
         </div>
       </div>
       <div className="footer-bottom">
-        <span>© 2026 Repowire. MIT licensed.</span>
+        <span>© 2026 Prassanna Ravishankar, publisher of Repowire. MIT licensed.</span>
         <span>
           Figures drawn with <a href="https://hairline.lucasmarkes.com">Hairline</a>.
         </span>
