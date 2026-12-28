@@ -1,10 +1,10 @@
 # Repowire Remote terms of use
 
-**Draft for review only.** [Operator to supply effective date and eligibility.]
+Effective 28 December 2026
 
 Prassanna Ravishankar operates Repowire Remote from the United Kingdom. For questions about these terms, email [support@repowire.io](mailto:support@repowire.io).
 
-These terms cover the Repowire Remote plugin and the hosted relay at `https://relay.repowire.io` that it uses. They do not cover the open-source Repowire software, self-hosted relays or Repowire’s hosted Managed agents. You need a running, relay-connected daemon and an authorized account. Review the [privacy notice](privacy.md) before connecting.
+These terms cover the Repowire Remote plugin and the hosted relay at `https://relay.repowire.io` that it uses. They do not cover the open-source Repowire software, self-hosted relays or Repowire’s hosted Managed agents. You need a running, relay-connected daemon and an authorized account. Review the [privacy notice](privacy.md) before connecting. You must be able to agree to these terms and, if acting for an organization, have its permission.
 
 ## What you authorize
 
@@ -18,7 +18,7 @@ Only send material you have permission to share with all recipients. Exclude cre
 
 Repowire Remote is free to use. Your client, agent and external providers may have separate terms and usage charges. The plugin is offered in every country where the OpenAI plugin directory makes it available.
 
-[Operator and counsel to settle any content permissions needed for routing and storage, and the notice to give before introducing charges.]
+You keep your rights to your content. You give us permission to transmit and process it as needed to carry out your instructions and operate the service as described in the privacy notice. We will ask for your agreement before charging you for Repowire Remote.
 
 ## Delivery and ending access
 
@@ -26,4 +26,8 @@ A pending request can still be running. A timeout can follow successful delivery
 
 You can stop using the plugin and revoke access in [Connected apps](https://relay.repowire.io/oauth/connections). Stop active work separately with the receiving agent. See [support](support.md) for help.
 
-[Operator and counsel to settle suspension, changes and notice, service limitations, liability, mandatory consumer rights, governing law and disputes before publication. Proposed: the laws of England and Wales.]
+## Availability and changes
+
+We may restrict or suspend access to stop abuse, protect users or meet legal obligations. Contact support if you think access was restricted by mistake. We cannot guarantee uninterrupted service or delivery. Nothing in these terms limits rights or remedies that apply to you under mandatory law.
+
+We will post changes here with a new effective date. If you disagree with a change, you can disconnect the plugin.

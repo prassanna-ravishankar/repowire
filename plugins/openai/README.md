@@ -20,7 +20,7 @@ Prassanna Ravishankar operates Repowire Remote from the UK. The plugin is free a
 
 ## Website preview
 
-Run `python3 plugins/openai/preview.py`. In the temporary directory it prints, run `npm ci && npm run build` and inspect the three exported pages in out/. The ordinary site build does not include them. Resolve every bracketed instruction, confirm support and retention details, approve the final wording and then move the reviewed Policy component and generated routes into web/app. Verify all three public links while signed out before using the package.
+From a full checkout, run `cd web && npm ci && npm run build`. Check the exported privacy, terms and support pages in `web/out/`. Their Markdown lives in `plugins/openai/policies/`. The build reads only those three files. Review notes stay outside the website and the plugin ZIP. Merging page changes to main triggers the public website deployment. Verify all three links while signed out.
 
 ## Relay and reviewer checks
 
