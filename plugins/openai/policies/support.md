@@ -1,12 +1,12 @@
 # Repowire Remote support
 
-**Draft for review only.** [Operator to confirm monitoring of the support inbox before release.]
+For private help, email [support@repowire.io](mailto:support@repowire.io).
 
 Prassanna Ravishankar operates Repowire Remote from the United Kingdom. This page covers the Repowire Remote plugin and the hosted relay it uses.
 
 For general bugs, use [GitHub Issues](https://github.com/prassanna-ravishankar/repowire/issues). Anyone can read a public issue. Include the client, daemon version, tool name, approximate time with time zone, sanitized error and steps using sample data.
 
-For security concerns, private troubleshooting or privacy requests, email [support@repowire.io](mailto:support@repowire.io). Mail to this address passes through Cloudflare Email Routing to a Google mailbox. We read support email as time allows and cannot promise a response time. Never send keys, tokens, cookies or authorization links. Keep prompts, replies, paths, machine IDs, screenshots and raw logs out of public reports.
+Use email for security concerns, private troubleshooting and privacy requests. Mail to this address passes through Cloudflare Email Routing to a Google mailbox. Response times vary. Never send keys, tokens, cookies or authorization links. Keep prompts, replies, paths, machine IDs, screenshots and raw logs out of public reports.
 
 ## Connection problems
 

@@ -6,11 +6,17 @@ on:
     branches: [main]
     paths:
       - "web/**"
+      - "plugins/openai/policies/privacy.md"
+      - "plugins/openai/policies/support.md"
+      - "plugins/openai/policies/terms.md"
       - "deploy/sites/**"
       - ".github/workflows/web.yml"
   pull_request:
     paths:
       - "web/**"
+      - "plugins/openai/policies/privacy.md"
+      - "plugins/openai/policies/support.md"
+      - "plugins/openai/policies/terms.md"
       - "deploy/sites/**"
       - ".github/workflows/web.yml"
 
