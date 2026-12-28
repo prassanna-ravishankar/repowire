@@ -1,12 +1,12 @@
 # Repowire Remote support
 
-**Draft for review only.** [Operator to supply and confirm monitoring of the private channel before release.]
+**Draft for review only.** [Operator to confirm monitoring of the support inbox before release.]
 
 Prassanna Ravishankar operates Repowire Remote.
 
 For general bugs, use [GitHub Issues](https://github.com/prassanna-ravishankar/repowire/issues). Anyone can read a public issue. Include the client, daemon version, tool name, approximate time with time zone, sanitized error and steps using sample data.
 
-For security concerns, private troubleshooting or privacy requests, use [verified private contact]. Never send keys, tokens, cookies or authorization links. Keep prompts, replies, paths, machine IDs, screenshots and raw logs out of public reports.
+For security concerns, private troubleshooting or privacy requests, use [support@repowire.io](mailto:support@repowire.io). Never send keys, tokens, cookies or authorization links. Keep prompts, replies, paths, machine IDs, screenshots and raw logs out of public reports.
 
 ## Connection problems
 

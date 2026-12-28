@@ -1,8 +1,8 @@
 # Repowire Remote terms of use
 
-**Draft for review only.** [Operator to supply effective date, eligibility, availability, fees and contact.]
+**Draft for review only.** [Operator to supply effective date, eligibility, availability and fees.]
 
-Prassanna Ravishankar operates Repowire Remote.
+Prassanna Ravishankar operates Repowire Remote. For questions about these terms, email [support@repowire.io](mailto:support@repowire.io).
 
 These terms cover use of the hosted Repowire relay through the remote plugin. You need a running, relay-connected daemon and an authorized account. Review the [privacy notice](privacy.md) before connecting.
 

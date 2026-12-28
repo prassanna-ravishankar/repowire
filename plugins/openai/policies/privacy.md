@@ -1,6 +1,6 @@
 # Repowire Remote privacy notice
 
-**Draft for review only.** [Operator to supply address, effective date and private privacy contact.]
+**Draft for review only.** [Operator to supply address and effective date.]
 
 Prassanna Ravishankar operates Repowire Remote.
 
@@ -43,4 +43,4 @@ Use [Connected apps](https://relay.repowire.io/oauth/connections) to disconnect 
 
 On your machine, run `repowire status --check` to see the local policy. Administrators can adjust `retention.content_days` and `retention.records_days`. Zero disables that class’s age limit. Removing a record also removes its content. The request lifetime sets a minimum for both windows. Manage backups and agent histories separately.
 
-For access, correction or deletion requests, contact [verified private channel]. [Operator and counsel to specify verification steps, scope, applicable rights, legal bases, exceptions and escalation options.] Never include credentials or private messages in a public issue.
+For access, correction or deletion requests, contact [support@repowire.io](mailto:support@repowire.io). [Operator and counsel to specify verification steps, scope, applicable rights, legal bases, exceptions and escalation options.] Never include credentials or private messages in a public issue.
