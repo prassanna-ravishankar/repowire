@@ -140,8 +140,9 @@ storage. MCP uses the official Go SDK in stateless JSON-response mode.
 - Revocation: `POST /oauth/revoke` with `client_id` and a token, or use
   `/oauth/connections` after signing in to the relay. Revocation rejects subsequent
   requests; it does not cancel tasks already delivered to an agent.
-- Only credential hashes are persisted. Grants and token rotation commit before
-  credentials are returned. OAuth database failures fail closed.
+- On the hosted relay, approving consent sets an HttpOnly browser cookie
+  (`rw_token`) containing the relay key for up to 30 days. Disconnecting an
+  app revokes its grant. Clear relay site data separately to remove the cookie.
 
 This version supports dynamic registration, not Client ID Metadata Document
 fetching or confidential-client secrets. Use DCR when configuring the client.
@@ -149,7 +150,9 @@ Authorization codes expire after one minute; consent forms expire after ten.
 OAuth errors and token responses are not cacheable, and tokens are never placed
 in the MCP URL or plugin package.
 
-The Cloudflare-native relay keeps this contract on Cloudflare's OAuth library (`workers-oauth-provider`), with the grant and replay checks above held in its D1 database so they apply at once everywhere. Its few differences, and the one-time sign-in again when the hosted relay moves to it, are listed in [Cloudflare-native relay: intentional differences](../operate/relay.md#cloudflare-native-relay-intentional-differences).
+The hosted relay runs on a Cloudflare Worker using `workers-oauth-provider`.
+It uses Workers KV for OAuth client registrations and D1 for revocation and
+replay checks. See [Cloudflare-native relay differences](../operate/relay.md#cloudflare-native-relay-intentional-differences).
 
 ## Relay identity and migration
 
@@ -180,12 +183,10 @@ local development. It is never derived from request Host or forwarded headers.
 The database is bound to that issuer; changing it requires a new database and
 new client authorization. Omit the issuer to leave relay MCP disabled.
 
-Persist `/data` across container replacement and restrict database access. The
-hosted relay runs in a Cloudflare Container, whose disk is wiped on each restart,
-so Litestream streams its database to R2 and restores it at start
-(`deploy/cloudflare/`). Run one relay process per database: live tunnel ownership
-and the SQLite store are not a distributed service. Back up the database as sensitive
-state. Losing it invalidates app registrations, grants, and refresh tokens.
+For the self-hosted Go relay, persist `/data` across container replacement.
+Restrict database access and protect backups. Run one relay process per
+database because tunnel ownership and SQLite state are local to the process.
+Losing the database invalidates app registrations, grants and refresh tokens.
 
 The relay must be reachable by the MCP client, and the agent machine must maintain
 its outbound relay connection. An offline machine produces a tool error; token
