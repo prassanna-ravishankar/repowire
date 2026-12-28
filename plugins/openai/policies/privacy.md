@@ -59,4 +59,4 @@ Under UK data protection law you can ask for access to, correction or deletion o
 
 We hold no name or email address for plugin accounts. An account is identified by its relay key, so we may ask you to show you control the key or a connected machine. We cannot delete copies held by your OpenAI client, your machines, your agents or their providers.
 
-If you have a concern about how we handle your data, contact us first. We will acknowledge a complaint within 30 days. You can also complain to the UK data protection regulator. [Operator to confirm the regulator’s current name and complaint page before publication.]
+If you have a concern about how we handle your data, contact us first. We will acknowledge a complaint within 30 days. You can also [complain to the UK data protection regulator](https://ico.org.uk/make-a-complaint/).
