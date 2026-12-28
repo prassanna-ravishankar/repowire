@@ -21,6 +21,7 @@ import { type KeyState, RegistryUnavailable, keyStates } from "./keys";
 import { byteLength, goError, goJSON, goMarshal, rfc3339Nano } from "./wire";
 import { encodeQuery, parseQuery } from "./tunnel/query";
 import type { Agent, AgentSpec, BudgetView, Managed, Settled } from "./managed/object";
+import { ACCOUNTS, type Grant, UNCEILED, accountGrant } from "./managed/grant";
 import { pilotOwner } from "./managed/owner";
 import { MANAGED, ManagedSwitch } from "./managed/switch";
 
@@ -239,7 +240,7 @@ export class Tenant extends DurableObject<Env> {
 		// The hosted machine's id is reserved while managed is on
 		// (rfcs/managed-in-the-mesh.md): a daemon named managed would take its
 		// requests. Off, the name is any other machine's.
-		if (daemon === MANAGED && this.managedOn()) {
+		if (daemon === MANAGED && (await this.managedGrant())) {
 			return goJSON(409, {
 				detail: `${MANAGED} is this account's hosted machine; give this machine another name (daemon.machine_name in ~/.repowire/config.yaml)`,
 				error: proto.RelayMachineTaken,
@@ -433,7 +434,7 @@ export class Tenant extends DurableObject<Env> {
 			.map((l) => l.conn)
 			.sort(byString((c) => c.daemon))
 			.map((c) => descriptor(c, ownerOf(this.ctx.id), home.machine));
-		if (this.managedOn()) rows.push(this.managedDescriptor());
+		if (await this.managedGrant()) rows.push(this.managedDescriptor());
 		return { machines: rows, ...homeView(home) };
 	}
 
@@ -736,12 +737,12 @@ export class Tenant extends DurableObject<Env> {
 
 	// onMachineList names the owner's other online machines (machines, the
 	// old shape) and describes every one, this one included (descriptors).
-	private onMachineList(ws: WebSocket, conn: Conn, frame: Frame): void {
+	private async onMachineList(ws: WebSocket, conn: Conn, frame: Frame): Promise<void> {
+		const managed = !!(await this.managedGrant());
 		const home = this.homes.get();
 		const conns = this.live()
 			.map((l) => l.conn)
 			.sort(byString((c) => c.daemon));
-		const managed = this.managedOn();
 		const body = {
 			machines: conns
 				.filter((c) => c.daemon !== conn.daemon)
@@ -832,7 +833,8 @@ export class Tenant extends DurableObject<Env> {
 	private async crossTo(from: string, machine: string, method: string, route: string, body: string, sent: (id: string) => void = () => {}): Promise<Answer> {
 		const deadline = Date.now() + this.machineDeadlineMs;
 		const id = "mreq_" + crypto.randomUUID().replaceAll("-", "");
-		if (machine === MANAGED && this.managedOn()) {
+		const grant = machine === MANAGED ? await this.managedGrant() : null;
+		if (grant) {
 			if (byteLength(body) > proto.RelayFrameLimit) return answer(413, "request is larger than the tunnel carries");
 			const bytes = decodeBody(body);
 			body = "";
@@ -851,7 +853,7 @@ export class Tenant extends DurableObject<Env> {
 			};
 			try {
 				this.managedStub()
-					.remote(from, method, route, bytes, deadline)
+					.remote(from, method, route, bytes, deadline, grant)
 					.then((a) => settle({ type: proto.RelayHTTPResponse, status: a.status, body: encodeBody(a.body) }), failed);
 			} catch (e) {
 				failed(e);
@@ -888,15 +890,25 @@ export class Tenant extends DurableObject<Env> {
 	// ---- the managed machine (src/managed). Owner mode is independent of
 	// the fixture RPCs. No request can set the allowlist.
 
-	private managedOn(): boolean {
-		if (!this.env.MANAGED) return false;
+	// managedGrant is whether this tenant has the hosted machine now, and
+	// under what admin ceiling (src/managed/grant.ts): null is off. Read on
+	// every gate and never kept, so in accounts mode a row changed by the
+	// admin is in force for the next request, with no run cut short: what
+	// the machine admitted finishes inside it. In owner and accounts modes a
+	// daemon already connected as managed keeps its name and managed stays
+	// off until it goes.
+	private async managedGrant(): Promise<Grant | null> {
+		if (!this.env.MANAGED) return null;
 		if (this.env.MANAGED_ENABLED === "owner") {
-			return pilotOwner(this.env.MANAGED_OWNER, this.ctx.id.name) && !this.connected(MANAGED);
+			return pilotOwner(this.env.MANAGED_OWNER, this.ctx.id.name) && !this.connected(MANAGED) ? UNCEILED : null;
 		}
-		return this.env.MANAGED_ENABLED === "1" && this.managed.on();
+		if (this.env.MANAGED_ENABLED === ACCOUNTS) {
+			return this.connected(MANAGED) ? null : accountGrant(this.env.RELAY_DB, ownerOf(this.ctx.id));
+		}
+		return this.env.MANAGED_ENABLED === "1" && this.managed.on() ? UNCEILED : null;
 	}
 
-	// managedStub is this tenant's Managed object; only after managedOn.
+	// managedStub is this tenant's Managed object; only after managedGrant.
 	private managedStub(): DurableObjectStub<Managed> {
 		if (!this.env.MANAGED) throw new Error("managed is on with no MANAGED binding");
 		return this.env.MANAGED.getByName(ownerOf(this.ctx.id));
@@ -904,7 +916,7 @@ export class Tenant extends DurableObject<Env> {
 
 	// managedDescriptor is the hosted machine as a GET /api/v1/machines row.
 	private managedDescriptor(): Record<string, unknown> {
-		return { id: MANAGED, owner: ownerOf(this.ctx.id), kind: MANAGED, backends: [MANAGED], capabilities: {}, home: false, connected_at: rfc3339Nano(this.env.MANAGED_ENABLED === "owner" ? this.pilotSince : this.managed.since()) };
+		return { id: MANAGED, owner: ownerOf(this.ctx.id), kind: MANAGED, backends: [MANAGED], capabilities: {}, home: false, connected_at: rfc3339Nano(this.env.MANAGED_ENABLED === "1" ? this.managed.since() : this.pilotSince) };
 	}
 
 	// managedSet turns the managed machine on or off for this tenant. On is
@@ -920,25 +932,28 @@ export class Tenant extends DurableObject<Env> {
 
 	async managedCreateAgent(spec: AgentSpec): Promise<{ status: number; agent?: Agent; detail?: string }> {
 		this.refuseHeld();
-		if (this.env.MANAGED_ENABLED !== "1" || !this.managedOn()) return { status: 503, detail: "managed is off for this account" };
+		if (this.env.MANAGED_ENABLED !== "1" || !(await this.managedGrant())) return { status: 503, detail: "managed is off for this account" };
 		return this.managedStub().createAgent(spec);
 	}
 
 	// managedBudget is the owner's spend caps and what stands against them
 	// (src/managed/budget.ts), for the dashboard; managedBudgetSet changes
 	// the caps. Both are internal RPCs of this tenant's object, so the owner
-	// whose token woke it is the only one who reaches them; no route serves
-	// them yet. They work in owner mode and in the fixture mode alike.
+	// whose token woke it is the only one who reaches them. The dashboard
+	// checks the owner session. In accounts mode the view carries
+	// the admin ceiling the grant named.
 	async managedBudget(): Promise<{ status: number; budget?: BudgetView; detail?: string }> {
 		this.refuseHeld();
-		if (!this.managedOn()) return { status: 503, detail: "managed is off for this account" };
-		return { status: 200, budget: await this.managedStub().budget() };
+		const grant = await this.managedGrant();
+		if (!grant) return { status: 503, detail: "managed is off for this account" };
+		return { status: 200, budget: await this.managedStub().budget(grant) };
 	}
 
 	async managedBudgetSet(patch: unknown): Promise<{ status: number; budget?: BudgetView; detail?: string }> {
 		this.refuseHeld();
-		if (!this.managedOn()) return { status: 503, detail: "managed is off for this account" };
-		return this.managedStub().budgetSet(patch);
+		const grant = await this.managedGrant();
+		if (!grant) return { status: 503, detail: "managed is off for this account" };
+		return this.managedStub().budgetSet(patch, grant);
 	}
 
 	// managedSettled is the managed machine reporting one of its asks
@@ -946,7 +961,7 @@ export class Tenant extends DurableObject<Env> {
 	// machine managed. Answers the daemon's status; 404 when it is offline.
 	async managedSettled(machine: string, settled: Settled): Promise<number> {
 		this.refuseHeld();
-		if (!this.managedOn() || machine === MANAGED) return 404;
+		if (machine === MANAGED || !(await this.managedGrant())) return 404;
 		const body = encodeBody(new TextEncoder().encode(goMarshal(settled)));
 		return (await this.crossTo(MANAGED, machine, "POST", "/remote/settled", body)).status;
 	}

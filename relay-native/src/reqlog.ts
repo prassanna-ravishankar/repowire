@@ -98,7 +98,7 @@ export function requestLog(request: Request, status: number, outcome: "ok" | "ex
 // logs or not, so a console call while handling such a request stores the
 // secret whatever the line says (2026-12-15, a share id found by --find).
 export function holdsCapability(url: URL): boolean {
-	if (url.searchParams.has("api_key")) return true;
+	if (url.pathname.startsWith("/managed/") || url.searchParams.has("api_key")) return true;
 	const { class: cls } = classify(url.pathname);
 	return cls === "share" || cls === "legacy_d" || /^\/api\/v1\/share\/[^/]+$/.test(url.pathname);
 }
