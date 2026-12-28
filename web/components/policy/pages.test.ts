@@ -18,6 +18,8 @@ describe("policy pages", () => {
   it.each(POLICY_PAGES)("builds %s from its markdown with no local .md links", (page) => {
     const { title, body } = loadPolicy(page);
     expect(title).not.toBe("");
+    expect(body).not.toMatch(/draft for review|\[(operator|counsel) |review-notes\.md/i);
+    expect(body).toContain("mailto:support@repowire.io");
     expect(body).not.toMatch(/\]\([^)]*\.md[)#]/);
   });
 

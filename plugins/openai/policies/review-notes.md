@@ -1,6 +1,6 @@
 # Policy draft review notes
 
-Operator review only. Not one of the three pages: `preview.py` stages only privacy, terms and support, and `build.py` packages an explicit file list.
+Internal review checklist. The website exports only privacy, terms and support. The plugin builder excludes all policy files.
 
 ## Confirmed by the operator
 

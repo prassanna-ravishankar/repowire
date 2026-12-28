@@ -37,7 +37,7 @@ export default function Footer() {
             <span className="brand-mark" aria-hidden />
             <span>Repowire</span>
           </div>
-          <p>A mesh for the coding agents you already run. Repowire Remote is its plugin for OpenAI clients.</p>
+          <p>Repowire Remote connects OpenAI clients to your coding agents. Operated by Prassanna Ravishankar in the UK.</p>
         </div>
         <div className="footer-cols">
           {COLS.map((col) => (
@@ -51,7 +51,7 @@ export default function Footer() {
         </div>
       </div>
       <div className="footer-bottom">
-        <span>© 2026 Prassanna Ravishankar, publisher of Repowire. MIT licensed.</span>
+        <span>© 2026 Repowire. Software licensed under MIT.</span>
         <span>
           Figures drawn with <a href="https://hairline.lucasmarkes.com">Hairline</a>.
         </span>
