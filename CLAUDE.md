@@ -36,7 +36,7 @@ go build -o ../bin/repowire .           # hooks run from this recorded binary
 cd ../web && npm test -- --run && npm run build
 ```
 
-CI runs Go vet/race tests, web tests/build, release cross-compiles, and the native relay checks (`.github/workflows/ci.yml`). The legacy Go relay's Cloudflare checks and image build run manually via `relay-rollback.yml` (see `docs/operate/relay.md`). Channel server deps: `cd daemon-go/cli/assets/channel && bun install`.
+CI runs Go vet/race tests, web tests/build, release cross-compiles, and the native relay checks (`.github/workflows/ci.yml`). Channel server deps: `cd daemon-go/cli/assets/channel && bun install`.
 
 **Release:** update `daemon-go/cli.Version`, commit, tag, push — CI publishes native GitHub Release archives from the tag, then bumps the Homebrew tap formula (uses the `HOMEBREW_TAP_DEPLOY_KEY` secret; see `docs/contributing/versioning.md`). The hosted relay deploys by hand from `relay-native/` (see `docs/operate/relay.md`).
 ```bash
