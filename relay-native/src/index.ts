@@ -18,7 +18,7 @@ import { tunnel, tunnelRoutes } from "./tunnel/routes";
 import { RELAY, goError } from "./wire";
 // One request-log line per request: the route by its template only, never a
 // raw path or query (invocation logs are off in production because those
-// carry keys and share ids). Stage 1 (deploy/cloudflare) logs the same shape.
+// carry keys and share ids).
 import { holdsCapability, logRequest } from "./reqlog";
 
 // Only handlers and Durable Object classes may be exported from here: workerd
