@@ -1,0 +1,44 @@
+name: Relay rollback checks
+
+# Manual only: the Go relay on Cloudflare (deploy/cloudflare) is the native
+# relay's rollback. Run this before deploying it. It publishes nothing.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # The stage-1 relay Worker (deploy/cloudflare): its type check, and the test
+  # that its request log never carries a relay key.
+  relay-cloudflare:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: deploy/cloudflare
+    env:
+      WRANGLER_SEND_METRICS: "false"
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: deploy/cloudflare/package-lock.json
+      - run: npm ci
+      - run: npm run check
+      - run: npm test
+
+  # The hosted Go relay's container image (native's rollback): it builds from
+  # the repository root, so the root .dockerignore applies.
+  relay-image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/cloudflare/Dockerfile
+          push: false
+          tags: repowire-relay-cloudflare:test

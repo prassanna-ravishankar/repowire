@@ -24,6 +24,19 @@ Check what is served, not the run: after a deploy, look for something only the
 new build has; a 200 does not show which build is serving. The GKE relay's
 workflow and Helm chart were removed on 2026-12-17 and remain in git history.
 
+**Check the rollback relay by hand.** The checks for `deploy/cloudflare/` (the
+Worker's typecheck and tests, and the Go relay's image build) do not run on pull
+requests or pushes. Run them on the ref you would deploy, before a rollback or
+after changing `deploy/cloudflare/` or the Go relay:
+
+```bash
+gh workflow run relay-rollback.yml --ref <branch-or-tag>
+gh run list --workflow relay-rollback.yml --limit 1
+```
+
+The workflow only checks: it pushes no image and deploys nothing. The native
+relay's checks stay automatic in `ci.yml`.
+
 **On Cloudflare (`deploy/cloudflare/`), every Worker deploy cuts the tunnels.**
 Durable Objects defer a code update for up to 300 seconds, then reset, which
 closes every daemon's WebSocket (an EOF, not 1012). Daemons reconnect within
