@@ -27,14 +27,15 @@ workflow and Helm chart were removed on 2026-12-17 and remain in git history.
 **Check the rollback relay by hand.** The checks for `deploy/cloudflare/` (the
 Worker's typecheck and tests, and the Go relay's image build) do not run on pull
 requests or pushes. Run them on the ref you would deploy, before a rollback or
-after changing `deploy/cloudflare/` or the Go relay:
+after changing `deploy/cloudflare/` or the Go relay. Replace `main` with the
+branch or tag to check. It must contain the workflow file.
 
 ```bash
-gh workflow run relay-rollback.yml --ref <branch-or-tag>
+gh workflow run relay-rollback.yml --ref main
 gh run list --workflow relay-rollback.yml --limit 1
 ```
 
-The workflow only checks: it pushes no image and deploys nothing. The native
+The workflow builds a test image without publishing or deploying it. The native
 relay's checks stay automatic in `ci.yml`.
 
 **On Cloudflare (`deploy/cloudflare/`), every Worker deploy cuts the tunnels.**
