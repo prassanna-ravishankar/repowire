@@ -13,58 +13,40 @@ limit from firing.
 
 ### Deploying the hosted relay
 
-A relay deploy restarts the relay, which briefly cuts every daemon's tunnel and
-every phone or dashboard session, so it is done on purpose, with notice. Since
-the stage-1 cutover (2026-12-17) the hosted relay is the Go relay in a Cloudflare
-Container (`deploy/cloudflare/`, `wrangler deploy --env production`), described
-under "On Cloudflare" below. Its Worker also serves the dashboard's static files
-(built from `web/`), so a dashboard change ships with a Worker deploy.
+The hosted relay is the Cloudflare-native relay in `relay-native/`: a Worker on
+Durable Objects, D1 and KV. It is deployed by hand. The Worker also serves the
+dashboard's static files (built from `web/`), so a dashboard change ships with
+a relay deploy. From a clean checkout of the commit to deploy:
 
-Check what is served, not the run: after a deploy, look for something only the
-new build has; a 200 does not show which build is serving. The GKE relay's
-workflow and Helm chart were removed on 2026-12-17 and remain in git history.
+```bash
+(cd web && npm ci && npm run build)
+cd relay-native && npm ci
+npx wrangler d1 migrations apply RELAY_DB --remote --env production
+npx wrangler deploy --env production
+```
 
-**On Cloudflare (`deploy/cloudflare/`), every Worker deploy cuts the tunnels.**
-Durable Objects defer a code update for up to 300 seconds, then reset, which
-closes every daemon's WebSocket (an EOF, not 1012). Daemons reconnect within
-about 8 seconds. Give a Worker deploy the same notice as a relay restart. A
-change to the relay image or its env also drains and restarts the relay
-container; `RESTART_GENERATION` forces that, and `RELAY_HOLD=1` stops the relay
-and answers 503 until it is unset.
+A plain `wrangler deploy` targets the shadow (`repowire-relay-native-shadow`),
+not production. Secrets are set per Worker: add `--env production` to each
+`wrangler secret put`. The config has no route: clusterkit's Terraform routes
+`relay.repowire.io/*` to the production Worker.
 
-`deploy/cloudflare/wrangler.jsonc` holds two Workers. A plain `wrangler deploy`
-deploys the shadow (`repowire-relay-shadow`); `wrangler deploy --env production`
-deploys the production relay (`repowire-relay`), with its own Durable Object
-namespace, relay container, replica bucket (`repowire-relay`) and OAuth issuer
-(`https://relay.repowire.io`). Secrets are set per Worker: add `--env production`
-to each `wrangler secret put`. The config has no route: `relay.repowire.io/*`
-is routed to the production Worker by a zone route in clusterkit's Terraform,
-applied at the stage-1 cutover.
+A deploy does not normally drop daemon tunnels: hibernated WebSockets survive a
+code update. `RELAY_HOLD=1` holds the relay for maintenance: it answers every
+request 503, writes nothing, and closes daemon sockets with 1012 until it is
+unset.
 
-Two guards keep the production relay from starting without its data.
-`REPLICA_URL` is committed with an `ACCOUNT_ID` placeholder and set with
-`--var REPLICA_URL:<the replica>` at deploy; a Worker deployed without it
-holds, answering 503 and starting no relay, and logs `relay held: REPLICA_URL
-still holds the ACCOUNT_ID placeholder`. `REQUIRE_REPLICA=1` (committed for
-production only) makes the relay stop at startup when its replica cannot be
-restored, rather than start on an empty database; the first boot on an empty
-replica passes `--var REQUIRE_REPLICA:0` once. A relay that stops before it is
-ready, for that or any reason, is started again on a later request after a
-backoff of 5 seconds, doubling to at most 5 minutes, with 503 and
-`Retry-After` meanwhile. The backoff is kept in the Relay object's storage, so it
-holds across an eviction; a new launch (another version or env) starts fresh.
-Each failure logs `relay start failed: … start
-attempt N, next in S s`, and the recovery logs `relay started after N failed
-start attempts`.
+Check what is served, not the run: after a deploy, compare the commit in
+`/health` (below) with the one you deployed; a 200 alone does not show which
+build is serving.
 
-`deploy/cloudflare/d-retired.wrangler.jsonc` is a third Worker,
-`repowire-relay-d-retired`: it answers every request with `410` and a pointer
-to the dashboard, and keeps nothing (observability, Logpush, tail consumers and
-its workers.dev host are off). The zone route `relay.repowire.io/d/*`, more
-specific than the relay's own, sends the retired `/d/{key}/...` links there,
-so a URL carrying a relay key never reaches a relay Worker or its logs. Deploy
-it with `wrangler deploy -c d-retired.wrangler.jsonc`; the route is applied in
-clusterkit at the native relay switch.
+**Retired `/d/` links.** `relay-native/d-retired.wrangler.jsonc` is a separate
+Worker, `repowire-relay-d-retired`: it answers every request with `410` and a
+pointer to the dashboard, and keeps nothing (observability, Logpush, tail
+consumers and its workers.dev host are off). The zone route
+`relay.repowire.io/d/*`, more specific than the relay's own, sends the retired
+`/d/{key}/...` links there, so a URL carrying a relay key never reaches the
+relay or its logs. A relay deploy does not deploy it. When it changes, run
+`npx wrangler deploy -c d-retired.wrangler.jsonc` from `relay-native/`.
 
 **Which build is serving.** The native relay's `/health` answers
 `{"status": "ok", "commit": "<full sha>", "version": "<deploy version id>"}`.
@@ -72,6 +54,11 @@ The build step (`relay-native/stamp-build.mjs`, run by `wrangler deploy`)
 stamps the commit of the tree it deploys from. Uncommitted changes in
 `relay-native/` or `web/` (untracked files included) add `"dirty": true`, and
 a build without git reports `"commit": "unknown"`.
+
+### Running the Go relay
+
+The Go relay (`daemon-go/relayserver`) is the self-hosted one. Its restarts,
+state files and environment variables are described here.
 
 **A restart is short.** On shutdown the relay stops taking daemons (`/health`
 answers 503), fails the requests waiting on them, and closes each daemon's
@@ -96,8 +83,7 @@ whether the relay issued the key (`minted`) or first met it in use (`seen`). It
 never stores the key itself. Any well-formed key can dial or be registered,
 so new rows are rate-limited per client (3, then one a minute) and overall (20,
 then one a second). The client address comes from the same settings as OAuth
-registration (`REPOWIRE_RELAY_OAUTH_PROXY_MODE`: `cloudflare-worker` on the
-hosted relay, `direct` otherwise). A key over the limit is recorded on
+registration (`REPOWIRE_RELAY_OAUTH_PROXY_MODE`, `direct` by default). A key over the limit is recorded on
 a later dial, and a key already in the table costs nothing. A dial over the
 limit still connects, and a key whose row cannot be written is still accepted.
 
@@ -160,17 +146,16 @@ The logged-out landing page plays a decorative dotted orb → Repowire R reveal 
 
 ### Cloudflare-native relay: intentional differences
 
-`relay-native/wrangler.jsonc` holds two Workers, as `deploy/cloudflare` does: a
+`relay-native/wrangler.jsonc` holds two Workers: a
 plain `wrangler deploy` deploys the shadow (`repowire-relay-native-shadow`), and
 `wrangler deploy --env production` deploys the production native relay
 (`repowire-relay-native`) on its own D1 database and OAuth KV namespace, with
 `OAUTH_ISSUER=https://relay.repowire.io`. Its secrets (`OAUTH_KEY`, `APNS_*`) are
 set with `--env production`. It keeps no invocation logs, since some request
 URLs carry a secret. Its workers.dev host is off: `relay.repowire.io` is its
-only hostname (since the native switch, 2026-12-17).
+only hostname.
 
-
-The hosted relay is being moved to a Cloudflare-native build (`relay-native/`), which answers as the Go relay does. Its conformance suite (`scripts/relay-conformance.py`) checks that. Where it differs on purpose, the difference is listed here. On Cloudflare every stored row is billed, and any well-formed key is an account, so the native relay bounds what one account can store:
+The hosted relay has been this Cloudflare-native build (`relay-native/`) since 2026-12-17. It answers as the Go relay does. Its conformance suite (`scripts/relay-conformance.py`) checks that. Where it differs on purpose, the difference is listed here. On Cloudflare every stored row is billed, and any well-formed key is an account, so the native relay bounds what one account can store:
 
 | | Go relay | Native relay |
 |---|---|---|
@@ -200,9 +185,8 @@ Remote MCP sign-in uses Cloudflare's OAuth library (`workers-oauth-provider`) in
 
 Frames to the daemon are the same bytes from either relay: keys sorted at every level, as Go writes its maps, and the 16 MiB frame limit counted in UTF-8 bytes. A test pins this against a golden captured from the Go relay (`relay-native/test/fixtures/frames.golden.json`).
 
-**Request logs on Cloudflare.** Both Cloudflare relays, the container relay
-(`deploy/cloudflare`) and the native relay, write one JSON line per request in
-the same shape (`relay-native/src/reqlog.ts`): `message: "request"`, the
+**Request logs on Cloudflare.** The native relay writes one JSON line per
+request (`relay-native/src/reqlog.ts`): `message: "request"`, the
 route's `class` and `route` template (such as `/s/:share_id/ask`), `method`,
 `status`, `outcome` (`ok`, or `exception` for a 500 the Worker threw),
 `duration_ms`, the deploy's `version`, and a dial's `daemon_id`. A raw path or
@@ -213,12 +197,8 @@ so these lines are the per-request record.
 Workers Logs attaches the request's URL to every console event, whatever the
 line says, so a request whose URL holds a capability (a share link `/s/{id}`
 or `/api/v1/share/{id}`, a legacy `/d/{key}/` path, or `?api_key=`) gets no
-line at all, and the Workers write nothing else to the console while handling
-one. The container relay's Worker hands its Relay object the route's template
-as the URL, and the real path and query in an internal header that the object
-restores only for the relay itself, so the object's own lines (a drain, a
-start, a hold) never carry one either; a request reaching the object without
-that header is refused with a 500. A failure while serving a capability URL is
+line at all, and the Worker writes nothing else to the console while handling
+one. A failure while serving a capability URL is
 answered with a 500 rather than thrown, so the platform writes no exception
 event holding the URL. Request headers are not attached to
 those events today; the leak drill checks that on every run.
@@ -293,12 +273,12 @@ Each push names an environment per device (`sandbox` for development builds, `pr
 
 See [Relay MCP](../reference/relay-mcp.md) for the OAuth connection flow, remote tools, token refresh and revocation, and the skills it serves. The remote surface is a scoped companion to the local daemon MCP tools.
 
-OAuth-enabled relay deployments run one relay process on a database that
-outlives it (a volume, or on Cloudflare, Litestream's replica in R2).
+An OAuth-enabled Go relay runs as one process on a database that outlives it
+(a volume).
 A restart briefly disconnects clients; durable grants survive, and daemons
 reconnect through their existing relay transport.
 
-Registration limits follow `REPOWIRE_RELAY_OAUTH_PROXY_MODE`: `direct` (the
+The Go relay's registration limits follow `REPOWIRE_RELAY_OAUTH_PROXY_MODE`: `direct` (the
 default) uses the socket address and ignores forwarding headers;
 `cloudflare-worker` believes the `CF-Connecting-IP` its Worker vouches for. Startup
 logs state the configured mode. Health checks, local daemon endpoints, and established MCP

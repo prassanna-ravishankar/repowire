@@ -226,7 +226,8 @@ caller in one rate-limit bucket. With no mode set the relay uses `direct`.
 The same setting decides the address for the new-key limit, pairing claims and
 the network shown in refused-key logs.
 
-The hosted relay runs in `cloudflare-worker` mode.
+These settings are the Go relay's. The hosted relay is the Cloudflare-native one
+and does not use them.
 `gclb`, the Google load balancer mode, was removed on 2026-12-17. A relay still
 configured with it starts anyway, logs a warning, and treats every caller's
 network as unknown: all callers share one rate-limit bucket, and no pairing

@@ -104,9 +104,8 @@
       ],
       "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "e2b5d2696a2447e6826b8a555fbb96f2" }],
       // No invocation logs: they record each request's URL, and some carry a
-      // secret (a legacy daemon dial's ?api_key=, a share link's /s/{id}), as
-      // on the stage-1 Worker (deploy/cloudflare). The Worker's own console
-      // lines still reach Workers Logs.
+      // secret (a legacy daemon dial's ?api_key=, a share link's /s/{id}).
+      // The Worker's own console lines still reach Workers Logs.
       "observability": { "enabled": true, "logs": { "enabled": true, "invocation_logs": false } }
     }
   }

@@ -1,7 +1,6 @@
 // Lane F: the dashboard's sign-in and its static files. Sign-in matches the Go
 // relay (relayserver server.go: landing, auth, authCheck, dashboard); the
-// static paths, headers and cache rules match the stage-1 Worker
-// (deploy/cloudflare/src/index.ts), which ported repowire-web's nginx.
+// static paths, headers and cache rules are those of repowire-web's old nginx.
 import { accountsModule } from "../accounts-module";
 import landingPage from "../../assets/landing.html";
 import { pilotOwner } from "../managed/owner";
