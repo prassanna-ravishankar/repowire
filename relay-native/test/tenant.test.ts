@@ -299,10 +299,9 @@ describe("a tenant that never had a daemon", () => {
 			(await get("/api/v1/daemons")).status,
 			(await get("/api/v1/machines")).status,
 			(await get("/peers")).status,
-			(await get(`/d/${key}/peers`, {})).status,
 			(await worker.fetch(new Request("https://relay.test/api/v1/machines/home", { method: "PUT", headers: { Authorization: `Bearer ${key}` }, body: '{"id":"desk"}' }), E)).status,
 		];
-		expect(answers).toEqual([200, 200, 502, 502, 404]); // Go's, for a tenant with no daemon
+		expect(answers).toEqual([200, 200, 502, 404]); // Go's, for a tenant with no daemon
 		const stub = env.TENANT.getByName("token-" + (await secretHash(key)));
 		const stored = await runInDurableObject(stub, (_o, state) => ({
 			tables: state.storage.sql.exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '\\_cf\\_%' ESCAPE '\\' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'").toArray().map((r) => r.name),

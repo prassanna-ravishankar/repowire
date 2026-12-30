@@ -1,0 +1,21 @@
+{
+ "_": "One Go client row (relayserver oauth_store.go) and the OAUTH_KV entry migrate/oauth_clients.py writes for it at `now`; consent-flow.test.ts runs that entry through the library, test_oauth_clients.py checks the export against it.",
+ "go": [
+  {
+   "data": "{\"client_id\":\"rwc_goldenGoClient0123456789abcd\",\"client_name\":\"Golden <client>\",\"redirect_uris\":[\"http://127.0.0.1:9/cb\"],\"token_endpoint_auth_method\":\"none\",\"Expires\":\"2027-03-15T00:00:00Z\",\"Linked\":true}",
+   "expires_ns": 1805068800000000000
+  },
+  {
+   "data": "{\"client_id\":\"rwc_unlinkedGoClient0123456789a\",\"client_name\":\"\",\"redirect_uris\":[\"http://127.0.0.1:9/cb\"],\"token_endpoint_auth_method\":\"none\",\"Expires\":\"2027-03-15T00:00:00Z\",\"Linked\":false}",
+   "expires_ns": 1805068800000000000
+  }
+ ],
+ "now": 1797292800,
+ "kv": [
+  {
+   "key": "client:rwc_goldenGoClient0123456789abcd",
+   "value": "{\"clientId\":\"rwc_goldenGoClient0123456789abcd\",\"redirectUris\":[\"http://127.0.0.1:9/cb\"],\"clientName\":\"Golden <client>\",\"grantTypes\":[\"authorization_code\",\"refresh_token\"],\"responseTypes\":[\"code\"],\"registrationDate\":1797292800,\"tokenEndpointAuthMethod\":\"none\",\"registrationExpiresAt\":1805068800}",
+   "expiration": 1805068800
+  }
+ ]
+}

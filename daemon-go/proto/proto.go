@@ -46,6 +46,12 @@ func TmuxCircle(boundary CircleBoundary, sessionName, windowID string) string {
 	case CircleBoundarySession:
 		return sessionName
 	case CircleBoundaryWindow:
+		if uuid, ok := strings.CutPrefix(windowID, RexWindowPrefix); ok {
+			if !isUUID(uuid) {
+				return ""
+			}
+			return "window-" + uuid // a rex window (window:<uuid>)
+		}
 		id := strings.TrimPrefix(windowID, "@")
 		if id == "" || strings.Trim(id, "0123456789") != "" {
 			return ""
@@ -319,8 +325,15 @@ type ConnectFrame struct {
 	ModelDetails map[string]any `json:"model_details,omitempty"`
 	AgentPID     *int           `json:"agent_pid,omitempty"`
 	PeerID       *PeerID        `json:"peer_id,omitempty"` // claimed on reconnect
+	// RuntimeSession is the agent's runtime session id, as its SessionStart
+	// registered it (#1550); absent from older hooks.
+	RuntimeSession *string `json:"runtime_session,omitempty"`
 	// NativeName is the runtime's own session name; it becomes the address.
 	NativeName *string `json:"native_name,omitempty"`
+	// HookEpoch is the epoch the connecting hook holds for its peer and pane
+	// (#1399): "" for an epoch-aware client that has none yet, absent for one
+	// that predates epochs.
+	HookEpoch *string `json:"hook_epoch,omitempty"`
 	// Provenance is explicit source evidence from native clients (OpenCode and
 	// Pi send {source: "hook"}); absent keeps what the daemon knows.
 	Provenance *Provenance `json:"provenance,omitempty"`
@@ -331,6 +344,9 @@ type ConnectedFrame struct {
 	Type        FrameType   `json:"type"` // "connected"
 	SessionID   PeerID      `json:"session_id"`
 	DisplayName DisplayName `json:"display_name"`
+	// HookEpoch is the epoch this connection now holds, which its reconnects
+	// present (#1399); absent for a client that predates epochs.
+	HookEpoch string `json:"hook_epoch,omitempty"`
 }
 
 // StatusFrame reports liveness/turn (client -> daemon).

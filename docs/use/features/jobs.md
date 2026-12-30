@@ -103,6 +103,7 @@ Run history requires a daemon with the [recurring run-history endpoint](../../re
 - A process stayed alive after work ended: check `jobs show` — the fire should have completed at the executor's turn end; if it is held open by an explicit phase, finish it with `jobs update` or `jobs cancel`.
 - A fire completed early with a question as its result: the executor ended its turn to ask something. Job executors run unattended — fix the job prompt so the executor decides autonomously or waits with `wait`.
 - A fire shows `failed` / `executor_died`: the executor session ended (or the daemon restarted and found it gone) before the fire's turn completed. `jobs show` keeps the attempt trail; retry with `repowire advanced jobs run`.
+- A retry answers 409 "Job moved on since it was read": another retry, or a cancel or deadline, changed the job first. Read it with `jobs show` and decide again.
 
 ## See also
 

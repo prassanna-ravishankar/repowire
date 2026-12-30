@@ -107,6 +107,14 @@ type fakeDrainStore struct {
 	droppedID string
 	drainErr  error
 	onDrain   func()
+	recorded  []string // delivery ids recorded dropped after a drain, with reason
+}
+
+func (s *fakeDrainStore) RecordDropped(ctx context.Context, rows []state.QueuedDelivery, reason string) error {
+	for _, d := range rows {
+		s.recorded = append(s.recorded, d.DeliveryID+":"+reason)
+	}
+	return nil
 }
 
 func (s *fakeDrainStore) DeleteDeliveriesForPeer(ctx context.Context, peerID string) (int, error) {
@@ -366,5 +374,10 @@ func TestDeliveriesPendingRevalidatesAfterDrain(t *testing.T) {
 	}
 	if len(out.Deliveries) != 0 || out.DroppedNotAddressable != 1 || out.Reason != "peer_not_addressable" || store.drainedID != "repow-1-child" {
 		t.Fatalf("response = %+v drained=%q", out, store.drainedID)
+	}
+	// The drain recorded them dequeued; the withheld batch is recorded
+	// dropped too, so no trace says they were handed over (#1438).
+	if len(store.recorded) != 1 || store.recorded[0] != "d-1:peer_not_addressable" {
+		t.Fatalf("recorded = %v", store.recorded)
 	}
 }

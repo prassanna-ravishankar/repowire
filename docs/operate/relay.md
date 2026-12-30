@@ -6,53 +6,59 @@ The relay is the optional hosted or self-hosted bridge for remote dashboard and 
 
 ### Long responses through the hosted relay
 
-The hosted relay sits behind a Google load balancer, which ends any response
-still open after its backend timeout. The chart sets that to an hour
-(`relay.backendTimeoutSec`, through a `GCPBackendPolicy`); the default would be
-30 seconds, which cut every event stream. A client reopens a closed stream with
-`?since=<last event id>` and receives only what it missed. The daemon tunnel is
-a WebSocket, where the timeout is an idle limit that its pings keep from firing.
+A proxy in front of the relay may end a response that stays open too long. A
+client reopens a closed event stream with `?since=<last event id>` and receives
+only what it missed. The daemon tunnel is a WebSocket, whose pings keep an idle
+limit from firing.
 
 ### Deploying the hosted relay
 
-A relay deploy restarts the relay, which briefly cuts every daemon's tunnel and
-every phone or dashboard session. The hosted relay (`.github/workflows/relay.yml`)
-therefore deploys on purpose:
+The hosted relay is the Cloudflare-native relay in `relay-native/`: a Worker on
+Durable Objects, D1 and KV. It is deployed by hand. The Worker also serves the
+dashboard's static files (built from `web/`), so a dashboard change ships with
+a relay deploy. From a clean checkout of the commit to deploy:
 
-- **A push to `main`** deploys at once when it changes the relay server
-  (`daemon-go/relayserver/**`), the entry file and Go dependencies
-  (`daemon-go/main.go`, `go.mod`, `go.sum`), the hosted dashboard (`web/**`),
-  the `Dockerfile` and `.dockerignore`, the chart, or the workflow.
-- **The hosted dashboard is the relay's.** `repowire.io/dashboard` hands off to
-  the relay, which serves the dashboard built into its image. `web.yml` deploys
-  the landing site (`repowire-web`), not the dashboard you sign in to. A merge
-  that touches `web/` therefore deploys the relay.
-- **Everything else in the image** (the CLI, config and daemon packages) waits
-  for the next deploy, which is one of:
-  - a release tag (`v*`);
-  - a manual run (`gh workflow run relay.yml`);
-  - the daily run, scheduled for 04:00 UTC, which deploys only if the image's
-    inputs changed since the commit that is live. GitHub may run a schedule
-    hours late or skip it under load (on 2026-12-01 it ran at 22:11 UTC; on
-    2026-12-02 it did not run), so treat it as a backstop, not a deadline.
-- **Check what is served, not the run.** After a deploy, open the hosted
-  dashboard and look for something only the new build has; a green run or a 200
-  does not show which build is serving.
-- **Every deploy:**
-  - builds and deploys one commit;
-  - runs one at a time;
-  - refuses a commit older than the live one;
-  - does nothing for the live commit, unless forced (`force` on a manual run).
+```bash
+(cd web && npm ci && npm run build)
+cd relay-native && npm ci
+npx wrangler d1 migrations apply RELAY_DB --remote --env production
+npx wrangler deploy --env production
+```
 
-Pull requests build the image in CI without deploying.
+A plain `wrangler deploy` targets the shadow (`repowire-relay-native-shadow`),
+not production. Secrets are set per Worker: add `--env production` to each
+`wrangler secret put`. The config has no route: clusterkit's Terraform routes
+`relay.repowire.io/*` to the production Worker.
 
-**On Cloudflare (`deploy/cloudflare/`), every Worker deploy cuts the tunnels.**
-Durable Objects defer a code update for up to 300 seconds, then reset, which
-closes every daemon's WebSocket (an EOF, not 1012). Daemons reconnect within
-about 8 seconds. Give a Worker deploy the same notice as a relay restart. A
-change to the relay image or its env also drains and restarts the relay
-container; `RESTART_GENERATION` forces that, and `RELAY_HOLD=1` stops the relay
-and answers 503 until it is unset.
+A deploy does not normally drop daemon tunnels: hibernated WebSockets survive a
+code update. `RELAY_HOLD=1` holds the relay for maintenance: it answers every
+request 503, writes nothing, and closes daemon sockets with 1012 until it is
+unset.
+
+Check what is served, not the run: after a deploy, compare the commit in
+`/health` (below) with the one you deployed; a 200 alone does not show which
+build is serving.
+
+**Retired `/d/` links.** `relay-native/d-retired.wrangler.jsonc` is a separate
+Worker, `repowire-relay-d-retired`: it answers every request with `410` and a
+pointer to the dashboard, and keeps nothing (observability, Logpush, tail
+consumers and its workers.dev host are off). The zone route
+`relay.repowire.io/d/*`, more specific than the relay's own, sends the retired
+`/d/{key}/...` links there, so a URL carrying a relay key never reaches the
+relay or its logs. A relay deploy does not deploy it. When it changes, run
+`npx wrangler deploy -c d-retired.wrangler.jsonc` from `relay-native/`.
+
+**Which build is serving.** The native relay's `/health` answers
+`{"status": "ok", "commit": "<full sha>", "version": "<deploy version id>"}`.
+The build step (`relay-native/stamp-build.mjs`, run by `wrangler deploy`)
+stamps the commit of the tree it deploys from. Uncommitted changes in
+`relay-native/` or `web/` (untracked files included) add `"dirty": true`, and
+a build without git reports `"commit": "unknown"`.
+
+### Running the Go relay
+
+The Go relay (`daemon-go/relayserver`) is the self-hosted one. Its restarts,
+state files and environment variables are described here.
 
 **A restart is short.** On shutdown the relay stops taking daemons (`/health`
 answers 503), fails the requests waiting on them, and closes each daemon's
@@ -76,9 +82,8 @@ issued. A row stores the key's SHA-256 hash, its tenant, a public key id, and
 whether the relay issued the key (`minted`) or first met it in use (`seen`). It
 never stores the key itself. Any well-formed key can dial or be registered,
 so new rows are rate-limited per client (3, then one a minute) and overall (20,
-then one a second). Behind Google's load balancer the client address comes from
-the same settings as OAuth registration (`REPOWIRE_RELAY_OAUTH_PROXY_MODE`,
-`REPOWIRE_RELAY_OAUTH_GCLB_FORWARDING_IP`). A key over the limit is recorded on
+then one a second). The client address comes from the same settings as OAuth
+registration (`REPOWIRE_RELAY_OAUTH_PROXY_MODE`, `direct` by default). A key over the limit is recorded on
 a later dial, and a key already in the table costs nothing. A dial over the
 limit still connects, and a key whose row cannot be written is still accepted.
 
@@ -123,7 +128,7 @@ None of these reach the socket, so the tunnel stays up for every other request. 
 
 ### Tunneled request deadlines
 
-A tunneled request waits 30 seconds for the daemon by default, then gets **504**. A caller that long-polls through the relay (`POST /asks/{cid}/wait`, `POST /questions/ask-blocking`, which wait up to 50 and 55 seconds) states its own deadline in seconds with the `X-Repowire-Timeout` header. The relay caps it at 90 seconds and sends it to the daemon as `timeout_ms` in the `http_request` frame, and the daemon's relay client bounds the local request by the same value (also capped at 90), counted from when the frame arrives and ending a little before the relay's (1 second, or a tenth of a short deadline), so the daemon gives up first and nothing runs after the relay has answered 504. A request still queued for a free worker when its deadline passes is dropped unrun. At most half of the daemon's 16 tunnel workers may hold a deadline longer than the default at once; one more long-poll is refused at once with **429**, so long-polls cannot starve ordinary requests. The route's own cap still applies. The relay's MCP `wait` sends its wait plus 10 seconds. A relay or daemon from before this change keeps 30 seconds on its side, so both must be updated for longer polls to pass.
+A tunneled request waits 30 seconds for the daemon by default, then gets **504**. A caller that long-polls through the relay (`POST /asks/{cid}/wait`, `POST /questions/ask-blocking`, which wait up to 50 and 55 seconds) states its own deadline in seconds with the `X-Repowire-Timeout` header. The relay caps it at 90 seconds and sends it to the daemon as `timeout_ms` in the `http_request` frame, and the daemon's relay client bounds the local request by the same value (also capped at 90), counted from when the frame arrives and ending a little before the relay's (1 second, or a tenth of a short deadline), so the daemon gives up first and nothing runs after the relay has answered 504. A request still queued for a free worker when its deadline passes is dropped unrun. A response whose body the daemon's relay client cannot read in full is never passed on as the daemon's answer: a body the deadline cuts short (an endless stream, say) gets **504**, and one whose read fails otherwise gets **502**, never the daemon's status with the part that arrived. At most half of the daemon's 16 tunnel workers may hold a deadline longer than the default at once; one more long-poll is refused at once with **429**, so long-polls cannot starve ordinary requests. The route's own cap still applies. The relay's MCP `wait` sends its wait plus 10 seconds. A relay or daemon from before this change keeps 30 seconds on its side, so both must be updated for longer polls to pass.
 
 ## Hosted relay
 
@@ -141,12 +146,23 @@ The logged-out landing page plays a decorative dotted orb → Repowire R reveal 
 
 ### Cloudflare-native relay: intentional differences
 
-The hosted relay is being moved to a Cloudflare-native build (`relay-native/`), which answers as the Go relay does. Its conformance suite (`scripts/relay-conformance.py`) checks that. Where it differs on purpose, the difference is listed here. On Cloudflare every stored row is billed, and any well-formed key is an account, so the native relay bounds what one account can store:
+`relay-native/wrangler.jsonc` holds two Workers: a
+plain `wrangler deploy` deploys the shadow (`repowire-relay-native-shadow`), and
+`wrangler deploy --env production` deploys the production native relay
+(`repowire-relay-native`) on its own D1 database and OAuth KV namespace, with
+`OAUTH_ISSUER=https://relay.repowire.io`. Its secrets (`OAUTH_KEY`, `APNS_*`) are
+set with `--env production`. It keeps no invocation logs, since some request
+URLs carry a secret. Its workers.dev host is off: `relay.repowire.io` is its
+only hostname.
+
+The hosted relay has been this Cloudflare-native build (`relay-native/`) since 2026-12-17. It answers as the Go relay does. Its conformance suite (`scripts/relay-conformance.py`) checks that. Where it differs on purpose, the difference is listed here. On Cloudflare every stored row is billed, and any well-formed key is an account, so the native relay bounds what one account can store:
 
 | | Go relay | Native relay |
 |---|---|---|
 | Live share links per account | no limit | 100. One more is refused with `429 too many live share links (100); revoke some first`. Expired links don't count. |
 | Share link lifetime (`ttl_secs`, `repowire advanced share --ttl`) | any positive number of seconds | at most 2592000 (30 days), the default. More is refused with `400 ttl_secs must be at most 2592000 (30 days)`. |
+| Legacy `/d/{key}/...` links (the relay key in the URL) | tunnelled to the key's daemon | retired. `relay.repowire.io/d/*` is answered `410` by `repowire-relay-d-retired`, a Worker that keeps no logs; on any other hostname the native relay answers `404`. No current client makes these links; sign in at `/dashboard` instead. |
+| `/peers/{peer}/pane` and anything under it (the pane view, removed from the daemon in #665) | the stream is still routed to the owner's cookie; the snapshot is tunnelled | refused `404` before any key is read, for every credential and any spelling the daemon would read as the same path, since daemons from before #665 still serve it |
 
 Three tunnel details differ as well:
 
@@ -158,7 +174,34 @@ Three tunnel details differ as well:
 
 Native's path handling is deliberate: an escaped `/`, `?` or `#` in a client's path cannot change which daemon route it reaches, or split the path into a query or a fragment.
 
+When a relay-wide limit refuses a request (OAuth client registrations, new keys, pairing claims), native logs `limit <name>: relay-wide ceiling reached` in its Workers logs, at most once a minute per limit and isolate. The line names only the limit. Go logs nothing for this.
+
+Remote MCP sign-in uses Cloudflare's OAuth library (`workers-oauth-provider`) instead of a port of Go's, so OAuth grants do not carry over: each remote MCP client signs in again once after the switch. Scopes (`agents:read`, `agents:write`), the 15-minute access token, the 30-day grant, a reused refresh token revoking its whole grant, Go's checks on a client registration, its protected-resource metadata and its `/oauth/revoke` (`200` whatever the token) are kept. Two details differ:
+
+| | Go relay | Native relay |
+|---|---|---|
+| Consent with a key in its rotation overlap | approved, until the overlap ends | refused: `409` and the consent page with "this key was rotated; use its successor". Denying still works. A rotation often answers a leak, and the overlap exists so daemons keep connecting, not so the old key can approve apps. |
+| Client registrations from one address | 5, then 1 a minute (`429`, `Retry-After: 60`) | 10, then 1 every 5 seconds (`429`, `Retry-After: 5`). Hosted connectors call out from a shared egress pool (claude.ai's documented connector ranges are shared by every customer), so one address can carry many users. The relay-wide limit (20, then 5 a second) is the same on both. |
+
 Frames to the daemon are the same bytes from either relay: keys sorted at every level, as Go writes its maps, and the 16 MiB frame limit counted in UTF-8 bytes. A test pins this against a golden captured from the Go relay (`relay-native/test/fixtures/frames.golden.json`).
+
+**Request logs on Cloudflare.** The native relay writes one JSON line per
+request (`relay-native/src/reqlog.ts`): `message: "request"`, the
+route's `class` and `route` template (such as `/s/:share_id/ask`), `method`,
+`status`, `outcome` (`ok`, or `exception` for a 500 the Worker threw),
+`duration_ms`, the deploy's `version`, and a dial's `daemon_id`. A raw path or
+query never appears, since some carry a relay key or a share id; a path
+tunnelled to a daemon is `/:tunneled`. Production keeps no invocation logs,
+so these lines are the per-request record.
+
+Workers Logs attaches the request's URL to every console event, whatever the
+line says, so a request whose URL holds a capability (a share link `/s/{id}`
+or `/api/v1/share/{id}`, a legacy `/d/{key}/` path, or `?api_key=`) gets no
+line at all, and the Worker writes nothing else to the console while handling
+one. A failure while serving a capability URL is
+answered with a 500 rather than thrown, so the platform writes no exception
+event holding the URL. Request headers are not attached to
+those events today; the leak drill checks that on every run.
 
 ## Self-hosted relay
 
@@ -189,6 +232,8 @@ The `relay` block reports the real connection, not just the config flag:
 - `status: connecting` — the reconnect loop is running but not yet connected.
 - `status: down` — relay is enabled but not connected; `last_error`/`last_error_at` carry the cause. Hitting `/health` also lazily relaunches the loop if it had stopped.
 - `status: disabled` — relay is not enabled in config.
+
+A `last_error` of `machine_id_taken` means another machine is connected to the relay under this machine's name (two machines with one hostname): give one of them another name with [`daemon.machine_name`](../reference/configuration.md#daemonmachine_name) and restart its daemon. When the error says this machine's name is home for another install, either this machine was reinstalled (run the `repowire machines home` command the error names, on this machine; the daemon reconnects by itself) or it is another machine with home's name (give it another name).
 
 `relay_mode` remains the config intent (`relay.enabled`); `relay.status` is the truth. The relay client pings the relay every 20 seconds and reconnects when a ping goes unanswered, so a half-open connection is detected rather than silently wedging. Two links are checked sooner, with a 5-second wait for the pong: a new link gets its first ping 3 seconds after it connects, so a link that never worked (the first one to a relay mid-rollout) is replaced in seconds. And after the host sleeps (seen as the wall clock running ahead of the monotonic clock), the link is pinged within 2 seconds of waking, so a link that died in sleep is replaced in seconds, not the 40 it took before; the log records `relay: the host slept; checking the link now`. A frame being written counts as progress. A large tunneled response on a slow uplink can take longer than one ping, and the ping waits behind it. So the client sends no ping while a frame is being written, or while the bytes written so far could still be leaving the socket buffer at 64 KiB/s. At most 8 MiB is counted as still waiting after a write returns, so this lasts about 2 minutes at most. A ping holds the writer, so no frame can get in front of it. A frame still being written after 30 seconds plus its size at 64 KiB/s closes the link, as does an unanswered ping once nothing is draining. A request or stream that ends, such as the app closing a live view, never closes the shared link. Its remaining frames are dropped, and a frame already on the wire is finished. A failed dial is retried after 1 second, doubling to 30 seconds. While the relay answers with a 5xx (its load balancer is up and the relay is coming back, as after a deploy or a rescheduled pod), the wait stops at 10 seconds, so the daemon is back within about 10 seconds of the relay. The daemon log records each reconnect's cause (`relay: ping timeout` or `relay: a N-byte frame has been writing for …`), and any frame write that took 5 seconds or more.
 
@@ -226,24 +271,16 @@ Each push names an environment per device (`sandbox` for development builds, `pr
 
 ## Remote MCP and OAuth
 
-See [Relay MCP](../reference/relay-mcp.md) for the OAuth connection flow, remote tools, token refresh and revocation, and portable/Claude plugin installation. The remote surface is a scoped companion to the local daemon MCP tools.
+See [Relay MCP](../reference/relay-mcp.md) for the OAuth connection flow, remote tools, token refresh and revocation, and the skills it serves. The remote surface is a scoped companion to the local daemon MCP tools.
 
-OAuth-enabled relay deployments use one replica and a retained RWO volume. The
-Recreate rollout briefly disconnects clients while the relay pod restarts; durable
-grants survive, and daemons reconnect through their existing relay transport.
+An OAuth-enabled Go relay runs as one process on a database that outlives it
+(a volume).
+A restart briefly disconnects clients; durable grants survive, and daemons
+reconnect through their existing relay transport.
 
-The hosted deploy workflow selects `oauth.proxyMode=gclb` and reads the gateway's
-forwarding IP into `oauth.gclbForwardingIP`. Registration limits verify the GFE
-socket source and Google's appended `X-Forwarded-For` suffix. Cloudflare's visitor
-header is trusted only when the load balancer's recorded source is Cloudflare;
-direct-origin requests are limited by the IP Google recorded instead. No
-Cloudflare-only firewall or Cloud Armor policy is required for this selection.
-
-The chart defaults to `direct` for self-hosters. Startup logs state the configured
-mode. After rollout, verify registration budgets through Cloudflare and directly
-through the gateway; the pod-level header path has not been measured on the live
-service yet. Adding a sidecar or changing the gateway type requires revisiting
-this trust chain. Health checks, local daemon endpoints, and established MCP
+The Go relay's registration limits follow `REPOWIRE_RELAY_OAUTH_PROXY_MODE`: `direct` (the
+default) uses the socket address and ignores forwarding headers;
+`cloudflare-worker` believes the `CF-Connecting-IP` its Worker vouches for. Startup
+logs state the configured mode. Health checks, local daemon endpoints, and established MCP
 connections do not pass through the registration limiter. See the
-[relay MCP reference](../reference/relay-mcp.md) for header fallbacks and CIDR
-maintenance.
+[relay MCP reference](../reference/relay-mcp.md) for header fallbacks.

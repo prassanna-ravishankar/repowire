@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"mime/multipart"
 	"net/http"
 	"os"
@@ -34,7 +35,9 @@ type Telegram struct {
 	keyboardSet bool
 	// echoes is the state each echo of the human's sends last showed
 	// (telegram_echo.go), so an echo is edited only when its state changes.
-	echoes map[string]string
+	echoes map[string]echoState
+	// warnings posts a reply's warning once (#1445).
+	warnings replyWarnings
 	// receipts pairs the human's sends here with their messages, for 👀
 	// once an agent reads them (receipts.go).
 	receipts readReceipts
@@ -473,7 +476,7 @@ func (b *Telegram) sendConversationSent(ctx context.Context, payload map[string]
 	if messageID != 0 {
 		ref = strconv.FormatInt(messageID, 10)
 	}
-	failure, item, err := chatSend(ctx, b.daemon, "telegram", ref, ref, payload)
+	failure, item, warning, err := chatSend(ctx, b.daemon, "telegram", ref, ref, payload)
 	if err != nil {
 		return false, err
 	}
@@ -483,6 +486,13 @@ func (b *Telegram) sendConversationSent(ctx context.Context, payload map[string]
 	if messageID != 0 {
 		_ = b.react(ctx, messageID, reactionSent)
 		b.noteSent(ctx, item, messageID)
+	}
+	if warning != "" {
+		// The send is in: a caveat that fails to post is logged, never
+		// returned, so the update is still marked handled.
+		if err := b.send(ctx, "⚠️ "+warning, nil); err != nil {
+			log.Printf("telegram: post a send's warning: %v", err)
+		}
 	}
 	return true, nil
 }

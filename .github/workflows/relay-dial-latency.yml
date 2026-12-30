@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       targets:
-        description: "workers.dev URLs, space-separated, baseline first (e.g. stage-1 shadow, then native shadow)"
+        description: "workers.dev URLs, space-separated, baseline first"
         required: true
       dials:
         description: "dials per target, after 20 warm-up dials"

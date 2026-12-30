@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 )
@@ -38,8 +39,18 @@ type QueuedDelivery struct {
 	Metadata    map[string]any
 }
 
+// TraceID is the trace a queued row's delivery history goes on: its ask's
+// correlation trace for an ask (where the queue journals its exits, and the
+// Wire reads it), else its delivery id.
+func (d QueuedDelivery) TraceID() string {
+	if d.Kind == DeliveryAsk && d.CorrelationID != nil && *d.CorrelationID != "" {
+		return *d.CorrelationID
+	}
+	return d.DeliveryID
+}
+
 func newDeliveryID() (string, error) {
-	var b [6]byte
+	var b [16]byte // 128 bits: a receiver dedupes on it (#1366)
 	if _, err := rand.Read(b[:]); err != nil {
 		return "", err
 	}
@@ -59,6 +70,169 @@ func (s *Store) EnqueueDelivery(
 	maxPerPeer int,
 	now time.Time,
 ) (*QueuedDelivery, error) {
+	return s.enqueue(ctx, d, ttlSeconds, maxPerPeer, now, false)
+}
+
+// ClaimDelivery is a single consumer's take of a peer's head row (an ACP
+// peer's inbox, #1433): in one transaction it marks the oldest unexpired,
+// unparked row claimed by token and returns it, leaving it in place until
+// the consumer deletes it (DeleteDelivery) once it is handed over. A row
+// that never is stays where it was: ReleaseClaim, or ReleaseStaleClaims by
+// the next consumer. A head claimed under another token is busy: nil. The
+// head claimed under token itself comes again (its delete failed).
+func (s *Store) ClaimDelivery(ctx context.Context, peerID, token string, now time.Time) (*QueuedDelivery, error) {
+	if now.IsZero() {
+		now = time.Now()
+	}
+	cutoff := formatISO(now.UTC())
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("begin claim tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := deleteExpiredTx(ctx, tx, cutoff); err != nil {
+		return nil, err
+	}
+	// The head in insertion order (rowid), not by created_at: a send whose
+	// timestamp was taken before another's commit never jumps it (#1433
+	// review).
+	rows, err := selectForPeerTx(ctx, tx, peerID, cutoff, 1, "rowid ASC")
+	if err != nil {
+		return nil, err
+	}
+	var d QueuedDelivery
+	claimed := false
+	if len(rows) > 0 {
+		d = rows[0]
+		if held, _ := d.Metadata[claimKey].(string); held == "" || held == token {
+			if _, err := tx.ExecContext(ctx, `UPDATE queued_deliveries
+				SET metadata_json = json_set(`+validMetadata+`, '$.`+claimKey+`', ?, '$.`+claimedAtKey+`', ?)
+				WHERE delivery_id = ?`, token, cutoff, d.DeliveryID); err != nil {
+				return nil, fmt.Errorf("claim delivery %s: %w", d.DeliveryID, err)
+			}
+			claimed = true
+		}
+	}
+	// Committed whether or not a row was claimed: the expiry sweep stands.
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit claim: %w", err)
+	}
+	if !claimed {
+		return nil, nil
+	}
+	if d.Metadata == nil {
+		d.Metadata = map[string]any{}
+	}
+	d.Metadata[claimKey] = token
+	return &d, nil
+}
+
+// claimKey is the metadata field ClaimDelivery sets, claimedAtKey when.
+const (
+	claimKey     = "claim"
+	claimedAtKey = "claimed_at"
+	// claimGrace is how long a claim keeps its row from the expiry sweep.
+	claimGrace = 10 * time.Minute
+)
+
+// freshClaim selects rows claimed within claimGrace of the sweep's cutoff
+// (its one argument, claimCutoff).
+const freshClaim = `json_extract(` + validMetadata + `, '$.` + claimKey + `') IS NOT NULL
+	AND COALESCE(json_extract(` + validMetadata + `, '$.` + claimedAtKey + `'), '') > ?`
+
+// takeable selects rows the expiry sweep keeps at its cutoff (two arguments:
+// the cutoff, then claimCutoff of it): not yet expired, or claimed within
+// claimGrace, so a handoff in progress still counts. It is the exact
+// negation of the sweep's delete predicate, so the queue reads one way.
+const takeable = `(expires_at > ? OR (` + freshClaim + `))`
+
+func claimCutoff(cutoffISO string) string {
+	t, err := time.Parse(isoLayout, cutoffISO)
+	if err != nil {
+		return cutoffISO
+	}
+	return formatISO(t.Add(-claimGrace))
+}
+
+// ReleaseClaim gives back a row token claimed and never handed over, in
+// place.
+func (s *Store) ReleaseClaim(ctx context.Context, deliveryID, token string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE queued_deliveries
+		SET metadata_json = json_remove(`+validMetadata+`, '$.`+claimKey+`', '$.`+claimedAtKey+`')
+		WHERE delivery_id = ? AND json_extract(`+validMetadata+`, '$.`+claimKey+`') = ?`, deliveryID, token)
+	if err != nil {
+		return fmt.Errorf("release delivery %s: %w", deliveryID, err)
+	}
+	return nil
+}
+
+// SweepExpired removes every expired row not held, recording each one's
+// exit, as every queue read does first: a reader that settles asks by their
+// traces sweeps before it reads them (#1470).
+func (s *Store) SweepExpired(ctx context.Context, now time.Time) error {
+	if now.IsZero() {
+		now = time.Now()
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin sweep tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := deleteExpiredTx(ctx, tx, formatISO(now.UTC())); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// HoldDelivery claims row deliveryID under token while its replayed frame
+// awaits a receipt (#1470): the expiry sweep, the per-peer cap and a loss
+// spare it for claimGrace, so the row leaves the queue once, by the hold's
+// own decision: deleted when taken (DeleteDelivery), else given back
+// (ReleaseClaim) to expire or go again. A hold whose taker is gone goes
+// stale after claimGrace. A replay that holds a row again (a new connection)
+// takes the claim over, so the earlier hold's release changes nothing. It
+// reports whether the row is still queued and unexpired.
+func (s *Store) HoldDelivery(ctx context.Context, deliveryID, token string, now time.Time) (bool, error) {
+	if now.IsZero() {
+		now = time.Now()
+	}
+	at := formatISO(now.UTC())
+	res, err := s.db.ExecContext(ctx, `UPDATE queued_deliveries
+		SET metadata_json = json_set(`+validMetadata+`, '$.`+claimKey+`', ?, '$.`+claimedAtKey+`', ?)
+		WHERE delivery_id = ? AND expires_at > ?`, token, at, deliveryID, at)
+	if err != nil {
+		return false, fmt.Errorf("hold delivery %s: %w", deliveryID, err)
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
+// ReleaseStaleClaims gives back the peer's rows claimed under any token but
+// token: a consumer that takes over the peer's inbox (a restart, the next
+// daemon) runs them first again, in their places.
+func (s *Store) ReleaseStaleClaims(ctx context.Context, peerID, token string) (int, error) {
+	res, err := s.db.ExecContext(ctx, `UPDATE queued_deliveries
+		SET metadata_json = json_remove(`+validMetadata+`, '$.`+claimKey+`', '$.`+claimedAtKey+`')
+		WHERE peer_id = ? AND COALESCE(json_extract(`+validMetadata+`, '$.`+claimKey+`'), ?) != ?`, peerID, token, token)
+	if err != nil {
+		return 0, fmt.Errorf("release stale claims for %s: %w", peerID, err)
+	}
+	n, err := res.RowsAffected()
+	return int(n), err
+}
+
+// ErrInboxFull is AppendDelivery's refusal at the peer's cap.
+var ErrInboxFull = errors.New("the agent's inbox is full")
+
+// AppendDelivery is EnqueueDelivery for a peer whose queue is its only
+// inbox (an ACP peer, #1433): at the cap it refuses the new row with
+// ErrInboxFull instead of dropping the oldest, so a delivery once accepted
+// is never dropped for a later one.
+func (s *Store) AppendDelivery(ctx context.Context, d QueuedDelivery, ttlSeconds float64, maxPerPeer int, now time.Time) (*QueuedDelivery, error) {
+	return s.enqueue(ctx, d, ttlSeconds, maxPerPeer, now, true)
+}
+
+func (s *Store) enqueue(ctx context.Context, d QueuedDelivery, ttlSeconds float64, maxPerPeer int, now time.Time, refuseFull bool) (*QueuedDelivery, error) {
 	if maxPerPeer <= 0 || ttlSeconds <= 0 {
 		return nil, nil
 	}
@@ -106,6 +280,21 @@ func (s *Store) EnqueueDelivery(
 	if err := deleteExpiredTx(ctx, tx, out.CreatedAt); err != nil {
 		return nil, err
 	}
+	// What the queue counts toward the cap: every row, or for a dropping
+	// queue only the rows held for a frame in flight, which the cap never
+	// drops. Full of either, the new row would not be kept: it is refused,
+	// never acknowledged and then dropped (#1470).
+	full, args := `SELECT COUNT(*) FROM queued_deliveries WHERE peer_id = ?`, []any{out.PeerID}
+	if !refuseFull {
+		full, args = full+` AND `+freshClaim, append(args, claimCutoff(out.CreatedAt))
+	}
+	var n int
+	if err := tx.QueryRowContext(ctx, full, args...).Scan(&n); err != nil {
+		return nil, fmt.Errorf("count queued deliveries: %w", err)
+	}
+	if n >= maxPerPeer {
+		return nil, ErrInboxFull
+	}
 
 	const insert = `INSERT INTO queued_deliveries(
 		delivery_id, peer_id, repowire_session_id, kind, from_peer_id,
@@ -130,7 +319,7 @@ func (s *Store) EnqueueDelivery(
 		return nil, fmt.Errorf("insert queued delivery: %w", err)
 	}
 
-	if err := enforceCapTx(ctx, tx, out.PeerID, maxPerPeer); err != nil {
+	if err := enforceCapTx(ctx, tx, out.PeerID, maxPerPeer, out.CreatedAt); err != nil {
 		return nil, err
 	}
 
@@ -295,6 +484,17 @@ func (s *Store) DeleteDelivery(ctx context.Context, deliveryID string) (bool, er
 	return n > 0, nil
 }
 
+// DropDelivery removes one queued delivery by id without handing it over,
+// recording it as dropped for reason: an ask copy whose ask closed or moved
+// while it waited. It returns whether a row was removed.
+func (s *Store) DropDelivery(ctx context.Context, deliveryID, reason string) (bool, error) {
+	n, err := s.removeQueued(ctx, QueueDropped, reason, "delivery_id = ?", deliveryID)
+	if err != nil {
+		return false, fmt.Errorf("drop delivery %s: %w", deliveryID, err)
+	}
+	return n > 0, nil
+}
+
 // ParkDelivery marks a queued delivery that no peer could read (its frame is
 // over the read limit) as parked, with its encoded size, so replays skip it
 // and it is journaled once (rfcs/text-limits.md rule 3). The row is kept
@@ -330,19 +530,22 @@ const validMetadata = `CASE WHEN json_valid(metadata_json) THEN
 const notParked = `COALESCE(json_extract(` + validMetadata + `, '$.parked'), 0) = 0`
 
 func deleteExpiredTx(ctx context.Context, tx *sql.Tx, cutoffISO string) error {
-	if _, err := removeQueuedTx(ctx, tx, QueueExpired, "", "expires_at <= ?", cutoffISO); err != nil {
+	// A row claimed for a handoff in progress is not swept under it: it is
+	// handed over or given back within moments, and swept after. A claim
+	// older than claimGrace is one whose taker is gone (#1433 review).
+	if _, err := removeQueuedTx(ctx, tx, QueueExpired, "", "expires_at <= ? AND NOT ("+freshClaim+")", cutoffISO, claimCutoff(cutoffISO)); err != nil {
 		return fmt.Errorf("delete expired deliveries: %w", err)
 	}
 	return nil
 }
 
-// How a queued delivery left the queue. For a traced notify the queue
-// records it as a stage under the notify's delivery id, so its trace says
-// what happened (the wire view reads it).
+// How a queued delivery left the queue. For a traced notify or any ask the
+// queue records it as a stage of its trace, so the trace says what happened
+// (the wire and conversation views read it).
 const (
 	QueueDequeued = "dequeued" // handed to the reconnected peer (replayed or drained); not a receipt
 	QueueExpired  = "expired"  // its TTL passed first
-	QueueDropped  = "dropped"  // removed undelivered: the per-peer cap, or a peer that cannot take input
+	QueueDropped  = "dropped"  // removed undelivered: the per-peer cap, a peer that cannot take input, or an ask that closed or moved
 	QueueLost     = "lost"     // replayed MaxReplayAttempts times and never taken
 )
 
@@ -371,13 +574,45 @@ func (s *Store) CountReplayAttempt(ctx context.Context, deliveryID string) error
 }
 
 // LoseDelivery removes a row given up after MaxReplayAttempts, recording
-// lost on a traced notify. It reports whether this call removed it.
-func (s *Store) LoseDelivery(ctx context.Context, deliveryID string) (bool, error) {
-	n, err := s.removeQueued(ctx, QueueLost, "not taken after "+fmt.Sprint(MaxReplayAttempts)+" replays", "delivery_id = ?", deliveryID)
-	if err != nil {
-		return false, fmt.Errorf("lose delivery %s: %w", deliveryID, err)
+// lost on its trace, and returns the exit it recorded: lost, dropped (an ask
+// already settled: its copy was not why it went unanswered), or "" when it
+// removed nothing. A row still held for a frame in flight stays: its hold
+// decides first (#1470).
+func (s *Store) LoseDelivery(ctx context.Context, deliveryID string, now time.Time) (string, error) {
+	if now.IsZero() {
+		now = time.Now()
 	}
-	return n > 0, nil
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return "", fmt.Errorf("begin lose tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	// A row past its TTL left by expiry, whatever its replays: its exit
+	// says so, in the same transaction that decides it.
+	nowISO := formatISO(now.UTC())
+	outcome, reason := QueueLost, "not taken after "+fmt.Sprint(MaxReplayAttempts)+" replays"
+	var expired bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM queued_deliveries WHERE delivery_id = ? AND expires_at <= ?)`, deliveryID, nowISO).Scan(&expired); err != nil {
+		return "", fmt.Errorf("lose delivery %s: %w", deliveryID, err)
+	}
+	if expired {
+		outcome, reason = QueueExpired, ""
+	}
+	exits, n, err := removeQueuedExitsTx(ctx, tx, outcome, reason,
+		"delivery_id = ? AND NOT ("+freshClaim+")", deliveryID, claimCutoff(nowISO))
+	if err != nil {
+		return "", fmt.Errorf("lose delivery %s: %w", deliveryID, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return "", fmt.Errorf("commit lose: %w", err)
+	}
+	if n == 0 {
+		return "", nil
+	}
+	if len(exits) == 1 {
+		return exits[0].stage, nil
+	}
+	return outcome, nil // an untraced row: nothing settled it
 }
 
 // removeQueued is removeQueuedTx in its own transaction.
@@ -394,58 +629,151 @@ func (s *Store) removeQueued(ctx context.Context, outcome, reason, where string,
 	return n, tx.Commit()
 }
 
-// removeQueuedTx deletes the queue rows where selects and, for each traced
-// notify among them, records outcome as a stage of its trace.
+// removeQueuedTx deletes the queue rows where selects and records outcome as
+// a stage of each one's trace, naming the peer the copy was for: a traced
+// notify's under its delivery id, and every ask's under its correlation id
+// (#1438), traced before or not (a scheduled ask is not), so how its copy
+// left is always on its record. An undelivered copy of an ask whose trace
+// already records its close reads dropped (ask_settled): it was not why the
+// ask went unanswered.
 func removeQueuedTx(ctx context.Context, tx *sql.Tx, outcome, reason, where string, args ...any) (int, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT delivery_id, peer_id, COALESCE(from_peer_id, '') FROM queued_deliveries
-		WHERE kind = 'notify' AND `+where+`
-		  AND EXISTS (SELECT 1 FROM delivery_traces t WHERE t.trace_id = queued_deliveries.delivery_id)`, args...)
+	_, n, err := removeQueuedExitsTx(ctx, tx, outcome, reason, where, args...)
+	return n, err
+}
+
+// removeQueuedExitsTx is removeQueuedTx returning the traced exits, each
+// with the stage it recorded.
+func removeQueuedExitsTx(ctx context.Context, tx *sql.Tx, outcome, reason, where string, args ...any) ([]queueExit, int, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT trace_id, kind, delivery_id, peer_id, from_peer_id,
+			kind = 'ask' AND EXISTS (SELECT 1 FROM delivery_traces t WHERE t.trace_id = q.trace_id AND t.stage IN ('acked', 'closed'))
+		FROM (
+		SELECT CASE kind WHEN 'ask' THEN correlation_id ELSE delivery_id END AS trace_id,
+			kind, delivery_id, peer_id, COALESCE(from_peer_id, '') AS from_peer_id
+		FROM queued_deliveries
+		WHERE kind IN ('notify', 'ask') AND `+where+`) q
+		WHERE trace_id IS NOT NULL AND trace_id <> ''
+		  AND (kind = 'ask' OR EXISTS (SELECT 1 FROM delivery_traces t WHERE t.trace_id = q.trace_id))`, args...)
 	if err != nil {
-		return 0, fmt.Errorf("select %s deliveries: %w", outcome, err)
+		return nil, 0, fmt.Errorf("select %s deliveries: %w", outcome, err)
 	}
-	type traced struct{ id, peer, from string }
-	var notifies []traced
+	var left []queueExit
 	for rows.Next() {
-		var t traced
-		if err := rows.Scan(&t.id, &t.peer, &t.from); err != nil {
+		var e queueExit
+		if err := rows.Scan(&e.trace, &e.kind, &e.id, &e.peer, &e.from, &e.settled); err != nil {
 			_ = rows.Close()
-			return 0, fmt.Errorf("scan %s delivery: %w", outcome, err)
+			return nil, 0, fmt.Errorf("scan %s delivery: %w", outcome, err)
 		}
-		notifies = append(notifies, t)
+		left = append(left, e)
 	}
 	if err := rows.Close(); err != nil {
-		return 0, err
+		return nil, 0, err
 	}
-	status := "fail"
-	if outcome == QueueDequeued {
-		status = "ok"
-	}
-	var detail map[string]any
-	if reason != "" {
-		detail = map[string]any{"reason": reason}
-	}
-	for _, t := range notifies {
-		if err := recordTrace(ctx, tx, t.id, "notify", outcome, status, t.id, t.peer, t.from, detail); err != nil {
-			return 0, err
-		}
+	if err := recordExitsTx(ctx, tx, left, outcome, reason); err != nil {
+		return nil, 0, err
 	}
 	res, err := tx.ExecContext(ctx, `DELETE FROM queued_deliveries WHERE `+where, args...)
 	if err != nil {
-		return 0, fmt.Errorf("delete %s deliveries: %w", outcome, err)
+		return nil, 0, fmt.Errorf("delete %s deliveries: %w", outcome, err)
 	}
 	n, _ := res.RowsAffected()
-	return int(n), nil
+	return left, int(n), nil
+}
+
+// FailedDrop are the reasons a dropped copy failed to reach its peer: the
+// per-peer cap made room, or the peer can no longer take input. Any other
+// drop is intended (the ask moved, closed or was already settled) and is
+// recorded ok, so a trace reads it as no failure.
+var FailedDrop = map[string]bool{"queue_cap": true, "peer_not_addressable": true}
+
+// queueExit is a traced queue row as it leaves: its trace, and whether its
+// ask's close is already recorded.
+type queueExit struct {
+	trace, kind, id, peer, from string
+	settled                     bool
+	stage                       string // what recordExitsTx recorded
+}
+
+// recordExitsTx records outcome (with reason) on each exit's trace, and
+// notes on each exit the stage it recorded.
+func recordExitsTx(ctx context.Context, tx *sql.Tx, exits []queueExit, outcome, reason string) error {
+	for i, e := range exits {
+		stage, why := outcome, reason
+		if e.settled && outcome != QueueDequeued {
+			stage, why = QueueDropped, "ask_settled"
+		}
+		status := "fail"
+		if stage == QueueDequeued || (stage == QueueDropped && !FailedDrop[why]) {
+			status = "ok"
+		}
+		var detail map[string]any
+		if why != "" {
+			detail = map[string]any{"reason": why}
+		}
+		if err := recordTrace(ctx, tx, e.trace, e.kind, stage, status, e.id, e.peer, e.from, detail); err != nil {
+			return err
+		}
+		exits[i].stage = stage
+	}
+	return nil
+}
+
+// RecordDropped records rows already taken from the queue as dropped for
+// reason, under the same traces their removal used: a drain whose batch was
+// withheld after it committed (the peer stopped taking input meanwhile).
+func (s *Store) RecordDropped(ctx context.Context, rows []QueuedDelivery, reason string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var exits []queueExit
+	for _, d := range rows {
+		e := queueExit{kind: string(d.Kind), id: d.DeliveryID, peer: d.PeerID}
+		if d.FromPeerID != nil {
+			e.from = *d.FromPeerID
+		}
+		switch {
+		case d.Kind == DeliveryAsk && d.CorrelationID != nil && *d.CorrelationID != "":
+			e.trace = *d.CorrelationID
+		case d.Kind == DeliveryNotify:
+			var traced bool
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM delivery_traces WHERE trace_id = ?)`, d.DeliveryID).Scan(&traced); err != nil {
+				return err
+			}
+			if !traced {
+				continue
+			}
+			e.trace = d.DeliveryID
+		default:
+			continue
+		}
+		exits = append(exits, e)
+	}
+	if err := recordExitsTx(ctx, tx, exits, QueueDropped, reason); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // enforceCapTx deletes the oldest rows beyond maxPerPeer for one peer. The
-// Python keeps the newest `max` (ORDER BY created_at DESC ... OFFSET max).
-func enforceCapTx(ctx context.Context, tx *sql.Tx, peerID string, maxPerPeer int) error {
+// Python keeps the newest `max` (ORDER BY created_at DESC ... OFFSET max). A
+// row held for a frame in flight counts toward the cap but is not dropped
+// under it: its hold decides how it leaves (#1470), and the oldest rows not
+// held make room in its place.
+func enforceCapTx(ctx context.Context, tx *sql.Tx, peerID string, maxPerPeer int, nowISO string) error {
+	var total int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM queued_deliveries WHERE peer_id = ?`, peerID).Scan(&total); err != nil {
+		return fmt.Errorf("count queued deliveries: %w", err)
+	}
+	if total <= maxPerPeer {
+		return nil
+	}
 	rows, err := tx.QueryContext(ctx, `
 		SELECT delivery_id FROM queued_deliveries
-		WHERE peer_id = ?
-		ORDER BY created_at DESC, delivery_id DESC
-		LIMIT -1 OFFSET ?
-	`, peerID, maxPerPeer)
+		WHERE peer_id = ? AND NOT (`+freshClaim+`)
+		ORDER BY created_at ASC, delivery_id ASC
+		LIMIT ?
+	`, peerID, claimCutoff(nowISO), total-maxPerPeer)
 	if err != nil {
 		return fmt.Errorf("select over-cap deliveries: %w", err)
 	}
@@ -472,7 +800,11 @@ func enforceCapTx(ctx context.Context, tx *sql.Tx, peerID string, maxPerPeer int
 	return nil
 }
 
-func selectForPeerTx(ctx context.Context, tx *sql.Tx, peerID, cutoffISO string, limit int) ([]QueuedDelivery, error) {
+func selectForPeerTx(ctx context.Context, tx *sql.Tx, peerID, cutoffISO string, limit int, order ...string) ([]QueuedDelivery, error) {
+	orderBy := "created_at ASC, rowid ASC"
+	if len(order) > 0 {
+		orderBy = order[0]
+	}
 	rows, err := tx.QueryContext(ctx, `
 		SELECT delivery_id, peer_id, repowire_session_id, kind, from_peer_id,
 			from_peer_name, to_peer_name, correlation_id, text,
@@ -480,7 +812,7 @@ func selectForPeerTx(ctx context.Context, tx *sql.Tx, peerID, cutoffISO string, 
 		FROM queued_deliveries
 		WHERE peer_id = ? AND expires_at > ?
 		  AND `+notParked+`
-		ORDER BY created_at ASC, delivery_id ASC
+		ORDER BY `+orderBy+`
 		LIMIT ?
 	`, peerID, cutoffISO, limit)
 	if err != nil {
@@ -567,11 +899,28 @@ var queuedDeliveryRetention = tableRetention{tables: []string{"queued_deliveries
 // DeliveryQueued reports whether delivery id is still waiting in the queue
 // (present and not expired).
 func (s *Store) DeliveryQueued(ctx context.Context, id string, now time.Time) (bool, error) {
+	at := formatISO(now.UTC())
 	var n int
-	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM queued_deliveries WHERE delivery_id = ? AND expires_at > ?`,
-		id, formatISO(now.UTC())).Scan(&n)
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM queued_deliveries WHERE delivery_id = ? AND `+takeable,
+		id, at, claimCutoff(at)).Scan(&n)
 	if err != nil {
 		return false, fmt.Errorf("queued delivery %s: %w", id, err)
+	}
+	return n > 0, nil
+}
+
+// AskCopyQueued reports whether peerID still has a takeable copy of ask
+// correlationID in the queue (#1488): one the expiry sweep would keep at now,
+// whichever transport queued it (a hook replay or an ACP inbox). The queue
+// is the authority on this; the trace is only its history. A parked copy
+// does not count: replay, the Stop drain and ACP claims all skip it.
+func (s *Store) AskCopyQueued(ctx context.Context, correlationID, peerID string, now time.Time) (bool, error) {
+	at := formatISO(now.UTC())
+	var n int
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM queued_deliveries WHERE peer_id = ? AND correlation_id = ? AND `+takeable+` AND `+notParked,
+		peerID, correlationID, at, claimCutoff(at)).Scan(&n)
+	if err != nil {
+		return false, fmt.Errorf("queued copy of %s for %s: %w", correlationID, peerID, err)
 	}
 	return n > 0, nil
 }

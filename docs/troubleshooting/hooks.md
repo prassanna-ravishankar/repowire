@@ -69,3 +69,5 @@ never retained as an empty ws-hook identity. See [Daemon unreachable](daemon.md)
 ## After upgrading `repowire`
 
 Hooks call the installed `repowire` binary. Native upgrades keep the `~/.local/bin/repowire` symlink stable. If you install to a different location, re-run `repowire setup` so hook entries pick up the new path.
+
+A hook keeps its pane's state (metadata, lock, pid record) under `~/.cache/repowire/logs/ws-hook-<server>-<pane>.*`, where `<server>` is derived from the tmux server's socket: the same pane id on two tmux servers is two panes (#1399). State files from earlier versions, keyed by pane id alone, are not read. Hooks started before the upgrade keep running but name no tmux server, so the daemon refuses kill, restart and capture for their peers with `rehook_first` until they are replaced: run `repowire peers rehook --stale --apply` once after upgrading.

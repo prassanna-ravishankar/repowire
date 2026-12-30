@@ -23,6 +23,7 @@ func TestJobsRunsForwardsOnePage(t *testing.T) {
 	}))
 	defer server.Close()
 	endpoint, _ := url.Parse(server.URL)
+	pinDaemon(t, endpoint)
 	configPath := filepath.Join(t.TempDir(), "config.yaml")
 	t.Setenv("REPOWIRE_CONFIG", configPath)
 	if err := os.WriteFile(configPath, []byte(fmt.Sprintf("daemon:\n  host: %s\n  port: %s\n", endpoint.Hostname(), endpoint.Port())), 0o600); err != nil {

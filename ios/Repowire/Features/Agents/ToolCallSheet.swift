@@ -48,6 +48,7 @@ struct ToolCallSheet: View {
                 .padding(Theme.Space.l)
             }
             .navigationTitle(call.toolName.title)
+            .accessibilityIdentifier("list.toolCall")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) { Button(role: .close) { dismiss() } }

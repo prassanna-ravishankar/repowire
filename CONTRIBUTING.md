@@ -8,7 +8,7 @@ A good place to start is the [`good first issue`](https://github.com/prassanna-r
 
 ## Setting Up the Dev Environment
 
-You'll need Go 1.25+, Node.js 22+, and [bun](https://bun.sh/) only if you're touching the experimental channel server.
+You'll need Go 1.26+ (the go command fetches the patch release `daemon-go/go.mod` names), Node.js 22+, and [bun](https://bun.sh/) only if you're touching the experimental channel server.
 ```bash
 # Clone the repo
 git clone https://github.com/prassanna-ravishankar/repowire.git

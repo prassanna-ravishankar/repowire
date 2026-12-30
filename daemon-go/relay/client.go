@@ -79,6 +79,7 @@ type Client struct {
 	httpc        *http.Client
 	remote       http.Handler          // the daemon's /remote API, called in-process
 	install      string                // this install's id, so the relay tells a reconnect from a same-named machine
+	refused      string                // why this daemon must not dial at all (Refuse); "" dials
 	hello        func() map[string]any // this machine's descriptor (rfcs/machines.md); nil sends none
 
 	mu            sync.Mutex
@@ -91,6 +92,9 @@ type Client struct {
 	cancel        context.CancelFunc
 	done          chan struct{}
 	session       *relaySession // the live connection, for outbound machine requests
+	// large is the one slot a large machine request holds while it is in
+	// flight (MachineRequest).
+	large chan struct{}
 	// home is the relay's last answer to machine_hello: whether this
 	// machine is the owner's home, and which machine is.
 	homeKnown bool
@@ -430,6 +434,7 @@ func NewClient(relayURL, apiKey, daemonID, localBaseURL string) *Client {
 		// Each request carries its own deadline (tunnelDeadline); this is
 		// only the backstop.
 		httpc: &http.Client{Timeout: maxTunnelTimeout},
+		large: make(chan struct{}, 1),
 	}
 }
 
@@ -445,6 +450,11 @@ func (c *Client) WithRemoteHandler(h http.Handler) *Client {
 func (c *Client) WithMachine(install string, hello func() map[string]any) *Client {
 	c.install, c.hello = install, hello
 	return c
+}
+
+// Install is this install's id, as the client dials with it.
+func (c *Client) Install() string {
+	return c.install
 }
 
 // Home reports the relay's last word on this machine: known is false until
@@ -465,7 +475,7 @@ func (c *Client) WithAuthToken(token string) *Client {
 // or a loop is already running. The parent ctx bounds the loop; Stop also cancels.
 func (c *Client) Start(parent context.Context) {
 	c.mu.Lock()
-	if c.apiKey == "" || c.running || c.stopping {
+	if c.apiKey == "" || c.running || c.stopping || c.refused != "" {
 		c.mu.Unlock()
 		return
 	}
@@ -481,7 +491,7 @@ func (c *Client) Start(parent context.Context) {
 // /health (mirrors relay_client.ensure_running). Returns true if it (re)started.
 func (c *Client) EnsureRunning(parent context.Context) bool {
 	c.mu.Lock()
-	dead := c.apiKey != "" && !c.stopping && !c.running
+	dead := c.apiKey != "" && !c.stopping && !c.running && c.refused == ""
 	c.mu.Unlock()
 	if !dead {
 		return false
@@ -509,7 +519,7 @@ func (c *Client) Push(ctx context.Context, frame map[string]any) (PushResult, er
 		out[key] = value
 	}
 	out["type"] = proto.RelayPush
-	r, err := c.roundTrip(ctx, out)
+	r, err := c.roundTrip(ctx, out, nil)
 	if err == nil {
 		err = r.err
 	}
@@ -566,6 +576,17 @@ func (c *Client) Stop() {
 	if done != nil {
 		<-done
 	}
+}
+
+// Refuse keeps this daemon off the relay for reason, which /health reports
+// as the link's last error: a state directory copied from another machine
+// would otherwise share that machine's install and take its home on every
+// connect (#1407). Call it before Start; nothing dials afterwards.
+func (c *Client) Refuse(reason string) {
+	now := time.Now().UTC()
+	c.mu.Lock()
+	c.refused, c.lastError, c.lastErrorAt = reason, reason, &now
+	c.mu.Unlock()
 }
 
 // Status returns the current telemetry snapshot.
@@ -717,6 +738,24 @@ type dialStatusError struct {
 func (e dialStatusError) Error() string { return e.err.Error() }
 func (e dialStatusError) Unwrap() error { return e.err }
 
+// homeTakenDetail is the detail of a 409 dial that says this id is home
+// under another install (it carries home_id), else "". The websocket library
+// keeps up to 1 KiB of a refused dial's body.
+func homeTakenDetail(resp *http.Response) string {
+	if resp.Body == nil {
+		return ""
+	}
+	var body struct {
+		Error  string `json:"error"`
+		HomeID string `json:"home_id"`
+		Detail string `json:"detail"`
+	}
+	if json.NewDecoder(resp.Body).Decode(&body) != nil || body.Error != proto.RelayMachineTaken || body.HomeID == "" {
+		return ""
+	}
+	return body.Detail
+}
+
 // relayUnavailable reports whether err is a dial answered with a 5xx.
 func relayUnavailable(err error) bool {
 	var d dialStatusError
@@ -743,9 +782,16 @@ func (c *Client) connectAndServe(ctx context.Context) (bool, error) {
 			return false, fmt.Errorf("relay refused the key (401): check relay.api_key; it may have been rotated (repowire relay rotate-key), so copy the new key here; a self-hosted relay older than v0.23.6 wants the key in the URL, so upgrade the relay")
 		}
 		if resp != nil && resp.StatusCode == http.StatusConflict {
+			// This id is home under another install (#1582): the relay's
+			// detail names the command that takes home back after a
+			// reinstall, and the dial is retried, so that command is all
+			// the human runs.
+			if detail := homeTakenDetail(resp); detail != "" {
+				return false, fmt.Errorf("%s: %s", proto.RelayMachineTaken, detail)
+			}
 			// Another machine is connected under this one's id (its
 			// hostname); the relay will not let either displace the other.
-			return false, fmt.Errorf("machine_id_taken: another machine is connected to the relay as %q; give this machine another hostname", c.daemonID)
+			return false, fmt.Errorf("machine_id_taken: another machine is connected to the relay as %q; give this machine another name with daemon.machine_name in ~/.repowire/config.yaml, then restart the daemon", c.daemonID)
 		}
 		if resp != nil && resp.StatusCode >= 500 {
 			return false, dialStatusError{status: resp.StatusCode, err: c.redact(err)}
@@ -899,7 +945,17 @@ func (c *Client) handleHTTPRequest(ctx context.Context, session *relaySession, m
 		return
 	}
 	defer resp.Body.Close()
-	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, readBodyLimit))
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, readBodyLimit))
+	if err != nil {
+		// A body cut short is never passed off as the daemon's answer: the
+		// caller could not tell it from a whole one (#1429).
+		status := http.StatusBadGateway
+		if errors.Is(reqCtx.Err(), context.DeadlineExceeded) {
+			status = http.StatusGatewayTimeout
+		}
+		c.sendHTTPResponse(ctx, session, reqID, status, nil, []byte("reading the daemon's response: "+err.Error()))
+		return
+	}
 	c.sendHTTPResponse(ctx, session, reqID, resp.StatusCode, responseHeaders(resp.Header), respBody)
 }
 

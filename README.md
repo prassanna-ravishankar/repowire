@@ -106,11 +106,10 @@ Enable the relay. Your relay secret is written to `~/.repowire/config.yaml` unde
 repowire setup --relay
 ```
 
-In Claude Code, install the remote plugin, then authenticate it in `/mcp`:
+In Claude Code, add the relay as an MCP server, then authenticate it in `/mcp`. It serves its skills (`repowire-remote:talk-to-agents`, `:delegate`, `:cross-agent-review`, `:cross-agent-plan`) with its tools; no plugin is needed:
 
-```text
-/plugin marketplace add prassanna-ravishankar/repowire
-/plugin install repowire-remote@repowire
+```bash
+claude mcp add --transport http repowire-remote https://relay.repowire.io/mcp
 ```
 
 In Claude.ai, ChatGPT, or another remote MCP client, add `https://relay.repowire.io/mcp` as a custom connector with OAuth. Enter the relay secret on the relay's consent page; the client gets its own scoped credentials, never the secret.
@@ -135,7 +134,7 @@ Full docs: [docs.repowire.io](https://docs.repowire.io).
 - **Orchestrator pattern**: A dedicated peer can dispatch work, check status, coordinate reviews, and keep a queue moving.
 - **Scheduled wake-ups**: Send a future notification or ask to yourself, another peer, or an orchestrator.
 - **Git trailers**: Agent commits carry `Repowire-Thread` and `Repowire-Session` trailers; `repowire advanced why` replays the conversations behind a commit.
-- **Optional relay**: Reach the dashboard and your agents remotely without opening inbound ports. The [remote MCP plugin](docs/reference/relay-mcp.md) adds OAuth-authenticated agent conversations, delegation, and replies from compatible clients.
+- **Optional relay**: Reach the dashboard and your agents remotely without opening inbound ports. The [relay MCP server](docs/reference/relay-mcp.md) adds OAuth-authenticated agent conversations, delegation, and replies from compatible clients.
 
 ## How It Works
 

@@ -42,6 +42,11 @@ export interface ConvItem {
   state?: string;
   /** When the agent took the human's send (state "read"). */
   read_at?: string;
+  /** "uncertain": the send may have reached an agent on another machine
+   *  unconfirmed; it is not sent again. delivery_warning is the text to show
+   *  beside it, never with a retry (#1435). */
+  delivery?: "uncertain";
+  delivery_warning?: string;
   correlation_id?: string;
   thread_id?: string;
   in_reply_to?: string;
@@ -448,10 +453,12 @@ export interface SendResult {
   answered?: string;
   /** The ask the send opened (or the one it answered). */
   correlation_id?: string;
+  /** Accepted, with a caveat: delivery to another machine is uncertain. Do not resend. */
+  warning?: string;
   error?: string;
 }
 
-function newKey(): string {
+export function newSendKey(): string {
   try {
     if (typeof crypto !== "undefined" && "randomUUID" in crypto) return crypto.randomUUID();
   } catch {
@@ -464,8 +471,8 @@ function newKey(): string {
  * Sends one message as the human. A network failure is retried once with the
  * same idempotency key, so the daemon sends it at most once.
  */
-export async function sendConversation(apiBase: string, body: SendBody): Promise<SendResult> {
-  const payload = { ...body, idempotency_key: newKey(), surface: DASHBOARD_SURFACE };
+export async function sendConversation(apiBase: string, body: SendBody, key = newSendKey()): Promise<SendResult> {
+  const payload = { ...body, idempotency_key: key, surface: DASHBOARD_SURFACE };
   for (let attempt = 0; attempt < 2; attempt++) {
     let res: Response;
     try {
@@ -502,6 +509,7 @@ export async function sendConversation(apiBase: string, body: SendBody): Promise
       peer: typeof data.peer === "string" ? data.peer : undefined,
       answered: typeof data.answered === "string" ? data.answered : undefined,
       correlation_id: typeof data.correlation_id === "string" ? data.correlation_id : undefined,
+      warning: typeof data.warning === "string" && data.warning ? data.warning : undefined,
     };
   }
   return { ok: false, error: "send failed" };

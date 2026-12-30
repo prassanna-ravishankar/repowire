@@ -686,3 +686,62 @@ func TestReplayedMailIsReadOnlyWhenTaken(t *testing.T) {
 		t.Fatalf("replayed rows stay queued: %+v", left)
 	}
 }
+
+// Each edge reads a decorated address ("@name", as message headers write it)
+// once, and hands the inner operation a clean name: send (an ask and mail),
+// /ask, the delegate route, and forward (an ask and mail) all reach the peer
+// it names (#1468).
+func TestEveryEdgeReadsADecoratedAddress(t *testing.T) {
+	s := newMailStack(t)
+	alpha, beta, gamma := s.agent(t, "alpha"), s.agent(t, "beta"), s.agent(t, "gamma")
+
+	asked := s.mail(t, "send", http.StatusOK, map[string]any{"from_peer": string(alpha.id), "to": "@beta-claude-code", "message": "send ask", "expect_reply": true})
+	askMID := firstRecipient(t, asked)["message_id"].(string)
+	beta.waitFrame(func(f map[string]any) bool { return f["message_id"] == askMID })
+	if fwd := s.mail(t, "forward", http.StatusOK, map[string]any{"from_peer": string(beta.id), "message_id": askMID, "to": "@gamma-claude-code"}); fwd["outcome"] != "delegated" {
+		t.Fatalf("forward of an ask = %+v", fwd)
+	}
+	gamma.waitFrame(func(f map[string]any) bool {
+		return f["type"] == "ask" && strings.Contains(fmt.Sprint(f["text"]), "send ask")
+	})
+
+	note := s.mail(t, "send", http.StatusOK, map[string]any{"from_peer": string(alpha.id), "to": "@beta-claude-code", "message": "send mail"})
+	noteMID := firstRecipient(t, note)["message_id"].(string)
+	beta.waitFrame(func(f map[string]any) bool { return f["message_id"] == noteMID })
+	if fwd := s.mail(t, "forward", http.StatusOK, map[string]any{"from_peer": string(beta.id), "message_id": noteMID, "to": "@gamma-claude-code"}); fwd["outcome"] != "sent" {
+		t.Fatalf("forward of mail = %+v", fwd)
+	}
+	gamma.waitFrame(func(f map[string]any) bool {
+		return f["type"] == "notify" && strings.Contains(fmt.Sprint(f["text"]), "send mail")
+	})
+
+	opened := decodeBody(t, postJSON(t, s.srv.URL+"/ask", map[string]any{"from_peer": string(alpha.id), "to_peer": "@beta-claude-code", "text": "route ask"}))
+	cid, _ := opened["correlation_id"].(string)
+	if cid == "" {
+		t.Fatalf("/ask = %+v", opened)
+	}
+	beta.waitFrame(func(f map[string]any) bool { return f["correlation_id"] == cid })
+	resp := postJSON(t, s.srv.URL+"/asks/"+cid+"/delegate", map[string]any{"from_peer": string(beta.id), "to_peer": "@gamma-claude-code"})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("delegate = %d %+v", resp.StatusCode, decodeBody(t, resp))
+	}
+	resp.Body.Close()
+	gamma.waitFrame(func(f map[string]any) bool { return f["correlation_id"] == cid })
+}
+
+// A reply reaches a sender who named itself "@name" on /notify: the sender
+// recorded with no peer id is read where the reply addresses it (#1468).
+func TestAReplyReachesASenderThatNamedItselfDecorated(t *testing.T) {
+	s := newMailStack(t)
+	alpha, beta := s.agent(t, "alpha"), s.agent(t, "beta")
+	sent := decodeBody(t, postJSON(t, s.srv.URL+"/notify", map[string]any{"from_peer": "@alpha-claude-code", "to_peer": "beta-claude-code", "text": "ping"}))
+	frame := beta.waitFrame(func(f map[string]any) bool {
+		return f["type"] == "notify" && strings.Contains(fmt.Sprint(f["text"]), "ping")
+	})
+	mid, _ := frame["message_id"].(string)
+	if mid == "" {
+		t.Fatalf("notify = %+v, frame %+v", sent, frame)
+	}
+	s.mail(t, "reply", http.StatusOK, map[string]any{"from_peer": string(beta.id), "message_id": mid, "message": "pong"})
+	alpha.waitFrame(func(f map[string]any) bool { return strings.Contains(fmt.Sprint(f["text"]), "pong") })
+}

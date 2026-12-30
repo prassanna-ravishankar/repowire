@@ -359,7 +359,10 @@ func TestBlockingQuestionsAreNotRestored(t *testing.T) {
 // Every Ask field is decided: persisted (round-trips through a record) or
 // listed here as live-only. A new field fails until its author decides.
 func TestEveryAskFieldIsDecidedForPersistence(t *testing.T) {
-	liveOnly := map[string]bool{"done": true, "evicted": true, "pullWaiters": true}
+	// The undelivered warning is live-only: after a restart the next read
+	// derives it again from the ask's trace (#1470).
+	liveOnly := map[string]bool{"done": true, "evicted": true, "pullWaiters": true,
+		"undelivered": true, "undeliveredGen": true, "undeliveredTold": true}
 	persistedUnexported := map[string]bool{"issued": true, "registeredDelivery": true}
 	typ := reflect.TypeOf(Ask{})
 	for i := 0; i < typ.NumField(); i++ {

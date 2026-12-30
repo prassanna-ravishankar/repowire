@@ -43,6 +43,24 @@ import Testing
         #expect(page.openAsks.map(\.correlationId) == ["ask-793badb3"])
     }
 
+    /// Your send whose delivery to another machine is uncertain carries it on
+    /// its record (daemon #1435), so every read of the thread says so.
+    @Test func `a send's uncertain delivery is on its record`() throws {
+        let json = #"""
+            {"peer":"remote:beta:p9","zoom":"direct","items":[
+             {"id":"inb-h-4","source":"inbox","kind":"message","type":"message","peer":"remote:beta:p9",
+              "from":{"peer_id":"p-human","name":"human","role":"human"},"excerpt":"hi","created_at":"","state":"sent",
+              "delivery":"uncertain",
+              "delivery_warning":"delivery to bob@beta is uncertain (its connection ended before it confirmed); do not resend; wait on the thread"},
+             {"id":"inb-h-5","source":"inbox","kind":"message","type":"message","peer":"remote:beta:p9",
+              "from":{"peer_id":"p-human","name":"human","role":"human"},"excerpt":"later","created_at":"","state":"sent"}
+            ]}
+            """#
+        let items = try decoder.decode(ConversationPageWire.self, from: Data(json.utf8)).page.items
+        #expect(items[0].deliveryCaveat?.hasPrefix("delivery to bob@beta is uncertain") == true)
+        #expect(items[1].delivery == nil && items[1].deliveryCaveat == nil)
+    }
+
     @Test func `the picker starts with every agent`() throws {
         let json = #"""
             {"conversations":[

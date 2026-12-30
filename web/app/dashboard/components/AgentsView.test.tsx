@@ -203,6 +203,14 @@ describe("local only", () => {
 });
 
 describe("AgentsView", () => {
+  // #1399: a new hook that has not taken over from the old one is said, not hidden.
+  it("says when an agent's hook handover has stalled", () => {
+    view([peer({ name: "stalled", description: "standing by", handover_pending_since: "2026-12-15T10:00:00Z" }), IDLE]);
+    const row = (name: string) => screen.getByRole("button", { name: new RegExp(`^Open ${name}:`) });
+    expect(row("stalled").textContent).toContain("Hook handover stalled");
+    expect(row("idle").textContent).not.toContain("Hook handover stalled");
+  });
+
   it("shows each agent's state, status line and counts", () => {
     view([ORCH, BUSY, IDLE, GONE, ASKER], [ASKING]);
     const row = (name: string) => screen.getByRole("button", { name: new RegExp(`^Open ${name}:`) });

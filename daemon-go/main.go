@@ -26,6 +26,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -43,6 +44,7 @@ import (
 	"github.com/repowire/repowire/daemon-go/proto"
 	"github.com/repowire/repowire/daemon-go/push"
 	"github.com/repowire/repowire/daemon-go/relay"
+	"github.com/repowire/repowire/daemon-go/rexcmd"
 	"github.com/repowire/repowire/daemon-go/routing"
 	"github.com/repowire/repowire/daemon-go/service"
 	"github.com/repowire/repowire/daemon-go/state"
@@ -63,19 +65,37 @@ func (realLiveness) PIDAlive(pid int) bool {
 // realPaneProbe implements peer.PaneProbe: runtime evidence for an OFFLINE peer
 // is a live agent_pid OR a tmux pane that still exists. agent_pid is the strong
 // signal (syscall.Kill(pid,0)); a leftover pane must not keep a dead pid alive.
-type realPaneProbe struct{}
+type realPaneProbe struct {
+	probe func(proto.Pane) (*service.PlaceEvidence, error) // nil: service.ProbePlace
+}
 
-func (realPaneProbe) HasRuntimeEvidence(p *proto.Peer) bool {
+func (r realPaneProbe) HasRuntimeEvidence(p *proto.Peer) (bool, error) {
 	if p.AgentPID != nil && *p.AgentPID > 0 {
-		return syscall.Kill(*p.AgentPID, 0) == nil
+		return syscall.Kill(*p.AgentPID, 0) == nil, nil
 	}
 	if p.PaneID == nil || *p.PaneID == "" {
-		return false
+		return false, nil
 	}
-	// tmux display-message -p -t <pane> '#{pane_pid}' exits non-zero if the pane
-	// is gone. Best-effort: any error means "no evidence".
-	out, err := tmuxOutput("display-message", "-p", "-t", *p.PaneID, "#{pane_pid}")
-	return err == nil && len(strings.TrimSpace(string(out))) > 0
+	// The pane is read on its own recorded server. A peer that never named
+	// its server (an older hook) is taken to be on the daemon's: when tmux
+	// says no daemon server runs, its pane is gone; when tmux gave no answer,
+	// nothing is known.
+	pane := proto.PeerPane(p)
+	if pane.Socket == "" {
+		if pane = service.LocalPane(pane.ID); pane.Socket == "" && !proto.IsRexBlock(pane.ID) {
+			return false, service.LocalServerUnread()
+		}
+	}
+	probe := r.probe
+	if probe == nil {
+		probe = service.ProbePlace
+	}
+	ev, err := probe(pane)
+	if err != nil {
+		return false, err
+	}
+	// A rex block outlives its program: only a running one is evidence.
+	return ev.Running(), nil
 }
 
 // realProcessProbe implements peer.ProcessProbe for the destructive pane-claim
@@ -120,15 +140,11 @@ func (realProcessProbe) Ancestors(pid int) (map[int]struct{}, bool) {
 }
 
 func (realProcessProbe) PaneRootPID(paneID string) (int, bool) {
-	out, err := tmuxOutput("display-message", "-t", paneID, "-p", "#{pane_pid}")
-	if err != nil {
+	ev, err := service.ProbePlace(service.LocalPane(paneID))
+	if err != nil || ev == nil {
 		return 0, false
 	}
-	pid, err := strconv.Atoi(strings.TrimSpace(string(out)))
-	if err != nil {
-		return 0, false
-	}
-	return pid, true
+	return ev.RootPID, ev.RootPID > 0
 }
 
 // ----------------------------------------------------------------------------
@@ -303,7 +319,29 @@ func runDaemon() {
 	// without the registry learning the tracker's shape. It also builds the
 	// QueryTracker + MessageRouter the delivery/session groups need.
 	h := hub.NewHubWithTransport(reg, transport, *authToken)
-	selfMachine, _ := os.Hostname()
+	// This machine's name on the mesh and the relay: daemon.machine_name, else
+	// the hostname (#1403). A machine_name that cannot be used keeps the name
+	// the machine ran as (the load warned, and /health says so): it neither
+	// stops the daemon nor renames the machine.
+	recordedMachine, _, err := store.MachineNames(ctx)
+	if err != nil {
+		log.Printf("machine name: could not read the recorded name: %v", err)
+	}
+	identity := config.ResolveMachineName(cfg.Daemon, recordedMachine, err == nil)
+	selfMachine := identity.Name
+	configWarnings := slices.Clone(cfg.Warnings)
+	// A state directory copied from another machine keeps off the relay
+	// until setup says which machine this is (#1407). Before the relay reads
+	// the install id: --new-machine renews it.
+	hostRefusal := hostGuard(ctx, store, *dbPath)
+	if hostRefusal != "" {
+		configWarnings = append(configWarnings, hostRefusal)
+	}
+	if identity.Warning != "" {
+		log.Print(identity.Warning)
+		configWarnings = append(configWarnings, identity.Warning)
+	}
+	h.WithMachine(selfMachine).WithConfigWarnings(configWarnings)
 
 	// (6) Application services. AskTracker is the in-memory open-ask store;
 	// PeerDelivery composes registry-access + transport-choice + ask/notify
@@ -364,8 +402,17 @@ func runDaemon() {
 	// shares the SAME *SpawnService instance with the work/jobs runner so an
 	// executor acquired for a durable job records ownership the spawn routes can
 	// later consult.
-	container := service.NewTmuxContainer()
+	container := service.NewContainer(cfg.Daemon.Container)
 	ownership := service.NewFileOwnership(selfMachine, container.Probe)
+	if store != nil && identity.Settle {
+		hostname, _ := os.Hostname()
+		// A rename that cannot finish is not fatal (a KeepAlive service would
+		// crash-loop): records left under the old name fail closed (kill and
+		// restart refuse those panes), and the next start finishes it.
+		if err := service.SettleMachineName(ctx, store, ownership, selfMachine, hostname); err != nil {
+			log.Printf("machine name %q: the rename did not finish, and the next start retries it: %v", selfMachine, err)
+		}
+	}
 	// Per-backend launch commands come from -spawn-commands (JSON), which
 	// `repowire serve` populates from config.daemon.spawn.commands. An empty/invalid
 	// map keeps spawn disabled-by-default (SpawnService.Enabled()==false → 503);
@@ -421,7 +468,7 @@ func runDaemon() {
 	// every registration and once now for the restored peers (adopt).
 	exitWatch := service.NewExitWatch(func(p *proto.Peer) bool {
 		own := spawnService.Ownership()
-		return (p.PaneID != nil && own.IsSpawned(*p.PaneID)) || own.ValidateForPeer(p).OK
+		return (p.PaneID != nil && own.IsSpawned(proto.PeerPane(p))) || own.ValidateForPeer(p).OK
 	}, reg.AddEvent, func(id proto.PeerID) (proto.PeerStatus, bool) {
 		p, ok := reg.GetPeer(id)
 		if !ok || p == nil {
@@ -490,6 +537,9 @@ func runDaemon() {
 		// and is refused by the relay instead of replacing this one.
 		install, _ := store.StoreEpoch(ctx)
 		relayClient.WithMachine(install, func() map[string]any { return machineDescriptor(true) })
+		if hostRefusal != "" {
+			relayClient.Refuse(hostRefusal)
+		}
 		// The iOS app renders the inbox as APNs alerts, which leave through
 		// the relay because it holds the APNs key.
 		if inbox != nil {
@@ -508,6 +558,18 @@ func runDaemon() {
 	for _, warning := range routingWarnings {
 		log.Printf("WARNING %s", warning)
 	}
+	// forgetSpawnedPane drops a dead pane from the spawn-ownership store so
+	// destructivePaneProof can't authorize kill/restart against a reused pane id.
+	// clearPaneRuntimeState is nil here because NewLifecycleHandler defaults
+	// it to hooks.ClearPaneRuntimeState.
+	// It also lets a Codex spawn waiting on the dead pane go on (#1560).
+	forgetSpawnedPane := func(pane proto.Pane) {
+		spawnService.Ownership().Forget(pane)
+		h.CodexSpawnPaneGone(pane)
+	}
+	lifecycle := hub.NewLifecycleHandler(reg, transport, hub.TmuxPaneLister{}, forgetSpawnedPane, nil, cfg.Daemon.CircleBoundary).
+		WithPlacementUpdater(spawnService.Ownership().UpdatePlacement).
+		WithExitWatch(exitWatch)
 	h.WithReadDeps(asks, store).
 		WithMessages(messages).
 		StartRoutingHistory(ctx).
@@ -530,18 +592,18 @@ func runDaemon() {
 		// same delivery service the notify/broadcast routes use. No-op route when
 		// disabled, so /mcp falls through to the dashboard catch-all as before.
 		WithMCP(cfg.Daemon.MCPHTTP, delivery).
-		// forgetSpawnedPane drops a dead pane from the spawn-ownership store so
-		// destructivePaneProof can't authorize kill/restart against a reused pane id.
-		// clearPaneRuntimeState is nil here because NewLifecycleHandler defaults
-		// it to hooks.ClearPaneRuntimeState.
-		WithLifecycle(hub.NewLifecycleHandler(reg, transport, hub.TmuxPaneLister{}, spawnService.Ownership().Forget, nil, cfg.Daemon.CircleBoundary).
-			WithPlacementUpdater(spawnService.Ownership().UpdatePlacement).
-			WithExitWatch(exitWatch))
+		WithLifecycle(lifecycle)
+	// rex's events stand in for tmux's lifecycle hooks.
+	service.OnRexEvent(ctx, func(ev rexcmd.Event) {
+		lifecycle.HandleRexEvent(ctx, service.RexServerAddress(), ev, func(session string) (string, []rexcmd.Window, error) {
+			return rexcmd.SessionWindows("", session)
+		})
+	})
 	// Reviews defaults its JSON store at Routes() time if unset; leave it.
 
 	// Runtimes the daemon runs itself over ACP (agy): no pane and no hooks.
 	selfExe, _ := os.Executable()
-	acpPeers := service.NewACPPeers(reg, store, asks, h.BlockingQuestions(), h.RecordChatTurn, selfExe)
+	acpPeers := service.NewACPPeers(reg, store, asks, h.BlockingQuestions(), h.RecordChatTurn, selfExe).WithQueueConfig(cfg.Daemon.DeliveryQueueTTLSeconds, cfg.Daemon.DeliveryQueueMaxPerPeer)
 	h.WithACPPeers(acpPeers)
 
 	// Restored remote-origin asks settle durably on close even with the relay
@@ -780,8 +842,8 @@ func registerDashboardRoutes(mux *http.ServeMux, webOut string) {
 	})
 }
 
-// serveExport serves the Next.js `output: export` tree, mirroring the hosted
-// nginx config (web-image/nginx.conf): `try_files $uri $uri.html
+// serveExport serves the Next.js `output: export` tree, mirroring the original
+// nginx lookup order: `try_files $uri $uri.html
 // $uri/index.html =404` with `error_page 404 /404.html`. A bare
 // http.FileServer 404s (or 301s into a dead dir) on extensionless routes like
 // /docs/concepts, whose export file is docs/concepts.html — so resolve the
@@ -825,13 +887,7 @@ func parseSpawnCommands(raw string) (map[proto.AgentType]string, string) {
 	return commands, ""
 }
 
-// tmuxOutput and psRaw are the bounded forms of the tmux/ps probes above.
-func tmuxOutput(args ...string) ([]byte, error) {
-	cmd, cancel := service.TmuxCommand(args...)
-	defer cancel()
-	return cmd.Output()
-}
-
+// psRaw is the bounded form of the ps probe above.
 func psRaw(args ...string) ([]byte, error) {
 	cmd, cancel := service.BoundedCommand(2*time.Second, "ps", args...)
 	defer cancel()

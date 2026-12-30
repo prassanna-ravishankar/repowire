@@ -160,6 +160,7 @@ struct OnboardingView: View {
             .animation(Theme.Motion.standard, value: error)
         }
         .scrollDismissesKeyboard(.interactively)
+        .accessibilityIdentifier("list.onboarding")
         .background(Theme.Palette.page)
         .sheet(isPresented: $pairing) { PairingSheet(relay: relayURL) }
     }

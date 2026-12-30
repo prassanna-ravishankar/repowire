@@ -3,6 +3,8 @@ package acp
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"sync"
 )
@@ -155,16 +157,77 @@ func (c *Client) LoadSession(ctx context.Context, sessionID, cwd string, servers
 	return c.conn.call(ctx, "session/load", map[string]any{"sessionId": sessionID, "cwd": cwd, "mcpServers": normalize(servers)}, nil)
 }
 
+// SessionInfo is one session the agent knows (session/list).
+type SessionInfo struct {
+	SessionID string `json:"sessionId"`
+	CWD       string `json:"cwd"`
+	Title     string `json:"title,omitempty"`
+	UpdatedAt string `json:"updatedAt,omitempty"`
+}
+
+// maxSessionPages bounds FindSession against an agent whose cursor never ends.
+const maxSessionPages = 100
+
+// ErrSessionListIncomplete is a FindSession that could not read the whole
+// list (a repeated cursor, or more pages than maxSessionPages): the id was
+// not found, but its absence is not established either.
+var ErrSessionListIncomplete = errors.New("session/list did not finish")
+
+// FindSession looks sessionID up in the agent's own list (session/list,
+// every page), so a caller can refuse an id the agent does not know before
+// loading it. Only a list read to its end reports a miss; one that cannot
+// finish is ErrSessionListIncomplete.
+func (c *Client) FindSession(ctx context.Context, sessionID string) (SessionInfo, bool, error) {
+	cursor := ""
+	for page := 0; page < maxSessionPages; page++ {
+		params := map[string]any{}
+		if cursor != "" {
+			params["cursor"] = cursor
+		}
+		var out struct {
+			Sessions   *[]SessionInfo `json:"sessions"`
+			NextCursor string         `json:"nextCursor"`
+		}
+		if err := c.conn.call(ctx, "session/list", params, &out); err != nil {
+			return SessionInfo{}, false, err
+		}
+		if out.Sessions == nil {
+			// Not a page (no sessions array, or null): nothing about the id
+			// is established. An empty array is a page.
+			return SessionInfo{}, false, fmt.Errorf("%w: a reply with no sessions", ErrSessionListIncomplete)
+		}
+		for _, s := range *out.Sessions {
+			if s.SessionID == sessionID {
+				return s, true, nil
+			}
+		}
+		if out.NextCursor == "" {
+			return SessionInfo{}, false, nil
+		}
+		if out.NextCursor == cursor {
+			return SessionInfo{}, false, fmt.Errorf("%w: cursor %q repeated", ErrSessionListIncomplete, cursor)
+		}
+		cursor = out.NextCursor
+	}
+	return SessionInfo{}, false, fmt.Errorf("%w: more than %d pages", ErrSessionListIncomplete, maxSessionPages)
+}
+
 // Prompt sends one user turn and waits for it to end. It returns the stop
 // reason: end_turn, max_tokens, max_turn_requests, refusal or cancelled.
 func (c *Client) Prompt(ctx context.Context, sessionID, text string) (string, error) {
+	return c.PromptWritten(ctx, sessionID, text, nil)
+}
+
+// PromptWritten is Prompt that calls written once it is known whether the
+// prompt reached the agent's stdin: false means the agent never got it.
+func (c *Client) PromptWritten(ctx context.Context, sessionID, text string, written func(bool)) (string, error) {
 	var out struct {
 		StopReason string `json:"stopReason"`
 	}
-	err := c.conn.call(ctx, "session/prompt", map[string]any{
+	err := c.conn.callWritten(ctx, "session/prompt", map[string]any{
 		"sessionId": sessionID,
 		"prompt":    []map[string]any{{"type": "text", "text": text}},
-	}, &out)
+	}, &out, written)
 	return out.StopReason, err
 }
 

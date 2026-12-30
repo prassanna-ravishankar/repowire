@@ -1,0 +1,11 @@
+{
+  "name": "repowire-oauth-resignin",
+  "private": true,
+  "type": "module",
+  "description": "Rehearses the one-time MCP re-sign-in at the native relay switch with the real MCP client SDKs",
+  "dependencies": {
+    "@modelcontextprotocol/client": "2.5.0",
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "ws": "8.23.2"
+  }
+}

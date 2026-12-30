@@ -86,6 +86,7 @@ struct AgentSwitcher: View {
                 }
             }
             .listStyle(.plain)
+            .accessibilityIdentifier("list.switcher")
             .pageBackground()
             .navigationTitle("Talk to")
             .navigationBarTitleDisplayMode(.inline)

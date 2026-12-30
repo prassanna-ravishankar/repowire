@@ -417,6 +417,7 @@ func (b *Telegram) replyOn(ctx context.Context, replyTo int64, text string, mess
 		_ = b.react(ctx, messageID, reactionSent)
 		b.noteSent(ctx, textField(result, "sent_item"), messageID)
 	}
+	b.warnings.post(result, "telegram", func(w string) error { return b.send(ctx, "⚠️ "+w, nil) })
 	return true, nil
 }
 

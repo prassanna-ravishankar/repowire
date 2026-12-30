@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"log"
-	"strings"
 	"sync"
 	"time"
 
@@ -157,9 +156,5 @@ func (h *Hub) reminded(ctx context.Context, cid string) bool {
 }
 
 func reminderText(ask *service.Ask, id string) string {
-	body := strings.Join(strings.Fields(ask.Text), " ")
-	if r := []rune(body); len(r) > 150 {
-		body = string(r[:149]) + "…"
-	}
-	return fmt.Sprintf("Still open, from @%s: %s\n%s", ask.FromPeerName, body, proto.AskHint(id, true))
+	return fmt.Sprintf("Still open, from @%s: %s\n%s", ask.FromPeerName, service.AskPreview(ask.Text), proto.AskHint(id, true))
 }

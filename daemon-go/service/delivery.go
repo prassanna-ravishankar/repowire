@@ -63,6 +63,7 @@ type accessRegistry interface {
 // instead of silently dropping.
 type queuedDeliveryStore interface {
 	EnqueueDelivery(ctx context.Context, d state.QueuedDelivery, ttlSeconds float64, maxPerPeer int, now time.Time) (*state.QueuedDelivery, error)
+	AppendDelivery(ctx context.Context, d state.QueuedDelivery, ttlSeconds float64, maxPerPeer int, now time.Time) (*state.QueuedDelivery, error)
 }
 
 // PeerDelivery coordinates peer-to-peer delivery. Mirrors
@@ -77,7 +78,10 @@ type PeerDelivery struct {
 
 	queueTTLSeconds float64
 	queueMax        int
-	recall          *orchestratorRecall
+	// queued is told each peer a row was queued for while it had no live
+	// transport (an ACP peer starting up wakes its inbox worker).
+	queued func(proto.PeerID)
+	recall *orchestratorRecall
 	// inbox, when wired, owns delivery to the human peer: a message to the
 	// human is stored there instead of written to a socket.
 	inbox *Inbox
@@ -162,6 +166,37 @@ func (d *PeerDelivery) WithQueueConfig(ttlSeconds float64, maxPerPeer int) *Peer
 	return d
 }
 
+// WithQueuedHook sets what is told of each row queued for a peer with no
+// live transport.
+func (d *PeerDelivery) WithQueuedHook(queued func(proto.PeerID)) *PeerDelivery {
+	d.queued = queued
+	return d
+}
+
+// enqueue stores a delivery for target. An ACP peer's queue is its only
+// inbox (#1433), so it keeps the inbox's policy whether or not its process
+// runs: a disabled setting means the inbox default, and at the cap the
+// delivery is refused, never an accepted one dropped.
+func (d *PeerDelivery) enqueue(ctx context.Context, row state.QueuedDelivery, target *proto.Peer) (*state.QueuedDelivery, error) {
+	if !IsACPPeer(target) {
+		return d.store.EnqueueDelivery(ctx, row, d.queueTTLSeconds, d.queueMax, time.Time{})
+	}
+	ttl, max := acpInboxLimits(d.queueTTLSeconds, d.queueMax)
+	queued, err := d.store.AppendDelivery(ctx, row, ttl, max, time.Time{})
+	if errors.Is(err, state.ErrInboxFull) {
+		// A full inbox wakes its worker too: one stalled on a passing store
+		// error resumes on the next send, no poll needed (#1433 review).
+		if d.queued != nil {
+			d.queued(target.PeerID)
+		}
+		return nil, errACPInboxFull()
+	}
+	if err == nil && d.queued != nil {
+		d.queued(target.PeerID)
+	}
+	return queued, err
+}
+
 // WithOperationStore gives delivery the session bindings, so frames and
 // results name the peers' repowire sessions.
 func (d *PeerDelivery) WithOperationStore(store *state.Store) *PeerDelivery {
@@ -236,6 +271,10 @@ type NotifyParams struct {
 	// pending_first_turn peer must not wait behind the gate meant to hold other
 	// traffic until that seed has landed.
 	SkipSeedGate bool
+	// Brief marks the spawn's opening message, which the runtime takes as the
+	// task it was started for (proto.BriefKey). Only the hub's held spawn
+	// seed sets it: no HTTP or MCP request decodes into NotifyParams.Brief.
+	Brief bool
 	// CorrelationID marks this notify as a reply on an ask thread. Only the
 	// human inbox uses it (to thread the item); it never reaches a WS frame and
 	// never opens or closes an ask.
@@ -263,7 +302,8 @@ type NotifyParams struct {
 	SenderID proto.PeerID
 	// NoFallbackQueue makes a send that may have left an error instead of
 	// a queued retry, for callers that promise at most one dispatch
-	// (cross-machine notifies). A recipient with no connection, which
+	// (cross-machine notifies). Its caller marks ctx AtMostOnce, so the
+	// transport never re-sends it once it may have landed. A recipient with no connection, which
 	// nothing reached, is still queued as any notify is, and a busy one;
 	// both are reported Queued.
 	NoFallbackQueue bool
@@ -370,7 +410,9 @@ func (d *PeerDelivery) Notify(ctx context.Context, params NotifyParams) (_ Notif
 		Surface: d.humanSurface(from, params.FromPeer, params.Surface),
 	})
 	defer func() {
-		if err != nil {
+		// A receipt lost with its socket may have landed: a pull nudge in
+		// the agent's context still needs its message to read.
+		if err != nil && !errors.Is(err, ErrReceiptLost) {
 			d.messages.Discard(ctx, msg)
 		}
 	}()
@@ -385,9 +427,11 @@ func (d *PeerDelivery) Notify(ctx context.Context, params NotifyParams) (_ Notif
 			defer func() {
 				if err == nil {
 					d.inbox.RecordOutboundNotify(ctx, sent.DeliveryID, target, sent.Text, surface, sent.SurfaceRef, sent.InReplyTo)
-					// Pushed into the agent's context before the item existed:
-					// its read receipt is recorded now.
-					if msg != nil && msg.ReadAt != "" {
+					// Read before the item existed (pushed into the agent's
+					// context, or an ACP peer's inbox handing it over at
+					// once): its read receipt is recorded now, from the
+					// stored record.
+					if d.messages.Read(ctx, msg) {
 						d.inbox.MarkSentRead(ctx, sent.DeliveryID)
 					}
 				}
@@ -411,10 +455,13 @@ func (d *PeerDelivery) Notify(ctx context.Context, params NotifyParams) (_ Notif
 
 	hookDelivery, err := d.router.SendNotification(
 		ctx, SenderOf(from, params.FromPeer), target.PeerID, target.DisplayName,
-		proto.DisplayName(params.ToPeer), params.Text, params.Attachments, params.DeliveryID, messageID(msg), recall.Text,
+		proto.DisplayName(params.ToPeer), params.Text, params.Attachments, params.DeliveryID, MessageRef{ID: messageID(msg), Nudge: pull, Brief: params.Brief}, recall.Text,
 	)
 	if err != nil {
-		if errors.Is(err, ErrNotConnected) || (!params.NoFallbackQueue && errors.Is(err, ErrTransportUnavailable)) {
+		// A frame that may have reached the peer (its receipt lost with its
+		// socket) is not queued for a caller promising at most one dispatch.
+		lost := params.NoFallbackQueue && errors.Is(err, ErrReceiptLost)
+		if !lost && (errors.Is(err, ErrNotConnected) || (!params.NoFallbackQueue && errors.Is(err, ErrTransportUnavailable))) {
 			return d.queueNotify(ctx, params, fromID, fromName, target, msg, err, false, pull)
 		}
 		return NotifyResult{}, err
@@ -422,15 +469,21 @@ func (d *PeerDelivery) Notify(ctx context.Context, params NotifyParams) (_ Notif
 	// A notify receipt that reports failure is returned, not raised: the
 	// session took nothing, so the message stays unread in its inbox and the
 	// recall, never shown, uses up nothing.
-	state, reason := "not_delivered", "injection_failed"
-	if !ReceiptFailed(hookDelivery) {
-		d.markPushed(ctx, msg, pull)
+	status, state, reason := "sent", "not_delivered", "injection_failed"
+	switch {
+	case ReceiptQueued(hookDelivery):
+		// In the peer's own inbox (an ACP peer): accepted, not yet
+		// delivered. Its recall is not counted shown: a row that never
+		// runs uses nothing.
+		status, state, reason = "queued", "queued", "transport_queued"
+	case !ReceiptFailed(hookDelivery):
+		d.markPushed(ctx, msg, pull, target)
 		recall.Shown()
 		state, reason = "delivered", "transport_delivered"
 	}
 
 	return NotifyResult{
-		Status:                "sent",
+		Status:                status,
 		DeliveryState:         state,
 		Reason:                reason,
 		FromPeerID:            fromID,
@@ -498,7 +551,7 @@ func inboxHookDelivery(receipt InboxReceipt) map[string]any {
 // queueNotify does a notify. Best effort: the ask stays open whether or not it
 // could be queued, and a structured question still reaches the recipient
 // through its Stop reminder.
-func (d *PeerDelivery) queueAsk(ctx context.Context, params DeliverAskParams, from *proto.Peer, target *proto.Peer, msg *state.PeerMessage, pull bool) error {
+func (d *PeerDelivery) queueAsk(ctx context.Context, params DeliverAskParams, deliveryID string, from *proto.Peer, target *proto.Peer, msg *state.PeerMessage, pull bool) error {
 	if d.store == nil {
 		return ErrQueueUnavailable
 	}
@@ -513,7 +566,8 @@ func (d *PeerDelivery) queueAsk(ctx context.Context, params DeliverAskParams, fr
 		attachments = []map[string]any{}
 	}
 	cid := params.CorrelationID
-	queued, err := d.store.EnqueueDelivery(ctx, state.QueuedDelivery{
+	queued, err := d.enqueue(ctx, state.QueuedDelivery{
+		DeliveryID:        deliveryID, // the live send's id, so a receiver that took it skips the replay
 		PeerID:            string(target.PeerID),
 		RepowireSessionID: d.sessionIDForPeer(ctx, &target.PeerID),
 		Kind:              state.DeliveryAsk,
@@ -523,8 +577,12 @@ func (d *PeerDelivery) queueAsk(ctx context.Context, params DeliverAskParams, fr
 		CorrelationID:     &cid,
 		Text:              params.Text,
 		Attachments:       attachments,
-		Metadata:          messageMetadata(msg, pull),
-	}, d.queueTTLSeconds, d.queueMax, time.Time{})
+		Metadata:          messageMetadata(msg, pull, false),
+	}, target)
+	var refused *DeliveryInjectionError
+	if errors.As(err, &refused) {
+		return err // a full agent inbox, said as such
+	}
 	if err != nil {
 		return fmt.Errorf("%w: ask %s for %s: %v", ErrQueueUnavailable, cid, target.PeerID, err)
 	}
@@ -565,7 +623,7 @@ func (d *PeerDelivery) queueNotify(
 	if attachments == nil {
 		attachments = []map[string]any{}
 	}
-	queued, err := d.store.EnqueueDelivery(ctx, state.QueuedDelivery{
+	queued, err := d.enqueue(ctx, state.QueuedDelivery{
 		DeliveryID:        params.DeliveryID, // the trace's id, so the queue answers for it
 		PeerID:            string(target.PeerID),
 		RepowireSessionID: d.sessionIDForPeer(ctx, &target.PeerID),
@@ -575,8 +633,8 @@ func (d *PeerDelivery) queueNotify(
 		ToPeerName:        string(target.DisplayName),
 		Text:              params.Text,
 		Attachments:       attachments,
-		Metadata:          messageMetadata(msg, pull),
-	}, d.queueTTLSeconds, d.queueMax, time.Time{})
+		Metadata:          messageMetadata(msg, pull, params.Brief),
+	}, target)
 	if err != nil {
 		return NotifyResult{}, err
 	}
@@ -633,9 +691,11 @@ func (d *PeerDelivery) sessionIDForPeer(ctx context.Context, peerID *proto.PeerI
 }
 
 // markPushed records that msg's body reached its recipient: a full push the
-// transport accepted. A nudge leaves it unread until fetched.
-func (d *PeerDelivery) markPushed(ctx context.Context, msg *state.PeerMessage, pull bool) {
-	if !pull {
+// transport accepted. A nudge leaves it unread until fetched; a push to an
+// ACP peer is only queued in its inbox, and is read when its prompt is
+// handed over (#1433).
+func (d *PeerDelivery) markPushed(ctx context.Context, msg *state.PeerMessage, pull bool, to *proto.Peer) {
+	if !pull && !IsACPPeer(to) {
 		d.messages.MarkRead(ctx, msg)
 	}
 }
@@ -649,14 +709,21 @@ func messageID(msg *state.PeerMessage) string {
 
 // messageMetadata carries msg's id on a queued delivery, so the replayed frame
 // names it too, and whether the queued text is only a nudge (pull), so its
-// replay does not count as the message read.
-func messageMetadata(msg *state.PeerMessage, pull bool) map[string]any {
-	if msg == nil {
+// replay does not count as the message read, and whether it is a spawn's
+// brief, which its replay still renders as one.
+func messageMetadata(msg *state.PeerMessage, pull, brief bool) map[string]any {
+	if msg == nil && !brief {
 		return nil
 	}
-	meta := map[string]any{"message_id": msg.ID}
-	if pull {
+	meta := map[string]any{}
+	if msg != nil {
+		meta["message_id"] = msg.ID
+	}
+	if pull && msg != nil {
 		meta[QueuedNudgeKey] = true
+	}
+	if brief {
+		meta[proto.BriefKey] = true
 	}
 	return meta
 }
@@ -712,7 +779,8 @@ func (d *PeerDelivery) DeliverAsk(ctx context.Context, params DeliverAskParams) 
 		InReplyTo: params.InReplyTo, Surface: d.humanSurface(from, params.FromPeer, params.Surface),
 	})
 	defer func() {
-		if err != nil {
+		// A receipt lost with its socket may have landed, as in Notify.
+		if err != nil && !errors.Is(err, ErrReceiptLost) {
 			d.messages.Discard(ctx, msg)
 		}
 	}()
@@ -722,12 +790,16 @@ func (d *PeerDelivery) DeliverAsk(ctx context.Context, params DeliverAskParams) 
 		params.Attachments = nil
 	}
 
+	// One delivery id for the live send and any queued copy, so a receiver
+	// that took the live frame skips the replay (#1366).
+	deliveryID := NewAskDeliveryID()
+
 	// A busy recipient is not interrupted: the ask waits in the durable
 	// queue, as a notify does, and is replayed when the turn ends (by the
 	// Stop hook where one drains it, else over the peer's socket when it
 	// reports idle; see hub replayAtIdle).
 	if wsRecipientWaits(target) {
-		if err := d.queueAsk(ctx, params, from, target, msg, pull); err != nil {
+		if err := d.queueAsk(ctx, params, deliveryID, from, target, msg, pull); err != nil {
 			return AskResult{}, err
 		}
 		return AskResult{Transport: "deferred", MessageID: messageID(msg)}, nil
@@ -735,12 +807,18 @@ func (d *PeerDelivery) DeliverAsk(ctx context.Context, params DeliverAskParams) 
 
 	hookDelivery, err := d.router.SendAsk(
 		ctx, SenderOf(from, params.FromPeer), target.PeerID, target.DisplayName, proto.DisplayName(params.ToPeer),
-		params.CorrelationID, params.Text, params.ReplyTo, params.Question, params.Attachments, messageID(msg), recall.Text,
+		params.CorrelationID, params.Text, params.ReplyTo, params.Question, params.Attachments, deliveryID, MessageRef{ID: messageID(msg), Nudge: pull}, recall.Text,
 	)
 	if err != nil {
 		// Injection failure at a live pane: do NOT mark unreachable (fail loud,
 		// propagate so the route records injection_failed + 503).
 		if _, ok := AsDeliveryInjection(err); ok {
+			return AskResult{}, err
+		}
+		// A frame that may have reached the peer (its receipt lost with its
+		// socket) is neither queued nor taken as unreachable when the send is
+		// at most once: the caller reports it uncertain (#1369).
+		if atMostOnce(ctx) && errors.Is(err, ErrReceiptLost) {
 			return AskResult{}, err
 		}
 		if errors.Is(err, ErrNotConnected) || errors.Is(err, ErrTransportUnavailable) {
@@ -749,7 +827,7 @@ func (d *PeerDelivery) DeliverAsk(ctx context.Context, params DeliverAskParams) 
 				// The open ask waits, and a copy waits in the durable queue,
 				// replayed in full (text, attachments, message id) when the
 				// recipient reconnects; closing the ask drops it.
-				if qerr := d.queueAsk(ctx, params, from, target, msg, pull); qerr != nil {
+				if qerr := d.queueAsk(ctx, params, deliveryID, from, target, msg, pull); qerr != nil {
 					return AskResult{}, fmt.Errorf("%w (%w)", err, qerr)
 				}
 				return AskResult{Transport: "deferred", MessageID: messageID(msg)}, nil
@@ -758,9 +836,22 @@ func (d *PeerDelivery) DeliverAsk(ctx context.Context, params DeliverAskParams) 
 		return AskResult{}, err
 	}
 
-	d.markPushed(ctx, msg, pull)
+	if ReceiptQueued(hookDelivery) {
+		// In the peer's own inbox (an ACP peer): it has not reached it yet.
+		// Its recall counts once shown, so a row that never runs uses
+		// nothing.
+		return AskResult{Transport: "deferred", HookDelivery: hookDelivery, MessageID: messageID(msg)}, nil
+	}
+	d.markPushed(ctx, msg, pull, target)
 	recall.Shown()
 	return AskResult{Transport: "ws", HookDelivery: hookDelivery, MessageID: messageID(msg)}, nil
+}
+
+// ReceiptQueued reports a receipt that says the frame waits in the peer's
+// own inbox (an ACP peer, #1433): accepted, its delivery still to come.
+func ReceiptQueued(receipt map[string]any) bool {
+	status, _ := receipt["status"].(string)
+	return status == "queued"
 }
 
 // ReceiptFailed reports a hook receipt whose status says nothing was injected.
@@ -912,9 +1003,9 @@ func (d *PeerDelivery) reportClosed(ctx context.Context, ask *Ask, closed bool, 
 // AskTracker entry on send failure. Job dispatch passes replyDelivery="pull":
 // the @jobs sender has no transport, so the executor's ack reply is retained on
 // the ask instead of attempting a notify back to a peer that cannot receive it.
-func (d *PeerDelivery) OpenScheduledAsk(ctx context.Context, fromPeer, toPeer, text string, circle *string, replyDelivery string) (string, error) {
+func (d *PeerDelivery) OpenScheduledAsk(ctx context.Context, fromPeer, toPeer, text string, circle *string, replyDelivery string) (cid string, deferred bool, err error) {
 	if d.asks == nil {
-		return "", errors.New("delivery: AskTracker is required to open scheduled asks")
+		return "", false, errors.New("delivery: AskTracker is required to open scheduled asks")
 	}
 	// A schedule names its ends by peer_id when it could resolve them; the
 	// ask records the peer's current name beside it.
@@ -926,7 +1017,7 @@ func (d *PeerDelivery) OpenScheduledAsk(ctx context.Context, fromPeer, toPeer, t
 	}
 	fromID, fromName := identity(fromPeer)
 	toID, toName := identity(toPeer)
-	cid, err := d.asks.Register(ctx, RegisterAskParams{
+	cid, err = d.asks.Register(ctx, RegisterAskParams{
 		FromPeerID:    fromID,
 		FromPeerName:  fromName,
 		ToPeerID:      toID,
@@ -935,7 +1026,7 @@ func (d *PeerDelivery) OpenScheduledAsk(ctx context.Context, fromPeer, toPeer, t
 		ReplyDelivery: replyDelivery,
 	})
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	// The human's scheduled ask waits for an offline agent, as every other
 	// send from the human does (#762 item 2).
@@ -948,7 +1039,7 @@ func (d *PeerDelivery) OpenScheduledAsk(ctx context.Context, fromPeer, toPeer, t
 			fromHuman = fromID == human || (from != nil && from.PeerID == human)
 		}
 	}
-	if _, err := d.DeliverAsk(ctx, DeliverAskParams{
+	res, err := d.DeliverAsk(ctx, DeliverAskParams{
 		FromPeer:         fromPeer,
 		ToPeer:           toPeer,
 		Text:             text,
@@ -956,11 +1047,14 @@ func (d *PeerDelivery) OpenScheduledAsk(ctx context.Context, fromPeer, toPeer, t
 		Circle:           circle,
 		Scheduled:        true,
 		DeferUnreachable: fromHuman,
-	}); err != nil {
+	})
+	if err != nil {
 		_, _ = d.asks.Close(ctx, cid, "send_failed")
-		return "", err
+		return "", false, err
 	}
-	return cid, nil
+	// Deferred: waiting in the holder's queue or inbox (it was busy, or an
+	// ACP agent's turn is running), not handed over yet (#1447).
+	return cid, res.Transport == "deferred", nil
 }
 
 // ----------------------------------------------------------------------------
@@ -1085,10 +1179,10 @@ func (d *PeerDelivery) Broadcast(ctx context.Context, fromPeer, text string, exc
 		recordsMu.Lock()
 		records[id], pulled[id] = msg, pull
 		recordsMu.Unlock()
-		return BroadcastBody{Text: body, MessageID: messageID(msg)}
+		return BroadcastBody{Text: body, MessageID: messageID(msg), Nudge: pull}
 	})
 	for _, id := range sentIDs {
-		d.markPushed(ctx, records[id], pulled[id])
+		d.markPushed(ctx, records[id], pulled[id], byID[id])
 		if name, ok := idToName[id]; ok {
 			sent = append(sent, name)
 		}
@@ -1186,12 +1280,12 @@ func (d *PeerDelivery) deferBroadcastUntilSeedSettled(ctx context.Context, from 
 		ctx := context.Background()
 		d.awaitSeedSettled(ctx, target.PeerID)
 		body, pull := wireText(msg, text, d.MessageMode(ctx, target) == MessageDeliveryPull)
-		if err := d.router.BroadcastToSession(ctx, from, BroadcastBody{Text: body, MessageID: messageID(msg)}, target.PeerID); err != nil {
+		if err := d.router.BroadcastToSession(ctx, from, BroadcastBody{Text: body, MessageID: messageID(msg), Nudge: pull}, target.PeerID); err != nil {
 			d.messages.Discard(ctx, msg)
 			log.Printf("delivery: deferred broadcast to %s failed after seed gate: %v", target.PeerID, err)
 			return
 		}
-		d.markPushed(ctx, msg, pull)
+		d.markPushed(ctx, msg, pull, target)
 	}()
 }
 

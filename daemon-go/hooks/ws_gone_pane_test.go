@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/repowire/repowire/daemon-go/internal/tmuxtest"
+	"github.com/repowire/repowire/daemon-go/proto"
 )
 
 // A ws-hook whose pane disappears while the daemon cannot be reached exits,
@@ -81,18 +82,19 @@ func TestPaneGoneNeedsTmuxToAnswer(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("TMUX", srv.TMUX())
-	if paneGone(live) {
+	if paneGone(srvPane(srv, live)) {
 		t.Fatal("a live pane reads as gone")
 	}
-	if !paneGone("%9999") {
+	if !paneGone(srvPane(srv, "%9999")) {
 		t.Fatal("a pane the server does not have reads as present")
 	}
 	for name, socket := range map[string]string{
 		"no server":            filepath.Join(dir, "none"),
 		"socket path too long": "/tmp/" + strings.Repeat("x", 120) + "/sock",
 	} {
-		t.Setenv("TMUX", socket+",1,0")
-		if paneGone(live) || paneGone("%9999") {
+		// The hook names its pane's server with -S (#1399): an unreachable one
+		// says nothing about the pane.
+		if paneGone(proto.Pane{Socket: socket, ID: live}) || paneGone(proto.Pane{Socket: socket, ID: "%9999"}) {
 			t.Fatalf("%s: an unreachable tmux read as an answer", name)
 		}
 	}

@@ -40,6 +40,9 @@ final class AppModel {
         var attachments: [PendingAttachment]
         var inReplyTo: String?
         var state: State = .sending(step: nil)
+        /// The daemon took it with a caveat: an uncertain delivery (#1431),
+        /// shown until its record, which carries the same, replaces the row.
+        var warning: String?
         var sentAt = Date.now
         /// Files already uploaded, so a retry sends only the rest.
         var uploaded: [UUID: AttachmentRef] = [:]
@@ -329,19 +332,36 @@ final class AppModel {
     /// `-noMachines`: fixtures as a relay without the machine registry.
     /// `-manyAgents`: 60 more agents, for measuring the agent list.
     /// `-remoteAttachments`: machines that take files across (#1134).
+    /// `-uncertainAcross`: a send to the build box is accepted but uncertain (#1431).
     /// `-keyRejected`: a relay that refuses the key, until it is replaced.
+    /// `-rowSamples`: the same agents with long names, for text that must truncate.
     private static func fixtureMesh(keyRejected: Bool = ProcessInfo.processInfo.arguments.contains("-keyRejected")) -> FixtureMesh {
         let arguments = ProcessInfo.processInfo.arguments
         return FixtureMesh(
             keyRejected: keyRejected,
             registry: !arguments.contains("-noMachines"), nameless: arguments.contains("-namelessAgent"),
-            excerptOnly: arguments.contains("-excerptOnly"), trickle: arguments.contains("-trickle"),
+            excerptOnly: arguments.contains("-excerptOnly"), rowSamples: arguments.contains("-rowSamples"),
+            trickle: arguments.contains("-trickle"),
             oldAsk: arguments.contains("-oldAsk"), buriedAsk: arguments.contains("-buriedAsk"),
             longNewest: arguments.contains("-longNewest"), longWork: arguments.contains("-longWork"),
             seamWork: arguments.contains("-seamWork"),
             mail: !arguments.contains("-noMail"), manyAgents: arguments.contains("-manyAgents"),
-            remoteAttachments: arguments.contains("-remoteAttachments"))
+            remoteAttachments: arguments.contains("-remoteAttachments"), uncertainAcross: arguments.contains("-uncertainAcross"))
     }
+
+    #if DEBUG
+        /// What the fixtures hold until a UI test's cue: the pairing
+        /// computer's answer.
+        let fixtureCue = FixtureCue()
+
+        /// A UI test's cue to the fixtures, through the debug probe
+        /// (`-trickle`'s notes start on it; a pairing's answer comes on it).
+        func cueFixtures() {
+            Task { await fixtureCue.fire() }
+            guard let fixture = service as? FixtureMesh else { return }
+            Task { await fixture.cue() }
+        }
+    #endif
 
     /// Validates credentials against the relay before keeping them. A key
     /// from pairing comes with its id, kept beside it for signing out.
@@ -360,7 +380,16 @@ final class AppModel {
     }
 
     /// Pairing with a code (#1143): the relay's, or the fixture's.
-    var pairing: any Pairing { fixtures ? FixturePairing() : RelayPairing() }
+    /// With the debug probe, a test can cue, so the fixture's computer
+    /// answers on the cue.
+    var pairing: any Pairing {
+        guard fixtures else { return RelayPairing() }
+        #if DEBUG
+            return FixturePairing(cue: SpeechAudit.enabled ? fixtureCue : nil)
+        #else
+            return FixturePairing()
+        #endif
+    }
 
     /// A new key for the same relay, after a rotation or a leak: validated
     /// first, then kept in the same Keychain item. The relay, the
@@ -967,7 +996,10 @@ final class AppModel {
             update(id) { $0.state = .sending(step: nil) }
             let post = ConversationPost(text: text, to: to, inReplyTo: pending.inReplyTo, idempotencyKey: id, attachments: refs)
             let sent = try await Blip.ride { try await service.postConversation(post) }
-            update(id) { $0.state = .accepted(itemId: sent.id) }
+            update(id) {
+                $0.state = .accepted(itemId: sent.id)
+                $0.warning = sent.warning
+            }
             // The thread reads the daemon's record of it, then lets this go.
             conversationSignal += 1
             await reloadConversations()

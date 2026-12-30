@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"testing"
 	"time"
 )
@@ -16,11 +17,11 @@ func TestAskManyParentsLiveAsLongAsTheirAsks(t *testing.T) {
 	old.CreatedAt = time.Now().UTC().Add(-2 * time.Hour)
 	tracker.mu.Unlock()
 
-	if _, ok := tracker.Status(old.ParentID, time.Time{}); ok {
+	if _, ok := tracker.Status(context.Background(), old.ParentID, time.Time{}); ok {
 		t.Fatal("a parent past the ask lifetime is still reported")
 	}
 	fresh := tracker.Create("orchestrator", "again?", 0)
-	if _, ok := tracker.Status(fresh.ParentID, time.Time{}); !ok {
+	if _, ok := tracker.Status(context.Background(), fresh.ParentID, time.Time{}); !ok {
 		t.Fatal("a fresh parent is not reported")
 	}
 	tracker.mu.Lock()
@@ -29,5 +30,13 @@ func TestAskManyParentsLiveAsLongAsTheirAsks(t *testing.T) {
 	tracker.mu.Unlock()
 	if held || n != 1 {
 		t.Fatalf("after the next create the tracker holds %d parents (expired one held: %v)", n, held)
+	}
+}
+
+// A fan-out child that closed undelivered (its queued copy given up) never
+// reached its recipient: it counts as failed, not acked.
+func TestAnUndeliveredFanOutChildFailed(t *testing.T) {
+	if got := askManyChildStatus(&Ask{Closed: true, CloseReason: CloseUndelivered}); got != "failed" {
+		t.Fatalf("status = %q", got)
 	}
 }

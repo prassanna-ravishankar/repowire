@@ -171,9 +171,9 @@ func TestOAuthLoopbackPortAndScopeNarrowing(t *testing.T) {
 	if status != 200 || data["scope"] != oauthRead {
 		t.Fatalf("narrowing failed: %v", data)
 	}
-	status, result := f.rpc(t, data["access_token"].(string), "tools/call", map[string]any{"name": "ask_agent", "arguments": map[string]any{"daemon_id": "laptop", "peer_id": "p", "message": "hi"}})
-	if status != 200 || result["result"].(map[string]any)["isError"] != true {
-		t.Fatal("narrowed access retained write permission")
+	status, result := f.rpc(t, data["access_token"].(string), "tools/call", map[string]any{"name": "send", "arguments": map[string]any{"machine": "laptop", "to": "p", "message": "hi"}})
+	if status != 200 || !refusedForScope(result) {
+		t.Fatalf("narrowed access retained write permission: %v", result)
 	}
 	status, _ = f.exchange(t, url.Values{"grant_type": {"refresh_token"}, "refresh_token": {data["refresh_token"].(string)}, "scope": {oauthRead + " " + oauthWrite}})
 	if status == 200 {
@@ -230,11 +230,9 @@ func TestOAuthRegistrationRateFairnessAndProxyTrust(t *testing.T) {
 		t.Fatal("attacker exhausted another client's budget")
 	}
 	limit = newOAuthRegistrationLimit()
-	limit.proxy = mustProxy(t, "gclb", "192.0.2.10", "")
+	limit.proxy = mustProxy(t, proxyWorker, testEdgeSecret)
 	trustedRequest := func(ip string) *http.Request {
-		r := request("35.191.1.2:1000", ip)
-		r.Header.Set("X-Forwarded-For", "172.64.1.2, 192.0.2.10")
-		return r
+		return limit.proxy.atDoor(edgeRequest("10.0.0.2:1000", testEdgeSecret, ip))
 	}
 	for i := 0; i < 5; i++ {
 		if !limit.allow(trustedRequest("198.51.100.1")) {

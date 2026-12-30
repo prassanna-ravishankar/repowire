@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log"
 	"net/http"
-	"time"
 
 	"github.com/repowire/repowire/daemon-go/proto"
 	"github.com/repowire/repowire/daemon-go/service"
@@ -16,7 +15,12 @@ import (
 // spawn through acp, receive deliveries through it, and stop through it. Call
 // after WithSpawn and WithAskLifecycle, before Routes.
 func (h *Hub) WithACPPeers(plug *service.ACPPeers) *Hub {
-	h.acp = plug
+	// The peer's inbox gates on addressability before each take, as a
+	// replay does, and renders a row as a replay would.
+	h.acp = plug.WithInbox(func(ctx context.Context, id proto.PeerID) bool { return h.replayGate(ctx, id, "acp_inbox") }, h.queuedFrame, h.queuedDelivered)
+	if h.ask != nil && h.ask.delivery != nil {
+		h.ask.delivery.WithQueuedHook(plug.Wake) // a row queued while it starts still wakes it
+	}
 	h.delivering.Plug(plug.Transport())
 	if h.spawn != nil && h.spawn.svc != nil {
 		h.spawn.svc.WithPeerContainers(plug)
@@ -39,9 +43,28 @@ func (h *Hub) spawnACP(ctx context.Context, req SpawnRequest, backend proto.Agen
 	if err != nil {
 		return SpawnResponse{}, err
 	}
+	session := derefString(req.SessionID)
 	spawned, err := h.acp.Spawn(ctx, service.ACPSpawn{
 		Backend: backend, Command: command, Profile: derefString(req.Profile), Path: cfg.Path, Circle: cfg.Circle, Role: req.Role, Machine: h.spawn.selfMachine, Env: cfg.Env,
+		SessionID: session,
 	})
+	var owned *service.ACPSessionOwnedError
+	var elsewhere *service.ACPSessionCWDError
+	var otherCircle *service.ACPSessionCircleError
+	switch {
+	case errors.Is(err, service.ErrACPSessionNotFound):
+		return SpawnResponse{}, &service.SpawnError{Status: http.StatusNotFound, Detail: map[string]any{"error": "session_not_found", "backend": string(backend), "session_id": session, "hint": err.Error()}}
+	case errors.As(err, &owned):
+		detail := map[string]any{"error": "session_owned", "backend": string(backend), "session_id": session, "hint": err.Error()}
+		if owned.Peer != "" {
+			detail["peer_id"] = string(owned.Peer)
+		}
+		return SpawnResponse{}, &service.SpawnError{Status: http.StatusConflict, Detail: detail}
+	case errors.As(err, &otherCircle):
+		return SpawnResponse{}, &service.SpawnError{Status: http.StatusConflict, Detail: map[string]any{"error": "session_circle_mismatch", "backend": string(backend), "session_id": session, "peer_id": string(otherCircle.Peer), "circle": otherCircle.Circle, "hint": err.Error()}}
+	case errors.As(err, &elsewhere):
+		return SpawnResponse{}, &service.SpawnError{Status: http.StatusUnprocessableEntity, Detail: map[string]any{"error": "session_cwd_mismatch", "backend": string(backend), "session_id": session, "cwd": elsewhere.CWD, "hint": err.Error()}}
+	}
 	if errors.Is(err, service.ErrACPSignIn) {
 		return SpawnResponse{}, &service.SpawnError{Status: http.StatusConflict, Detail: map[string]any{"error": "sign_in_required", "backend": string(backend), "hint": err.Error()}}
 	}
@@ -50,14 +73,22 @@ func (h *Hub) spawnACP(ctx context.Context, req SpawnRequest, backend proto.Agen
 	}
 	id := string(spawned.PeerID)
 	resp := SpawnResponse{OK: true, DisplayName: string(spawned.DisplayName), PeerID: &id, RegistrationState: "registered", Warnings: []string{}}
+	if session != "" {
+		// ACP cannot tell whether the conversation is still open elsewhere.
+		resp.Warnings = append(resp.Warnings, "if this conversation is still open in "+string(backend)+" (a terminal or the app), close it there: two clients writing one conversation conflict")
+	}
 	if req.Message == nil || *req.Message == "" {
 		return resp, nil
 	}
-	from := req.FromPeer
-	if from == "" {
-		from = mcpDefaultIdentity
+	from := firstNonempty(req.briefFrom, mcpDefaultIdentity)
+	// The spawn's opening message is its brief (a restart's message is not).
+	res, err := h.ask.delivery.Notify(ctx, service.NotifyParams{FromPeer: from, ToPeer: id, Text: *req.Message, BypassCircle: true, SkipSeedGate: true, Brief: true})
+	if err == nil && res.Queued() {
+		// In the agent's inbox, its first prompt once the session is up.
+		resp.SeedState = "queued"
+		h.reg.SeedDescription(ctx, spawned.PeerID, taskLine(*req.Message))
+		return resp, nil
 	}
-	res, err := h.ask.delivery.Notify(ctx, service.NotifyParams{FromPeer: from, ToPeer: id, Text: *req.Message, BypassCircle: true, SkipSeedGate: true})
 	if err != nil || res.DeliveryState != "delivered" {
 		detail := res.DeliveryState
 		if err != nil {
@@ -113,8 +144,16 @@ func (h *Hub) adoptACP(ctx context.Context, ad service.ACPAdoption) (service.ACP
 		return fail(err)
 	}
 	h.reg.AddEvent(ctx, "acp_peer_adopted", map[string]any{"peer_id": string(spawned.PeerID), "runtime_session_id": spawned.SessionID})
-	h.replayToACP(ctx, spawned.PeerID, spawned.DisplayName)
 	return spawned, nil
+}
+
+// acpStartFailure names a failed start: busy when another start or restart
+// holds the peer (service.ErrACPBusy).
+func acpStartFailure(err error) string {
+	if errors.Is(err, service.ErrACPBusy) {
+		return "busy"
+	}
+	return "acp_start_failed"
 }
 
 // acpCommandCurrent reports whether s.Command is still what today's
@@ -134,46 +173,6 @@ func (h *Hub) acpCommandCurrent(s service.ACPSpawn) error {
 		return fmt.Errorf("spawn_command_changed: it ran %q, and daemon.spawn.commands now says %q; spawn it again", s.Command, today)
 	}
 	return nil
-}
-
-// replayToACP hands an ACP peer that is back the mail queued for it while it
-// was away, as a WebSocket connect does (flushQueuedDeliveries). The plug
-// takes a frame by queueing it as a prompt, so a row is deleted once taken;
-// one refused (a full prompt queue) stays, with the rest, for the next time.
-func (h *Hub) replayToACP(ctx context.Context, id proto.PeerID, name proto.DisplayName) {
-	if h.store == nil {
-		return
-	}
-	unlock := h.lockQueue(id)
-	defer unlock()
-	if h.replayGate(ctx, id, "acp_replay") {
-		return
-	}
-	pending, err := h.store.ListDeliveries(ctx, string(id), defaultQueueMax, time.Time{})
-	if err != nil {
-		log.Printf("acp: replay list for %s: %v", id, err)
-		return
-	}
-	transport := h.acp.Transport()
-	for _, d := range pending {
-		frame, ok := h.queuedFrame(ctx, id, name, d)
-		if !ok {
-			continue
-		}
-		if h.replayGate(ctx, id, "acp_replay") {
-			return
-		}
-		ack, err := transport.SendAndWaitDeliveryAck(ctx, id, frame, 0)
-		if err != nil || service.ReceiptFailed(ack) {
-			log.Printf("acp: replay of %s %s to %s stopped: %v %v", d.Kind, d.DeliveryID, id, err, ack)
-			return
-		}
-		recordDeliveryOutcome(ctx, h.deliveryTraces, d.DeliveryID, string(d.Kind), string(id), derefString(d.FromPeerID), "acp_replay", ack)
-		if _, err := h.store.DeleteDelivery(ctx, d.DeliveryID); err != nil {
-			log.Printf("acp: delete replayed %s for %s: %v", d.DeliveryID, id, err)
-		}
-		h.queuedDelivered(ctx, d)
-	}
 }
 
 // restartACP restarts an ACP peer in place: its agent process ends and a new
@@ -212,7 +211,7 @@ func (h *Hub) restartACP(ctx context.Context, p *proto.Peer, req RestartPeerRequ
 	result.FinishedAt = nowISO()
 	if err != nil {
 		result.Outcome, result.Stage = restartOutcomeFailed, restartStageLaunch
-		result.Failed = &RestartFailure{Stage: restartStageLaunch, Reason: "acp_start_failed", Hint: err.Error()}
+		result.Failed = &RestartFailure{Stage: restartStageLaunch, Reason: acpStartFailure(err), Hint: err.Error()}
 		h.recordFinishedRestart(p.PeerID, result)
 		return result
 	}
@@ -221,7 +220,6 @@ func (h *Hub) restartACP(ctx context.Context, p *proto.Peer, req RestartPeerRequ
 	close(run.done)
 	h.spawn.restarts.start(p.PeerID, run) // what lastRestart shows
 	h.restartEvent(ctx, "peer_restart_restarted", result, nil)
-	h.replayToACP(ctx, spawned.PeerID, spawned.DisplayName)
 	if req.Message != nil && *req.Message != "" && h.ask != nil && h.ask.delivery != nil {
 		from := restartSender
 		if req.FromPeer != nil && *req.FromPeer != "" {

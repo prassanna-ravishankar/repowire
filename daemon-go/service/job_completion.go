@@ -4,6 +4,7 @@ import (
 	"context"
 	"log"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/repowire/repowire/daemon-go/proto"
@@ -12,6 +13,23 @@ import (
 
 var workMarker = regexp.MustCompile(`\bwork-[0-9a-f]{12}`)
 var attemptMarker = regexp.MustCompile(`\battempt-[0-9a-f]{12}`)
+
+// dispatchHeader is a job_id or attempt_id line of a dispatch prompt.
+var dispatchHeader = regexp.MustCompile(`(?m)^[ \t]*(?:job_id: work|attempt_id: attempt)-[0-9a-f]{12}[ \t]*$`)
+
+// AskPreview is an ask's text as a reminder quotes it: one line, at most 150
+// characters, without a dispatch prompt's job_id and attempt_id lines. Only
+// the prompt's own delivery may start its fire: a reminder that quoted those
+// lines could arm a fire whose prompt was never taken (#1523). An ID an ask
+// names in its prose stays.
+func AskPreview(text string) string {
+	text = dispatchHeader.ReplaceAllString(text, "")
+	body := strings.Join(strings.Fields(text), " ")
+	if r := []rune(body); len(r) > 150 {
+		body = string(r[:149]) + "…"
+	}
+	return body
+}
 
 type JobCompletion struct {
 	store    *state.Store
@@ -64,12 +82,13 @@ func (c *JobCompletion) arm(ctx context.Context, peerID proto.PeerID, text strin
 			}
 			continue
 		}
-		if work.State != "delivered" {
-			continue
-		}
-		reason, phase := "turn_started", "turn_started"
-		if updated, err := c.store.UpdateWorkState(ctx, workID, state.WorkUpdate{State: "running", StateReason: &reason, Phase: &phase, AttemptID: &attemptID}); err == nil && updated != nil {
-			c.emit(updated, "delivered")
+		// Delivered, or deferred in its queue or inbox until this turn
+		// handed the prompt over (#1447). The store arms it only if it still
+		// is, on this attempt: a fire ended meanwhile stays ended (#1523).
+		if updated, err := c.store.ArmAttempt(ctx, workID, attemptID); err != nil {
+			log.Printf("job completion: arm %s: %v", workID, err)
+		} else if updated != nil {
+			c.emit(updated, work.State)
 		}
 	}
 }
@@ -127,7 +146,7 @@ func (c *JobCompletion) OnPeerTerminalOffline(peerID proto.PeerID, detail string
 		return
 	}
 	ctx := context.Background()
-	for _, activeState := range []string{"delivered", "running"} {
+	for _, activeState := range []string{"deferred", "delivered", "running"} {
 		works, err := c.store.ListWork(ctx, state.WorkFilter{State: &activeState})
 		if err != nil {
 			log.Printf("job completion: list %s after terminal offline: %v", activeState, err)
@@ -243,7 +262,7 @@ func (c *JobCompletion) ReconcileInflight(ctx context.Context) {
 		return
 	}
 	dead := map[proto.PeerID]bool{}
-	for _, activeState := range []string{"delivered", "running"} {
+	for _, activeState := range []string{"deferred", "delivered", "running"} {
 		works, err := c.store.ListWork(ctx, state.WorkFilter{State: &activeState})
 		if err != nil {
 			log.Printf("job completion: reconcile list %s: %v", activeState, err)

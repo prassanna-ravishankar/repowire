@@ -33,6 +33,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -91,6 +92,9 @@ type askLifecycleDeps struct {
 // lands; until then a test/fake registry is passed. Returns the receiver.
 func (h *Hub) WithAskLifecycle(asks *service.AskTracker, delivery *service.PeerDelivery, reg askRoutesRegistry) *Hub {
 	h.ask = &askLifecycleDeps{asks: asks, askMany: service.NewAskManyTracker(asks), questions: service.NewBlockingQuestions(asks, reg, &h.grants), delivery: delivery, reg: reg}
+	if asks != nil {
+		asks.SetUndelivered(h.undeliveredAsks())
+	}
 	if delivery != nil {
 		delivery.OnAskClosed(func(ctx context.Context, ask *service.Ask, reason, reply string, delivered bool) {
 			h.recordAskClosed(ctx, ask, reason, reply, delivered, false)
@@ -108,7 +112,9 @@ func (h *Hub) traceAsk(ctx context.Context, cid, stage, status string, ask *serv
 		peerID = string(ask.ToPeerID)
 		fromPeerID = string(ask.FromPeerID)
 	}
-	_ = h.deliveryTraces.RecordTrace(ctx, cid, "ask", stage, status, cid, peerID, fromPeerID, detail)
+	if err := h.deliveryTraces.RecordTrace(ctx, cid, "ask", stage, status, cid, peerID, fromPeerID, detail); err != nil {
+		log.Printf("ask %s: trace %s: %v", cid, stage, err)
+	}
 }
 
 // traceAskClosed records the terminal stages. The closing reply text is kept
@@ -579,6 +585,7 @@ func (h *Hub) handleAsk(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) {
 		return
 	}
+	req.ToPeer = h.localAddress(req.ToPeer) // read once, at the edge (#1468)
 	result, err := h.openAsk(r.Context(), req)
 	if err != nil {
 		writeRouteError(w, err)
@@ -587,9 +594,9 @@ func (h *Hub) handleAsk(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, result)
 }
 
-// openAsk is the typed ask operation shared by HTTP and MCP callers.
+// openAsk is the typed ask operation shared by HTTP and MCP callers. Its
+// ToPeer is an address its caller already read (localAddress, #1468).
 func (h *Hub) openAsk(ctx context.Context, req AskRequest) (AskResponse, error) {
-	req.ToPeer = h.localAddress(req.ToPeer)
 	if err := service.CheckMessage(req.Text, req.Question); err != nil {
 		return AskResponse{}, err
 	}
@@ -788,12 +795,13 @@ func (h *Hub) openAsk(ctx context.Context, req AskRequest) (AskResponse, error) 
 	}
 	recordDeliveryOutcome(ctx, h.deliveryTraces, cid, "ask", string(target.PeerID), string(fromID), deliveryResult.Transport, deliveryResult.HookDelivery)
 
-	// reply_to: close the referenced prior ask now that the new one landed.
-	// TODO(trace-coverage): this close writes no closed trace row, so the
-	// ledger cannot tell a reply_to close from an unanswered ask. Predates
-	// the router; tracked in the routing schema notes.
+	// reply_to: close the referenced prior ask now that the new one landed,
+	// and record it, so the ledger tells it from an unanswered ask and a
+	// copy of it still queued reads settled, not undelivered (#1438).
 	if closePrior {
-		_, _ = h.ask.asks.Close(ctx, *req.ReplyTo, "reply_to")
+		if prior, ok := h.ask.asks.Close(ctx, *req.ReplyTo, "reply_to"); ok {
+			h.traceAskClosed(ctx, prior, "reply_to", "")
+		}
 	}
 	return AskResponse{CorrelationID: cid, Routing: routedSummary(res.selection, target), Inbox: inboxReceipt(deliveryResult.Inbox), MessageID: deliveryResult.MessageID, Deferred: deliveryResult.Transport == "deferred"}, nil
 }
@@ -1527,7 +1535,9 @@ type AskManyChildResponse struct {
 	Peer          string  `json:"peer"`
 	CorrelationID *string `json:"correlation_id"`
 	Delivered     bool    `json:"delivered"`
-	Error         *string `json:"error"`
+	// Deferred: the ask waits for its peer (queued), not yet delivered.
+	Deferred bool    `json:"deferred,omitempty"`
+	Error    *string `json:"error"`
 }
 
 type AskManyResponse struct {
@@ -1656,9 +1666,9 @@ func (h *Hub) openAskMany(ctx context.Context, req AskManyRequest) (AskManyRespo
 			continue
 		}
 
-		delivered := true
+		delivered, deferred := true, false
 		var errText *string
-		if _, err := h.ask.delivery.DeliverAsk(ctx, service.DeliverAskParams{
+		if res, err := h.ask.delivery.DeliverAsk(ctx, service.DeliverAskParams{
 			FromPeer:      string(fromID),
 			ToPeer:        string(target.PeerID),
 			Text:          req.Text,
@@ -1670,6 +1680,9 @@ func (h *Hub) openAskMany(ctx context.Context, req AskManyRequest) (AskManyRespo
 			msg := err.Error()
 			errText = &msg
 			delivered = false
+		} else if res.Transport == "deferred" {
+			// Waiting (an agy peer's inbox, a peer away): not yet delivered.
+			delivered, deferred = false, true
 		}
 		h.ask.askMany.AddChild(parent.ParentID, service.AskManyChild{
 			PeerName:      string(target.DisplayName),
@@ -1678,7 +1691,7 @@ func (h *Hub) openAskMany(ctx context.Context, req AskManyRequest) (AskManyRespo
 			DeliveryError: errText,
 		})
 		out.Children = append(out.Children, AskManyChildResponse{
-			Peer: string(target.DisplayName), CorrelationID: &cid, Delivered: delivered, Error: errText,
+			Peer: string(target.DisplayName), CorrelationID: &cid, Delivered: delivered, Deferred: deferred, Error: errText,
 		})
 	}
 	return out, nil
@@ -1693,7 +1706,7 @@ func (h *Hub) handleAskManyResult(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusNotFound, "not found")
 		return
 	}
-	out, err := h.askManyResult(parentID)
+	out, err := h.askManyResult(r.Context(), parentID)
 	if err != nil {
 		writeRouteError(w, err)
 		return
@@ -1702,14 +1715,14 @@ func (h *Hub) handleAskManyResult(w http.ResponseWriter, r *http.Request) {
 }
 
 // askManyResult returns the typed fan-out status for HTTP and MCP callers.
-func (h *Hub) askManyResult(parentID string) (map[string]any, error) {
+func (h *Hub) askManyResult(ctx context.Context, parentID string) (map[string]any, error) {
 	if err := h.askOperationReady(); err != nil {
 		return nil, err
 	}
 	if parentID == "" || strings.Contains(parentID, "/") {
 		return nil, routeErr(http.StatusNotFound, "not found")
 	}
-	out, ok := h.ask.askMany.Status(parentID, time.Time{})
+	out, ok := h.ask.askMany.Status(ctx, parentID, time.Time{})
 	if !ok {
 		return nil, routeErr(http.StatusNotFound, "ask-many "+parentID+" not found")
 	}
@@ -1950,6 +1963,25 @@ type AskWaitResponse struct {
 	Responder     *string          `json:"responder,omitempty"`
 	Attachments   []map[string]any `json:"attachments,omitempty"`
 	Delegations   []DelegationView `json:"delegations,omitempty"`
+	// Undelivered, on a pending ask, is how its holder's queued copy left
+	// the queue without reaching it: expired, lost (given up after its
+	// replays) or dropped (the queue was full, or its holder cannot take
+	// input). The ask stays open (#1470).
+	Undelivered string `json:"undelivered,omitempty"`
+}
+
+// undeliveredWarning is the message a pending wait carries for an ask whose
+// holder's copy never reached it.
+func undeliveredWarning(reason string) string {
+	why := map[string]string{
+		state.QueueExpired: "it expired in the queue",
+		state.QueueLost:    "it was given up after " + strconv.Itoa(state.MaxReplayAttempts) + " replays",
+		state.QueueDropped: "it was dropped from the agent's queue: full, or the agent cannot take input",
+	}[reason]
+	if why == "" {
+		why = reason
+	}
+	return "Not delivered: the agent's copy never reached it (" + why + "). The ask stays open: the agent may still have it another way, and a late reply arrives as mail."
 }
 
 // handleAskWait blocks (bounded) until the ask resolves; pending on timeout. Only
@@ -2019,6 +2051,9 @@ func (h *Hub) waitOnAck(ctx context.Context, cid string, req AskWaitRequest) (As
 		resp := AskWaitResponse{CorrelationID: cid, Status: "pending"}
 		if current, ok := h.ask.asks.Get(cid); ok {
 			resp.Delegations = delegationViews(current.Delegations)
+		}
+		if reason := h.ask.asks.UndeliveredReason(cid); reason != "" {
+			resp.Undelivered, resp.Message = reason, strPtr(undeliveredWarning(reason))
 		}
 		return resp, nil
 	}

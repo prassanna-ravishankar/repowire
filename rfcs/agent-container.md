@@ -1,6 +1,7 @@
 # Agent container: is tmux still required?
 
-Status: design, not built (2026-11-24). Asked by Prass: "see if tmux is
+Status: step 1 done, step 2 observing (2026-12-16; design 2026-11-24).
+Asked by Prass: "see if tmux is
 still required ... we just use it now as an agent container to handle
 spawn/kill."
 
@@ -30,12 +31,12 @@ to drive offline state.
 
 | Job | Where (daemon-go/) | Still needs tmux? |
 |---|---|---|
-| Spawn: create a pane (new session, new window or split), then `respawn-pane -k` it with the command | `service/spawn_service.go` (`realTmuxController.CreatePane`, `Spawn`, `tmuxStartCommand`, `ensureSession`, `uniqueWindowName`) | Yes for placement. The command line, env and PATH capture (`commandWithEnv`) are not tmux-specific. |
+| Spawn: create a pane (new session, new window or split), then `respawn-pane -k` it with the command | `service/container_tmux.go` (`Reserve`, `Launch`, `tmuxStartCommand`, `ensureSession`, `uniqueWindowName`) | Yes for placement. The command line, env and PATH capture (`commandWithEnv`) are not tmux-specific. |
 | Kill: `kill-pane` once destructive proof holds | `hub/routes_spawn.go` (`handleKillPeer`, `destructiveProof`), `service/pane_ownership.go`, `hooks/common.go` (`paneSafe`, `findExpectedAgentPID`) | The kill handle is a pane id. The proof is mostly process-table inference: the pane's root pid, the agent pid, its start time, and the command. |
-| Restart: reserve a placeholder pane beside the old one, SIGTERM the old runtime and wait for its pid (so it flushes its session file), then for its pane, then launch into the reserved pane; fork starts a sibling and leaves the source running | `hub/peer_restart.go` (`Reserve`, `KillPane`, `ProbePane`), `routes_spawn.go` (`handleForkBackend`) | Yes, through the same controller. The order is safety-critical and must survive any refactor. |
+| Restart: reserve a placeholder pane beside the old one, SIGTERM the old runtime and wait for its pid (so it flushes its session file), then for its pane, then launch into the reserved pane; fork starts a sibling and leaves the source running | `hub/peer_restart.go` (`Container.Reserve`, `Stop`, `Probe`), `routes_spawn.go` (`handleForkBackend`) | Yes, through the same Container. The order is safety-critical and must survive any refactor. |
 | Exit and liveness: tmux hooks `pane-exited`, `session-closed`, renames, `client-detached`; the ws-hook's `pane_alive` in pong; three strikes in reconcile | `cli/install.go` (`installTmuxLifecycle`), `hub/routes_lifecycle.go`, `hooks/ws.go` (`handleMessage` ping), `peer/reconcile.go` (`demoteUnsafeConnectedPeers`, `runtimeEvidenceIDs`) | Yes. This is where the spurious `session_closed` came from (#376 added the evidence gate). |
 | Identity binding: a pane-backed registration must match spawn ownership | `hub/routes_peer_lifecycle.go` (bootstrap), `service/pane_ownership.go`, spawn hints (`writeHint`) | A pane id is the binding key; the spawn hint carries it to late registrants (Codex). |
-| Circle binding: the tmux session name or stable window id (`daemon.circle_boundary`) is the circle, and it is enforced: a pane-backed registration whose circle contradicts live tmux evidence is refused | `proto.TmuxCircle`, `hooks/common.go` (`getTmuxInfo`, `tmuxPlacement`), `hub/ws.go`, `hub/routes_peer_lifecycle.go` (bootstrap check), `codexbridge/bridge.go` (`threadTmuxPlacement`, else a fallback or `REPOWIRE_CODEX_CIRCLE`) | For pane-backed peers, yes: tmux is evidence, not just a default. CLI spawn outside tmux needs `--circle`; the Codex bridge has its own fallback. |
+| Circle binding: the tmux session name or stable window id (`daemon.circle_boundary`) is the circle, and it is enforced: a pane-backed registration whose circle contradicts live tmux evidence is refused | `proto.TmuxCircle`, `hooks/placement.go` (`detectPlacement`, `placementCircle`), `hub/ws.go`, `hub/routes_peer_lifecycle.go` (bootstrap check), `codexbridge/bridge.go` (`threadTmuxPlacement`, else a fallback or `REPOWIRE_CODEX_CIRCLE`) | For pane-backed peers, yes: tmux is evidence, not just a default. CLI spawn outside tmux needs `--circle`; the Codex bridge has its own fallback. |
 | Human attach and observe | Not in Repowire: the human runs `tmux attach` or switches windows. `GET /panes/orphans` and `POST /panes/{id}/link` adopt unknown panes. | Yes, and it is the one job with no replacement today. |
 | Survive a daemon restart | tmux's own server; `peer_restart`/startup restore (#371) re-binds panes | Yes. ACP children die with the daemon (`service/acp.go`, `ACPManager.Close`). |
 | Message delivery and seeding | Not tmux. The ws-hook delivers to Claude's inbox socket (`hooks/ws.go`, `injectClaudeInbox`); a spawn seed goes through the ordinary ask and notify path (`routes_spawn.go`, `deliverSpawnSeed`) | No. Keystroke injection was removed; no `send-keys` call remains. |
@@ -169,16 +170,16 @@ The socket is designed to fit every execution Repowire launches today or has
 planned. Each plug maps the verbs to its own mechanism, and a verb a plug
 cannot honour is declared unsupported, not faked.
 
-| Verb | tmux (default) | ACP (daemon child) | Codex thread (App Server) | Hosted (#517, Cloudflare) |
-|---|---|---|---|---|
-| Reserve | placeholder pane | none | none | none |
-| Launch | `respawn-pane -k` with the command | spawn with its own process group, lazily on first prompt (today) | `thread/start` through the bridge | `Hosted.Spawn`: allocate, then `CreateAgent` (a reclaimed peer reattaches to its agent and conversation) |
-| Bind | the hook's `agent_pid` and start time | the child pid | the thread id | the hosted agent id, which is the peer id |
-| Stop | proof, SIGTERM or `kill-pane` | signal its own group, close stdio | `thread/interrupt`, `thread/unsubscribe` | `Hosted.Retire`: `RetireAgent` (a 404 counts as done), then `MarkOffline(retire)`: a soft retirement, final for input; the transcript stays. The Worker's `/abort` (one operation or all) is the non-final control, and the daemon does not expose it |
-| Watch | pid exit (pidfd or kqueue) | child exit | the bridge's thread-closed event | none: no process. Inbound `Submit` fails loudly if the runtime refuses, reports replay from the Worker outbox, and the gateway socket gates only the agent's outbound mesh tools |
-| Sleep and wake | none | none | none | the Worker's own concern (idle, working, parked, failed and retired live in its Gateway). The daemon sees only addressable plus busy: BUSY while a submission is in flight |
-| Attach | `switch-client` or `attach`, then window and pane | none | to verify (open question) | none; the transcript is observe-only |
-| Adopt | pid and start time reconcile | none: does not survive a daemon restart | the bridge resubscribes | `Hosted.Restore`: mappings, plus unsettled operations resubmitted by id |
+| Verb | tmux (default) | Rex | ACP (daemon child) | Codex thread (App Server) | Hosted (#517, Cloudflare) |
+|---|---|---|---|---|---|
+| Reserve | placeholder pane | placeholder block (a new tab, or a split beside the old block on restart) | none | none | none |
+| Launch | `respawn-pane -k` with the command | type a launch script's path into the placeholder (`block write`) | spawn with its own process group, lazily on first prompt (today) | `thread/start` through the bridge | `Hosted.Spawn`: allocate, then `CreateAgent` (a reclaimed peer reattaches to its agent and conversation) |
+| Bind | the hook's `agent_pid` and start time | the hook's `agent_pid` and start time | the child pid | the thread id | the hosted agent id, which is the peer id |
+| Stop | proof, SIGTERM or `kill-pane` | proof, SIGTERM or `block.close` | signal its own group, close stdio | `thread/interrupt`, `thread/unsubscribe` | `Hosted.Retire`: `RetireAgent` (a 404 counts as done), then `MarkOffline(retire)`: a soft retirement, final for input; the transcript stays. The Worker's `/abort` (one operation or all) is the non-final control, and the daemon does not expose it |
+| Watch | pid exit (pidfd or kqueue) | `block_closed` from one `rex events` stream, started on the plug's first use (a server stop sends none: rex restores the blocks) | child exit | the bridge's thread-closed event | none: no process. Inbound `Submit` fails loudly if the runtime refuses, reports replay from the Worker outbox, and the gateway socket gates only the agent's outbound mesh tools |
+| Sleep and wake | none | none | none | none | the Worker's own concern (idle, working, parked, failed and retired live in its Gateway). The daemon sees only addressable plus busy: BUSY while a submission is in flight |
+| Attach | `switch-client` or `attach`, then window and pane | the rex app (Mac, iOS), opening the tab | none | to verify (open question) | none; the transcript is observe-only |
+| Adopt | pid and start time reconcile | block ids are never reused, and rex restores blocks across its own restarts | none: does not survive a daemon restart | the bridge resubscribes | `Hosted.Restore`: mappings, plus unsettled operations resubmitted by id |
 
 Two consequences for the socket's shape:
 - **Watch is optional.** For a plug without a process (hosted), "ended"
@@ -192,7 +193,7 @@ Two consequences for the socket's shape:
 
 ### What moves
 
-- `TmuxController` becomes the tmux plug, and `PaneOwnership` becomes
+- `TmuxController` becomes the tmux plug (done in slice 1), and `PaneOwnership` becomes
   ownership records keyed by peer id that carry the placement and the bound
   runtime identity.
 - `ACPManager`'s process ownership becomes the ACP plug, and the Codex
@@ -237,7 +238,8 @@ Two consequences for the socket's shape:
 
 ## 4. Order of work
 
-1. **Extract the socket, with no behaviour change.** `TmuxController` and
+1. **Extract the socket, with no behaviour change.** Done; see "Slice 1
+   as built" below. `TmuxController` and
    ownership move behind `Container` and records gain the bound runtime
    identity. Every decision stays on today's paths. Tests prove the
    restart order, the kill proof and pane-death consequences are unchanged.
@@ -256,6 +258,50 @@ Two consequences for the socket's shape:
 4. **The ACP plug,** then the **codex-thread plug,** each with its
    restart-survival statement.
 5. **Optional:** `repowire attach <peer>` over every plug that can attach.
+
+### Slice 1 as built
+
+- **Daemon socket** (`service/container.go`): `Container` is `Kind`,
+  `Reserve`, `Launch`, `Stop` and `Probe`. `Probe` answers a plug-neutral
+  `PlaceEvidence`: kind, place id, the session and window that circles
+  are read from (`Circle(boundary)`), a label (stored as `tmux_session`),
+  the working directory, the root pid, and the epoch the plug's ids are
+  unique within (the tmux server's start). Destructive proof
+  (`PaneRunsPeer`), ownership validation, bootstrap circle checks, spawn
+  placement and restart read only that type.
+- **Optional verbs** are interfaces a plug may implement:
+  `LayoutDescriber` (tmux) and `PeerContainer` (hosted). A plug that
+  cannot do a verb does not implement it.
+- **One place per plug.** The daemon's tmux calls all live in
+  `service/container_tmux*.go`. Paths that are tmux by nature (orphan
+  panes and link, the `session-closed` gate, hook-epoch pane checks,
+  reconcile's offline evidence) call clearly named tmux-only functions
+  there (`ListTmuxPanes`, `TmuxPaneGone`, `TmuxPanePID`) rather than
+  shelling out themselves.
+- **Hook side** (`hooks/placement.go`): `detectPlacement` says where the
+  hook runs (kind, place id on its server, session, window, label), and
+  tmux is the only detector. `circle_source` is the plug's kind.
+- **Wire unchanged.** `pane_id`, `tmux_session`, `proto.Pane` and the
+  ownership record keep their names.
+- **The second plug (rex) as built.** `service/container_rex.go` and a
+  `detectRex` detector in `hooks/placement.go`, both reading blocks
+  through `rexcmd`. The place kind needed no wire field: a rex block id is
+  `block:<uuid>`, a tmux pane id `%N`, so `proto.IsRexBlock` routes
+  `Probe`, `Stop`, `LocalPane`, `PlaceGone` and `PlacePID` to the right
+  plug (`routedContainer`), and `daemon.container` picks only where new
+  spawns go. Pane runtime metadata needed no plug either:
+  `proto.PaneToken` keys it by a block's uuid on its rex server's address.
+  `circle_source` stays `tmux`/`tmux_window`, the wire's name for pane
+  evidence. A window circle is one rex tab, `window-<uuid>` from its
+  `window:<uuid>` id (`proto.IsRexPlace` routes window ids too). The rex
+  plug follows `rex events` for `block_closed`, which runs the pane-died
+  path and closes a circle's session once its last spawned tab is gone:
+  an observation, as step 2 asks, not the bound-identity watch.
+  Rex's own Program Resume restores blocks under the same ids after a rex
+  server restart, so a resumed agent re-registers against its ownership
+  record unchanged; a server stop sends no `block_closed`.
+- **Not yet:** ownership records do not carry the bound runtime identity.
+  Step 2's exit watch binds it in memory at registration and adoption.
 
 The smallest first slice is step 1. It is the precondition for everything
 else and changes nothing a user sees. Step 2 is the smallest slice that

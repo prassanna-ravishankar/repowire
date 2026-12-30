@@ -2,6 +2,7 @@ package peer
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -111,9 +112,14 @@ func (d *fakeDelivery) Notify(_ context.Context, from, to proto.PeerID, text str
 }
 
 // fakeProbe answers HasRuntimeEvidence from a set keyed by peer_id.
-type fakeProbe struct{ evidence map[proto.PeerID]bool }
+type fakeProbe struct{ evidence, unanswered map[proto.PeerID]bool }
 
-func (p fakeProbe) HasRuntimeEvidence(peer *proto.Peer) bool { return p.evidence[peer.PeerID] }
+func (p fakeProbe) HasRuntimeEvidence(peer *proto.Peer) (bool, error) {
+	if p.unanswered[peer.PeerID] {
+		return false, errors.New("tmux did not answer")
+	}
+	return p.evidence[peer.PeerID], nil
+}
 
 // pingTransport answers Ping from a per-peer queue of pong maps; IsConnected
 // from a set. A nil pong with non-nil err is a ping failure (inconclusive).
@@ -256,13 +262,24 @@ func TestEvictStalePeers_EvidenceGate_SparesLivePeer(t *testing.T) {
 		t.Fatalf("register doomed: %v", err)
 	}
 
-	probe := fakeProbe{evidence: map[proto.PeerID]bool{spared: true, doomed: false}}
+	// Peer UNANSWERED: its pane's server did not answer, so nothing is known
+	// and it stays (#1496).
+	paneSilent, pidSilent := "%silent", 3333
+	silent, _, err := r.AllocateAndRegister(ctx, AllocateParams{
+		Circle: "alpha", Backend: proto.AgentClaudeCode, Path: ptr("/work/c"), Machine: "m",
+		Role: proto.RoleAgent, PaneID: &paneSilent, AgentPID: &pidSilent,
+	})
+	if err != nil {
+		t.Fatalf("register silent: %v", err)
+	}
+
+	probe := fakeProbe{evidence: map[proto.PeerID]bool{spared: true, doomed: false}, unanswered: map[proto.PeerID]bool{silent: true}}
 	asks := newFakeAsks()
 	// evictMaxAge tiny so both peers are immediately past it once OFFLINE.
 	r.WithReconciliation(asks, &fakeDelivery{}, probe, 0, time.Nanosecond)
 
 	// Drive both OFFLINE (non-terminal) and backdate last_seen past the cutoff.
-	for _, id := range []proto.PeerID{spared, doomed} {
+	for _, id := range []proto.PeerID{spared, doomed, silent} {
 		if _, err := r.MarkOffline(ctx, id, false); err != nil {
 			t.Fatalf("MarkOffline %s: %v", id, err)
 		}
@@ -271,6 +288,7 @@ func TestEvictStalePeers_EvidenceGate_SparesLivePeer(t *testing.T) {
 	r.mu.Lock()
 	r.peers[spared].peer.LastSeen = &old
 	r.peers[doomed].peer.LastSeen = &old
+	r.peers[silent].peer.LastSeen = &old
 	r.mu.Unlock()
 
 	// An ask the doomed peer opened is forgotten with it.
@@ -288,6 +306,9 @@ func TestEvictStalePeers_EvidenceGate_SparesLivePeer(t *testing.T) {
 	}
 	if _, ok := r.GetPeer(doomed); ok {
 		t.Fatalf("peer with no runtime evidence survived; must be evicted")
+	}
+	if _, ok := r.GetPeer(silent); !ok {
+		t.Fatalf("a peer whose pane did not answer was evicted; a non-answer changes nothing")
 	}
 
 	// Spared peer emits the evidence event; the doomed peer's asks are forgotten.

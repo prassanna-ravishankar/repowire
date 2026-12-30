@@ -421,6 +421,8 @@ func TestAmbiguousSendIsOnlyATimeoutOrCancel(t *testing.T) {
 		fmt.Errorf("%w: repow-x", service.ErrNotConnected):                    false,
 		errors.New("Unknown peer: x"):                                         false,
 		&service.DeliveryInjectionError{Status: "rejected"}:                   false,
+		// Written, then its socket ended with no receipt: it may have landed.
+		fmt.Errorf("%w: %w: repow-x", service.ErrNotConnected, service.ErrReceiptLost): true,
 	} {
 		if ambiguousSend(err) != want {
 			t.Errorf("ambiguousSend(%v) = %v", err, !want)
@@ -847,5 +849,152 @@ func TestSendReportsAnUncertainCrossMachineAsk(t *testing.T) {
 	got := sent.Recipients[0]
 	if text := sendToolResult(sent); got.State != "uncertain" || !strings.Contains(got.Note, "uncertain") || !strings.HasPrefix(text, sent.ThreadID+" to @") || !strings.Contains(text, " uncertain: ") || !strings.Contains(text, "do not resend") || strings.Contains(text, "wait_on_ack") {
 		t.Fatalf("send result %+v\n%s", got, text)
+	}
+}
+
+// A message header names its sender "@name@machine", and agents copy that
+// form as the target, so it reaches the same peer as name@machine (#1465).
+func TestALeadingAtNamesTheSameRemotePeer(t *testing.T) {
+	_, alpha, beta := twoMachines(t)
+	asker := alpha.agent(t, "asker", "proj", nil)
+	bob := beta.agent(t, "bob", "proj", nil)
+
+	for _, to := range []string{bob.name + "@beta", "@" + bob.name + "@beta"} {
+		result, err := alpha.h.sendMail(context.Background(), alpha.h.ask.delivery, SendRequest{FromPeer: string(asker.id), To: to, Message: "notify " + to})
+		if err != nil || !strings.Contains(sendToolResult(result), "delivered") {
+			t.Fatalf("notify to %q: %v %v", to, sendToolResult(result), err)
+		}
+		bob.next(t, "notify "+to)
+	}
+	status, sent := alpha.post(t, "/ask", map[string]any{"from_peer": string(asker.id), "to_peer": "@" + bob.name + "@beta", "text": "ask by header form"})
+	if status != 200 || sent["error"] != nil {
+		t.Fatalf("ask %d %v", status, sent)
+	}
+	if frame := bob.next(t, "ask by header form"); frame["correlation_id"] != sent["correlation_id"] {
+		t.Fatalf("bob got %v", frame)
+	}
+	result, err := beta.h.sendMail(context.Background(), beta.h.ask.delivery, SendRequest{FromPeer: string(bob.id), To: "@" + asker.name + "@alpha", Message: "back by header form"})
+	if err != nil || !strings.Contains(sendToolResult(result), "delivered") {
+		t.Fatalf("notify back: %v %v", sendToolResult(result), err)
+	}
+	asker.next(t, "back by header form")
+
+	// The same form names a peer on this machine, bare or with its own
+	// machine.
+	carol := alpha.agent(t, "carol", "proj", nil)
+	for _, to := range []string{"@" + carol.name, "@" + carol.name + "@alpha"} {
+		result, err := alpha.h.sendMail(context.Background(), alpha.h.ask.delivery, SendRequest{FromPeer: string(asker.id), To: to, Message: "local notify " + to})
+		if err != nil || !strings.Contains(sendToolResult(result), "delivered") {
+			t.Fatalf("local notify to %q: %v %v", to, sendToolResult(result), err)
+		}
+		carol.next(t, "local notify "+to)
+		status, sent := alpha.post(t, "/ask", map[string]any{"from_peer": string(asker.id), "to_peer": to, "text": "local ask " + to})
+		if status != 200 || sent["error"] != nil {
+			t.Fatalf("local ask to %q: %d %v", to, status, sent)
+		}
+		if frame := carol.next(t, "local ask "+to); frame["correlation_id"] != sent["correlation_id"] {
+			t.Fatalf("carol got %v", frame)
+		}
+	}
+	// Every form in one send names one recipient: one copy.
+	result, err = alpha.h.sendMail(context.Background(), alpha.h.ask.delivery, SendRequest{FromPeer: string(asker.id), To: []any{carol.name, "@" + carol.name, "@@" + carol.name}, Cc: []string{"@" + carol.name, "@@" + carol.name}, Message: "once"})
+	if err != nil || len(result.Recipients) != 1 {
+		t.Fatalf("every form: %+v %v", result, err)
+	}
+	carol.next(t, "once")
+	carol.quiet(t, 200*time.Millisecond)
+
+	// A doubled machine is malformed, not a second name for carol: she gets
+	// one copy, and it fails on its own.
+	result, err = alpha.h.sendMail(context.Background(), alpha.h.ask.delivery, SendRequest{FromPeer: string(asker.id), To: []any{carol.name, carol.name + "@alpha@alpha"}, Message: "doubled"})
+	if err != nil {
+		t.Fatalf("doubled: %v", err)
+	}
+	carol.next(t, "doubled")
+	carol.quiet(t, 200*time.Millisecond)
+	failed := 0
+	for _, r := range result.Recipients {
+		if r.Error != "" {
+			failed++
+		}
+	}
+	if len(result.Recipients) != 2 || failed != 1 {
+		t.Fatalf("doubled: %+v", result)
+	}
+
+	// An "@" before what is not a name keeps it from being one: no one,
+	// everyone and a circle stay unknown peers.
+	for _, to := range []string{"@", "@*", "@*@alpha", "*@alpha", "@alpha", "@circle:proj", bob.name + "@beta@alpha", "@" + bob.name + "@beta@alpha"} {
+		if _, err := alpha.h.sendMail(context.Background(), alpha.h.ask.delivery, SendRequest{FromPeer: string(asker.id), To: to, Message: "not a name " + to}); err == nil || !strings.Contains(err.Error(), "Unknown peer") {
+			t.Fatalf("send to %q: %v", to, err)
+		}
+	}
+	carol.quiet(t, 200*time.Millisecond)
+	bob.quiet(t, 200*time.Millisecond) // a machine before this one's never sends there
+}
+
+// A cross-machine asker hears its ask's undelivered warning: the target's
+// wait tells it once in its read receipt, and the source's wait returns it,
+// pending; a later wait waits as usual (Codex review of #1502).
+func TestRemoteWaitHearsAnUndeliveredWarning(t *testing.T) {
+	_, alpha, beta := twoMachines(t)
+	asker := alpha.agent(t, "asker", "proj", nil)
+	bob := beta.agent(t, "bob", "proj", nil)
+	_, sent := alpha.post(t, "/ask", map[string]any{"from_peer": string(asker.id), "to_peer": bob.name + "@beta", "text": "q"})
+	cid := sent["correlation_id"].(string)
+	bob.next(t, "q")
+	// Beta's copy for bob never reached him.
+	beta.h.ask.asks.SetUndelivered(service.Undelivered{Lost: func(_ context.Context, asks []*service.Ask) (map[string]string, error) {
+		out := map[string]string{}
+		for _, a := range asks {
+			out[a.CorrelationID] = state.QueueLost
+		}
+		return out, nil
+	}})
+	start := time.Now()
+	_, wait := alpha.post(t, "/asks/"+cid+"/wait", map[string]any{"peer_id": string(asker.id), "timeout_seconds": 5})
+	msg, _ := wait["message"].(string)
+	if wait["status"] != "pending" || wait["undelivered"] != state.QueueLost || !strings.Contains(msg, "Not delivered") || time.Since(start) > 4*time.Second {
+		t.Fatalf("wait = %v after %v, want pending with the lost warning, early", wait, time.Since(start))
+	}
+	start = time.Now()
+	_, again := alpha.post(t, "/asks/"+cid+"/wait", map[string]any{"peer_id": string(asker.id), "timeout_seconds": 1})
+	if again["status"] != "pending" || again["undelivered"] != state.QueueLost || time.Since(start) < 900*time.Millisecond {
+		t.Fatalf("a later wait = %v after %v, want a full wait still showing the warning", again, time.Since(start))
+	}
+}
+
+// An ask delegated to another machine shows the warning its holder there
+// earns: the reconciliation read of the carrier row carries the target's
+// state back onto the original ask, while it still points at that row
+// (Codex review of #1502).
+func TestADelegatedAskShowsItsRemoteHoldersWarning(t *testing.T) {
+	_, alpha, beta := twoMachines(t)
+	carol := alpha.agent(t, "carol", "proj", nil)
+	dave := alpha.agent(t, "dave", "proj", nil)
+	bob := beta.agent(t, "bob", "proj", nil)
+	_, asked := alpha.post(t, "/ask", map[string]any{"from_peer": string(carol.id), "to_peer": dave.name, "text": "which port?"})
+	cid := asked["correlation_id"].(string)
+	dave.next(t, "which port?")
+	if code, out := alpha.post(t, "/forward", map[string]any{"from_peer": string(dave.id), "message_id": cid, "to": bob.name + "@beta"}); code != 200 || out["outcome"] != "delegated" {
+		t.Fatalf("forward = %d %+v", code, out)
+	}
+	frame := bob.next(t, "which port?")
+	carrier, _ := frame["correlation_id"].(string)
+	beta.h.ask.asks.SetUndelivered(service.Undelivered{Lost: func(_ context.Context, asks []*service.Ask) (map[string]string, error) {
+		out := map[string]string{}
+		for _, a := range asks {
+			out[a.CorrelationID] = state.QueueLost
+		}
+		return out, nil
+	}})
+	ctx := context.Background()
+	row, err := alpha.store.GetOutbound(ctx, carrier)
+	if err != nil {
+		t.Fatal(err)
+	}
+	alpha.h.readOutbound(ctx, row, 0, true)
+	if got := alpha.h.ask.asks.UndeliveredReason(cid); got != state.QueueLost {
+		t.Fatalf("carol's ask shows %q, want its holder's loss there", got)
 	}
 }

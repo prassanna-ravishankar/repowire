@@ -101,4 +101,4 @@ Several machines can connect to the relay with the same key. Each daemon connect
 
 ## Talk to agents through remote MCP
 
-See [Relay MCP](../../reference/relay-mcp.md) for the OAuth connection flow, remote tools, token refresh and revocation, and portable/Claude plugin installation. The remote surface is a scoped companion to the local daemon MCP tools.
+See [Relay MCP](../../reference/relay-mcp.md) for the OAuth connection flow, remote tools, token refresh and revocation, and the skills it serves. The remote surface is a scoped companion to the local daemon MCP tools.

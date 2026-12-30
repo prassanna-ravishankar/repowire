@@ -548,9 +548,9 @@ func TestBridgeWaitsForSharedAppServerAndReconnects(t *testing.T) {
 }
 
 // writeRestartHint queues the spawn hint a peer restart leaves for peerID.
-func writeRestartHint(t *testing.T, cwd, peerID, pane string) {
+func writeRestartHint(t *testing.T, cwd, peerID, pane string, server ...string) {
 	t.Helper()
-	abs, _ := filepath.Abs(cwd)
+	abs, _ := filepath.EvalSymlinks(cwd) // the daemon keys hints by the resolved path
 	sum := sha256.Sum256([]byte(abs + "::codex"))
 	dir := filepath.Join(os.Getenv("HOME"), ".cache", "repowire", "spawn-hints")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -563,7 +563,7 @@ func writeRestartHint(t *testing.T, cwd, peerID, pane string) {
 	}
 	raw, _ := json.Marshal(append(queue, map[string]any{
 		"path": abs, "backend": "codex", "circle": "mesh", "pane_id": pane, "peer_id": peerID,
-		"ts": float64(time.Now().Unix()),
+		"ts": float64(time.Now().Unix()), "tmux_socket": strings.Join(server, ""),
 	}))
 	if err := os.WriteFile(target, raw, 0o600); err != nil {
 		t.Fatal(err)
@@ -615,7 +615,7 @@ func TestRegisterMovesToTheRestartHintPane(t *testing.T) {
 	if evidence := registeredTmuxEvidence(bodies[0]); stringValue(evidence, "pane_id") != "%92" {
 		t.Fatalf("tmux_evidence = %#v, want the new pane's", evidence)
 	}
-	if left := hooks.ConsumeSpawnHint(cwd, "codex"); stringValue(left, "peer_id") != "repow-other" {
+	if left := hooks.ConsumeSpawnHintFor(cwd, "codex", "repow-other"); stringValue(left, "pane_id") != "%77" {
 		t.Fatalf("the hint addressed to another peer must stay queued, got %#v", left)
 	}
 }
@@ -627,7 +627,7 @@ func TestRegisterDropsADeadPaneInsteadOfRetryingIt(t *testing.T) {
 	var bodies []map[string]any
 	daemon := paneCheckingDaemon(t, "%91", &bodies)
 	stubTmuxPlacement(t, tmuxPlacement{})
-	p := &threadPeer{bridge: &Bridge{daemonHTTP: daemon.URL}, id: "thread-1", cwd: t.TempDir(), circle: "mesh", role: "agent", peerID: "repow-stable", hintedPane: "%91", tmux: map[string]any{"pane_id": "%91"}}
+	p := &threadPeer{bridge: &Bridge{daemonHTTP: daemon.URL}, id: "thread-1", cwd: t.TempDir(), circle: "mesh", role: "agent", peerID: "repow-stable", hintedPane: "%91", hintedServer: "/tmp/tmux-1/default", tmux: map[string]any{"pane_id": "%91"}}
 
 	if err := p.register(context.Background()); err == nil {
 		t.Fatal("the first attempt with the dead pane must fail")
@@ -635,8 +635,8 @@ func TestRegisterDropsADeadPaneInsteadOfRetryingIt(t *testing.T) {
 	if err := p.register(context.Background()); err != nil {
 		t.Fatalf("second attempt: %v", err)
 	}
-	if len(bodies) != 2 || bodies[1]["pane_id"] != nil {
-		t.Fatalf("registrations = %#v, want the retry without a pane", bodies)
+	if len(bodies) != 2 || bodies[1]["pane_id"] != nil || bodies[1]["tmux_socket"] != nil {
+		t.Fatalf("registrations = %#v, want the retry without a pane or its server", bodies)
 	}
 	if evidence := registeredTmuxEvidence(bodies[1]); evidence != nil {
 		t.Fatalf("the retry still carries the dead pane's tmux_evidence %#v", evidence)
@@ -1122,5 +1122,173 @@ func TestTurnReport(t *testing.T) {
 	}
 	if got := turnReport(false); got["status"] != "online" || got["turn_state"] != "idle" {
 		t.Fatalf("idle = %v", got)
+	}
+}
+
+// A spawn hint names its place's server (a rex endpoint here), and the
+// bridge registers the place on it: destructive proof finds a place only on
+// a known server.
+func TestRegisterNamesTheHintedPlacesServer(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	cwd := t.TempDir()
+	const block, server = "block:01a27fb9-8a0b-7afc-9340-08e7336abbac", "unix:///run/rex/server.sock"
+	writeRestartHint(t, cwd, "repow-stable", block, server)
+	var bodies []map[string]any
+	daemon := paneCheckingDaemon(t, "%91", &bodies)
+	stubTmuxPlacement(t, tmuxPlacement{})
+	p := &threadPeer{bridge: &Bridge{daemonHTTP: daemon.URL}, id: "thread-1", cwd: cwd, circle: "mesh", role: "agent", peerID: "repow-stable"}
+	if err := p.register(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(bodies) != 1 || bodies[0]["pane_id"] != block || bodies[0]["tmux_socket"] != server {
+		t.Fatalf("registrations = %#v, want the block on its server", bodies)
+	}
+}
+
+// writeSpawnHint queues a fresh spawn's hint (no peer id) for pane on server.
+func writeSpawnHint(t *testing.T, cwd, pane, circle string, server ...string) {
+	t.Helper()
+	abs, _ := filepath.EvalSymlinks(cwd) // the daemon keys hints by the resolved path
+	sum := sha256.Sum256([]byte(abs + "::codex"))
+	target := filepath.Join(os.Getenv("HOME"), ".cache", "repowire", "spawn-hints", hex.EncodeToString(sum[:])[:16]+".json")
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var queue []map[string]any
+	if raw, err := os.ReadFile(target); err == nil {
+		_ = json.Unmarshal(raw, &queue)
+	}
+	raw, _ := json.Marshal(append(queue, map[string]any{
+		"path": abs, "backend": "codex", "circle": circle, "pane_id": pane, "pending_first_turn": true, "ts": float64(time.Now().Unix()),
+		"tmux_socket": strings.Join(server, ""),
+	}))
+	if err := os.WriteFile(target, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// discoveredThread runs addThread on a bridge whose context is already over,
+// so the thread's mesh loop ends at once and only discovery is observed.
+func discoveredThread(t *testing.T, id, cwd string) *threadPeer {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	b := &Bridge{ctx: ctx, pending: map[int64]chan rpcReply{}, threads: map[string]*threadPeer{}}
+	b.addThread(map[string]any{"id": id, "cwd": cwd, "threadSource": "user"}, false)
+	p := b.thread(id)
+	if p == nil {
+		t.Fatalf("thread %s was not discovered", id)
+	}
+	return p
+}
+
+// #1531: two spawns into one path within the hints' lifetime. The first
+// spawn's pane is gone; the thread in the second spawn's pane takes that
+// pane's hint, so it registers from its pane and its opening message (held by
+// pane) reaches it. Before, it took the oldest hint, whose pane the daemon
+// refused, and registered with no pane at all.
+func TestADiscoveredThreadTakesItsOwnPanesSpawnHint(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	cwd := t.TempDir()
+	writeSpawnHint(t, cwd, "%22", "first", "/tmp/tmux-1/default")
+	writeSpawnHint(t, cwd, "%24", "second", "/tmp/tmux-1/default")
+	stubTmuxPlacement(t, tmuxPlacement{circle: "tmux-circle", source: "tmux", session: "1", windowID: "@9", paneID: "%24", panePID: 4242})
+
+	p := discoveredThread(t, "thread-rexmux", cwd)
+	p.mu.Lock()
+	pane, server, circle, source := p.hintedPane, p.hintedServer, p.circle, p.circleSrc
+	p.mu.Unlock()
+	if pane != "%24" || circle != "second" || source != "spawn_hint" {
+		t.Fatalf("pane %q circle %q (%s), want %%24 from its own spawn's hint", pane, circle, source)
+	}
+	if server != "" {
+		t.Fatalf("a tmux pane registers on server %q; it names none until #1497", server)
+	}
+	if left := hooks.ConsumeSpawnHint(cwd, "codex", proto.Pane{ID: "%22"}); stringValue(left, "circle") != "first" {
+		t.Fatalf("the other spawn's hint must stay queued, got %#v", left)
+	}
+}
+
+// A thread already on the mesh without its pane (the incident's, whose
+// opening message was then resent by hand) is found again by its birth
+// certificate and never takes its pane's hint, so the held copy is not
+// delivered late on top of the hand-sent one: it expires and is dropped
+// loudly, as the spawner was told.
+func TestARegisteredThreadNeverTakesAHintLater(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	cwd := t.TempDir()
+	if err := hooks.WriteRuntimeIdentity("codex", "thread-resent", map[string]any{"birth_certificate": map[string]any{
+		"runtime_session_id": "thread-resent", "peer_id": "repow-0-9ffc5037", "expires_at": time.Now().Add(time.Hour).Format(time.RFC3339Nano),
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	writeSpawnHint(t, cwd, "%24", "second")
+	stubTmuxPlacement(t, tmuxPlacement{circle: "tmux-circle", source: "tmux", session: "1", windowID: "@9", paneID: "%24", panePID: 4242})
+
+	p := discoveredThread(t, "thread-resent", cwd)
+	p.mu.Lock()
+	pane := p.hintedPane
+	p.mu.Unlock()
+	if pane != "" {
+		t.Fatalf("a registered thread took pane %q from a hint", pane)
+	}
+	if left := hooks.ConsumeSpawnHint(cwd, "codex", proto.Pane{ID: "%24"}); stringValue(left, "circle") != "second" {
+		t.Fatalf("the hint must stay queued, got %#v", left)
+	}
+}
+
+// A Codex TUI already open in a tmux pane of the project makes the scan find
+// that pane, but the thread is a rex spawn's: it still takes the block's
+// hint, which the scan cannot see, and registers the block on its server.
+func TestADiscoveredThreadTakesARexHintTheScanCannotSee(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	cwd := t.TempDir()
+	const block, rex = "block:01a27fb9-8a0b-7afc-9340-08e7336abbac", "unix:///run/rex/server.sock"
+	writeSpawnHint(t, cwd, block, "rex-circle", rex)
+	stubTmuxPlacement(t, tmuxPlacement{circle: "tmux-circle", source: "tmux", session: "1", windowID: "@9", paneID: "%40", panePID: 4242})
+
+	p := discoveredThread(t, "thread-in-block", cwd)
+	p.mu.Lock()
+	pane, server, circle := p.hintedPane, p.hintedServer, p.circle
+	p.mu.Unlock()
+	if pane != block || server != rex || circle != "rex-circle" {
+		t.Fatalf("pane %q on %q circle %q, want the block on its server", pane, server, circle)
+	}
+}
+
+// A registration refused because rex (or tmux) did not answer for the hinted
+// block is retryable: the thread keeps its placement and the retry registers
+// into the same block, so an unanswered probe never drops the thread's circle
+// and proof (#1500). Only pane_not_live, rex saying the block is gone, drops
+// it.
+func TestRegisterKeepsARexBlockItsServerDidNotAnswerFor(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	const block, server = "block:01a27fb9-8a0b-7afc-9340-08e7336abbac", "unix:///run/rex/server.sock"
+	var bodies []map[string]any
+	answered := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		bodies = append(bodies, body)
+		if !answered {
+			answered = true
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"detail":"pane-backed runtime registration rejected: tmux_unavailable: tmux did not answer (request timed out); nothing was decided about the pane. Retry once tmux answers."}`))
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"peer_id": "repow-stable", "display_name": "repo-codex", "circle": "mesh", "role": "agent"})
+	}))
+	t.Cleanup(srv.Close)
+	stubTmuxPlacement(t, tmuxPlacement{})
+	p := &threadPeer{bridge: &Bridge{daemonHTTP: srv.URL}, id: "thread-1", cwd: t.TempDir(), circle: "mesh", role: "agent", peerID: "repow-stable", hintedPane: block, hintedServer: server, tmux: map[string]any{"pane_id": block}}
+
+	if err := p.register(context.Background()); err == nil {
+		t.Fatal("the unanswered attempt must fail")
+	}
+	if err := p.register(context.Background()); err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	if len(bodies) != 2 || bodies[1]["pane_id"] != block || bodies[1]["tmux_socket"] != server {
+		t.Fatalf("registrations = %#v, want the retry in the same block on its server", bodies)
 	}
 }

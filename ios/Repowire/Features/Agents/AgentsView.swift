@@ -130,6 +130,7 @@ struct AgentsView: View {
                 }
             }
             .listStyle(.sidebar)
+            .accessibilityIdentifier("list.agents")
             .sensoryFeedback(.selection, trigger: collapsedStorage)
             .pageBackground()
             .searchable(text: $query, prompt: "Agents and circles")

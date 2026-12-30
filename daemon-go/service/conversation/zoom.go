@@ -89,6 +89,10 @@ var traceLabels = map[string]string{
 	"send_failed": "not delivered", "not_delivered": "not delivered", "undelivered": "not delivered", "route_failed": "not delivered",
 	"no_connection": "not delivered", "injection_failed": "not delivered", "delivery_parked": "not delivered",
 	"uncertain": "not delivered", "restore_failed": "not delivered", "pending_reply_lost": "not delivered",
+	// A queued copy that left the queue unread (#1438). A drop is one only
+	// when recorded failed (state.FailedDrop): a move or a close drops the
+	// old holder's copy, and says so itself.
+	"expired": "not delivered", "lost": "not delivered",
 	"delegated": "handed to another agent", "reassigned": "reassigned", "nudged": "nudged", "cancelled": "withdrawn",
 }
 
@@ -102,6 +106,9 @@ func Queued(stage string) bool { return traceLabels[stage] == "queued for its ne
 // neither is known; the caller places it by its anchor).
 func TraceItem(t Trace, look Lookup) (Item, bool) {
 	label, shown := traceLabels[t.Stage]
+	if t.Stage == "dropped" && t.Status == "fail" {
+		label, shown = "not delivered", true
+	}
 	if !shown {
 		return Item{}, false
 	}

@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"os"
 	"os/exec"
-	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -14,7 +13,11 @@ import (
 // heldPane stands in for a running ws-hook on pane: it holds the pane's
 // lock, records a live pid (a sleep) as the hook's, and writes metadata
 // naming owner. It returns the stand-in process.
-func heldPane(t *testing.T, pane, owner string) *exec.Cmd {
+//
+// The stand-in runs as "repowire ws-hook" (argv[0]) and is recorded as
+// "<pid> <start time> <socket>", so it is what liveHookPID proves (#1399).
+func heldPane(t *testing.T, id, owner string) *exec.Cmd {
+	pane := testPane(id)
 	t.Helper()
 	t.Setenv("HOME", t.TempDir())
 	lock, err := os.OpenFile(wsHookPath(pane, ".lock"), os.O_CREATE|os.O_RDWR, 0o600)
@@ -25,15 +28,12 @@ func heldPane(t *testing.T, pane, owner string) *exec.Cmd {
 	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		t.Fatal(err)
 	}
-	hook := exec.Command("sleep", "30")
-	if err := hook.Start(); err != nil {
+	hook := fakeWSHook(t)
+	if err := writeHookPID(pane, hook.Process.Pid); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = hook.Process.Kill(); _, _ = hook.Process.Wait() })
-	if err := os.WriteFile(wsHookPath(pane, ".pid"), []byte(strconv.Itoa(hook.Process.Pid)), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	raw, _ := json.Marshal(map[string]any{"peer_id": owner, "cwd": "/work/a", "display_name": "a", "backend": "claude-code"})
+	raw, _ := json.Marshal(map[string]any{"peer_id": owner, "cwd": "/work/a", "display_name": "a", "backend": "claude-code",
+		"tmux_socket": pane.Socket, "pane_id": pane.ID})
 	if err := os.WriteFile(WSHookMetaPath(pane), raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -57,7 +57,7 @@ func exited(hook *exec.Cmd) bool {
 // the last word on whose it is.
 func TestReconcileLeavesAnotherPeersHookRunning(t *testing.T) {
 	hook := heldPane(t, "%91", "repow-other")
-	_, err := ReplaceWSHook("%91", "repow-me", "me", "claude-code", "/work/a", 0)
+	_, err := ReplaceWSHook(testPane("%91"), "repow-me", "me", "claude-code", "/work/a", 0, "")
 	if err == nil || !strings.Contains(err.Error(), `recorded for peer "repow-other"`) {
 		t.Fatalf("reconcile over another peer's hook = %v", err)
 	}
@@ -72,7 +72,7 @@ func TestReconcileStopsThisPeersHook(t *testing.T) {
 	hook := heldPane(t, "%92", "repow-me")
 	// The test itself keeps the lock, so the replacement never starts:
 	// only the stop is under test here.
-	_, _ = ReplaceWSHook("%92", "repow-me", "me", "claude-code", "/work/a", 0)
+	_, _ = ReplaceWSHook(testPane("%92"), "repow-me", "me", "claude-code", "/work/a", 0, "")
 	if !exited(hook) {
 		t.Fatal("this peer's hook was not stopped")
 	}
@@ -82,7 +82,7 @@ func TestReconcileStopsThisPeersHook(t *testing.T) {
 // names a stale peer id, which is what HOOK_PEERID_MISMATCH asks it to fix.
 func TestRepairStillReplacesAMismatchedHook(t *testing.T) {
 	hook := heldPane(t, "%93", "repow-stale")
-	_, _ = ReconcileWSHook("%93", "repow-me", "me", "claude-code", "/work/a", 0)
+	_, _ = ReconcileWSHook(testPane("%93"), "repow-me", "me", "claude-code", "/work/a", 0, "")
 	if !exited(hook) {
 		t.Fatal("the repair left the stale hook running")
 	}
@@ -99,5 +99,24 @@ func TestConnectFrameCarriesTheBuild(t *testing.T) {
 	Build = "0.23.8"
 	if f := wsConnectFrame("a", "1", "claude-code", "/w", "%1", "tmux"); f["hook_build"] != "0.23.8" || f["hook_version"] != hookVersion {
 		t.Fatalf("connect frame = %+v", f)
+	}
+}
+
+// The ws-hook names its agent's runtime session from the pane's metadata,
+// only while that metadata is its own agent's (#1550).
+func TestTheWSHookNamesItsAgentsSession(t *testing.T) {
+	hookTestEnvironment(t)
+	pane := testPane("%94")
+	_ = writeMetadata(pane, map[string]any{"peer_id": "repow-me", "hook_session_id": "s-1", "agent_pid": 41, sessionAgentPIDKey: 41})
+	if got := agentRuntimeSession(pane, 41); got != "s-1" {
+		t.Fatalf("own agent: %q", got)
+	}
+	// A reconnect relabels agent_pid; the session stays its own process's.
+	_ = writeMetadata(pane, map[string]any{"peer_id": "repow-me", "hook_session_id": "s-1", "agent_pid": 42, sessionAgentPIDKey: 41})
+	if got := agentRuntimeSession(pane, 42); got != "" {
+		t.Fatalf("a relabelled agent_pid gave %q", got)
+	}
+	if got := agentRuntimeSession(pane, 42); got != "" {
+		t.Fatalf("another agent's metadata gave %q", got)
 	}
 }

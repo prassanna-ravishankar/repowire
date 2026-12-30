@@ -3,7 +3,10 @@ package state
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"fmt"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -358,5 +361,384 @@ func TestQueueRecordsEachTracedNotifyOutcome(t *testing.T) {
 	}
 	if stage, _, _ := last("n-untraced"); stage != "" {
 		t.Errorf("an untraced row got stage %q", stage)
+	}
+}
+
+// Two workers taking one peer's head row at once (DrainDeliveries with one)
+// never share a row and never skip one: every row is taken exactly once, and
+// each worker sees its own rows in queue order (#1433). Rows queued within
+// one timestamp keep insertion order.
+func TestTwoTakersShareOnePeersInboxExactlyOnce(t *testing.T) {
+	s := newQDStore(t)
+	ctx := context.Background()
+	now := time.Now()
+	const n = 60
+	for i := 0; i < n; i++ {
+		if _, err := s.AppendDelivery(ctx, QueuedDelivery{PeerID: "p1", Kind: DeliveryNotify, FromPeerName: "a", ToPeerName: "p1", Text: fmt.Sprintf("%03d", i)}, 3600, n, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var mu sync.Mutex
+	seen := map[string]int{}
+	var wg sync.WaitGroup
+	for w := 0; w < 2; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			last := ""
+			for {
+				rows, err := s.DrainDeliveries(ctx, "p1", 1, now)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				if len(rows) == 0 {
+					return
+				}
+				if rows[0].Text <= last {
+					t.Errorf("took %s after %s", rows[0].Text, last)
+				}
+				last = rows[0].Text
+				mu.Lock()
+				seen[last]++
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+	for i := 0; i < n; i++ {
+		if k := fmt.Sprintf("%03d", i); seen[k] != 1 {
+			t.Fatalf("row %s taken %d times", k, seen[k])
+		}
+	}
+}
+
+// AppendDelivery refuses a row past the cap rather than drop the oldest.
+func TestAppendDeliveryRefusesAtTheCap(t *testing.T) {
+	s := newQDStore(t)
+	ctx := context.Background()
+	for i := 0; i < 2; i++ {
+		if _, err := s.AppendDelivery(ctx, QueuedDelivery{PeerID: "p1", Kind: DeliveryNotify, FromPeerName: "a", ToPeerName: "p1", Text: fmt.Sprint(i)}, 3600, 2, time.Time{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.AppendDelivery(ctx, QueuedDelivery{PeerID: "p1", Kind: DeliveryNotify, FromPeerName: "a", ToPeerName: "p1", Text: "2"}, 3600, 2, time.Time{}); !errors.Is(err, ErrInboxFull) {
+		t.Fatalf("past the cap: %v", err)
+	}
+	rows, _ := s.ListDeliveries(ctx, "p1", 10, time.Time{})
+	if len(rows) != 2 || rows[0].Text != "0" {
+		t.Fatalf("rows %+v, want the first two kept", rows)
+	}
+}
+
+// A claim holds the head in place for one taker (#1433 review): another
+// token finds it busy, its own token gets it again, a release by the next
+// taker gives it back first in line, and an expiry sweep stands even when
+// nothing is claimed.
+func TestClaimsHoldTheHeadInPlace(t *testing.T) {
+	s := newQDStore(t)
+	ctx := context.Background()
+	now := time.Now()
+	for _, text := range []string{"a", "b"} {
+		if _, err := s.AppendDelivery(ctx, QueuedDelivery{PeerID: "p1", Kind: DeliveryNotify, FromPeerName: "x", ToPeerName: "p1", Text: text}, 3600, 10, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	claim := func(token string) string {
+		t.Helper()
+		d, err := s.ClaimDelivery(ctx, "p1", token, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d == nil {
+			return ""
+		}
+		return d.Text
+	}
+	if got := claim("t1"); got != "a" {
+		t.Fatalf("t1 took %q", got)
+	}
+	if got := claim("t2"); got != "" {
+		t.Fatalf("t2 took %q from under t1's claim", got)
+	}
+	if got := claim("t1"); got != "a" {
+		t.Fatalf("t1 again took %q, want its own claim", got)
+	}
+	if n, err := s.ReleaseStaleClaims(ctx, "p1", "t2"); err != nil || n != 1 {
+		t.Fatalf("release stale: %d %v", n, err)
+	}
+	if got := claim("t2"); got != "a" {
+		t.Fatalf("after taking over t2 took %q, want a first", got)
+	}
+	if err := s.ReleaseClaim(ctx, "missing", "t2"); err != nil {
+		t.Fatal(err)
+	}
+	rows, _ := s.ListDeliveries(ctx, "p1", 5, now)
+	if err := s.ReleaseClaim(ctx, rows[0].DeliveryID, "t1"); err != nil {
+		t.Fatal(err)
+	}
+	if got := claim("t3"); got != "" {
+		t.Fatalf("a release by a token that does not hold it freed %q", got)
+	}
+	if err := s.ReleaseClaim(ctx, rows[0].DeliveryID, "t2"); err != nil {
+		t.Fatal(err)
+	}
+	if got := claim("t3"); got != "a" {
+		t.Fatalf("after its release t3 took %q, want a", got)
+	}
+	// Two takers racing for one head: exactly one gets it.
+	for i := 0; i < 20; i++ {
+		if _, err := s.DeleteDeliveriesForPeer(ctx, "p2"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.AppendDelivery(ctx, QueuedDelivery{PeerID: "p2", Kind: DeliveryNotify, FromPeerName: "x", ToPeerName: "p2", Text: "one"}, 3600, 10, now); err != nil {
+			t.Fatal(err)
+		}
+		var got [2]*QueuedDelivery
+		var wg sync.WaitGroup
+		for w := range got {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				d, err := s.ClaimDelivery(ctx, "p2", fmt.Sprintf("w%d", w), now)
+				if err != nil {
+					t.Error(err)
+				}
+				got[w] = d
+			}()
+		}
+		wg.Wait()
+		if (got[0] == nil) == (got[1] == nil) {
+			t.Fatalf("race %d: %+v %+v, want exactly one taker", i, got[0], got[1])
+		}
+	}
+	// Past its ttl, a row is swept as expired though nothing was claimed.
+	later := now.Add(2 * time.Hour)
+	if got, err := s.ClaimDelivery(ctx, "p1", "t9", later); err != nil || got != nil {
+		t.Fatalf("claim after expiry: %+v %v", got, err)
+	}
+	if rows, _ := s.ListDeliveries(ctx, "p1", 5, now); len(rows) != 0 {
+		t.Fatalf("expired rows %+v, want the sweep committed", rows)
+	}
+}
+
+// The expiry sweep spares a row claimed for a handoff in progress, and
+// sweeps it once the claim is older than its grace (#1433 review).
+func TestTheExpirySweepSparesAFreshClaim(t *testing.T) {
+	s := newQDStore(t)
+	ctx := context.Background()
+	now := time.Now()
+	if _, err := s.AppendDelivery(ctx, QueuedDelivery{PeerID: "p1", Kind: DeliveryNotify, FromPeerName: "x", ToPeerName: "p1", Text: "a"}, 60, 10, now); err != nil {
+		t.Fatal(err)
+	}
+	if d, err := s.ClaimDelivery(ctx, "p1", "t1", now.Add(59*time.Second)); err != nil || d == nil {
+		t.Fatalf("claim: %+v %v", d, err)
+	}
+	past := now.Add(2 * time.Minute) // expired, the claim a minute old
+	if _, err := s.DrainDeliveries(ctx, "other", 1, past); err != nil {
+		t.Fatal(err)
+	}
+	if n, _ := s.db.QueryContext(ctx, `SELECT 1 FROM queued_deliveries WHERE peer_id = 'p1'`); n != nil {
+		has := n.Next()
+		_ = n.Close()
+		if !has {
+			t.Fatal("a row claimed for a handoff was swept under it")
+		}
+	}
+	if _, err := s.DrainDeliveries(ctx, "other", 1, now.Add(15*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	rows, _ := s.db.QueryContext(ctx, `SELECT 1 FROM queued_deliveries WHERE peer_id = 'p1'`)
+	has := rows.Next()
+	_ = rows.Close()
+	if has {
+		t.Fatal("a claim past its grace kept its expired row")
+	}
+}
+
+// A claim takes the inbox's head in insertion order: a send whose
+// timestamp was taken before another's commit never jumps it (#1433
+// review).
+func TestAClaimTakesTheHeadInInsertionOrder(t *testing.T) {
+	s := newQDStore(t)
+	ctx := context.Background()
+	now := time.Now()
+	if _, err := s.AppendDelivery(ctx, QueuedDelivery{PeerID: "p1", Kind: DeliveryNotify, FromPeerName: "x", ToPeerName: "p1", Text: "committed first"}, 60, 10, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AppendDelivery(ctx, QueuedDelivery{PeerID: "p1", Kind: DeliveryNotify, FromPeerName: "x", ToPeerName: "p1", Text: "stamped earlier"}, 60, 10, now.Add(-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	d, err := s.ClaimDelivery(ctx, "p1", "t1", now)
+	if err != nil || d == nil || d.Text != "committed first" {
+		t.Fatalf("claimed %+v %v", d, err)
+	}
+}
+
+// An ask's queued copy records how it left the queue under the ask's
+// correlation id, naming the holder it was for, whether or not the ask was
+// traced before (a scheduled ask is not), as a traced notify's does under
+// its delivery id. A row that left the queue undelivered no longer reads as
+// waiting (#1438).
+func TestQueueRecordsEachTracedAskOutcomeUnderItsCorrelationID(t *testing.T) {
+	ctx := context.Background()
+	s, err := NewStore(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	now := time.Now().UTC()
+	enqueue := func(cid, id, peer string, kind DeliveryKind, traced bool, ttl float64, max int, at time.Time) {
+		t.Helper()
+		trace := id
+		if kind == DeliveryAsk {
+			trace = cid
+		}
+		if traced {
+			if err := s.RecordTrace(ctx, trace, string(kind), "pending", "", trace, peer, "repow-a", nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+		d := QueuedDelivery{DeliveryID: id, PeerID: peer, Kind: kind, FromPeerName: "a", ToPeerName: "b", Text: "x"}
+		if kind == DeliveryAsk {
+			d.CorrelationID = &cid
+		}
+		if _, err := s.EnqueueDelivery(ctx, d, ttl, max, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	last := func(trace string) (stage, peer, deliveryID, reason string) {
+		rows, err := s.StagesFor(ctx, trace)
+		if err != nil || len(rows) == 0 {
+			return "", "", "", ""
+		}
+		r := rows[len(rows)-1]
+		reason, _ = r.Detail["reason"].(string)
+		return r.Stage, r.PeerID, r.DeliveryID, reason
+	}
+
+	enqueue("ask-expired", "d-expired", "repow-b", DeliveryAsk, true, 1, 10, now)
+	enqueue("ask-untraced", "d-untraced", "repow-b", DeliveryAsk, false, 1, 10, now)
+	enqueue("", "n-expired", "repow-b", DeliveryNotify, true, 1, 10, now)
+	enqueue("ask-moved", "d-moved", "repow-c", DeliveryAsk, true, 60, 10, now)
+	if _, err := s.DropQueuedForAsk(ctx, "ask-moved", "repow-c", "reassigned"); err != nil {
+		t.Fatal(err)
+	}
+	enqueue("ask-taken", "d-taken", "repow-d", DeliveryAsk, true, 60, 10, now)
+	if _, err := s.DeleteDelivery(ctx, "d-taken"); err != nil {
+		t.Fatal(err)
+	}
+	// Any queue read after the TTL sweeps every peer's expired rows.
+	if _, err := s.DrainDeliveries(ctx, "repow-other", 10, now.Add(2*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+
+	for trace, want := range map[string][4]string{
+		"ask-expired":  {QueueExpired, "repow-b", "d-expired", ""},
+		"ask-untraced": {QueueExpired, "repow-b", "d-untraced", ""},
+		"n-expired":    {QueueExpired, "repow-b", "n-expired", ""},
+		"ask-moved":    {QueueDropped, "repow-c", "d-moved", "reassigned"},
+		"ask-taken":    {QueueDequeued, "repow-d", "d-taken", ""},
+	} {
+		stage, peer, deliveryID, reason := last(trace)
+		if [4]string{stage, peer, deliveryID, reason} != want {
+			t.Errorf("%s last stage = %s/%s/%s/%s, want %v", trace, stage, peer, deliveryID, reason, want)
+		}
+	}
+	if left, _ := s.ListDeliveries(ctx, "repow-b", 10, now); len(left) != 0 {
+		t.Errorf("the sweep left %d rows", len(left))
+	}
+	// The conversation reads why a copy was dropped.
+	traces, err := s.TracesAbout(ctx, "repow-c", nil, 10)
+	reason := ""
+	for _, tr := range traces {
+		if tr.Stage == QueueDropped {
+			reason = tr.Reason
+		}
+	}
+	if err != nil || reason != "reassigned" {
+		t.Errorf("activity traces = %+v %v", traces, err)
+	}
+	settled, err := s.SettledTraces(ctx, []string{"n-expired", "ask-expired", "ask-moved"})
+	if err != nil || !settled["n-expired"] || !settled["ask-expired"] || !settled["ask-moved"] {
+		t.Errorf("settled = %v %v", settled, err)
+	}
+}
+
+// An undelivered copy of an ask whose close is already on its trace reads
+// dropped (ask_settled), never expired: the ask was answered. A copy handed
+// over still reads dequeued. A drain withheld after it committed records its
+// rows dropped under the same traces: every ask's, and only a traced
+// notify's (#1438).
+func TestASettledAsksCopyNeverReadsUndelivered(t *testing.T) {
+	ctx := context.Background()
+	s, err := NewStore(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	now := time.Now().UTC()
+	ask := func(cid, id string) {
+		c := cid
+		if _, err := s.EnqueueDelivery(ctx, QueuedDelivery{DeliveryID: id, PeerID: "repow-b", Kind: DeliveryAsk, CorrelationID: &c, FromPeerName: "a", ToPeerName: "b", Text: "q"}, 1, 10, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, cid := range []string{"ask-answered", "ask-open"} {
+		if err := s.RecordTrace(ctx, cid, "ask", "created", "", cid, "repow-b", "repow-a", nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.RecordTrace(ctx, "ask-answered", "ask", "closed", "", "ask-answered", "repow-b", "repow-a", map[string]any{"close_reason": "answered"}); err != nil {
+		t.Fatal(err)
+	}
+	ask("ask-answered", "d-answered")
+	ask("ask-open", "d-open")
+	if _, err := s.DrainDeliveries(ctx, "repow-other", 10, now.Add(2*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	last := func(cid string) (string, string) {
+		rows, _ := s.StagesFor(ctx, cid)
+		r := rows[len(rows)-1]
+		reason, _ := r.Detail["reason"].(string)
+		if want := map[bool]string{true: "ok", false: "fail"}[r.Stage == QueueDequeued || (r.Stage == QueueDropped && !FailedDrop[reason])]; r.Status != want {
+			t.Errorf("%s %s status = %q, want %q", cid, r.Stage, r.Status, want)
+		}
+		return r.Stage, reason
+	}
+	if stage, reason := last("ask-answered"); stage != QueueDropped || reason != "ask_settled" {
+		t.Errorf("answered ask's copy = %s %s", stage, reason)
+	}
+	if stage, _ := last("ask-open"); stage != QueueExpired {
+		t.Errorf("open ask's copy = %s", stage)
+	}
+	// Handed over stays dequeued even once the ask is closed.
+	ask("ask-answered", "d-taken")
+	if _, err := s.DrainDeliveries(ctx, "repow-b", 10, now); err != nil {
+		t.Fatal(err)
+	}
+	if stage, _ := last("ask-answered"); stage != QueueDequeued {
+		t.Errorf("a taken copy = %s", stage)
+	}
+
+	cid := "ask-open"
+	if err := s.RecordTrace(ctx, "n-traced", "notify", "pending", "", "n-traced", "repow-b", "repow-a", nil); err != nil {
+		t.Fatal(err)
+	}
+	withheld := []QueuedDelivery{
+		{DeliveryID: "d-w1", PeerID: "repow-b", Kind: DeliveryAsk, CorrelationID: &cid},
+		{DeliveryID: "n-traced", PeerID: "repow-b", Kind: DeliveryNotify},
+		{DeliveryID: "n-untraced", PeerID: "repow-b", Kind: DeliveryNotify},
+	}
+	if err := s.RecordDropped(ctx, withheld, "peer_not_addressable"); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"ask-open", "n-traced"} {
+		if stage, reason := last(id); stage != QueueDropped || reason != "peer_not_addressable" {
+			t.Errorf("%s = %s %s", id, stage, reason)
+		}
+	}
+	if rows, _ := s.StagesFor(ctx, "n-untraced"); len(rows) != 0 {
+		t.Errorf("an untraced notify got %+v", rows)
 	}
 }

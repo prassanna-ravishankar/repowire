@@ -2,6 +2,7 @@ package peer
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"maps"
@@ -92,8 +93,14 @@ type AllocateParams struct {
 	Machine       string
 	Role          proto.PeerRole
 	ClaimedPeerID *proto.PeerID
-	Metadata      map[string]any
-	AgentPID      *int
+	// FreshPeerID mints a new id and takes nothing back: no pid holder, no
+	// session binding, no offline peer or mapping on the name tuple. For a
+	// registrant whose identity was decided before it got here (an agy
+	// adoption, always a new peer): reclaim would hand it an unrelated or
+	// former peer's id and mail. Not with ClaimedPeerID.
+	FreshPeerID bool
+	Metadata    map[string]any
+	AgentPID    *int
 	// TurnState, when supplied, is applied to the peer on both fresh registration
 	// and same-id reconnect (parity with the Python initial turn_state). nil leaves
 	// the peer's turn_state untouched on reconnect / zero on fresh.
@@ -142,6 +149,10 @@ var ErrReservedPeerID = fmt.Errorf("peer: remote: peer ids name peers on other m
 // (mapped to 409) so the hook leaves the incumbent untouched.
 var ErrPaneHijackRejected = fmt.Errorf("peer: pane claim rejected (direct-child hijack)")
 
+// ErrSupersededSocket is returned for a status report whose socket a newer one
+// has replaced.
+var ErrSupersededSocket = errors.New("peer: status from a superseded socket")
+
 // peerState pairs the wire-facing proto.Peer with its authoritative lifecycle
 // state. The FSM state is the source of truth; proto.Peer.Status is a projection
 // kept in lockstep via Apply -> ToStatus, never assigned independently.
@@ -151,6 +162,9 @@ type peerState struct {
 	// attaching: registered by a WebSocket connect whose socket is not
 	// attached yet, so lazy repair must not read the missing socket as a ghost.
 	attaching bool
+	// socketGen is the generation of the newest socket attached to the peer
+	// (0: none), so a report from an older one is refused (#1371).
+	socketGen uint64
 	// derivedDescription: the description was derived (from the spawn task
 	// or the runtime's own title), not set by the agent or the human, so a
 	// newer derived one replaces it. Live only: after a restart a derived
@@ -327,7 +341,13 @@ func (r *Registry) allocateAndRegister(ctx context.Context, params AllocateParam
 		r.noteLocked(stepRetirementGuard, "refused", *params.ClaimedPeerID, "reserved_remote_peer_id")
 		return "", "", ErrReservedPeerID
 	}
-	holder := r.liveRuntimeHolderLocked(params, claimPath)
+	if params.FreshPeerID && params.ClaimedPeerID != nil {
+		return "", "", fmt.Errorf("register: a fresh peer id cannot also claim %s", *params.ClaimedPeerID)
+	}
+	var holder *peerState
+	if !params.FreshPeerID {
+		holder = r.liveRuntimeHolderLocked(params, claimPath)
+	}
 
 	// (a) Retirement guard. A claim naming a retired peer_id is an orphan ws-hook
 	// reconnect unless it proves a live agent or presents a daemon-validated
@@ -443,7 +463,9 @@ func (r *Registry) allocateAndRegister(ctx context.Context, params AllocateParam
 	// it. Checked before the name tuple, which cannot tell two sessions in one
 	// workspace apart. A soft retirement is lifted: the binding matches the
 	// same backend/session/path facts a birth certificate certifies.
-	if id == "" {
+	if id == "" && params.FreshPeerID {
+		r.noteLocked(stepSessionBinding, "skipped", "", "fresh_peer_id")
+	} else if id == "" {
 		bound, why := r.sessionBoundPeerLocked(ctx, params, claimPath)
 		switch {
 		case bound == "":
@@ -466,7 +488,7 @@ func (r *Registry) allocateAndRegister(ctx context.Context, params AllocateParam
 	// PeerRegistry._find_or_allocate_mapping, plus a uniqueness rule: several
 	// candidates are ambiguous, and the registrant gets a fresh id.
 	var ambiguous []proto.PeerID
-	if id == "" {
+	if id == "" && !params.FreshPeerID {
 		id, ambiguous = r.reclaimByTupleLocked(ctx, params, displayName, claimPath)
 	}
 
@@ -1398,18 +1420,23 @@ func (r *Registry) markOffline(ctx context.Context, id proto.PeerID, terminal bo
 // target PeerStatus; we translate it to the matching lifecycle event so illegal
 // moves still fail loud.
 func (r *Registry) UpdateStatus(ctx context.Context, id proto.PeerID, status proto.PeerStatus) error {
-	_, err := r.updateStatus(ctx, id, status)
+	_, err := r.updateStatus(ctx, id, 0, status)
 	return err
 }
 
 // updateStatus applies a status and records peer_status, carrying the peer's
-// turn state, reporting whether it recorded one.
-func (r *Registry) updateStatus(ctx context.Context, id proto.PeerID, status proto.PeerStatus) (bool, error) {
+// turn state, reporting whether it recorded one. gen is as in
+// ReportSocketStatus.
+func (r *Registry) updateStatus(ctx context.Context, id proto.PeerID, gen uint64, status proto.PeerStatus) (bool, error) {
 	r.mu.Lock()
 	ps, ok := r.peers[id]
 	if !ok {
 		r.mu.Unlock()
 		return false, nil
+	}
+	if ps.superseded(gen) {
+		r.mu.Unlock()
+		return false, ErrSupersededSocket
 	}
 	event, ok := statusToEvent(status)
 	if !ok {
@@ -1437,13 +1464,21 @@ func (r *Registry) updateStatus(ctx context.Context, id proto.PeerID, status pro
 
 // SocketAttached ends the attaching window AllocateAndRegister opened for a
 // WebSocket connect: the socket is live now, so lazy repair judges the peer
-// by it again.
-func (r *Registry) SocketAttached(id proto.PeerID) {
+// by it again. gen is the socket's generation; from here on ReportSocketStatus
+// refuses a report from an older one.
+func (r *Registry) SocketAttached(id proto.PeerID, gen uint64) {
 	r.mu.Lock()
 	if ps, ok := r.peers[id]; ok {
 		ps.attaching = false
+		ps.socketGen = max(ps.socketGen, gen) // two connects may get here out of order
 	}
 	r.mu.Unlock()
+}
+
+// superseded reports whether a newer socket than the one of generation gen is
+// attached. A report that came from no socket has generation 0 and never is.
+func (ps *peerState) superseded(gen uint64) bool {
+	return gen != 0 && gen < ps.socketGen
 }
 
 // Attaching reports whether a WebSocket connect registered the peer and has
@@ -1473,17 +1508,27 @@ func statusToEvent(status proto.PeerStatus) (LifecycleEvent, bool) {
 // UpdateTurnState updates per-turn progress (orthogonal to lifecycle status)
 // and reports whether it changed. It records no event; ReportStatus does.
 func (r *Registry) UpdateTurnState(ctx context.Context, id proto.PeerID, ts proto.TurnState) bool {
+	changed, _ := r.updateTurnState(id, 0, ts)
+	return changed
+}
+
+// updateTurnState is UpdateTurnState for a report from the socket of
+// generation gen, as in ReportSocketStatus.
+func (r *Registry) updateTurnState(id proto.PeerID, gen uint64, ts proto.TurnState) (bool, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	ps, ok := r.peers[id]
 	if !ok {
-		return false
+		return false, nil
+	}
+	if ps.superseded(gen) {
+		return false, ErrSupersededSocket
 	}
 	changed := ps.peer.TurnState != ts
 	ps.peer.TurnState = ts
 	now := time.Now().UTC()
 	ps.peer.LastSeen = &now
-	return changed
+	return changed, nil
 }
 
 // ReportStatus applies a runtime's report (a session update or a status
@@ -1492,9 +1537,24 @@ func (r *Registry) UpdateTurnState(ctx context.Context, id proto.PeerID, ts prot
 // rereading every peer). A turn state that changed with no status records one
 // too, with the status the peer has.
 func (r *Registry) ReportStatus(ctx context.Context, id proto.PeerID, status *proto.PeerStatus, ts *proto.TurnState) error {
-	turnChanged := ts != nil && r.UpdateTurnState(ctx, id, *ts)
+	return r.ReportSocketStatus(ctx, id, 0, status, ts)
+}
+
+// ReportSocketStatus is ReportStatus for a report read from the peer's socket
+// of generation gen (0: not from a socket). Once a newer socket is attached it
+// changes nothing and returns ErrSupersededSocket. That is checked under the
+// lock of each write, so a stale report cannot land on top of what the
+// replacement reported (#1371).
+func (r *Registry) ReportSocketStatus(ctx context.Context, id proto.PeerID, gen uint64, status *proto.PeerStatus, ts *proto.TurnState) error {
+	turnChanged := false
+	if ts != nil {
+		var err error
+		if turnChanged, err = r.updateTurnState(id, gen, *ts); err != nil {
+			return err
+		}
+	}
 	if status != nil {
-		recorded, err := r.updateStatus(ctx, id, *status)
+		recorded, err := r.updateStatus(ctx, id, gen, *status)
 		if err != nil || recorded {
 			return err
 		}
@@ -1588,6 +1648,16 @@ func (r *Registry) UpdateDisplayName(ctx context.Context, id proto.PeerID, name 
 // reported, so a report that did not change is not re-derived.
 const nativeNameKey = "native_name"
 
+// NativeName is the session name the peer's runtime last reported, as
+// written, or "" when it reported none. The display name is derived from it.
+func NativeName(p *proto.Peer) string {
+	if p == nil || p.Metadata == nil {
+		return ""
+	}
+	name, _ := p.Metadata[nativeNameKey].(string)
+	return name
+}
+
 // humanSurfaceNames are the addresses agents are told speak for the human
 // (@dashboard, @telegram, @slack). No peer is renamed to one of them, nor to
 // "human" or the human peer's own name (see reservedNameLocked), so an agent
@@ -1629,10 +1699,19 @@ func (r *Registry) ApplyNativeName(ctx context.Context, id proto.PeerID, native 
 		ps.peer.Metadata = map[string]any{}
 	}
 	ps.peer.Metadata[nativeNameKey] = native
+	was := ps.peer.DisplayName
 	base := NormalizeDisplayName(native)
 	name := base
 	for suffix := 2; !r.renameLocked(ctx, ps, name); suffix++ {
 		name = proto.DisplayName(fmt.Sprintf("%s-%d", base, suffix))
+	}
+	if name == was {
+		// The address stayed, so renameLocked said nothing, yet the label a
+		// person reads comes from the native name and has changed ("Fix the
+		// login flow" to "Fix: the login flow"). Open rosters refresh on
+		// peer_updated.
+		r.appendEvent(ctx, Event{Type: "peer_updated", Timestamp: time.Now().UTC(), PeerID: id, PeerName: name, SessionID: id,
+			Payload: map[string]any{"native_name": native}})
 	}
 	return name, true
 }
@@ -1864,9 +1943,9 @@ func (r *Registry) demoteDisconnected(ctx context.Context) {
 
 	// Pane-backed sub-pass: probe runtime evidence off the lock; a pane with no
 	// evidence joins the demote set.
-	evidence := r.runtimeEvidenceIDs(paneCandidates)
+	evidence, unanswered := r.runtimeEvidenceIDs(paneCandidates)
 	paneDead := make(map[proto.PeerID]struct{})
-	for _, p := range paneCandidates {
+	for _, p := range answered(paneCandidates, unanswered) {
 		if _, ok := evidence[p.PeerID]; ok {
 			continue
 		}
@@ -1947,7 +2026,8 @@ func (r *Registry) reapDangling(ctx context.Context) {
 	r.mu.RUnlock()
 
 	r.forgetFreshSpares()
-	evidence := r.runtimeEvidenceIDs(stale)
+	evidence, unanswered := r.runtimeEvidenceIDs(stale)
+	stale = answered(stale, unanswered)
 
 	now := time.Now().UTC()
 	type reaped struct {

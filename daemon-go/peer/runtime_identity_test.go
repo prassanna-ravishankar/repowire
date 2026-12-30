@@ -10,7 +10,7 @@ import (
 
 type runtimeProbeFunc func(*proto.Peer) bool
 
-func (f runtimeProbeFunc) HasRuntimeEvidence(peer *proto.Peer) bool { return f(peer) }
+func (f runtimeProbeFunc) HasRuntimeEvidence(peer *proto.Peer) (bool, error) { return f(peer), nil }
 
 // One Claude process registers twice: first the MCP stdio proxy (pid + pane, no
 // hook session), then SessionStart (pid + pane + hook session). Both must land

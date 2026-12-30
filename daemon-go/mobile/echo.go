@@ -24,6 +24,9 @@ import (
 // echoSend is one of the human's sends as an echo shows it.
 type echoSend struct {
 	ID, Peer, Label, Text, State, Surface string
+	// Warning is the send's delivery caveat (an uncertain cross-machine
+	// delivery: do not resend), "" when there is none (#1435).
+	Warning string
 }
 
 // echoNeeded reports whether a conversation_item event is the human's own
@@ -68,9 +71,17 @@ func surfaceWords(surface string) string {
 	return surface
 }
 
+// echoCaveat marks an echo whose delivery to another machine is uncertain
+// (#1435): short, in the state line, with the full warning in the dashboard.
+const echoCaveat = "⚠️ may not have arrived, don't resend"
+
 // echoHeader is an echo's first line: who wrote it, from where, to whom, and
 // how the send stands.
-func echoHeader(s echoSend) string {
+func echoHeader(s echoSend) string { return echoAddress(s) + echoStateLine(s) }
+
+// echoAddress is the part of an echo's header that never changes: who wrote
+// it, from where, to whom.
+func echoAddress(s echoSend) string {
 	head := "You"
 	if where := surfaceWords(s.Surface); where != "" {
 		head += " (from " + where + ")"
@@ -78,10 +89,20 @@ func echoHeader(s echoSend) string {
 	if s.Label != "" {
 		head += " → " + s.Label
 	}
-	if words := sendStateWords(s.State); words != "" {
-		head += " · " + words
-	}
 	return head
+}
+
+// echoStateLine is the part of an echo's header that follows the send: its
+// state words, then the caveat while its delivery is uncertain.
+func echoStateLine(s echoSend) string {
+	line := ""
+	if words := sendStateWords(s.State); words != "" {
+		line += " · " + words
+	}
+	if s.Warning != "" {
+		line += " · " + echoCaveat
+	}
+	return line
 }
 
 // EchoSend reads one of the human's sends as GET /conversation shows it: the
@@ -106,6 +127,7 @@ func (p *DaemonPeer) EchoSend(ctx context.Context, peer, id string) (echoSend, b
 			firstText(textField(to, "name"), textField(it, "peer_name")), firstNonNil(to["remote"], it["remote"]))
 		return echoSend{
 			ID: id, Peer: peer, Text: textField(it, "text"), State: textField(it, "state"), Surface: textField(it, "surface"), Label: label,
+			Warning: textField(it, "delivery_warning"),
 		}, true
 	}
 	return echoSend{}, false
@@ -129,9 +151,14 @@ func (p *DaemonPeer) RenderedRef(ctx context.Context, id, surface string) string
 	return ""
 }
 
-// RecordRendered records that surface showed item as ref.
-func (p *DaemonPeer) RecordRendered(ctx context.Context, id, surface, ref string) error {
-	resp, err := p.JSON(ctx, http.MethodPost, "/inbox/"+url.PathEscape(id)+"/rendered", map[string]any{"surface": surface, "surface_ref": ref}, nil)
+// RecordRendered records that surface showed item as ref, and as each of
+// more (its other messages there), so a reply to any of them finds it.
+func (p *DaemonPeer) RecordRendered(ctx context.Context, id, surface, ref string, more ...string) error {
+	body := map[string]any{"surface": surface, "surface_ref": ref}
+	if len(more) > 0 {
+		body["surface_refs"] = more
+	}
+	resp, err := p.JSON(ctx, http.MethodPost, "/inbox/"+url.PathEscape(id)+"/rendered", body, nil)
 	if err != nil {
 		return err
 	}

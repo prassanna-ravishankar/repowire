@@ -1,7 +1,10 @@
 # Machines
 
 A machine is where agents run: a daemon connected to the relay. An agent's
-address names it as `name@machine`. Circles are separate. A circle is the
+address names it as `name@machine`. A message header writes the sender as
+`@name@machine` (`@name` for an agent on the same machine), and that form,
+copied as a target, reaches the same agent.
+Circles are separate. A circle is the
 team, and a shared circle spans machines. A machine is where each agent in
 it runs. Design: [rfcs/machines.md](https://github.com/prassanna-ravishankar/repowire/blob/main/rfcs/machines.md).
 
@@ -31,6 +34,15 @@ With the relay off, a daemon lists only itself.
 Each id belongs to one machine. A second install that connects with a
 connected machine's id is refused with `machine_id_taken`. Rename one of the
 hosts to fix it.
+
+Home is its id and its install, so the same holds for home while it is
+offline: another install with home's id is refused with `machine_id_taken`,
+and home and its requests stay where they are. When that install is the
+same machine reinstalled (a wiped `~/.repowire` gives it a new install), run
+`repowire machines home MACHINE_ID` on it, naming itself. That goes over
+HTTP, not the refused connection, and the daemon's next reconnect (within
+30 seconds) is home coming back. The old install, if it ever returns, is
+then the one refused.
 
 ## Home
 
@@ -111,6 +123,13 @@ A cross-machine send whose outcome is not known yet is accepted with a
 `warning`. It was recorded and may have landed, so a retry under the same
 idempotency key returns it instead of sending again, and the human's next
 read of the inbox or conversation settles it.
+A held ask the human forwards to another machine is the same: if the
+agent's connection ended before it confirmed, the ask stays forwarded, is
+not sent again, and the response carries a `warning` not to forward it again.
+During an upgrade, a sending daemon from before this release cannot read
+that caveat. The receiving daemon answers it `502` instead, which an older
+sender already treats as an unknown outcome: it warns, does not resend, and
+settles the ask when it next reads it back.
 
 Trust: another machine's daemon vouches for the human it sends as, under the
 owner trust model of cross-machine circles. The relay carries these requests

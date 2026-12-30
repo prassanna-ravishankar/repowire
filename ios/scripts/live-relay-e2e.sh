@@ -21,7 +21,7 @@ echo "== building daemon into $WORK"
 (cd ../daemon-go && go build -o "$WORK/repowire" .)
 
 echo "== starting isolated relay and daemon"
-HOME="$WORK" "$WORK/repowire" relay start --host 127.0.0.1 --port 18080 > "$WORK/relay.log" 2>&1 & PIDS+=($!)
+HOME="$WORK" "$WORK/repowire" advanced relay start --host 127.0.0.1 --port 18080 > "$WORK/relay.log" 2>&1 & PIDS+=($!)
 sleep 1
 HOME="$WORK" REPOWIRE_CONFIG="$WORK/none.yaml" "$WORK/repowire" serve --addr 127.0.0.1:18377 \
   --relay-enabled --relay-url ws://127.0.0.1:18080 --relay-api-key "$KEY" > "$WORK/daemon.log" 2>&1 & PIDS+=($!)

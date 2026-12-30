@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/repowire/repowire/daemon-go/hooks"
+	"github.com/repowire/repowire/daemon-go/proto"
 )
 
 // Keep this package's fixed-pane fixture in a different owned HOME from hub's.
@@ -24,8 +25,8 @@ func ownedConfirmedPaneMetadataPath(t *testing.T) string {
 	if err != nil || resolved != home {
 		t.Fatalf("owned HOME not resolved: %q %v", resolved, err)
 	}
-	want := filepath.Join(home, ".cache", "repowire", "logs", "ws-hook-29.meta.json")
-	path := hooks.WSHookMetaPath("%29")
+	want := filepath.Join(home, ".cache", "repowire", "logs", "ws-hook-"+proto.PaneToken(LocalPane("%29"))+".meta.json")
+	path := hooks.WSHookMetaPath(LocalPane("%29"))
 	rel, err := filepath.Rel(home, path)
 	if err != nil || path != want || filepath.IsAbs(rel) || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		t.Fatalf("pane metadata escaped owned HOME: path=%q relative=%q err=%v", path, rel, err)
@@ -36,6 +37,8 @@ func ownedConfirmedPaneMetadataPath(t *testing.T) string {
 
 func writePaneMeta(t *testing.T, path string, meta map[string]any) {
 	t.Helper()
+	// The file names its own pane, as a hook writes it (#1399).
+	meta["tmux_socket"], meta["pane_id"] = LocalPane("%29").Socket, "%29"
 	raw, err := json.Marshal(meta)
 	if err != nil {
 		t.Fatal(err)
@@ -66,7 +69,7 @@ func TestPaneConfirmedPeerNeedsTheSameProcess(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			writePaneMeta(t, metaPath, tc.meta)
-			got, ok := PaneConfirmedPeer("%29", pid)
+			got, ok := PaneConfirmedPeer(LocalPane("%29"), pid)
 			if string(got) != tc.want || ok != (tc.want != "") {
 				t.Fatalf("PaneConfirmedPeer = %q, %v; want %q", got, ok, tc.want)
 			}
@@ -80,7 +83,7 @@ func TestPaneConfirmedPeerNeedsTheSameProcess(t *testing.T) {
 	if err := os.Chtimes(metaPath, old, old); err != nil {
 		t.Fatal(err)
 	}
-	if got, ok := PaneConfirmedPeer("%29", pid); ok {
+	if got, ok := PaneConfirmedPeer(LocalPane("%29"), pid); ok {
 		t.Fatalf("legacy metadata older than the process adopted %q", got)
 	}
 }

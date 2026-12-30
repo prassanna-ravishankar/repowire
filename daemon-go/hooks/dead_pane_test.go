@@ -24,13 +24,13 @@ func TestGonePaneHasNoAgent(t *testing.T) {
 	// A command certainly running on this machine, normalized as processSnapshot does.
 	self := strings.ToLower(filepath.Base(strings.TrimSpace(string(out))))
 
-	if pid := findExpectedAgentPID("%9999", self); pid != 0 {
+	if pid := findExpectedAgentPID(testPane("%9999"), self); pid != 0 {
 		t.Fatalf("findExpectedAgentPID on a gone pane = %d; it adopted a process outside the pane", pid)
 	}
-	if cmd, pid := capturePaneBaseline("%9999"); pid != 0 {
+	if cmd, pid := capturePaneBaseline(testPane("%9999")); pid != 0 {
 		t.Fatalf("capturePaneBaseline on a gone pane = %q/%d", cmd, pid)
 	}
-	if safe := paneSafe("%9999", self); safe == nil || *safe {
+	if safe := paneSafe(testPane("%9999"), self); safe == nil || *safe {
 		t.Fatalf("paneSafe on a gone pane = %v, want false", safe)
 	}
 }
@@ -60,13 +60,13 @@ func TestMissingPaneOnALiveServerIsGone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if pid, ok := panePID(live); !ok || pid <= 0 {
+	if pid, ok := panePID(srvPane(srv, live)); !ok || pid <= 0 {
 		t.Fatalf("live pane: pid=%d ok=%v", pid, ok)
 	}
-	if pid, ok := panePID("%9999"); !ok || pid != 0 {
+	if pid, ok := panePID(srvPane(srv, "%9999")); !ok || pid != 0 {
 		t.Fatalf("missing pane on a live server: pid=%d conclusive=%v, want 0, conclusive", pid, ok)
 	}
-	if safe := paneSafe("%9999", "sleep"); safe == nil || *safe {
+	if safe := paneSafe(srvPane(srv, "%9999"), "sleep"); safe == nil || *safe {
 		t.Fatalf("paneSafe on a missing pane = %v, want false so the hook exits", safe)
 	}
 }

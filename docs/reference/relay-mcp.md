@@ -18,29 +18,42 @@ Add the relay MCP URL in the client's remote MCP connection UI and choose OAuth.
 The client opens the relay consent page. An existing relay browser login can be
 reused; otherwise enter the relay secret **on that page**, then approve access.
 The client receives separate OAuth credentials, never the relay secret.
+The secret must be your daemon's own key (`relay.api_key`). A paired device's
+key, such as the iOS app's, cannot approve access, whether entered on the page
+or carried by a browser signed in with it.
 
-For the complete skill bundle, install the portable package under
-`plugins/repowire-remote`. Claude Code users can install the companion plugin:
-
-```text
-/plugin marketplace add prassanna-ravishankar/repowire
-/plugin install repowire-remote@repowire
-```
-
-Authenticate the plugin server in Claude Code's `/mcp` UI. Client installation,
-authentication prompts, and write confirmations remain client-controlled.
-For a self-hosted relay, replace the URL in the canonical `mcp.json` and run
-`scripts/package-remote-plugin.py` to regenerate the Claude adapters.
-
-The existing `repowire` plugin remains the local CLI/MCP skill pack. The remote
-pack contains conversation, delegation, review, and planning skills that work
-without local shell access. Both portable and Claude formats share its `skills/`
-directory. Generated Claude JSON adapters are checked with:
+In Claude Code, add the relay as an HTTP server named `repowire-remote`, then
+sign in from `/mcp` or by asking Claude to authenticate it. Remove the retired
+`repowire-remote` plugin first, if it is installed: with both, each skill
+appears twice.
 
 ```bash
-python3 scripts/package-remote-plugin.py --check
-claude plugin validate ./plugins/repowire-remote
+claude mcp add --transport http repowire-remote https://relay.repowire.io/mcp
 ```
+
+## Skills
+
+The relay serves four skills with its tools, through the MCP Skills extension
+(`io.modelcontextprotocol/skills`, protocol revision 2026-07-28), so a client
+needs no plugin:
+
+| Skill | Use |
+| --- | --- |
+| `talk-to-agents` | Find agents, send questions or follow-ups, and retrieve replies |
+| `delegate` | Hand a task to an existing agent and retrieve its completion report |
+| `cross-agent-review` | Ask an agent for an independent code, PR or design review |
+| `cross-agent-plan` | Ask an agent for an implementation plan or design critique |
+
+A client names them `<server>:<skill>`: with the server added as
+`repowire-remote`, Claude Code shows `repowire-remote:talk-to-agents`, and so
+on. Claude Code needs v2.1.331 or later; see its
+[MCP skills documentation](https://code.claude.com/docs/en/mcp.md#use-skills-from-mcp-servers)
+for plan and setting requirements. The skills are the same for every user and
+change only with a relay deploy. A client on the 2025 protocol revisions gets
+the same tools and no skills.
+
+Client installation, authentication prompts, and write confirmations remain
+client-controlled. For a self-hosted relay, use its own `/mcp` URL.
 
 ## Tools
 
@@ -86,26 +99,20 @@ exactly-once guarantee. A request answered and closed takes no more replies;
 start a new `send` that includes the prior context. Tools expose no spawn, kill,
 shell, file-read, broadcast, or approval capability.
 
-Requests live in the local daemon's in-memory ask tracker and follow its retention
-rules. A daemon restart can lose them. OAuth refresh preserves the connection's
+The daemon tracks requests locally. It can restore open requests after a restart
+from asynchronous storage. A restart can lose recent changes and closed replies.
+The default tracking window is 24 hours, separate from message history retention. OAuth refresh preserves the connection's
 asker identity; a newly authorized grant receives a different identity and cannot
 retrieve the old grant's replies. This version does not push unsolicited agent
 messages into an idle ChatGPT conversation.
 
-### Legacy names
+### Removed names
 
-The names before this version still answer for one release, with their old
-arguments and results, but are not listed by `tools/list`. Each result ends with
-a text block naming its replacement:
-
-| Legacy name | Use instead |
-| --- | --- |
-| `list_machines()` | `machines` |
-| `list_agents(daemon_id, circle?)` | `peers`, with `machine` |
-| `ask_agent(daemon_id, peer_id, message)` | `send` with `expect_reply=true`; `request_id` is now `message_id` |
-| `send_message(daemon_id, peer_id, message)` | `send` |
-| `get_reply(daemon_id, request_id, wait_seconds?)` | `wait`, with `message_id` and `timeout_seconds` |
-| `list_requests(daemon_id)` | `inbox` (open requests only) |
+The names before #1017 (`list_machines`, `list_agents`, `ask_agent`,
+`send_message`, `get_reply`, `list_requests`) were served for one release,
+unlisted, and are now removed (#1113): a call by one is refused as an unknown
+tool. Use `machines`, `peers`, `send` (with `expect_reply=true` for a reply),
+`wait` and `inbox`. Machine rows no longer repeat `id` as `daemon_id`.
 
 ## OAuth contract
 
@@ -133,14 +140,19 @@ storage. MCP uses the official Go SDK in stateless JSON-response mode.
 - Revocation: `POST /oauth/revoke` with `client_id` and a token, or use
   `/oauth/connections` after signing in to the relay. Revocation rejects subsequent
   requests; it does not cancel tasks already delivered to an agent.
-- Only credential hashes are persisted. Grants and token rotation commit before
-  credentials are returned. OAuth database failures fail closed.
+- On the hosted relay, approving consent sets an HttpOnly browser cookie
+  (`rw_token`) containing the relay key for up to 30 days. Disconnecting an
+  app revokes its grant. Clear relay site data separately to remove the cookie.
 
 This version supports dynamic registration, not Client ID Metadata Document
 fetching or confidential-client secrets. Use DCR when configuring the client.
 Authorization codes expire after one minute; consent forms expire after ten.
 OAuth errors and token responses are not cacheable, and tokens are never placed
 in the MCP URL or plugin package.
+
+The hosted relay runs on a Cloudflare Worker using `workers-oauth-provider`.
+It uses Workers KV for OAuth client registrations and D1 for revocation and
+replay checks. See [Cloudflare-native relay differences](../operate/relay.md#cloudflare-native-relay-intentional-differences).
 
 ## Relay identity and migration
 
@@ -171,11 +183,10 @@ local development. It is never derived from request Host or forwarded headers.
 The database is bound to that issuer; changing it requires a new database and
 new client authorization. Omit the issuer to leave relay MCP disabled.
 
-Persist `/data` across container replacement and restrict database access. The
-Helm chart provisions a retained PVC and uses one replica with a Recreate strategy.
-It rejects multiple replicas with OAuth enabled: live tunnel ownership and the
-SQLite store are not a distributed service. Back up the database as sensitive
-state. Losing it invalidates app registrations, grants, and refresh tokens.
+For the self-hosted Go relay, persist `/data` across container replacement.
+Restrict database access and protect backups. Run one relay process per
+database because tunnel ownership and SQLite state are local to the process.
+Losing the database invalidates app registrations, grants and refresh tokens.
 
 The relay must be reachable by the MCP client, and the agent machine must maintain
 its outbound relay connection. An offline machine produces a tool error; token
@@ -194,17 +205,6 @@ Registration is rate-limited per IPv4 address or IPv6 /64 (five initial requests
 replenishing one per minute), with a separate global ceiling. The default
 `REPOWIRE_RELAY_OAUTH_PROXY_MODE=direct` ignores forwarding headers.
 
-For a Google global external Application Load Balancer with direct instance-group
-or zonal NEG backends, set `REPOWIRE_RELAY_OAUTH_PROXY_MODE=gclb` and
-`REPOWIRE_RELAY_OAUTH_GCLB_FORWARDING_IP` to its forwarding-rule IP (Helm:
-`oauth.proxyMode` and `oauth.gclbForwardingIP`). The relay checks the socket against
-Google's published GFE ranges, then reads only the two entries Google appends to
-`X-Forwarded-For`, verifying the final entry matches that configured IP. The
-connecting source determines the bucket. Only when that source is in Cloudflare's
-published ranges may `CF-Connecting-IP` supply the visitor address. Thus callers
-bypassing Cloudflare cannot forge their rate-limit identity with that header.
-Missing or malformed headers fall back to the last verified source address.
-
 For a relay run in a Cloudflare Container behind its own Worker, set
 `REPOWIRE_RELAY_OAUTH_PROXY_MODE=cloudflare-worker` and
 `REPOWIRE_RELAY_EDGE_SECRET` to a secret of at least 32 bytes that the Worker
@@ -219,18 +219,24 @@ names a caller's address (`X-Forwarded-For`, `X-Forwarded-Proto`,
 daemon check reads an address the caller's side chose.
 
 A proxy mode that is set but unusable stops the relay from starting, with or
-without OAuth: an unknown mode, `gclb` without a valid forwarding IP, or
-`cloudflare-worker` without a secret of at least 32 printable ASCII characters
+without OAuth: an unknown mode, or `cloudflare-worker` without a secret of at least 32 printable ASCII characters
 and no spaces. Falling back to socket addresses behind a proxy would put every
 caller in one rate-limit bucket. With no mode set the relay uses `direct`.
 
 The same setting decides the address for the new-key limit, pairing claims and
 the network shown in refused-key logs.
 
-The hosted workflow reads the gateway IP from Kubernetes and enables this mode.
-Self-hosted defaults and local daemon MCP remain unchanged. A sidecar proxy or
-regional load balancer needs a different trust configuration; do not enable this
-mode for either. Provider CIDRs are embedded from published lists checked on
-2026-10-07; update them when the providers change their ranges. There is no runtime
-network dependency or background polling. These addresses affect rate limiting
-only, never authentication or mesh identity.
+These settings are the Go relay's. The hosted relay is the Cloudflare-native one
+and does not use them.
+`gclb`, the Google load balancer mode, was removed on 2026-12-17. A relay still
+configured with it starts anyway, logs a warning, and treats every caller's
+network as unknown: all callers share one rate-limit bucket, and no pairing
+claim shows as on the owner's network (`claim_ip` reads `unknown`). Unset the
+setting and expose the relay directly.
+Self-hosted defaults and local daemon MCP remain unchanged. Behind any other
+proxy or load balancer the relay believes no forwarding header, so `direct` sees
+only the proxy's address: every caller shares one registration and new-key
+bucket, and every pairing claim shows as on the owner's network (the
+`same_network` hint an owner reads before approving a device). Prefer exposing
+the relay directly. These addresses never decide authentication or mesh
+identity.

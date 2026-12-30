@@ -123,7 +123,10 @@ func TestTmuxSpawnUsesExactCircle(t *testing.T) {
 	}
 }
 
-type placementTmux struct{ evidence map[string]*TmuxPaneEvidence }
+type placementTmux struct {
+	evidence   map[string]*PlaceEvidence
+	unanswered error // Probe's answer when set
+}
 
 func (placementTmux) Kind() string                              { return "tmux" }
 func (t placementTmux) Launch(SpawnConfig) (SpawnResult, error) { return SpawnResult{}, nil }
@@ -131,14 +134,17 @@ func (t placementTmux) Reserve(SpawnConfig) (PanePlacement, error) {
 	return PanePlacement{}, nil
 }
 func (t placementTmux) Stop(string) bool { return true }
-func (t placementTmux) Probe(target string) *TmuxPaneEvidence {
-	return t.evidence[target]
+func (t placementTmux) Probe(target proto.Pane) (*PlaceEvidence, error) {
+	if t.unanswered != nil {
+		return nil, t.unanswered
+	}
+	return t.evidence[target.ID], nil
 }
 
 func TestPrepareSpawnDerivesAndValidatesWindowTarget(t *testing.T) {
-	tmux := placementTmux{evidence: map[string]*TmuxPaneEvidence{
-		"%42": {PaneID: "%42", SessionName: "mesh", WindowID: "@7", WindowPanes: 2},
-		"@7":  {PaneID: "%42", SessionName: "mesh", WindowID: "@7", WindowPanes: 2},
+	tmux := placementTmux{evidence: map[string]*PlaceEvidence{
+		"%42": {PlaceID: "%42", SessionName: "mesh", WindowID: "@7"},
+		"@7":  {PlaceID: "%42", SessionName: "mesh", WindowID: "@7"},
 	}}
 	svc := NewSpawnService(tmux, nil, nil, nil).WithCircleBoundary(proto.CircleBoundaryWindow)
 	cfg, err := svc.PrepareSpawn(SpawnConfig{Circle: "window-7"})
@@ -155,6 +161,18 @@ func TestPrepareSpawnDerivesAndValidatesWindowTarget(t *testing.T) {
 	}
 }
 
+func TestPrepareSpawnTargetsARexWindowCircle(t *testing.T) {
+	const window = "window:01a27fb9-8a2d-7ed8-9da4-aa8b12a6e85c"
+	plug := placementTmux{evidence: map[string]*PlaceEvidence{
+		window: {Kind: "rex", PlaceID: "block:01a27fb9-8a0b-7afc-9340-08e7336abbac", SessionName: "mesh", WindowID: window},
+	}}
+	svc := NewSpawnService(plug, nil, nil, nil).WithCircleBoundary(proto.CircleBoundaryWindow)
+	cfg, err := svc.PrepareSpawn(SpawnConfig{Circle: "window-01a27fb9-8a2d-7ed8-9da4-aa8b12a6e85c"})
+	if err != nil || cfg.TargetPane != window {
+		t.Fatalf("prepared config = %+v, err=%v, want target %s", cfg, err, window)
+	}
+}
+
 func TestPrepareSpawnLeavesSessionPlacementUnchanged(t *testing.T) {
 	svc := NewSpawnService(nil, nil, nil, nil)
 	cfg, err := svc.PrepareSpawn(SpawnConfig{Circle: "mesh"})
@@ -167,7 +185,7 @@ func TestOwnershipUpdatesTmuxSessionAfterRename(t *testing.T) {
 	t.Setenv("REPOWIRE_CONFIG_DIR", t.TempDir())
 	ownership := NewFileOwnership("test", nil)
 	ownership.Record(OwnershipRecord{PaneID: "%7", Path: t.TempDir(), Backend: "codex", Circle: "window-1", Role: "agent", TmuxSession: "old:window"})
-	ownership.UpdatePlacement("%7", "new:renamed", "new")
+	ownership.UpdatePlacement(LocalPane("%7"), "new:renamed", "new")
 	record, ok := ownership.loadLocked()["%7"]
 	if !ok || record.TmuxSession != "new:renamed" || record.Circle != "new" {
 		t.Fatalf("ownership record = %#v, want updated tmux session", record)
@@ -232,6 +250,8 @@ func TestTmuxStartCommandCarriesLongLiteralAsShellCommand(t *testing.T) {
 	commandPath := filepath.Join(dir, "command.txt")
 	tmuxPath := filepath.Join(dir, "tmux")
 	script := `#!/bin/sh
+test "$1" = "-u" || exit 10
+shift
 test "$1" = "respawn-pane" || exit 9
 test "$2" = "-k" || exit 8
 test "$3" = "-t" || exit 7

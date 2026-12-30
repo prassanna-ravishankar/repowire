@@ -8,6 +8,13 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-12-01",
   "workers_dev": true,
+  // /mcp's server is its own module (build-mcp.mjs), uploaded beside the
+  // Worker and loaded on the first /mcp call, so the Worker's startup (which
+  // every WebSocket upgrade waits for) never compiles the MCP SDK and zod.
+  // The managed machine's behaviour is another (build-managed.mjs).
+  "build": { "command": "node build-mcp.mjs && node build-managed.mjs && node build-accounts.mjs && node stamp-build.mjs", "watch_dir": "src/mcp" },
+  "find_additional_modules": true,
+  "rules": [{ "type": "ESModule", "globs": ["**/gen/*.mjs"] }],
   "assets": {
     // The dashboard (lane F). Build first: cd ../web && npm run build.
     "directory": "../web/out",
@@ -15,19 +22,25 @@
     // Only the dashboard's paths are assets; src/dashboard decides.
     "run_worker_first": true
   },
+  // Each request-log line names the deploy that answered (src/index.ts).
+  "version_metadata": { "binding": "CF_VERSION_METADATA" },
   "durable_objects": {
     "bindings": [
       { "name": "TENANT", "class_name": "Tenant" },
       // Lane B: exact abuse limits, one object per client network (src/limiter.ts).
       { "name": "LIMITER", "class_name": "Limiter" },
       // Lane B: wakes a pairing's long-polls, one object per pairing (src/api/bell.ts).
-      { "name": "BELL", "class_name": "Bell" }
+      { "name": "BELL", "class_name": "Bell" },
+      // Managed: the hosted machine, one object per tenant (src/managed). Dev
+      // and shadow only: production instead binds a separate Worker.
+      { "name": "MANAGED", "class_name": "Managed" }
     ]
   },
   "migrations": [
     { "tag": "v1", "new_sqlite_classes": ["Tenant"] },
     { "tag": "v2", "new_sqlite_classes": ["Limiter"] },
-    { "tag": "v3", "new_sqlite_classes": ["Bell"] }
+    { "tag": "v3", "new_sqlite_classes": ["Bell"] },
+    { "tag": "v4", "new_sqlite_classes": ["Managed"] }
   ],
   "d1_databases": [
     {
@@ -39,5 +52,61 @@
       "migrations_dir": "migrations"
     }
   ],
-  "observability": { "enabled": true }
+  // Lane C: remote MCP's OAuth store (workers-oauth-provider: clients,
+  // grants, tokens). Created by clusterkit Terraform; set its id before the
+  // first remote deploy. `wrangler dev` and the tests use a local namespace.
+  "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "00000000000000000000000000000000" }],
+  "observability": { "enabled": true },
+  "env": {
+    // The production native relay (deploy with --env production): its own
+    // Worker, so its own Durable Object namespaces, on the D1 database and
+    // OAuth KV namespace clusterkit #33 created (c18745d8). vars, bindings,
+    // Durable Object migrations and D1/KV are not inherited from the top
+    // level, so each is repeated (version_metadata too). Secrets are per Worker: wrangler secret put
+    // NAME --env production (OAUTH_KEY, and the APNS_* set). MCP_TEST_AUTH is
+    // never set here.
+    "production": {
+      "name": "repowire-relay-native",
+      // Off since the native runbook's step 9 (2026-12-17): relay.repowire.io
+      // is the Worker's only hostname.
+      "workers_dev": false,
+      // No preview URLs: on by default, they give every version a hostname
+      // of its own (another host reaching production's data).
+      "preview_urls": false,
+      "vars": {
+        "OAUTH_ISSUER": "https://relay.repowire.io",
+        "MANAGED_ORIGIN": "https://relay.repowire.io",
+        "MANAGED_ENROLLMENT": "public",
+        "MANAGED_ENABLED": "owner"
+      },
+      // Not inherited either: request log lines carry the deployed version.
+      "version_metadata": { "binding": "CF_VERSION_METADATA" },
+      "durable_objects": {
+        "bindings": [
+          { "name": "TENANT", "class_name": "Tenant" },
+          { "name": "LIMITER", "class_name": "Limiter" },
+          { "name": "BELL", "class_name": "Bell" },
+          { "name": "MANAGED", "class_name": "Managed", "script_name": "repowire-managed" }
+        ]
+      },
+      "migrations": [
+        { "tag": "v1", "new_sqlite_classes": ["Tenant"] },
+        { "tag": "v2", "new_sqlite_classes": ["Limiter"] },
+        { "tag": "v3", "new_sqlite_classes": ["Bell"] }
+      ],
+      "d1_databases": [
+        {
+          "binding": "RELAY_DB",
+          "database_name": "repowire-relay-native",
+          "database_id": "658caa0b-9f0e-421d-834d-9e8b0d1e4485",
+          "migrations_dir": "migrations"
+        }
+      ],
+      "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "e2b5d2696a2447e6826b8a555fbb96f2" }],
+      // No invocation logs: they record each request's URL, and some carry a
+      // secret (a legacy daemon dial's ?api_key=, a share link's /s/{id}).
+      // The Worker's own console lines still reach Workers Logs.
+      "observability": { "enabled": true, "logs": { "enabled": true, "invocation_logs": false } }
+    }
+  }
 }

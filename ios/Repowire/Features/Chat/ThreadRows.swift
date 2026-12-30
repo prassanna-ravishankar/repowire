@@ -238,8 +238,8 @@ private struct MessageRow: View {
     var body: some View {
         VStack(alignment: item.isFromHuman ? .trailing : .leading, spacing: Theme.Space.xxs) {
             Bubble(
-                text: feed.body(of: item), mine: item.isFromHuman, caption: caption, tag: tag, date: item.date,
-                quoted: quoted, item: item)
+                text: feed.body(of: item), mine: item.isFromHuman, caption: caption,
+                caveat: item.isFromHuman ? item.deliveryCaveat : nil, tag: tag, date: item.date, quoted: quoted, item: item)
             ShowAll(item: item, feed: feed)
             // Your answer folds under the ask it answers.
             if item.kind == .ask, let answer = item.answer?.text, !answer.isEmpty {
@@ -315,6 +315,8 @@ struct Bubble: View {
     let text: String
     let mine: Bool
     var caption: String?
+    /// A send the daemon took with a caveat: say it, and offer no retry.
+    var caveat: String?
     var tag: Tag?
     let date: Date?
     var quoted: String?
@@ -372,13 +374,19 @@ struct Bubble: View {
                     Text(caption).font(.caption).foregroundStyle(Theme.Palette.muted)
                         .dynamicTypeSize(...DynamicTypeSize.accessibility1)
                 }
+                if let caveat {
+                    Label(caveat, systemImage: "exclamationmark.triangle")
+                        .font(.caption).foregroundStyle(Theme.Palette.warning)
+                        .multilineTextAlignment(.trailing)
+                        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+                }
             }
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(mine ? "You" : "Agent")\(tag.map { ", \($0.text)" } ?? ""): \(text)")
         // Where your send stands (Sent, Read, Not delivered), then when.
         .accessibilityValue(
-            [caption, date.map { $0.formatted(.relative(presentation: .named)) }].compactMap(\.self).joined(separator: ", "))
+            [caption, caveat, date.map { $0.formatted(.relative(presentation: .named)) }].compactMap(\.self).joined(separator: ", "))
     }
 }
 
@@ -418,12 +426,15 @@ private struct MeasuresRoom: ViewModifier {
     }
 }
 
-/// The least height a thread's ask card takes, its body at one line (at
-/// the accessibility sizes) or whole: Chat pins its open asks when the
-/// thread has less room than this (#1180).
-struct AskLeast: PreferenceKey {
-    static let defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+/// Where the thread's ask cards sit in its content, top to bottom, as
+/// drawn: Chat pins its open asks when, resting at the thread's end, one
+/// would sit across the top bar, its answers in view and its subject under
+/// the bar (#1347).
+struct AskSpans: PreferenceKey {
+    static let defaultValue: [ClosedRange<CGFloat>] = []
+    static func reduce(value: inout [ClosedRange<CGFloat>], nextValue: () -> [ClosedRange<CGFloat>]) {
+        value += nextValue()
+    }
 }
 
 struct AskCard: View {
@@ -451,8 +462,8 @@ struct AskCard: View {
     @State private var answersHeight: CGFloat = 0
     /// One body line, measured.
     @State private var lineHeight: CGFloat = 0
-    /// The whole card, for the least it takes when its body never gives way.
-    @State private var cardHeight: CGFloat = 0
+    /// The card's top and bottom in the thread's content, for AskSpans.
+    @State private var span: ClosedRange<CGFloat>?
     private var chrome: CGFloat { headerHeight + answersHeight + 2 * Theme.Space.s + 2 * Theme.Space.m }
 
     /// The body lines a third of the room holds beside the rest of the card.
@@ -501,11 +512,15 @@ struct AskCard: View {
                 .onGeometryChange(for: CGFloat.self, of: \.size.height) { answersHeight = $0 }
         }
         .padding(Theme.Space.m)
-        .onGeometryChange(for: CGFloat.self, of: \.size.height) { cardHeight = $0 }
-        // The least it takes: in the thread at the smaller sizes its body
-        // never gives way, so all of it; where the body gives way, its chrome
-        // and a line. Neither sets its own lines, so neither feeds back.
-        .preference(key: AskLeast.self, value: compact ? 0 : large && room > 0 ? chrome + lineHeight : cardHeight)
+        // Where it sits in the thread, as drawn. Chat reads it only to pin,
+        // and a pinned card is not in the thread, so it never feeds back.
+        .onGeometryChange(for: ClosedRange<CGFloat>.self) {
+            let frame = $0.frame(in: .named(ThreadPlace.space))
+            return frame.minY...frame.maxY
+        } action: {
+            span = $0
+        }
+        .preference(key: AskSpans.self, value: compact || !item.isOpenAsk ? [] : span.map { [$0] } ?? [])
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Theme.Palette.surface, in: .rect(cornerRadius: Theme.Radius.card, style: .continuous))
         .overlay {
@@ -588,9 +603,16 @@ struct AskCard: View {
             .accessibilityIdentifier("question.more")
         }
         if !item.isApproval {
-            Button("Reply") { chat?.reply(to: item) }
-                .buttonStyle(ChipStyle(tint: Theme.Palette.muted))
-                .accessibilityIdentifier("question.reply")
+            Button("Reply") {
+                // A tap that once showed no effect on CI (#1384): whether this
+                // ran, and whether it had the chat to attach the question to.
+                #if DEBUG
+                    SpeechAudit.note("Reply tapped, chat \(chat == nil ? "missing" : "there")")
+                #endif
+                chat?.reply(to: item)
+            }
+            .buttonStyle(ChipStyle(tint: Theme.Palette.muted))
+            .accessibilityIdentifier("question.reply")
         }
     }
 
@@ -645,7 +667,7 @@ private struct OutgoingBubble: View {
 
     var body: some View {
         VStack(alignment: .trailing, spacing: Theme.Space.xxs) {
-            Bubble(text: outgoing.shown, mine: true, caption: caption, date: outgoing.sentAt)
+            Bubble(text: outgoing.shown, mine: true, caption: caption, caveat: outgoing.warning, date: outgoing.sentAt)
                 .opacity(failed == nil ? 0.75 : 1)
             if failed != nil {
                 HStack(spacing: Theme.Space.m) {

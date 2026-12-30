@@ -16,6 +16,13 @@ describe("front door", () => {
 		expect(r.headers.get("X-Repowire-Relay")).toBe(RELAY);
 	});
 
+	it("reports the commit it was built from (#1501)", async () => {
+		const body = await (await call("/health")).json<{ status: string; commit: string; version: string }>();
+		expect(body.status).toBe("ok");
+		expect(body.commit).toMatch(/^([0-9a-f]{40}|unknown)$/);
+		expect(body.version).not.toBe("");
+	});
+
 	it("answers 503 with Retry-After to everything when held, running no route", async () => {
 		for (const [path, init] of [
 			["/health", undefined],

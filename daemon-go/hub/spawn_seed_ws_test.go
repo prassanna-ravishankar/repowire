@@ -37,14 +37,15 @@ func TestHeldSeedArrivesOnThePeersFirstConnection(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := NewHubWithTransport(reg, transport, "")
-	tmux := &fakeTmux{evidence: map[string]*service.TmuxPaneEvidence{pane: {PaneID: pane, SessionName: "1", TmuxSession: "1:work", CurrentPath: path}}}
+	tmux := &fakeTmux{evidence: map[string]*service.PlaceEvidence{pane: {PlaceID: pane, SessionName: "1", Label: "1:work", CurrentPath: path, RootPID: 900}}}
 	h.WithSpawn(service.NewSpawnService(tmux, service.NewFileOwnership("test-host", tmux.Probe), nil, nil), reg, nil, "test-host", proto.CircleBoundarySession)
+	h.spawn.proc = paneProcs{alive: map[int]bool{4242: true}, root: map[int]int{4242: 900}} // the agent runs in its pane (#1200)
 	asks := service.NewAskTracker(0)
 	h.WithAskLifecycle(asks, service.NewPeerDelivery(reg, h.Router(), transport, asks, nil), reg)
 	srv := httptest.NewServer(http.HandlerFunc(h.HandleWS))
 	defer srv.Close()
 
-	h.holdSpawnSeed(context.Background(), pane, "worker", proto.AgentClaudeCode, path, "mcp-http", "SEED: review PR 400")
+	h.holdSpawnSeed(context.Background(), pane, "worker", proto.AgentClaudeCode, path, "mcp-http", "SEED: review PR 400", true)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -91,8 +92,9 @@ func TestHeldSeedGoesBeforeTheQueuedFollowUp(t *testing.T) {
 	h := NewHubWithTransport(reg, transport, "")
 	h.store = store
 	t.Cleanup(h.CloseBackground) // runs before the store's own cleanup (#1099)
-	tmux := &fakeTmux{evidence: map[string]*service.TmuxPaneEvidence{pane: {PaneID: pane, SessionName: "1", TmuxSession: "1:work", CurrentPath: path}}}
+	tmux := &fakeTmux{evidence: map[string]*service.PlaceEvidence{pane: {PlaceID: pane, SessionName: "1", Label: "1:work", CurrentPath: path, RootPID: 900}}}
 	h.WithSpawn(service.NewSpawnService(tmux, service.NewFileOwnership("test-host", tmux.Probe), nil, nil), reg, nil, "test-host", proto.CircleBoundarySession)
+	h.spawn.proc = paneProcs{alive: map[int]bool{pid: true}, root: map[int]int{pid: 900}} // the agent runs in its pane (#1200)
 	asks := service.NewAskTracker(0)
 	delivery := service.NewPeerDelivery(reg, h.Router(), transport, asks, store)
 	h.WithReadDeps(asks, store).WithAskLifecycle(asks, delivery, reg)
@@ -105,7 +107,7 @@ func TestHeldSeedGoesBeforeTheQueuedFollowUp(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h.holdSpawnSeed(ctx, pane, "worker", proto.AgentClaudeCode, path, "mcp-http", "SEED: the brief")
+	h.holdSpawnSeed(ctx, pane, "worker", proto.AgentClaudeCode, path, "mcp-http", "SEED: the brief", true)
 	res, err := delivery.Notify(ctx, service.NotifyParams{FromPeer: "mcp-http", ToPeer: string(id), Text: "FOLLOW-UP: one more thing", BypassCircle: true})
 	if err != nil || !res.Queued() {
 		t.Fatalf("follow-up = %+v, %v; want it queued", res, err)

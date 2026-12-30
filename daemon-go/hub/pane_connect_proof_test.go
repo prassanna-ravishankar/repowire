@@ -2,9 +2,13 @@ package hub
 
 import (
 	"context"
+	"fmt"
+	"log"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -51,8 +55,8 @@ func newPaneConnectHub(t *testing.T, procs paneProcs) *paneConnectHub {
 		t.Fatal(err)
 	}
 	h := NewHubWithTransport(reg, transport, "")
-	tmux := &fakeTmux{evidence: map[string]*service.TmuxPaneEvidence{
-		"%40": {PaneID: "%40", SessionName: "1", TmuxSession: "1:work", CurrentPath: path, PanePID: "900"}}}
+	tmux := &fakeTmux{evidence: map[string]*service.PlaceEvidence{
+		"%40": {PlaceID: "%40", SessionName: "1", Label: "1:work", CurrentPath: path, RootPID: 900}}}
 	h.WithSpawn(service.NewSpawnService(tmux, service.NewFileOwnership("test-host", tmux.Probe), nil, nil), reg, nil, "test-host", proto.CircleBoundarySession)
 	h.spawn.proc = procs
 	srv := httptest.NewServer(http.HandlerFunc(h.HandleWS))
@@ -111,15 +115,6 @@ func TestPaneConnectToADeadPaneIsRefused(t *testing.T) {
 	}
 }
 
-// Today a hook whose agent is gone still connects while its pane lives
-// (#1200). Shadow mode keeps this; enforcement turns it into a refusal.
-func TestPaneConnectWhoseAgentIsGoneConnectsToday(t *testing.T) {
-	s := newPaneConnectHub(t, paneProcs{alive: map[int]bool{}, root: map[int]int{}})
-	if resp, _ := s.connect(t, "%40", 901, ""); resp["type"] != "connected" {
-		t.Fatalf("connect = %v", resp)
-	}
-}
-
 // The newest socket claiming an id takes it, and the older one is closed.
 func TestASecondHookClaimingTheIdSupersedesTheFirst(t *testing.T) {
 	s := newPaneConnectHub(t, paneProcs{alive: map[int]bool{901: true}, root: map[int]int{901: 900}})
@@ -162,20 +157,21 @@ func paneClaimEvents(h *Hub) []map[string]any {
 	return out
 }
 
-// In shadow mode (#1200) a hook whose agent is not in its pane still
-// connects, and the would-be refusal is journaled and counted for doctor.
-func TestShadowModeJournalsAWouldBeRefusal(t *testing.T) {
+// A hook whose agent is not in its pane is refused (#1200, enforced after a
+// day of shadow mode with none), and the refusal is journaled and counted for
+// doctor and /health.
+func TestARefusalIsJournaledAndCounted(t *testing.T) {
 	s := newPaneConnectHub(t, paneProcs{alive: map[int]bool{}, root: map[int]int{}})
-	if resp, _ := s.connect(t, "%40", 901, ""); resp["type"] != "connected" {
+	if resp, _ := s.connect(t, "%40", 901, ""); resp["type"] != "error" || resp["code"] != codeAgentNotInPane || resp["final"] != true {
 		t.Fatalf("connect = %v", resp)
 	}
 	rec := httptest.NewRecorder()
 	s.h.health(rec, httptest.NewRequest(http.MethodGet, "/health", nil))
-	if body := rec.Body.String(); !strings.Contains(body, `"hook_proof":{"mode":"shadow","would_refuse":1}`) {
+	if body := rec.Body.String(); !strings.Contains(body, `"hook_proof":{"mode":"enforced","refused":1,"would_refuse":1}`) {
 		t.Fatalf("health = %s", body)
 	}
 	events := paneClaimEvents(s.h)
-	if len(events) != 1 || events[0]["reason"] != codeAgentNotInPane || events[0]["outcome"] != "shadow_would_refuse" || events[0]["pane_id"] != "%40" {
+	if len(events) != 1 || events[0]["reason"] != codeAgentNotInPane || events[0]["outcome"] != "connect_refused" || events[0]["pane_id"] != "%40" {
 		t.Fatalf("events = %v", events)
 	}
 }
@@ -184,7 +180,7 @@ func TestShadowModeJournalsAWouldBeRefusal(t *testing.T) {
 func TestAnAgentInItsPaneIsNotCounted(t *testing.T) {
 	s := newPaneConnectHub(t, paneProcs{alive: map[int]bool{901: true}, root: map[int]int{901: 900}})
 	s.connect(t, "%40", 901, "")
-	if got := s.h.paneProofHealth(); got["would_refuse"] != int64(0) || len(paneClaimEvents(s.h)) != 0 {
+	if got := s.h.paneProofHealth(); got["refused"] != int64(0) || len(paneClaimEvents(s.h)) != 0 {
 		t.Fatalf("hook_proof = %v, events %v", got, paneClaimEvents(s.h))
 	}
 }
@@ -216,6 +212,55 @@ func TestAHookWithoutAnAgentPIDConnectsUnheld(t *testing.T) {
 	}
 }
 
+// lockedLog is a log destination the test reads while the hub writes it.
+type lockedLog struct {
+	mu  sync.Mutex
+	buf strings.Builder
+}
+
+func (l *lockedLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.Write(p)
+}
+
+func (l *lockedLog) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.String()
+}
+
+func (l *lockedLog) Reset() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.buf.Reset()
+}
+
+// The codex bridge reports no agent pid yet (#1355): its pane-backed connect
+// goes through unproven, and the log says so without advising a rehook, which
+// would be wrong for a bridge. A pid-less hook still gets the rehook advice.
+func TestAPIDLessBridgeConnectIsNotToldToRehook(t *testing.T) {
+	logged := &lockedLog{}
+	log.SetOutput(logged)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	s := newPaneConnectHub(t, paneProcs{alive: map[int]bool{}, root: map[int]int{}})
+	bridge := map[string]any{"backend": "codex", "display_name": "work-codex", "capabilities": []string{proto.CapDeliveryReceipts, proto.CapThreadSteering}}
+	if resp, _ := s.connect(t, "%40", 0, "", bridge); resp["type"] != "connected" {
+		t.Fatalf("bridge connect = %v", resp)
+	}
+	if got := logged.String(); !strings.Contains(got, "codex bridge connect for pane %40 carries no agent pid") || strings.Contains(got, "rehook") {
+		t.Fatalf("log after a bridge connect: %q", got)
+	}
+	logged.Reset()
+	other := newPaneConnectHub(t, paneProcs{alive: map[int]bool{}, root: map[int]int{}})
+	if resp, _ := other.connect(t, "%40", 0, ""); resp["type"] != "connected" {
+		t.Fatalf("hook connect = %v", resp)
+	}
+	if got := logged.String(); !strings.Contains(got, "rehook --stale") {
+		t.Fatalf("log after a pid-less hook connect: %q", got)
+	}
+}
+
 // Enforced, a hook whose agent is gone is refused with a final error, and its
 // peer goes offline with the reason that peers doctor reports.
 func TestEnforcedRefusalLeavesThePeerOfflineWithAReason(t *testing.T) {
@@ -229,8 +274,6 @@ func TestEnforcedRefusalLeavesThePeerOfflineWithAReason(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	delete(procs.alive, 901)
-	paneProofEnforced = true
-	t.Cleanup(func() { paneProofEnforced = false })
 	resp, _ := s.connect(t, "%40", 901, string(id))
 	if resp["type"] != "error" || resp["code"] != codeAgentNotInPane || resp["final"] != true {
 		t.Fatalf("connect = %v", resp)
@@ -258,7 +301,7 @@ func TestEnforcedRefusalLeavesThePeerOfflineWithAReason(t *testing.T) {
 // build before the fix) connects without a socket. The peer keeps its socket.
 func TestAfterARehookThePeerKeepsItsSocket(t *testing.T) {
 	s := newPaneConnectHub(t, paneProcs{alive: map[int]bool{901: true}, root: map[int]int{901: 900}})
-	resp, conn := s.connect(t, "%40", 901, "", map[string]any{"tmux_socket": "/srv/live"})
+	resp, conn := s.connect(t, "%40", 901, "", map[string]any{"tmux_socket": service.TestDaemonSocket})
 	id, _ := resp["session_id"].(string)
 	if resp["type"] != "connected" || id == "" {
 		t.Fatalf("connect = %v", resp)
@@ -268,7 +311,22 @@ func TestAfterARehookThePeerKeepsItsSocket(t *testing.T) {
 		t.Fatalf("rehooked connect = %v", again)
 	}
 	p, ok := s.h.reg.GetPeer(proto.PeerID(id))
-	if !ok || p.TmuxSocket == nil || *p.TmuxSocket != proto.CanonicalSocket("/srv/live") {
+	if !ok || p.TmuxSocket == nil || *p.TmuxSocket != proto.CanonicalSocket(service.TestDaemonSocket) {
 		t.Fatalf("after the rehook the peer's socket is %v", p.TmuxSocket)
+	}
+}
+
+// A pane on another tmux server is not verified against the daemon's pane
+// with the same id: that pane is someone else's (#1399). The connect is
+// refused by name, and no peer is registered for it.
+func TestAPaneOnAnotherServerIsNotVerifiedAgainstTheDaemonsPane(t *testing.T) {
+	s := newPaneConnectHub(t, paneProcs{alive: map[int]bool{901: true}, root: map[int]int{901: 900}})
+	resp, _ := s.connect(t, "%40", 901, "", map[string]any{"tmux_socket": "/srv/other"})
+	if resp["type"] != "error" || resp["code"] != codeForeignTmuxServer || resp["final"] != true ||
+		!strings.Contains(fmt.Sprint(resp["error"]), "run the agent in the daemon's tmux server") {
+		t.Fatalf("connect from another server = %v, want foreign_tmux_server", resp)
+	}
+	if peers := s.h.reg.GetAllPeers(); len(peers) != 0 {
+		t.Fatalf("registered %d peers for another server's pane", len(peers))
 	}
 }

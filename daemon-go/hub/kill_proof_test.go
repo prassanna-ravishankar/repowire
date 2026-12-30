@@ -4,8 +4,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
+	"os"
 	"os/exec"
-	"strconv"
+	"path/filepath"
 	"syscall"
 	"testing"
 
@@ -57,8 +59,8 @@ func newKillProofFixture(t *testing.T, agentPID *int) *killProofFixture {
 	p := &proto.Peer{PeerID: "repow-1-e9cb2c1d", DisplayName: "repowire-4-claude-code",
 		Backend: proto.AgentClaudeCode, Circle: "1", Role: proto.RoleAgent, Path: path, AgentPID: agentPID}
 	reg := &fakeSpawnRegistry{peers: []*proto.Peer{p}}
-	tmux := &fakeTmux{killOK: true, evidence: map[string]*service.TmuxPaneEvidence{
-		pane: {PaneID: pane, SessionName: "1", TmuxSession: "1:repowire", CurrentPath: path, PanePID: strconv.Itoa(occupant), WindowPanes: 1},
+	tmux := &fakeTmux{killOK: true, evidence: map[string]*service.PlaceEvidence{
+		pane: {PlaceID: pane, SessionName: "1", Label: "1:repowire", CurrentPath: path, RootPID: occupant},
 	}}
 	srv, svc := newSpawnTestHub(t, reg, tmux)
 	svc.Ownership().Record(service.OwnershipRecord{PaneID: pane, Path: path, Backend: string(proto.AgentClaudeCode),
@@ -83,7 +85,7 @@ func (f *killProofFixture) assertPaneSpared(t *testing.T, out KillResponse) {
 	if len(f.tmux.killed) != 0 || out.TmuxKilled != nil {
 		t.Fatalf("killed %v (tmux_killed=%v); the pane runs another agent and must be spared", f.tmux.killed, out.TmuxKilled)
 	}
-	if v := f.svc.Ownership().ValidateBootstrap(f.pane); v.Record == nil || v.Record.PeerID != nil {
+	if v := f.svc.Ownership().ValidateBootstrap(service.LocalPane(f.pane)); v.Record == nil || v.Record.PeerID != nil {
 		t.Fatalf("ownership record = %+v; an unproven adoption must not backfill a peer_id", v.Record)
 	}
 }
@@ -115,8 +117,8 @@ func TestKillPeerKillsUnboundOwnedPaneThatRunsThePeer(t *testing.T) {
 // a meta file naming the peer is not proof unless its agent still runs there.
 func TestDestructivePaneProofRejectsStalePaneMetadata(t *testing.T) {
 	f := newKillProofFixture(t, nil)
-	f.svc.Ownership().Forget(f.pane)
-	f.peer.PaneID = &f.pane
+	f.svc.Ownership().Forget(service.LocalPane(f.pane))
+	f.peer.PaneID, f.peer.TmuxSocket = &f.pane, daemonSocket()
 	h := &Hub{}
 	h.WithSpawn(f.svc, f.reg, service.NewAskTracker(0), "test-host", proto.CircleBoundarySession)
 
@@ -133,9 +135,9 @@ func TestDestructivePaneProofRejectsStalePaneMetadata(t *testing.T) {
 // A known agent that is not in the pane vetoes even the spawned-set proof.
 func TestDestructivePaneProofVetoesPaneWithoutThePeersAgent(t *testing.T) {
 	f := newKillProofFixture(t, nil)
-	f.svc.Ownership().Forget(f.pane)
-	f.svc.Ownership().MarkSpawned(f.pane)
-	f.peer.PaneID = &f.pane
+	f.svc.Ownership().Forget(service.LocalPane(f.pane))
+	f.svc.Ownership().MarkSpawned(service.LocalPane(f.pane), 0)
+	f.peer.PaneID, f.peer.TmuxSocket = &f.pane, daemonSocket()
 	elsewhere := startOccupant(t)
 	f.peer.AgentPID = &elsewhere
 	h := &Hub{}
@@ -173,7 +175,7 @@ func TestPaneRunsPeerFollowsProcessAncestry(t *testing.T) {
 	shell, child := startShellWithChild(t)
 	sibling := startOccupant(t)
 	pane := "%210"
-	ev := &service.TmuxPaneEvidence{PaneID: pane, PanePID: strconv.Itoa(shell)}
+	ev := &service.PlaceEvidence{PlaceID: pane, RootPID: shell}
 	proc := service.NewProcessControl()
 	peerWith := func(pid int) *proto.Peer { return &proto.Peer{PeerID: "repow-1-x", AgentPID: &pid} }
 
@@ -198,7 +200,7 @@ func TestPaneRunsPeerRejectsARecycledMetadataPID(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	shell, child := startShellWithChild(t)
 	pane := "%211"
-	ev := &service.TmuxPaneEvidence{PaneID: pane, PanePID: strconv.Itoa(shell)}
+	ev := &service.PlaceEvidence{PlaceID: pane, RootPID: shell}
 	proc := service.NewProcessControl()
 	p := &proto.Peer{PeerID: "repow-1-y"}
 
@@ -224,9 +226,9 @@ func TestPaneRunsPeerRejectsARecycledMetadataPID(t *testing.T) {
 // rather than vanishing and leaving the proof unchecked (#536 review).
 func TestDestructivePaneProofVetoesARecycledMetadataPID(t *testing.T) {
 	f := newKillProofFixture(t, nil)
-	f.svc.Ownership().Forget(f.pane)
-	f.svc.Ownership().MarkSpawned(f.pane)
-	f.peer.PaneID = &f.pane
+	f.svc.Ownership().Forget(service.LocalPane(f.pane))
+	f.svc.Ownership().MarkSpawned(service.LocalPane(f.pane), 0)
+	f.peer.PaneID, f.peer.TmuxSocket = &f.pane, daemonSocket()
 	h := &Hub{}
 	h.WithSpawn(f.svc, f.reg, service.NewAskTracker(0), "test-host", proto.CircleBoundarySession)
 	writeSpawnTestPaneMeta(t, f.pane, map[string]any{"peer_id": string(f.peer.PeerID), "agent_pid": f.occupant, "agent_started": "Mon Jan  1 00:00:00 2001"})
@@ -246,7 +248,7 @@ func TestPaneRunsPeerNeedsAReadableStartTime(t *testing.T) {
 	}
 	pane := "%212"
 	writeSpawnTestPaneMeta(t, pane, map[string]any{"peer_id": "repow-1-w", "agent_pid": occupant, "agent_started": started})
-	ev := &service.TmuxPaneEvidence{PaneID: pane, PanePID: strconv.Itoa(occupant)} // pid is the root: no ps for ancestry
+	ev := &service.PlaceEvidence{PlaceID: pane, RootPID: occupant} // pid is the root: no ps for ancestry
 	p := &proto.Peer{PeerID: "repow-1-w"}
 	if !service.PaneRunsPeer(service.NewProcessControl(), ev, p) {
 		t.Fatal("a matching start time proves the pane")
@@ -254,5 +256,38 @@ func TestPaneRunsPeerNeedsAReadableStartTime(t *testing.T) {
 	t.Setenv("PATH", "")
 	if service.PaneRunsPeer(service.NewProcessControl(), ev, p) {
 		t.Fatal("with ps unavailable, a recorded start time must not count as confirmed")
+	}
+}
+
+// A rex block rex does not answer for decides nothing: kill refuses with a
+// retryable 503, stops nothing and keeps the peer registered, so the operator
+// retries once rex answers. Without it the no-proof branch would close the
+// identity of an agent that may still run (Codex review of #1487, round 5).
+// tmux's no-proof branch is unchanged (the other tests in this file).
+func TestKillKeepsAPeerWhoseRexBlockCannotBeRead(t *testing.T) {
+	f := newKillProofFixture(t, nil)
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "rex"), []byte("#!/bin/sh\necho 'Error: no Rex server is running' >&2\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("REX_BIN_DIR", dir)
+	block := "block:01a27fb9-8a0b-7afc-9340-08e7336abbac"
+	f.peer.Backend, f.peer.PaneID = proto.AgentCodex, &block
+	h := &Hub{}
+	h.WithSpawn(f.svc, f.reg, service.NewAskTracker(0), "test-host", proto.CircleBoundarySession)
+	mux := http.NewServeMux()
+	h.registerSpawnRoutes(mux)
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	resp := postSpawnJSON(t, srv, "/kill-peer", KillPeerRequest{PeerIdentifier: string(f.peer.PeerID)})
+	defer resp.Body.Close()
+	var body map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&body)
+	if resp.StatusCode != http.StatusServiceUnavailable || body["error"] != "rex_unavailable" || body["pane_id"] != block {
+		t.Fatalf("kill = %d %v, want 503 rex_unavailable for %s", resp.StatusCode, body, block)
+	}
+	if len(f.reg.unregistered) != 0 || len(f.reg.closed) != 0 || len(f.tmux.killed) != 0 {
+		t.Fatalf("unregistered %v, closed %v, killed %v: the peer must stay and nothing stop", f.reg.unregistered, f.reg.closed, f.tmux.killed)
 	}
 }

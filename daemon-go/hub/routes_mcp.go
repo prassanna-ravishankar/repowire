@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/repowire/repowire/daemon-go/config"
@@ -90,13 +91,30 @@ func (h *Hub) WithMCP(cfg config.MCPHTTPConfig, delivery *service.PeerDelivery) 
 }
 
 // newMCPServer is the one MCP server the daemon serves: every tool, the
-// identity-proof gate and the legacy-name middleware. The agent tool manifest
+// skills (mcp_skills.go), the identity-proof gate and the legacy-name middleware. The agent tool manifest
 // is listed from it too, so what plugins bake is what /mcp serves.
 func (h *Hub) newMCPServer(cfg config.MCPHTTPConfig, delivery *service.PeerDelivery) *mcp.Server {
-	srv := mcp.NewServer(&mcp.Implementation{Name: "repowire", Version: "0.1"}, nil)
+	srv := mcp.NewServer(&mcp.Implementation{Name: "repowire", Version: "0.1"}, mcpServerOptions())
 	registerMCPTools(srv, h, delivery, cfg)
+	serveMCPSkills(srv)
 	srv.AddReceivingMiddleware(h.rejectUnprovenToolCalls)
+	srv.AddReceivingMiddleware(refuseSubscriptions)
 	return srv
+}
+
+// refuseSubscriptions answers subscriptions/listen with method-not-found,
+// as the relay does. The server is stateless: a listen stream would carry
+// nothing but its acknowledgment (a tool change comes with a daemon restart,
+// answered by the stale-tool reply), yet stay open, holding the daemon's
+// shutdown and its client's proxy. Decided on the decoded method, so a
+// listen without the Mcp-Method header is refused too.
+func refuseSubscriptions(next mcp.MethodHandler) mcp.MethodHandler {
+	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+		if method == "subscriptions/listen" {
+			return nil, &jsonrpc.Error{Code: jsonrpc.CodeMethodNotFound, Message: "subscriptions are not served"}
+		}
+		return next(ctx, method, req)
+	}
 }
 
 // registerMCPRoutes wires POST /mcp when the endpoint is configured+enabled.
@@ -381,7 +399,8 @@ func (h *Hub) mcpPeerTSV(peers []*proto.Peer) string {
 }
 
 // notifyOne sends one notify, to a peer here, on another machine, or the
-// human: the operation behind send, reply and forward.
+// human: the operation behind send, reply and forward. Its PeerName is an
+// address its caller already read (localAddress, #1468).
 func (h *Hub) notifyOne(ctx context.Context, delivery *service.PeerDelivery, args notifyArgs, fromPeer string) (MailDelivery, service.NotifyResult, error) {
 	if err := service.CheckMessage(args.Message); err != nil {
 		return MailDelivery{}, service.NotifyResult{}, err
@@ -389,8 +408,6 @@ func (h *Hub) notifyOne(ctx context.Context, delivery *service.PeerDelivery, arg
 	if args.PeerName == "" || args.Message == "" {
 		return MailDelivery{}, service.NotifyResult{}, fmt.Errorf("peer_name and message are required")
 	}
-	to := args.PeerName
-	args.PeerName = h.localAddress(args.PeerName)
 	if err := service.CheckInReplyTo(args.InReplyTo); err != nil {
 		return MailDelivery{}, service.NotifyResult{}, err
 	}
@@ -402,7 +419,7 @@ func (h *Hub) notifyOne(ctx context.Context, delivery *service.PeerDelivery, arg
 		if err != nil {
 			return MailDelivery{}, service.NotifyResult{}, err
 		}
-		return MailDelivery{To: to, DeliveryID: id, State: state, remote: true}, service.NotifyResult{}, nil
+		return MailDelivery{To: args.PeerName, DeliveryID: id, State: state, remote: true}, service.NotifyResult{}, nil
 	}
 	params := service.NotifyParams{
 		FromPeer:    fromPeer,
@@ -426,7 +443,7 @@ func (h *Hub) notifyOne(ctx context.Context, delivery *service.PeerDelivery, arg
 	if err != nil {
 		return MailDelivery{}, service.NotifyResult{}, fmt.Errorf("notify failed: %w", err)
 	}
-	sent := MailDelivery{To: to, DeliveryID: deliveryID, MessageID: result.MessageID, State: result.DeliveryState}
+	sent := MailDelivery{To: args.PeerName, DeliveryID: deliveryID, MessageID: result.MessageID, State: result.DeliveryState}
 	if result.Refused() {
 		detail, _ := result.HookDelivery["detail"].(string)
 		sent.Note = firstNonempty(detail, "the session refused it") + "; it stays unread in their inbox"

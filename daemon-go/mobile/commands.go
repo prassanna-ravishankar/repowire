@@ -30,7 +30,9 @@ const (
 // human when it was refused; item is the send's item once accepted (its read
 // receipt follows it); err is an unknown outcome, which the surface may retry
 // under the same key.
-func chatSend(ctx context.Context, d *DaemonPeer, surface, messageID, ref string, payload map[string]any) (failure, item string, err error) {
+// warning is an accepted send's caveat (an uncertain delivery to another
+// machine: do not send or forward it again), for the surface to show.
+func chatSend(ctx context.Context, d *DaemonPeer, surface, messageID, ref string, payload map[string]any) (failure, item, warning string, err error) {
 	payload["surface"] = surface
 	key := surface + ":" + strconv.FormatInt(time.Now().UnixNano(), 10)
 	if messageID != "" {
@@ -45,7 +47,7 @@ func chatSend(ctx context.Context, d *DaemonPeer, surface, messageID, ref string
 	}
 	result, resp, err := d.Conversation(ctx, payload)
 	if err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
 	switch {
 	case resp.StatusCode == http.StatusRequestEntityTooLarge:
@@ -53,16 +55,16 @@ func chatSend(ctx context.Context, d *DaemonPeer, surface, messageID, ref string
 		if to, _ := payload["to"].(string); to != "" {
 			who = "@" + to
 		}
-		return "Too long to send to " + who + ": " + daemonDetail(result, resp, nil), "", nil
+		return "Too long to send to " + who + ": " + daemonDetail(result, resp, nil), "", "", nil
 	case resp.StatusCode >= 300:
 		// The code is flat (#871); an older daemon nests it under detail.
 		detail, _ := result["detail"].(map[string]any)
 		if textField(result, "code") == "no_orchestrator" || textField(result, "error") == "no_orchestrator" || textField(detail, "error") == "no_orchestrator" {
-			return "No orchestrator is running. Start the message with @name to send it to an agent.", "", nil
+			return "No orchestrator is running. Start the message with @name to send it to an agent.", "", "", nil
 		}
-		return "Not sent: " + daemonDetail(result, resp, nil), "", nil
+		return "Not sent: " + daemonDetail(result, resp, nil), "", "", nil
 	}
-	return "", textField(result, "id"), nil
+	return "", textField(result, "id"), textField(result, "warning"), nil
 }
 
 // chatMessage splits a typed message into who it is for ("" is the
@@ -161,6 +163,12 @@ func inboxLine(item map[string]any) string {
 // digest, never pushed (#740 step 4). arg is n as typed ("" for the
 // default). ok is false for a bad n or an unreadable conversation; lines is
 // then the reason.
+// allPages and allDeadline bound the pages one digest reads and the time it
+// takes reading them.
+const allPages = 8
+
+var allDeadline = 20 * time.Second
+
 func allDigest(ctx context.Context, d *DaemonPeer, arg, usage string) (lines []string, ok bool) {
 	n := allDefault
 	if arg != "" {
@@ -170,21 +178,61 @@ func allDigest(ctx context.Context, d *DaemonPeer, arg, usage string) (lines []s
 		}
 		n = min(parsed, allMax)
 	}
-	var page struct {
-		Items []map[string]any `json:"items"`
+	// An All page can end early, at the daemon's activity scan budget, with a
+	// cursor (#1443): follow it until there are n items or history ends.
+	// One deadline for every page, so a slow daemon holds the chat's update
+	// loop no longer than one read did.
+	ctx, cancel := context.WithTimeout(ctx, allDeadline)
+	defer cancel()
+	var items []map[string]any // oldest first
+	before, more := "", false
+	for pages := 0; len(items) < n; pages++ {
+		if pages == allPages || pages > 0 && ctx.Err() != nil {
+			more = true // stopped early, not at the end of history
+			break
+		}
+		var page struct {
+			Items []map[string]any `json:"items"`
+			Older *string          `json:"older"`
+		}
+		path := "/conversation?peer=" + url.QueryEscape("*") + "&zoom=all&limit=" + strconv.Itoa(n-len(items))
+		if before != "" {
+			path += "&before=" + url.QueryEscape(before)
+		}
+		resp, err := d.JSON(ctx, http.MethodGet, path, nil, &page)
+		if err != nil && pages > 0 && ctx.Err() != nil {
+			more = true // the deadline ended a later page: show what came
+			break
+		}
+		if err != nil || resp.StatusCode >= 300 {
+			return []string{"Couldn't read the conversation: " + daemonDetail(nil, resp, err)}, false
+		}
+		items = append(page.Items, items...)
+		if page.Older == nil {
+			break
+		}
+		before = *page.Older
 	}
-	resp, err := d.JSON(ctx, http.MethodGet, "/conversation?peer="+url.QueryEscape("*")+"&zoom=all&limit="+strconv.Itoa(n), nil, &page)
-	if err != nil || resp.StatusCode >= 300 {
-		return []string{"Couldn't read the conversation: " + daemonDetail(nil, resp, err)}, false
-	}
-	if len(page.Items) == 0 {
+	// Never a short digest passed off as the whole history.
+	const older = "Stopped early: older history goes on."
+	if len(items) == 0 {
+		if more {
+			return []string{"Nothing recent to show. " + older}, true
+		}
 		return []string{"Nothing yet."}, true
 	}
-	lines = append(lines, fmt.Sprintf("Last %d, every agent:", len(page.Items)))
-	for _, item := range page.Items { // oldest first
+	lines = append(lines, fmt.Sprintf("Last %d, every agent:", len(items)))
+	for _, item := range items { // oldest first
 		from, _ := item["from"].(map[string]any)
 		who := senderLabel(firstText(textField(from, "label"), textField(item, "peer_label")), firstText(textField(from, "name"), textField(item, "peer_name")), firstNonNil(from["remote"], item["remote"]))
-		lines = append(lines, "• "+ageOf(textField(item, "created_at"))+" "+who+": "+excerptLine(textField(item, "excerpt")))
+		line := "• " + ageOf(textField(item, "created_at")) + " " + who + ": " + excerptLine(textField(item, "excerpt"))
+		if textField(item, "delivery") == "uncertain" {
+			line += "\n  ⚠️ " + textField(item, "delivery_warning") // never a retry (#1435)
+		}
+		lines = append(lines, line)
+	}
+	if more {
+		lines = append(lines, older)
 	}
 	return lines, true
 }

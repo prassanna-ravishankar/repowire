@@ -13,6 +13,8 @@
 # Usage: ios/scripts/testflight.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# Only the shipping Xcode, the one CI's xcode-27 job builds, makes a build.
+./scripts/shipping-xcode.sh
 
 ENV_FILE=Config/testflight.env
 [[ -f "$ENV_FILE" ]] || { echo "missing $ENV_FILE (copy testflight.env.example)" >&2; exit 1; }

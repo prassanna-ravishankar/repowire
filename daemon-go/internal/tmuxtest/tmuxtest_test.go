@@ -176,3 +176,23 @@ func TestIsolateCleanupLeavesADeadSocket(t *testing.T) {
 		t.Fatalf("a late bare tmux reached a server: %v %s", err, out)
 	}
 }
+
+// TMUX_TMPDIR is checked in code: Run refuses once it names anything but the
+// sandbox's own existing directory, before any tmux runs.
+func TestRunRefusesATmpdirThatIsNotTheSandbox(t *testing.T) {
+	srv := New(t)
+	srv.Start("-s", "probe", "sleep 30")
+	if _, err := srv.Run("has-session"); err != nil {
+		t.Fatal(err)
+	}
+	for name, dir := range map[string]string{"missing": filepath.Join(srv.Dir, "missing"), "not tmuxtest's": t.TempDir(), "unset": ""} {
+		t.Setenv("TMUX_TMPDIR", dir)
+		if _, err := srv.Run("has-session"); err == nil || !strings.Contains(err.Error(), "TMUX_TMPDIR") {
+			t.Fatalf("Run under a TMUX_TMPDIR %s: %v", name, err)
+		}
+	}
+	t.Setenv("TMUX_TMPDIR", srv.Dir)
+	if err := requireOwnTmpdir(filepath.Join(srv.Dir, "other")); err == nil {
+		t.Fatal("another directory passed as the sandbox's own")
+	}
+}

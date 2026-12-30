@@ -3,12 +3,9 @@ package hub
 import (
 	"context"
 	"fmt"
-	"log"
 	"net/http"
-	"os"
 	"path/filepath"
 	"regexp"
-	"strconv"
 	"strings"
 	"time"
 
@@ -33,36 +30,20 @@ type localPane struct {
 }
 
 func listLocalPanes() []localPane {
-	cmd, cancel := service.TmuxCommand("list-panes", "-a", "-F", "#{pane_id}\t#{pane_pid}\t#{pane_current_command}\t#{pane_current_path}\t#{session_name}\t#{window_name}\t#{window_id}")
-	defer cancel()
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		log.Printf("tmux list-panes failed: %v: %s", err, strings.TrimSpace(string(out)))
-		return nil
-	}
 	var panes []localPane
-	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-		parts := strings.Split(line, "\t")
-		if len(parts) != 7 {
-			continue
-		}
-		pid, _ := strconv.Atoi(parts[1])
-		backend := detectPaneBackend(parts[2])
+	for _, p := range service.ListTmuxPanes() {
+		backend := detectPaneBackend(p.Command)
 		confidence := "unknown"
 		if backend != "unknown" {
 			confidence = "hint"
 		}
-		panes = append(panes, localPane{PaneID: parts[0], PID: pid, Command: parts[2], CWD: parts[3], Session: parts[4], Window: parts[5], WindowID: parts[6], DetectedBackend: backend, Confidence: confidence})
-	}
-	if len(panes) == 0 && len(out) > 0 {
-		log.Printf("tmux list-panes returned unparseable output: %q", strings.TrimSpace(string(out)))
+		panes = append(panes, localPane{PaneID: p.ID, PID: p.PID, Command: p.Command, CWD: p.CWD, Session: p.Session, Window: p.Window, WindowID: p.WindowID, DetectedBackend: backend, Confidence: confidence})
 	}
 	return panes
 }
 
-// TmuxPaneLister projects the daemon's tmux snapshot for lifecycle evidence.
-// Keeping the shell call and parser here means orphan discovery and session
-// closure cannot disagree about which panes exist.
+// TmuxPaneLister projects the daemon's tmux snapshot (service.ListTmuxPanes)
+// for lifecycle evidence.
 type TmuxPaneLister struct{}
 
 func (TmuxPaneLister) ListAllPanes() []PaneInfo {
@@ -179,7 +160,7 @@ func (h *Hub) handleLinkPane(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusUnprocessableEntity, "circle is required when the pane has no tmux session")
 		return
 	}
-	machine, _ := os.Hostname()
+	machine := h.machineName()
 	pid := 0
 	if pane != nil {
 		pid = pane.PID
@@ -198,7 +179,8 @@ func (h *Hub) handleLinkPane(w http.ResponseWriter, r *http.Request) {
 		}
 		displayName = proto.DisplayName(*request.Name)
 	}
-	spawned, spawnErr := clienthooks.ReconcileWSHook(paneID, string(id), string(displayName), string(request.Backend), cwd, pid)
+	hookPane := service.LocalPane(paneID)
+	spawned, spawnErr := clienthooks.ReconcileWSHook(hookPane, string(id), string(displayName), string(request.Backend), cwd, pid, h.epochs.mint(id, hookPane, time.Now()))
 	connected := false
 	if spawnErr == nil && spawned {
 		connected = awaitTransport(r.Context(), h.transport, id, 8*time.Second)
@@ -207,7 +189,7 @@ func (h *Hub) handleLinkPane(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"linked": true, "pane_id": paneID, "peer_id": id, "display_name": displayName, "transport_connected": true, "reason": "linked"})
 		return
 	}
-	clienthooks.ClearPaneRuntimeState(paneID)
+	clienthooks.ClearPaneRuntimeState(service.LocalPane(paneID))
 	rolledBack, _ := h.reg.UnregisterPeer(r.Context(), string(id), nil)
 	reason := "transport_unestablished"
 	if spawnErr != nil || !spawned {

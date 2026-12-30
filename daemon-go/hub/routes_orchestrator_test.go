@@ -110,16 +110,16 @@ func TestClaimRoleUnknownPeer(t *testing.T) {
 func TestClaimRoleSurvivesPaneReRegistration(t *testing.T) {
 	t.Setenv("REPOWIRE_CONFIG_DIR", t.TempDir())
 	path, pane := t.TempDir(), "%14"
-	evidence := &service.TmuxPaneEvidence{PaneID: pane, TmuxSession: "repowire:orch", CurrentPath: path}
-	ownership := service.NewFileOwnership("test-host", func(id string) *service.TmuxPaneEvidence {
-		if id == pane {
-			return evidence
+	evidence := &service.PlaceEvidence{PlaceID: pane, Label: "repowire:orch", CurrentPath: path}
+	ownership := service.NewFileOwnership("test-host", func(place proto.Pane) (*service.PlaceEvidence, error) {
+		if place.ID == pane {
+			return evidence, nil
 		}
-		return nil
+		return nil, nil
 	})
 	spawnRecord := service.OwnershipRecord{
 		PaneID: pane, Path: path, Backend: string(proto.AgentClaudeCode), Circle: "repowire",
-		Role: string(proto.RoleAgent), TmuxSession: evidence.TmuxSession, Machine: "test-host",
+		Role: string(proto.RoleAgent), TmuxSession: evidence.Label, Machine: "test-host",
 	}
 	ownership.Record(spawnRecord)
 
@@ -159,7 +159,7 @@ func TestClaimRoleSurvivesPaneReRegistration(t *testing.T) {
 	if claim.Code != http.StatusOK {
 		t.Fatalf("claim-role: want 200, got %d (%s)", claim.Code, claim.Body.String())
 	}
-	if v := ownership.ValidateBootstrap(pane); v.Record == nil || v.Record.Role != string(proto.RoleOrchestrator) {
+	if v := ownership.ValidateBootstrap(service.LocalPane(pane)); v.Record == nil || v.Record.Role != string(proto.RoleOrchestrator) {
 		t.Fatalf("ownership record after claim = %+v, want role orchestrator", v.Record)
 	}
 	if role := register(); role != proto.RoleOrchestrator {

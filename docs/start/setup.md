@@ -43,7 +43,7 @@ inert; old defaults inserted by Repowire are removed.
 
 When setup finishes, the daemon is listening on `127.0.0.1:8377`. Open a new agent session in any directory and it will register itself.
 
-`repowire setup` owns Repowire's transport and routing layer. It does not install third-party skills or Claude Code marketplace plugins; those can be installed separately if you want reusable agent behaviors on top of the mesh.
+`repowire setup` owns Repowire's transport and routing layer. Repowire's own skills are served by its MCP server, so they need no separate install. Third-party skills or Claude Code plugins can be installed separately if you want more agent behaviors on top of the mesh.
 
 ## Useful flags
 

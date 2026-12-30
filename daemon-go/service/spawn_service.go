@@ -21,6 +21,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/repowire/repowire/daemon-go/internal/fsutil"
 	"github.com/repowire/repowire/daemon-go/proto"
 )
 
@@ -38,14 +39,18 @@ type SpawnConfig struct {
 	Path           string
 	Circle         string
 	CircleBoundary proto.CircleBoundary
-	TargetPane     string
-	Backend        proto.AgentType
-	Command        string
-	Profile        string
-	Message        *string
-	Role           proto.PeerRole
-	PeerID         *proto.PeerID
-	Env            map[string]string
+	// Container is the plug a new place goes to ("tmux" or "rex"), chosen
+	// per spawn; "" is daemon.container. A place beside TargetPane (same
+	// window, window boundary) stays in TargetPane's own plug (#1557).
+	Container  string
+	TargetPane string
+	Backend    proto.AgentType
+	Command    string
+	Profile    string
+	Message    *string
+	Role       proto.PeerRole
+	PeerID     *proto.PeerID
+	Env        map[string]string
 	// SameWindow splits TargetPane's window even under the session boundary
 	// (restart keeps the replacement beside the pane it replaces). A failed
 	// split falls back to the boundary's normal placement.
@@ -60,6 +65,10 @@ type PanePlacement struct {
 	PaneID      string
 	TmuxSession string
 	DisplayName string
+	// Epoch is the server instance the place was reserved under, for a plug
+	// whose server restores places under the same id (rex): a launch under
+	// another instance would fill a restored place. Zero for tmux.
+	Epoch float64
 }
 
 // SpawnResult is the outcome of a spawn: the (possibly suffixed) display name, the
@@ -71,6 +80,10 @@ type SpawnResult struct {
 	PaneID      string
 	Circle      string
 	Message     *string
+	// Epoch is the server instance the place was launched under, for a plug
+	// whose server restores places under the same id (rex): proof of the
+	// place holds only while that instance does. Zero for tmux.
+	Epoch float64
 }
 
 // SpawnError carries an HTTP status + structured detail so the routes can surface
@@ -251,12 +264,94 @@ func (s *SpawnService) ValidatePath(path string) (string, error) {
 		return "", &SpawnError{Status: 404, Detail: "Path does not exist: " + path}
 	}
 	for _, root := range s.allowedPaths {
-		r := NormPath(root)
-		if resolved == r || strings.HasPrefix(resolved, r+string(os.PathSeparator)) {
-			return resolved, nil
+		if under, ok := underRoot(resolved, NormPath(root)); ok {
+			return onDiskSpelling(under), nil
 		}
 	}
 	return "", &SpawnError{Status: 403, Detail: "Path not under any allowed_paths: " + path}
+}
+
+// onDiskSpelling is path (absolute, its symlinks resolved) with each name as
+// its directory stores it. On a case-insensitive volume a path may be spelled
+// in any case, and a runtime's getcwd reports the stored one: a spawn's place
+// and its hints are keyed by that spelling so the runtime finds them (#1458).
+// A name it cannot match is kept as given.
+func onDiskSpelling(path string) string {
+	if !filepath.IsAbs(path) {
+		return path
+	}
+	sep := string(os.PathSeparator)
+	out := filepath.VolumeName(path) + sep
+	for _, name := range strings.Split(strings.TrimPrefix(path[len(filepath.VolumeName(path)):], sep), sep) {
+		if name == "" {
+			continue
+		}
+		next := filepath.Join(out, name)
+		if entries, err := os.ReadDir(out); err == nil && !hasEntry(entries, name) {
+			if want, err := os.Stat(next); err == nil {
+				for _, e := range entries {
+					if !strings.EqualFold(e.Name(), name) {
+						continue
+					}
+					if info, err := os.Stat(filepath.Join(out, e.Name())); err == nil && os.SameFile(info, want) {
+						next = filepath.Join(out, e.Name())
+						break
+					}
+				}
+			}
+		}
+		out = next
+	}
+	return out
+}
+
+func hasEntry(entries []os.DirEntry, name string) bool {
+	for _, e := range entries {
+		if e.Name() == name {
+			return true
+		}
+	}
+	return false
+}
+
+// underRoot is path spelled under root, and whether it is root or inside
+// it: by spelling, else by directory identity, so a root written in another
+// case on a case-insensitive volume still holds its paths (#1458). For
+// identity, an ancestor of path must be root (os.SameFile), and path rebuilt
+// under root's own spelling must still be path: an alias of the root (a bind
+// mount) with other mounts below it does not hold what only it reaches. No
+// names are folded: on a case-sensitive volume two
+// spellings stay two directories.
+func underRoot(path, root string) (string, bool) {
+	if path == root || strings.HasPrefix(path, root+string(os.PathSeparator)) {
+		return path, true
+	}
+	rootInfo, err := os.Stat(root)
+	if err != nil || !rootInfo.IsDir() {
+		return "", false
+	}
+	pathInfo, err := os.Stat(path)
+	if err != nil {
+		return "", false
+	}
+	for dir := path; ; {
+		if info, err := os.Stat(dir); err == nil && os.SameFile(info, rootInfo) {
+			rel, err := filepath.Rel(dir, path)
+			if err != nil {
+				return "", false
+			}
+			under := filepath.Join(root, rel)
+			if info, err := os.Stat(under); err == nil && os.SameFile(info, pathInfo) {
+				return under, true
+			}
+			return "", false
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return "", false
+		}
+		dir = parent
+	}
 }
 
 // ResolveCommand ports SpawnService.resolve_command: 422 command_unavailable when
@@ -439,18 +534,31 @@ func (s *SpawnService) PrepareSpawn(cfg SpawnConfig) (SpawnConfig, error) {
 	}
 	if cfg.TargetPane == "" {
 		id := strings.TrimPrefix(cfg.Circle, "window-")
-		if id == "" || strings.Trim(id, "0123456789") != "" {
-			return SpawnConfig{}, &SpawnError{Status: 422, Detail: "window-boundary circle must be a stable window-N id"}
+		switch {
+		case proto.RexWindowOfCircle(cfg.Circle) != "":
+			cfg.TargetPane = proto.RexWindowOfCircle(cfg.Circle)
+		case id == "" || strings.Trim(id, "0123456789") != "":
+			return SpawnConfig{}, &SpawnError{Status: 422, Detail: "window-boundary circle must be a stable window id"}
+		default:
+			cfg.TargetPane = "@" + id
 		}
-		cfg.TargetPane = "@" + id
 	}
-	evidence := s.container.Probe(cfg.TargetPane)
+	target := LocalPane(cfg.TargetPane)
+	if target.Socket == "" && !proto.IsRexBlock(target.ID) && !strings.HasPrefix(target.ID, "window:") {
+		if err := LocalServerUnread(); err == nil {
+			return SpawnConfig{}, &SpawnError{Status: 409, Detail: "window-boundary spawn target is not live (no tmux server is running)"}
+		}
+	}
+	evidence, err := s.container.Probe(target)
+	if err != nil {
+		return SpawnConfig{}, &SpawnError{Status: 503, Detail: "the window-boundary spawn target's server did not answer (" + err.Error() + "); retry once it answers"}
+	}
 	if evidence == nil {
 		return SpawnConfig{}, &SpawnError{Status: 409, Detail: "window-boundary spawn target is not live"}
 	}
-	circle := proto.TmuxCircle(proto.CircleBoundaryWindow, evidence.SessionName, evidence.WindowID)
+	circle := evidence.Circle(proto.CircleBoundaryWindow)
 	if circle == "" {
-		return SpawnConfig{}, &SpawnError{Status: 409, Detail: "window-boundary spawn target has invalid tmux evidence"}
+		return SpawnConfig{}, &SpawnError{Status: 409, Detail: "window-boundary spawn target has invalid window evidence"}
 	}
 	if cfg.Circle == "" {
 		cfg.Circle = circle
@@ -562,7 +670,7 @@ func (s *SpawnService) Reserve(cfg SpawnConfig) (SpawnConfig, error) {
 	}
 	placement, err := s.container.Reserve(cfg)
 	if err != nil {
-		return SpawnConfig{}, &SpawnError{Status: 500, Detail: err.Error()}
+		return SpawnConfig{}, spawnFailure(err)
 	}
 	cfg.Reserved = &placement
 	return s.withEnv(cfg), nil
@@ -573,11 +681,11 @@ func (s *SpawnService) Reserve(cfg SpawnConfig) (SpawnConfig, error) {
 func (s *SpawnService) Launch(cfg SpawnConfig) (SpawnResult, error) {
 	result, err := s.container.Launch(cfg)
 	if err != nil {
-		return SpawnResult{}, &SpawnError{Status: 500, Detail: err.Error()}
+		return SpawnResult{}, spawnFailure(err)
 	}
 
 	if result.PaneID != "" {
-		s.own.MarkSpawned(result.PaneID)
+		s.own.MarkSpawned(LocalPane(result.PaneID), result.Epoch)
 		var peerID *string
 		if cfg.PeerID != nil {
 			id := string(*cfg.PeerID)
@@ -593,6 +701,7 @@ func (s *SpawnService) Launch(cfg SpawnConfig) (SpawnResult, error) {
 			TmuxSession: result.TmuxSession,
 			PeerID:      peerID,
 			Profile:     cfg.Profile,
+			ServerEpoch: result.Epoch,
 		})
 	}
 	result.Circle = cfg.Circle
@@ -640,6 +749,13 @@ func writeHint(path, backend, circle, paneID string, role *string, peerID *proto
 	}
 	if paneID != "" {
 		payload["pane_id"] = paneID
+		// The server the place is on: a reader judges the place gone only on
+		// that server's word (#1531), and the Codex bridge registers a rex
+		// block on it, so destructive proof can find the block. The bridge
+		// does not forward a tmux pane's server (#1497).
+		if server := LocalPane(paneID).Socket; server != "" {
+			payload["tmux_socket"] = server
+		}
 	}
 	if role != nil && *role != "" {
 		payload["role"] = *role
@@ -654,13 +770,35 @@ func writeHint(path, backend, circle, paneID string, role *string, peerID *proto
 	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 		return
 	}
-	queue := readHintQueue(target)
-	queue = append(queue, payload)
-	blob, err := json.Marshal(queue)
-	if err != nil {
-		return
-	}
-	_ = os.WriteFile(target, blob, 0o644)
+	// The lock orders this append with a runtime claiming a hint (#1531).
+	fsutil.Locked(target, func() {
+		blob, err := json.Marshal(append(readHintQueue(target), payload))
+		if err == nil {
+			_ = os.WriteFile(target, blob, 0o644)
+		}
+	})
+}
+
+// dropHint takes back the queued hint for paneID (a launch that never
+// reached its place), so a later registration from the same path cannot
+// take it.
+func dropHint(path, backend, paneID string) {
+	target := hintPath(path, backend)
+	fsutil.Locked(target, func() {
+		queue := readHintQueue(target)
+		kept := queue[:0]
+		for _, hint := range queue {
+			if pane, _ := hint["pane_id"].(string); pane != paneID {
+				kept = append(kept, hint)
+			}
+		}
+		if len(kept) == len(queue) {
+			return
+		}
+		if blob, err := json.Marshal(kept); err == nil {
+			_ = os.WriteFile(target, blob, 0o644)
+		}
+	})
 }
 
 // readHintQueue returns queued hint payloads, accepting the legacy single-dict
@@ -710,4 +848,14 @@ func ShellQuote(v string) string {
 		return v
 	}
 	return "'" + strings.ReplaceAll(v, "'", `'\''`) + "'"
+}
+
+// spawnFailure is a plug's error as a spawn error: a refusal the plug already
+// gave a status keeps it, anything else is the plug failing (500).
+func spawnFailure(err error) *SpawnError {
+	var refusal *SpawnError
+	if errors.As(err, &refusal) {
+		return refusal
+	}
+	return &SpawnError{Status: 500, Detail: err.Error()}
 }

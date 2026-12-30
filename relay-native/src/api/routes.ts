@@ -2,7 +2,7 @@
 // method is 405, as Go's ServeMux answers it.
 import { type Handler, type Route, route } from "../route";
 import { methodNotAllowed } from "./http";
-import { legacyTunnel, listDevices, register, revokeDevice, revokePrevious, rotate } from "./keys";
+import { listDevices, register, revokeDevice, revokePrevious, rotate } from "./keys";
 import { createShare, listShares, revokeShare, shareAsk, shareStream, shareViewer } from "./shares";
 import { approvePairing, claimPairing, collectPairing, createPairing, readPairing } from "./pairing";
 
@@ -43,7 +43,6 @@ export const apiRoutes: Route[] = [
 		"/s/:share_id/stream": { GET: shareStream },
 		"/s/:share_id/ask": { POST: shareAsk },
 	}),
-	route("*", "/d/*", legacyTunnel),
 	// Any other /api/v1 path is Go's mux 404 (lane A's views come first).
 	route("*", "/api/v1/*", async () => new Response("404 page not found\n", { status: 404, headers: { "Content-Type": "text/plain; charset=utf-8", "X-Content-Type-Options": "nosniff" } })),
 ];

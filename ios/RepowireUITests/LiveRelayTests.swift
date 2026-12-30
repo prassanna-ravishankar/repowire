@@ -24,7 +24,7 @@ final class LiveRelayTests: XCTestCase {
         print("live-e2e: launched")
         app.tab("Agents")
         let peer = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'peer.'")).firstMatch
-        XCTAssertTrue(peer.waitForExistence(timeout: 10), "The daemon's peer should list through the relay")
+        XCTAssertTrue(peer.appears(within: 10), "The daemon's peer should list through the relay")
         print("live-e2e: peer listed")
 
         let cid = "ask-e2e-\(Int.random(in: 1000...9999))"
@@ -36,7 +36,7 @@ final class LiveRelayTests: XCTestCase {
         app.buttons["chat.switcher"].waitToAppear().tap()
         app.buttons["switcher.e2e-claude-code"].waitToAppear(15).tap()
         let card = app.element("question.\(cid)")
-        XCTAssertTrue(card.waitForExistence(timeout: 15), "The question should stream to the app over SSE")
+        XCTAssertTrue(card.appears(within: 15), "The question should stream to the app over SSE")
         print("live-e2e: card shown")
         card.buttons["question.allow"].tap()
         print("live-e2e: tapped allow")

@@ -91,4 +91,23 @@ import Testing
         #expect(sent.url?.path() == "/api/v1/devices/dk_1")
         #expect(sent.value(forHTTPHeaderField: "X-API-Key") == "rw_test_key_123")
     }
+
+    @Test func `with a cue, the fixture's computer answers only on it, past its clock`() async {
+        let cue = FixtureCue()
+        let pairing = FixturePairing(cue: cue)
+        let claim = PairingClaim(relay: URL(string: "https://relay.example.com")!, secret: "pc_DENYD00000", expiresAt: .now)
+        let start = ContinuousClock.now
+        Task {
+            try await Task.sleep(for: .seconds(2))
+            await cue.fire()
+        }
+        await #expect(throws: PairingFailure.ended("denied")) { try await pairing.collect(claim) }
+        #expect(ContinuousClock.now - start >= .seconds(2))
+    }
+
+    @Test func `a cue that comes before the wait is kept for it`() async {
+        let cue = FixtureCue()
+        await cue.fire()
+        await cue.wait()
+    }
 }

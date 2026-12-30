@@ -17,11 +17,13 @@ package hub
 
 import (
 	"context"
+	"log"
 	"net/http"
 	"strconv"
 	"time"
 
 	"github.com/repowire/repowire/daemon-go/proto"
+	"github.com/repowire/repowire/daemon-go/service"
 	"github.com/repowire/repowire/daemon-go/state"
 )
 
@@ -236,6 +238,8 @@ type PendingDelivery struct {
 	// Question marks an ask row that is a structured question, so its
 	// reader shows the option_id form of the reply hint.
 	Question bool `json:"question,omitempty"`
+	// Brief marks a spawn's opening message (proto.BriefKey).
+	Brief bool `json:"brief,omitempty"`
 }
 
 // PendingDeliveriesResponse mirrors asks.py PendingDeliveriesResponse.
@@ -321,7 +325,17 @@ func (h *Hub) handleDeliveriesPending(w http.ResponseWriter, r *http.Request) {
 	// The verdict can flip between the pre-check and the drain; the rows are
 	// already gone from the store, so a late denial reports them as dropped
 	// rather than handing them to a peer that cannot take input.
+	// Their traces already say dequeued, so each is recorded dropped too.
 	if target, terr := h.session.reg.ResolvePeer(string(resolved), nil); terr == nil && target != nil && proto.RequireAddressable(nil, target) != nil {
+		if rec, ok := h.session.store.(dropRecorder); ok {
+			// The rows are gone already: the record outlives the request.
+			wctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
+			err := rec.RecordDropped(wctx, drained, "peer_not_addressable")
+			cancel()
+			if err != nil {
+				log.Printf("deliveries: record late-denied drain for %s: %v", resolved, err)
+			}
+		}
 		writeJSON(w, http.StatusOK, PendingDeliveriesResponse{Deliveries: []PendingDelivery{}, DroppedNotAddressable: len(drained), Reason: "peer_not_addressable"})
 		return
 	}
@@ -358,6 +372,7 @@ func (h *Hub) pendingDelivery(d state.QueuedDelivery) PendingDelivery {
 		ExpiresAt:     d.ExpiresAt,
 		MessageID:     queuedMessageID(d),
 		Question:      h.queuedQuestion(d),
+		Brief:         d.Metadata[proto.BriefKey] == true,
 	}
 }
 
@@ -372,10 +387,27 @@ func (h *Hub) queuedQuestion(d state.QueuedDelivery) bool {
 
 // readableDrainer drains only rows a reader can take, parking the rest in the
 // same transaction; *state.Store is one.
+// dropRecorder records rows a drain took as dropped after the fact: the
+// batch was withheld once the drain had committed.
+type dropRecorder interface {
+	RecordDropped(ctx context.Context, rows []state.QueuedDelivery, reason string) error
+}
+
 type readableDrainer interface {
 	DrainReadable(ctx context.Context, peerID string, maxResults int, now time.Time,
 		held func(state.QueuedDelivery) bool,
 		unreadable func(state.QueuedDelivery) (int, bool)) (drained, parked []state.QueuedDelivery, err error)
+}
+
+// acpInbox reports whether id's queue is an ACP peer's inbox, whose worker
+// is its one reader (#1433): a drain or a socket replay would take rows it
+// never hands to the agent, or hand one over twice. By canonical peer_id.
+func (h *Hub) acpInbox(id proto.PeerID) bool {
+	if h.reg == nil {
+		return false
+	}
+	p, ok := h.reg.GetPeer(id)
+	return ok && service.IsACPPeer(p)
 }
 
 // drainReadable drains a peer's queue for the Stop hook. A row too large for
@@ -384,6 +416,9 @@ type readableDrainer interface {
 // rule 3). The check and the delete are one transaction, so no row leaves
 // the queue unchecked.
 func (h *Hub) drainReadable(ctx context.Context, id proto.PeerID, maxResults int) ([]state.QueuedDelivery, error) {
+	if h.acpInbox(id) {
+		return nil, nil
+	}
 	// The socket replay lists, writes, then deletes: holding the peer's queue
 	// lock keeps this drain from handing out a row it is writing.
 	unlock := h.lockQueue(id)

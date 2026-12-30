@@ -8,9 +8,9 @@ Most users run only the local daemon installed by `repowire setup`. The dashboar
 
 Repowire also ships hosted surfaces:
 
-- Docs site: Zensical static site built by `.github/workflows/docs.yml` and deployed on each release tag, so it matches the released binary (see [versioning](../contributing/versioning.md#releasing)).
-- Dashboard web bundle: built separately for the daemon and hosted web deployment.
-- Relay: native Go relay deployed through the relay workflow and Helm chart.
+- [Documentation](https://docs.repowire.io) is a Zensical export published on release tags to the `repowire-docs` Cloudflare Worker. It tracks the [released binary](../contributing/versioning.md#releasing).
+- [Website](https://repowire.io) is a Next.js export from main served by the `repowire-web` Cloudflare Worker.
+- The [hosted relay](relay.md#deploying-the-hosted-relay) serves its own dashboard assets. Website and documentation deployments leave the relay unchanged.
 
 ## Contributor notes
 

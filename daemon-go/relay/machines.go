@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"time"
 
 	"github.com/repowire/repowire/daemon-go/proto"
@@ -51,16 +52,40 @@ func WithRemoteMachine(ctx context.Context, machine string) context.Context {
 	return context.WithValue(ctx, remoteMachineKey{}, machine)
 }
 
+// largeMachineBody is the body size past which a machine request is large:
+// one at a time leaves this daemon (MachineRequest).
+const largeMachineBody = 1 << 20
+
 // MachineRequest sends one request to another machine and waits for its
 // answer. A transport error after the frame left means the outcome is
 // unknown; ErrRelayDown means it was never sent.
+//
+// A large body waits until the previous large one has its answer. The
+// native relay holds every frame of an account in one isolate, and a
+// burst of large frames arriving at once can reset it before its body
+// budget can refuse them (#1507, #1533); only the sender can bound what
+// arrives. Small requests never wait. A large one whose ctx ends while it
+// waits was never sent, and returns ctx's error. One whose ctx ends after it
+// left returns at once, but keeps its turn until the relay is done with it
+// (roundTrip's settled): the relay never hears the cancellation, and still
+// holds the body.
 func (c *Client) MachineRequest(ctx context.Context, machine, method, path string, body []byte) (int, []byte, error) {
-	return c.machineFrame(ctx, map[string]any{"type": proto.RelayMachineRequest, "machine": machine, "method": method, "path": path, "body": base64.StdEncoding.EncodeToString(body)})
+	var settled func()
+	if len(body) > largeMachineBody {
+		select {
+		case c.large <- struct{}{}:
+			var once sync.Once
+			settled = func() { once.Do(func() { <-c.large }) }
+		case <-ctx.Done():
+			return 0, nil, ctx.Err()
+		}
+	}
+	return c.machineFrame(ctx, map[string]any{"type": proto.RelayMachineRequest, "machine": machine, "method": method, "path": path, "body": base64.StdEncoding.EncodeToString(body)}, settled)
 }
 
 // Machines lists the owner's other online machines.
 func (c *Client) Machines(ctx context.Context) ([]string, error) {
-	status, body, err := c.machineFrame(ctx, map[string]any{"type": proto.RelayMachineList})
+	status, body, err := c.machineFrame(ctx, map[string]any{"type": proto.RelayMachineList}, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -87,7 +112,7 @@ type machineList struct {
 
 func (c *Client) machineList(ctx context.Context) (machineList, error) {
 	var out machineList
-	status, body, err := c.machineFrame(ctx, map[string]any{"type": proto.RelayMachineList})
+	status, body, err := c.machineFrame(ctx, map[string]any{"type": proto.RelayMachineList}, nil)
 	if err != nil {
 		return out, err
 	}
@@ -125,8 +150,8 @@ func (c *Client) HomeStatus(ctx context.Context) (online []string, homeID, seenA
 	return out.Machines, out.HomeID, out.HomeSeenAt, nil
 }
 
-func (c *Client) machineFrame(ctx context.Context, frame map[string]any) (int, []byte, error) {
-	r, err := c.roundTrip(ctx, frame)
+func (c *Client) machineFrame(ctx context.Context, frame map[string]any, settled func()) (int, []byte, error) {
+	r, err := c.roundTrip(ctx, frame, settled)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -135,11 +160,22 @@ func (c *Client) machineFrame(ctx context.Context, frame map[string]any) (int, [
 
 // roundTrip writes frame under a fresh id and waits for the relay's answer
 // carrying that id (machine_response, push_result).
-func (c *Client) roundTrip(ctx context.Context, frame map[string]any) (machineResponse, error) {
+//
+// settled, when not nil, is called once the frame is no longer in flight at
+// the relay: it was never written, it was answered, or its connection is
+// gone (failMachines). A caller whose ctx ends first still returns at once;
+// settled then waits for one of those, or settleBackstop past a relay that
+// never answers.
+func (c *Client) roundTrip(ctx context.Context, frame map[string]any, settled func()) (machineResponse, error) {
+	hold := settled != nil // keep the answer's place past this call if ctx ends first
+	if !hold {
+		settled = func() {}
+	}
 	c.mu.Lock()
 	session := c.session
 	c.mu.Unlock()
 	if session == nil {
+		settled()
 		return machineResponse{}, ErrRelayDown
 	}
 	id := machineID()
@@ -148,10 +184,17 @@ func (c *Client) roundTrip(ctx context.Context, frame map[string]any) (machineRe
 	session.machinesMu.Lock()
 	session.machines[id] = ch
 	session.machinesMu.Unlock()
-	defer func() {
+	forget := func() {
 		session.machinesMu.Lock()
 		delete(session.machines, id)
 		session.machinesMu.Unlock()
+		settled()
+	}
+	waiting := false // the answer is still awaited after this call returns
+	defer func() {
+		if !waiting {
+			forget()
+		}
 	}()
 	if err := session.write(ctx, frame); err != nil {
 		var tooBig *proto.FrameTooLargeError
@@ -164,9 +207,27 @@ func (c *Client) roundTrip(ctx context.Context, frame map[string]any) (machineRe
 	case r := <-ch:
 		return r, nil
 	case <-ctx.Done():
+		if !hold {
+			return machineResponse{}, ctx.Err()
+		}
+		waiting = true
+		go func() {
+			t := time.NewTimer(settleBackstop)
+			defer t.Stop()
+			select {
+			case <-ch:
+			case <-t.C:
+			}
+			forget()
+		}()
 		return machineResponse{}, ctx.Err()
 	}
 }
+
+// settleBackstop bounds how long a request whose caller gave up keeps its
+// place: past the longest a relay waits for an answer (maxTunnelTimeout)
+// with a margin. A relay answers or drops the link well before it.
+const settleBackstop = maxTunnelTimeout + 10*time.Second
 
 func (s *relaySession) deliverMachine(msg map[string]any) {
 	s.machinesMu.Lock()

@@ -101,12 +101,22 @@ type DaemonConfig struct {
 	DeliveryQueueTTLSeconds float64              `yaml:"delivery_queue_ttl_seconds"`
 	DeliveryQueueMaxPerPeer int                  `yaml:"delivery_queue_max_per_peer"`
 	CircleBoundary          proto.CircleBoundary `yaml:"circle_boundary"`
+	// Container is the plug new spawns go to: tmux (the default) or rex.
+	// Agents already running keep the plug they were placed by.
+	Container string `yaml:"container"`
 	// MessageDelivery is the delivery mode (push or pull) of every agent peer
 	// that has not chosen one with set_message_delivery.
 	MessageDelivery    string                   `yaml:"message_delivery"`
 	OrchestratorRecall OrchestratorRecallConfig `yaml:"orchestrator_recall"`
 	Spawn              SpawnConfig              `yaml:"spawn"`
 	MCPHTTP            MCPHTTPConfig            `yaml:"mcp_http"`
+	// MachineName is this machine's name on the mesh and the relay, in place
+	// of its hostname (#1403). See ResolveMachineName.
+	MachineName string `yaml:"machine_name"`
+	// MachineNameInvalid is set when machine_name is configured but cannot
+	// be read or is not a valid name: the machine then keeps the name it ran
+	// as, and the load carries a warning.
+	MachineNameInvalid bool `yaml:"-"`
 }
 
 type SpawnConfig struct {
@@ -316,10 +326,19 @@ func LoadFile(path string) (Config, error) {
 	if !cfg.Daemon.CircleBoundary.Valid() {
 		return cfg, fmt.Errorf("daemon.circle_boundary must be session or window, got %q", cfg.Daemon.CircleBoundary)
 	}
+	if cfg.Daemon.Container != "tmux" && cfg.Daemon.Container != "rex" {
+		// Not a core key: an unknown plug keeps tmux and warns.
+		cfg.Warnings = append(cfg.Warnings, "config: daemon.container is ignored: it must be tmux or rex")
+		cfg.Daemon.Container = "tmux"
+	}
 	if cfg.Daemon.MessageDelivery != "push" && cfg.Daemon.MessageDelivery != "pull" {
 		// Not a core key: an unknown mode keeps push and warns.
 		cfg.Warnings = append(cfg.Warnings, "config: daemon.message_delivery is ignored: it must be push or pull")
 		cfg.Daemon.MessageDelivery = "push"
+	}
+	if problem := machineNameProblem(cfg.Daemon.MachineName); problem != "" {
+		cfg.Warnings = append(cfg.Warnings, "config: daemon.machine_name is ignored, and the machine keeps the name it ran as: "+problem)
+		cfg.Daemon.MachineName, cfg.Daemon.MachineNameInvalid = "", true
 	}
 	if cfg.Experiments.ACPBrokerClient {
 		cfg.Warnings = append(cfg.Warnings, "config: experiments.acp_broker_client is ignored: the ACP broker was removed")
@@ -356,6 +375,9 @@ func rejected(path string, line int) string {
 // coreDaemonKeys are the settings the daemon cannot run correctly without: a
 // mistyped one fails the load rather than starting on a silently different
 // address, without its auth token, or with another circle boundary.
+// machine_name is not one: a bad one keeps the machine's recorded name and
+// warns (ResolveMachineName), since a daemon that will not start is a crash
+// loop under its service manager.
 var coreDaemonKeys = []string{"host", "port", "auth_token", "circle_boundary"}
 
 // decodeFile reads the file into cfg one section and one key at a time (#427).
@@ -388,6 +410,7 @@ func decodeFile(raw []byte, cfg *Config) error {
 			return fmt.Errorf("%s", strings.TrimPrefix(warnings[i], "config: "))
 		}
 	}
+	cfg.Daemon.MachineNameInvalid = slices.Contains(failed, "machine_name")
 	warn(nested(&file.Daemon, warnings, failed, map[string]func(*yaml.Node, string) []string{
 		"spawn":    func(n *yaml.Node, p string) []string { w, _ := decodeSection(n, &cfg.Daemon.Spawn, p); return w },
 		"mcp_http": func(n *yaml.Node, p string) []string { w, _ := decodeSection(n, &cfg.Daemon.MCPHTTP, p); return w },
@@ -645,6 +668,9 @@ func applyEnv(cfg *Config) {
 	if v := firstEnv("REPOWIRE_DAEMON__AUTH_TOKEN", "REPOWIRE_AUTH_TOKEN"); v != "" {
 		cfg.Daemon.AuthToken = v
 	}
+	if v := os.Getenv("REPOWIRE_DAEMON__MACHINE_NAME"); v != "" {
+		cfg.Daemon.MachineName, cfg.Daemon.MachineNameInvalid = v, false // the env wins over the file
+	}
 	setIntEnv(&cfg.Daemon.HeartbeatInterval, "REPOWIRE_DAEMON__HEARTBEAT_INTERVAL")
 	setFloatEnv(&cfg.Daemon.PruneMaxAgeHours, "REPOWIRE_DAEMON__PRUNE_MAX_AGE_HOURS")
 	setFloatEnv(&cfg.Daemon.PeerReapTTLSeconds, "REPOWIRE_DAEMON__PEER_REAP_TTL_SECONDS")
@@ -656,6 +682,9 @@ func applyEnv(cfg *Config) {
 	setIntEnv(&cfg.Retention.Copies, "REPOWIRE_RETENTION__COPIES")
 	if value := os.Getenv("REPOWIRE_DAEMON__CIRCLE_BOUNDARY"); value != "" {
 		cfg.Daemon.CircleBoundary = proto.CircleBoundary(value)
+	}
+	if value := os.Getenv("REPOWIRE_DAEMON__CONTAINER"); value != "" {
+		cfg.Daemon.Container = value
 	}
 	if value := os.Getenv("REPOWIRE_DAEMON__MESSAGE_DELIVERY"); value != "" {
 		cfg.Daemon.MessageDelivery = value
@@ -757,6 +786,9 @@ func normalize(cfg *Config) {
 	}
 	if cfg.Daemon.CircleBoundary == "" {
 		cfg.Daemon.CircleBoundary = proto.CircleBoundarySession
+	}
+	if cfg.Daemon.Container == "" {
+		cfg.Daemon.Container = "tmux"
 	}
 	if cfg.Daemon.MessageDelivery == "" {
 		cfg.Daemon.MessageDelivery = "push"

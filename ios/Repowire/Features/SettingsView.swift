@@ -106,6 +106,7 @@ struct SettingsView: View {
                 }
             }
             .listStyle(.insetGrouped)
+            .accessibilityIdentifier("list.settings")
             .pageBackground()
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)

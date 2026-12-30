@@ -62,6 +62,27 @@ necessary when multiple peers share a project path; cwd alone is not identity.
 The proxy revalidates its PID-bound identity certificate for every request, and
 the daemon refreshes `last_seen` only after that proof succeeds.
 
+A client on protocol revision 2026-07-28 or later names its version in each
+request's `_meta`. For such a request the proxy adds the headers Streamable
+HTTP requires (`Mcp-Protocol-Version`, `Mcp-Method`, and `Mcp-Name` for
+`tools/call`, `prompts/get` and `resources/read`). A JSON-RPC error, which
+that revision answers with an HTTP 4xx, is passed on with its own code. Only a
+failure with no JSON-RPC answer becomes the proxy's `-32000` error. An
+answer over 24 MiB is refused with that error rather than cut short. Every
+request carries `X-Repowire-Stdio-Proxy`, which tells the daemon that a stale
+tool call may be followed by `notifications/tools/list_changed`.
+An answer framed as an event stream is passed on one message a line.
+
+The daemon serves no subscriptions: `subscriptions/listen` gets `-32601`
+(method not found), as from the relay. The server is stateless, so a stream
+would carry nothing but its acknowledgment; a tool change comes with a daemon
+restart, which the stale-tool answer above covers. So `tools.listChanged` is
+advertised, but on 2026-07-28 `notifications/tools/list_changed` arrives only
+inline, after a stale-tool answer to any caller through the stdio proxy
+(Claude Code is the runtime known to re-list on it). `resources.listChanged` is not advertised: the skills change only with
+the binary. The relay advertises `listChanged` for neither list, since it sends
+no list change at all.
+
 Setup normally configures both pieces:
 
 ```bash
@@ -183,9 +204,10 @@ replay; one it refuses then stays unread the same way. A refused
 `expect_reply` send fails instead and opens no thread. A runtime
 that sends no confirmation (an older plugin) counts as delivered.
 
-An `expect_reply` send to another machine whose outcome is unknown (the
-relay lost the answer) reads `uncertain`. The thread is live: do not resend,
-`wait` on it.
+An `expect_reply` send to another machine whose outcome is unknown reads
+`uncertain`: the relay lost the answer, or the ask reached the other machine
+but the recipient's connection ended before it confirmed (it is not sent
+again there). The thread is live: do not resend, `wait` on it.
 
 ```text
 # ask-1796950150-990d... to @bob@beta uncertain: delivery to bob@beta is uncertain (relay connection lost); do not resend; wait on the thread, or the next check settles it
@@ -249,7 +271,12 @@ hold open keeps its thread, and the reply still reaches the original sender.
 Other mail is sent on, quoted under
 `[forwarded by @you, from @sender: note]`, as new mail with `in_reply_to` set to
 the message it forwards; it does not join that message's thread. An open thread
-someone else holds is theirs to forward (403).
+someone else holds is theirs to forward (403). A thread forwarded to another
+machine whose delivery is unknown (the relay lost the answer, or the agent's
+connection ended before it confirmed) stays forwarded, and the result says
+`delivery to … is uncertain; do not delegate again`. A quoted copy whose
+delivery is uncertain reads `(uncertain); do not forward it again`: each
+forward of it is new mail, so a retry could land a second copy.
 
 ### `wait`
 
@@ -263,6 +290,17 @@ message you sent. For a fan-out it returns once every recipient has replied,
 with each child's status. The result is JSON
 (`status: "resolved" | "pending"`, `reply`, ...). Plain mail opens no thread,
 so there is nothing to wait on: the call says so.
+
+If the recipient's queued copy never reached it (it expired, was given up
+after 5 replays, or was dropped by the per-peer cap), a wait it happens
+during returns early, still `pending`, with `undelivered` set to that reason
+and a `message` saying so. The thread stays open: the recipient may still
+have it another way, a late reply arrives as mail, and a later `wait` waits
+as usual while still showing the warning. An ask to another machine, or
+delegated there, warns the same way. A fan-out marks each such
+child `undelivered` (still `pending`) and counts them in
+`rollup.undelivered`. The mark clears once the recipient is shown to have the
+ask after all (a reminder reached it).
 
 ### `inbox` / `read`
 
@@ -347,10 +385,10 @@ Set the one line shown to the human and your peers (the `description` column) sa
 ### `spawn`
 
 ```text
-spawn(path: str, backend: str, profile: str | None = None, circle: str | None = None, message: str | None = None) -> str
+spawn(path: str, backend: str, profile: str | None = None, circle: str | None = None, message: str | None = None, container: str | None = None, session_id: str = <omitted>) -> str
 ```
 
-Spawn a new agent session in a project directory. `backend` must have a launch profile in `daemon.spawn.commands` in `~/.repowire/config.yaml`; spawn is off by default until you configure at least one backend and one allowed path. Pass `profile` to append args from `daemon.spawn.profiles.<backend>.<profile>` for model/profile selection. If `circle` is omitted, the MCP tool uses the registered caller's current circle; anonymous HTTP MCP callers must provide one. In window-boundary mode it also inherits the caller's tmux window. Agents cannot override that scope, while orchestrators may target another circle. With the default session boundary, pass `circle="default"` explicitly to target the `default` tmux session. `command` remains accepted as a deprecated compatibility selector for one release and bypasses profile resolution.
+Spawn a new agent session in a project directory. `backend` must have a launch profile in `daemon.spawn.commands` in `~/.repowire/config.yaml`; spawn is off by default until you configure at least one backend and one allowed path. Pass `profile` to append args from `daemon.spawn.profiles.<backend>.<profile>` for model/profile selection. If `circle` is omitted, the MCP tool uses the registered caller's current circle; anonymous HTTP MCP callers must provide one. In window-boundary mode it also inherits the caller's tmux window. Agents cannot override that scope, while orchestrators may target another circle. With the default session boundary, pass `circle="default"` explicitly to target the `default` tmux session. `command` remains accepted as a deprecated compatibility selector for one release and bypasses profile resolution. `session_id`, with `backend="antigravity"`, adopts an existing agy conversation at `path`, its directory ([Adopt a conversation](../use/features/connect-agy.md#adopt-a-conversation)). `container` (`tmux` or `rex`) opens the agent there instead of `daemon.container`, for this spawn only; left out, the container the circle's live agents all run in, else rex for a caller registered in a rex block, else `daemon.container`. `session_id` is an optional string that is never `null`: leave it out to start a new conversation. A `null` fails the tool's schema check, and an empty id is a tool error saying `session_id names the conversation to adopt; leave it out to start a new one.` (over HTTP, `POST /spawn` answers 422 `invalid_session_id` to both).
 
 Session-boundary spawns target the exact tmux session named by the authorized circle, including numeric names such as `0` and `1`; they do not fall back to the active session or a prefix match. Session/window creation failures include tmux's diagnostic text.
 
@@ -366,7 +404,18 @@ The optional `message` is an opening prompt for every backend. The daemon launch
 stop(peer_identifier: str, circle: str | None = None) -> str
 ```
 
-Terminate a peer by name or `peer_id`. Ordinary registered peers may only target their own circle; orchestrator, service, and human roles may pass another `circle`. Anonymous HTTP MCP retains the configured admin behavior. The mesh registration is always removed once the peer resolves unambiguously. The tmux pane is killed only when the daemon can prove it belongs to that peer: current/durable Repowire spawn ownership, or live pane hook metadata whose `peer_id` matches the target peer. A spawn record that names no peer, and pane metadata, count only while the peer's agent process is still running in that pane; whenever the peer's agent pid is known and it is not running in the pane, the pane is left alone. Path match alone is not destructive proof. If the pane cannot be verified, the call succeeds with a skipped tmux-kill note so stale/manual peers can be retired from the mesh without touching tmux. If `tmux kill-pane` fails after verification, the call fails loudly and leaves the peer registered for inspection. Otherwise the `peer_id` is closed, the same as `DELETE /peers/{name}`. Its runtime cannot register it again; a Codex App Server thread is interrupted and stays off the mesh until it is resumed.
+Terminate a peer by name or `peer_id`. Ordinary registered peers may only target their own circle; orchestrator, service, and human roles may pass another `circle`. Anonymous HTTP MCP retains the configured admin behavior. The mesh registration is removed once the peer resolves unambiguously, except when the peer's pane or block could not be read: then the call fails with `tmux_unavailable` (or `rex_unavailable`), stops nothing and keeps the peer, and is retryable. If the agent is known to be gone, `repowire peers unregister PEER_ID` (the refusal names the `peer_id`) closes the peer without touching any pane. The tmux pane is killed only when the daemon can prove it belongs to that peer: current/durable Repowire spawn ownership, or live pane hook metadata whose `peer_id` matches the target peer. A spawn record that names no peer, and pane metadata, count only while the peer's agent process is still running in that pane; whenever the peer's agent pid is known and it is not running in the pane, the pane is left alone. Path match alone is not destructive proof. If the pane was read but cannot be verified, the call succeeds with a skipped tmux-kill note so stale/manual peers can be retired from the mesh without touching tmux. If `tmux kill-pane` fails after verification, the call fails loudly and leaves the peer registered for inspection. Otherwise the `peer_id` is closed, the same as `DELETE /peers/{name}`. Its runtime cannot register it again; a Codex App Server thread is interrupted and stays off the mesh until it is resumed.
+
+## Skills
+
+The same server serves the skills in `daemon-go/skills/` (`repowire-patterns`, `cross-agent-review`, `cross-agent-plan`, `delegate`) through the MCP Skills extension (SEP-2640, protocol revision 2026-07-28):
+
+- `server/discover` declares `resources` and `extensions: {"io.modelcontextprotocol/skills": {}}`. `directoryRead` is not offered.
+- `skills/list` returns every skill on one page (no `nextCursor`), sorted by URI, with `resultType: "complete"`, `ttlMs: 300000` and `cacheScope: "public"`. Each entry has its `uri` (`skill://<name>/SKILL.md`), its `frontmatter` as written, and a complete `resources` manifest: every file's `uri`, `digest` (`sha256:` and the hex SHA-256 of its bytes) and `size`.
+- `skills/get` takes `uri`, a `SKILL.md` URI, and returns that one skill. Any other URI is `-32602`.
+- `resources/read` serves each file. `SKILL.md` is `text/markdown`, named for its skill and described by its frontmatter.
+
+Skills need no identity proof: they are the same for every caller.
 
 ## See also
 
@@ -377,4 +426,4 @@ Terminate a peer by name or `peer_id`. Ordinary registered peers may only target
 
 ## Relay MCP
 
-See [Relay MCP](relay-mcp.md) for the OAuth connection flow, remote tools, token refresh and revocation, and portable/Claude plugin installation. The remote surface is a scoped companion to the local daemon MCP tools, with the same words: `machines`, `peers`, `send`, `wait`, `inbox` and `reply`, each taking an optional `machine`.
+See [Relay MCP](relay-mcp.md) for the OAuth connection flow, remote tools, token refresh and revocation, and the skills it serves. The remote surface is a scoped companion to the local daemon MCP tools, with the same words: `machines`, `peers`, `send`, `wait`, `inbox` and `reply`, each taking an optional `machine`.

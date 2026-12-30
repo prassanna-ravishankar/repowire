@@ -44,4 +44,21 @@ The release archive ships:
 The installer runs [setup](setup.md) after placing the files, wiring hooks and
 starting the local daemon.
 
-Repowire does not install third-party agent skills. If you want reusable `SKILL.md` packages, use a skills installer such as [Vercel Labs `skills`](https://github.com/vercel-labs/skills) alongside Repowire.
+Repowire's own skills (delegate, review, plan, patterns) come with the MCP
+server that setup registers, as `repowire:<skill>`, so there is nothing more to
+install; see [Skills](../use/features/skills.md). Repowire does not install
+third-party agent skills. If you want reusable `SKILL.md` packages, use a
+skills installer such as [Vercel Labs `skills`](https://github.com/vercel-labs/skills)
+alongside Repowire.
+
+## Verify
+
+```bash
+repowire --version
+repowire peers whoami    # this session is on the mesh
+repowire peers           # the other agents
+repowire status --check  # health and drift checks
+```
+
+If `peers whoami` or `peers` fails, run `repowire setup` again and recheck;
+don't start a second daemon.

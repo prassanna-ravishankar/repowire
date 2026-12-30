@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -483,5 +485,142 @@ func TestClient_SetKeyRedialsWithTheNewKey(t *testing.T) {
 	c.SetKey("rw_client-new-key-with-entropy")
 	if got := next(); got != "Bearer rw_client-new-key-with-entropy" {
 		t.Fatalf("dial after SetKey = %q, want the new key", got)
+	}
+}
+
+// A response the deadline cuts short is answered 504, never the daemon's
+// 200 with the part that arrived (#1429); one whose read fails otherwise is
+// answered 502.
+func TestClient_HTTPRequestCutShortIsNeverPassedOffAsWhole(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		want int
+		cut  func(w http.ResponseWriter, r *http.Request)
+	}{
+		{"deadline", http.StatusGatewayTimeout, func(w http.ResponseWriter, r *http.Request) {
+			<-r.Context().Done() // streams forever: the deadline ends it
+		}},
+		{"broken", http.StatusBadGateway, func(w http.ResponseWriter, r *http.Request) {
+			conn, _, err := http.NewResponseController(w).Hijack()
+			if err == nil {
+				_ = conn.Close() // the daemon's side ends mid-body
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			local := fakeLocal(t, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte("data: PARTIAL-1\n\n"))
+				http.NewResponseController(w).Flush()
+				tc.cut(w, r)
+			})
+			got := make(chan map[string]any, 1)
+			relay, _ := startRelay(t, func(ctx context.Context, c *websocket.Conn) {
+				_ = wsjson.Write(ctx, c, map[string]any{"type": "http_request", "request_id": "cut-1", "method": "GET", "path": "/events/stream", "timeout_ms": 1500})
+				var resp map[string]any
+				if err := wsjson.Read(ctx, c, &resp); err != nil {
+					return
+				}
+				got <- resp
+			})
+			c := NewClient(wsURL(relay.URL), "rw_test", "d1", local.URL)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			c.Start(ctx)
+			defer c.Stop()
+			select {
+			case resp := <-got:
+				body, _ := base64.StdEncoding.DecodeString(fmt.Sprint(resp["body"]))
+				if int(resp["status"].(float64)) != tc.want || strings.Contains(string(body), "PARTIAL") {
+					t.Fatalf("status %v body %q, want %d and no partial body", resp["status"], body, tc.want)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("timed out waiting for http_response")
+			}
+		})
+	}
+}
+
+// A refused client never dials, even lazily from /health, and its link reads
+// down with the reason as its last error (#1407).
+func TestARefusedClientNeverDials(t *testing.T) {
+	c := NewClient("ws://127.0.0.1:1/ws", "rw_test", "d1", "http://127.0.0.1:1")
+	c.Refuse("copied state")
+	c.Start(context.Background())
+	if c.EnsureRunning(context.Background()) {
+		t.Fatal("EnsureRunning relaunched a refused client")
+	}
+	s := c.Status()
+	if s.Running || s.Connected || s.LastError != "copied state" {
+		t.Fatalf("status %+v, want down with the refusal as last error", s)
+	}
+	if got := s.HealthMap()["status"]; got != "down" {
+		t.Fatalf("health status %v, want down", got)
+	}
+}
+
+// A dial refused because this id is home under another install (#1582)
+// reports the relay's own detail, which names the command that takes home
+// back, and keeps redialling: once that command has run, the next dial is
+// home coming back, with nothing else for the human to do.
+func TestClient_HomeTakenDialShowsTheRelayDetailAndRetries(t *testing.T) {
+	const detail = "desk is home for another install of repowire. If this is that machine reinstalled, make it home again: repowire machines home desk."
+	var dials atomic.Int32
+	relay := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if dials.Add(1) == 1 {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusConflict)
+			_ = json.NewEncoder(w).Encode(map[string]string{"detail": detail, "error": "machine_id_taken", "home_id": "desk", "machine": "desk"})
+			return
+		}
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.CloseNow()
+		<-r.Context().Done()
+	}))
+	t.Cleanup(relay.Close)
+	c := NewClient(wsURL(relay.URL), "rw_home-taken-key", "desk", "http://127.0.0.1:1").WithMachine("install-new", nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	c.Start(ctx)
+	defer c.Stop()
+	deadline := time.Now().Add(5 * time.Second)
+	for c.Status().LastError == "" && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got := c.Status().LastError; got != "machine_id_taken: "+detail {
+		t.Fatalf("LastError = %q, want the relay's detail", got)
+	}
+	for !c.Status().Connected && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !c.Status().Connected {
+		t.Fatal("the client did not redial after the refusal")
+	}
+}
+
+// A 409 that is another install connected under the id (no home_id) keeps the
+// daemon's own advice, which names the config setting.
+func TestClient_ConnectedTakenDialKeepsItsOwnAdvice(t *testing.T) {
+	relay := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusConflict)
+		_, _ = w.Write([]byte(`{"detail":"Another machine is connected as desk; give this machine another name (its hostname)","error":"machine_id_taken","machine":"desk"}` + "\n"))
+	}))
+	t.Cleanup(relay.Close)
+	c := NewClient(wsURL(relay.URL), "rw_conn-taken-key", "desk", "http://127.0.0.1:1")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	c.Start(ctx)
+	defer c.Stop()
+	deadline := time.Now().Add(5 * time.Second)
+	for c.Status().LastError == "" && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got := c.Status().LastError; !strings.Contains(got, "daemon.machine_name") {
+		t.Fatalf("LastError = %q, want the machine_name advice", got)
 	}
 }

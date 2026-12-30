@@ -118,5 +118,24 @@ export async function allowFor(env: Env, who: string, limit: Limit): Promise<boo
 	if (!(await own.take(limit.name, limit.client))) return false;
 	if (!limit.global || (await env.LIMITER.getByName(`global:${limit.name}`).take(limit.name, limit.global))) return true;
 	await own.refund(limit.name, limit.client);
+	ceilingReached(limit.name);
 	return false;
+}
+
+// ceilingReached logs that a limit's relay-wide bucket refused, the signal
+// a cost alert reads (#1393): at most once a minute per limit and isolate,
+// since it fires exactly during a flood and every log line is billed. It
+// names the limit only, never the client or the tenant.
+const ceilingLogged = new Map<string, number>();
+export const CEILING_LOG_MS = 60_000;
+function ceilingReached(name: string): void {
+	const now = Date.now();
+	if (now - (ceilingLogged.get(name) ?? -Infinity) < CEILING_LOG_MS) return;
+	ceilingLogged.set(name, now);
+	console.warn(`limit ${name}: relay-wide ceiling reached`);
+}
+
+// For tests: forget when each limit last logged.
+export function resetCeilingLog(): void {
+	ceilingLogged.clear();
 }

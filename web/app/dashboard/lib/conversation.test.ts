@@ -1,6 +1,6 @@
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { RETRY_MS, useConversations } from "./conversation";
+import { RETRY_MS, sendConversation, useConversations } from "./conversation";
 
 const rows = (asks: number) => new Response(JSON.stringify({ conversations: [{ peer: "*", display_name: "Every agent", open_asks_count: asks, unread_count: 0 }] }));
 
@@ -52,5 +52,23 @@ describe("useConversations: a read that failed is read again", () => {
     const reads = fetch.mock.calls.length;
     await act(async () => vi.advanceTimersByTimeAsync(60_000));
     expect(fetch.mock.calls.length).toBe(reads);
+  });
+});
+
+describe("sendConversation: an accepted send keeps its warning", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("returns ok with the daemon's warning, so the composer can say it", async () => {
+    const warning = "delivery to bob@beta is uncertain; do not resend";
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ ok: true, id: "inb-1", warning }), { status: 200 })));
+    const result = await sendConversation("http://d", { text: "hi", to: "bob@beta" });
+    expect(result.ok).toBe(true);
+    expect(result.warning).toBe(warning);
+  });
+
+  it("has no warning when the daemon gave none", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ ok: true, id: "inb-2" }), { status: 200 })));
+    const result = await sendConversation("http://d", { text: "hi" });
+    expect(result.warning).toBeUndefined();
   });
 });

@@ -130,12 +130,12 @@ func (d *fakeSchedDelivery) Notify(_ context.Context, p NotifyParams) (NotifyRes
 	return NotifyResult{Status: "sent", DeliveryState: "delivered"}, nil
 }
 
-func (d *fakeSchedDelivery) OpenScheduledAsk(_ context.Context, from, to, text string, _ *string, _ string) (string, error) {
+func (d *fakeSchedDelivery) OpenScheduledAsk(_ context.Context, from, to, text string, _ *string, _ string) (string, bool, error) {
 	d.mu.Lock()
 	d.asks = append(d.asks, text)
 	d.ends = append(d.ends, from+"->"+to)
 	d.mu.Unlock()
-	return "ask-1", nil
+	return "ask-1", false, nil
 }
 
 func (d *fakeSchedDelivery) notifyCount() int {
@@ -273,11 +273,11 @@ func (d *failingSchedDelivery) Notify(_ context.Context, p NotifyParams) (Notify
 	return NotifyResult{Status: "sent"}, nil
 }
 
-func (d *failingSchedDelivery) OpenScheduledAsk(_ context.Context, _, to, _ string, _ *string, _ string) (string, error) {
+func (d *failingSchedDelivery) OpenScheduledAsk(_ context.Context, _, to, _ string, _ *string, _ string) (string, bool, error) {
 	if to == "down" {
-		return "", errPeerDown
+		return "", false, errPeerDown
 	}
-	return "ask-1", nil
+	return "ask-1", false, nil
 }
 
 // reportsTo lists the scheduler's reports to sender.
@@ -416,11 +416,11 @@ type flakyAskDelivery struct {
 	down atomic.Bool
 }
 
-func (d *flakyAskDelivery) OpenScheduledAsk(_ context.Context, _, _, _ string, _ *string, _ string) (string, error) {
+func (d *flakyAskDelivery) OpenScheduledAsk(_ context.Context, _, _, _ string, _ *string, _ string) (string, bool, error) {
 	if d.down.Load() {
-		return "", errPeerDown
+		return "", false, errPeerDown
 	}
-	return "ask-1", nil
+	return "ask-1", false, nil
 }
 
 // An outage reports once, not once per slot: a */15 heartbeat to a peer down

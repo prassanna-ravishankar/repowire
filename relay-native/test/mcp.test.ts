@@ -84,10 +84,11 @@ describe("test auth gate", () => {
 		expect((await mcp(testAuth, list, bearer(owner))).status).toBe(200);
 	});
 
-	it("is off without MCP_TEST_AUTH=1: a relay key reaches no tool", async () => {
+	it("is off without MCP_TEST_AUTH=1: a relay key is no OAuth token, so it reaches no tool", async () => {
 		for (const MCP_TEST_AUTH of [undefined, "0", "true"]) {
 			const r = await mcp({ MCP_TEST_AUTH, OAUTH_ISSUER: ISSUER }, list, bearer(newKey()));
-			expect(r.status, String(MCP_TEST_AUTH)).toBe(501);
+			expect(r.status, String(MCP_TEST_AUTH)).toBe(401);
+			expect(r.headers.get("WWW-Authenticate"), String(MCP_TEST_AUTH)).toContain("oauth-protected-resource/mcp");
 		}
 	});
 });
@@ -161,7 +162,8 @@ describe("/mcp", () => {
 	it("initializes as the Go relay does", async () => {
 		const r = await mcp(testAuth, { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "1" } } }, bearer(newKey()));
 		expect(r.status).toBe(200);
-		expect((await r.json<{ result: unknown }>()).result).toEqual(golden.initialize);
+		// The Go capture, except that no list advertises listChanged (#1548).
+		expect((await r.json<{ result: unknown }>()).result).toEqual({ ...golden.initialize, capabilities: { ...golden.initialize.capabilities, tools: {} } });
 	});
 });
 

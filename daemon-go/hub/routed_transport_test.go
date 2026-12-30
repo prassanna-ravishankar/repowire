@@ -37,7 +37,7 @@ func TestTheHubsRouterDeliversThroughPluggedTransports(t *testing.T) {
 	s := newInboxStack(t)
 	plug := &recordingPlug{peer: "repow-default-acp00001"}
 	s.h.DeliveryTransport().Plug(plug)
-	hook, err := s.h.Router().SendNotification(context.Background(), service.Sender{Name: "alpha"}, plug.peer, "agy", "agy", "hi", nil, "", "", "")
+	hook, err := s.h.Router().SendNotification(context.Background(), service.Sender{Name: "alpha"}, plug.peer, "agy", "agy", "hi", nil, "", service.MessageRef{}, "")
 	if err != nil || hook["status"] != "accepted" || len(plug.got) != 1 {
 		t.Fatalf("hook %v err %v plug saw %v", hook, err, plug.got)
 	}

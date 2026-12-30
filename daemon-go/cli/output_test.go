@@ -67,3 +67,45 @@ func TestRenderPeersShowsRoleInteractively(t *testing.T) {
 		}
 	}
 }
+
+// A peer whose new ws-hook has not taken over (#1399) is flagged in every
+// layout, and its handover time is a TSV column.
+func TestRenderPeersFlagsAStalledHookHandover(t *testing.T) {
+	result := map[string]any{"peers": []any{map[string]any{
+		"peer_id": "repow-1-stalled", "display_name": "app-claude-code", "status": "online", "backend": "claude-code",
+		"circle": "1", "path": "/home/dev/app", "handover_pending_since": "2026-12-15T10:00:00Z",
+	}}}
+	var piped bytes.Buffer
+	renderPeers(&piped, result, 0)
+	lines := strings.Split(strings.TrimSpace(piped.String()), "\n")
+	if !strings.Contains(lines[0], "\thandover_pending_since") || !strings.Contains(lines[1], "\t2026-12-15T10:00:00Z") {
+		t.Fatalf("TSV lacks the handover column: %q", piped.String())
+	}
+	for _, width := range []int{140, 100, 60} {
+		var out bytes.Buffer
+		renderPeers(&out, result, width)
+		if !strings.Contains(out.String(), "hook-handover-stalled") {
+			t.Fatalf("width %d does not flag the stalled handover:\n%s", width, out.String())
+		}
+	}
+}
+
+func TestRenderPeersShowsTheSessionTitleUnderItsAddress(t *testing.T) {
+	result := map[string]any{"peers": []any{
+		map[string]any{"peer_id": "repow-1-a", "display_name": "site-new-header", "label": "Site: new header", "status": "online", "backend": "claude-code", "circle": "1"},
+		map[string]any{"peer_id": "repow-1-b", "display_name": "repowire-5c", "label": "Repowire 5c", "status": "online", "backend": "claude-code", "circle": "1"},
+	}}
+	var piped bytes.Buffer
+	renderPeers(&piped, result, 0)
+	lines := strings.Split(strings.TrimSuffix(piped.String(), "\n"), "\n")
+	if !strings.HasSuffix(lines[0], "\tlabel") || !strings.HasSuffix(lines[1], "\tSite: new header") {
+		t.Fatalf("TSV lacks the label column: %q", piped.String())
+	}
+	for _, width := range []int{48, 100, 140} {
+		var out bytes.Buffer
+		renderPeers(&out, result, width)
+		if got := strings.Count(out.String(), "└ "); got != 1 || !strings.Contains(out.String(), "  └ Site: new header\n") {
+			t.Fatalf("width %d: want the title once, under its own peer: %q", width, out.String())
+		}
+	}
+}

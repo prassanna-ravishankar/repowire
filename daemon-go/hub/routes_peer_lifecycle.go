@@ -2,10 +2,9 @@ package hub
 
 import (
 	"encoding/json"
+	"log"
 	"maps"
 	"net/http"
-	"os"
-	"strings"
 	"time"
 
 	"github.com/repowire/repowire/daemon-go/peer"
@@ -88,6 +87,9 @@ type RegisterResponse struct {
 	Role             proto.PeerRole `json:"role"`
 	PaneAssigned     bool           `json:"pane_assigned"`
 	BirthCertificate map[string]any `json:"birth_certificate"`
+	// HookEpoch is the pending epoch for the hook this registration starts on
+	// its pane (#1399): presented on connect, it hands the socket over.
+	HookEpoch string `json:"hook_epoch,omitempty"`
 }
 
 type validateBirthCertificateRequest struct {
@@ -123,6 +125,9 @@ type OfflineRequest struct {
 	// from the execution it replaced.
 	PaneID   string `json:"pane_id,omitempty"`
 	AgentPID int    `json:"agent_pid,omitempty"`
+	// HookEpoch is the posting hook's epoch: a hook that no longer holds the
+	// peer's socket does not speak for it (#1399). Absent from older hooks.
+	HookEpoch *string `json:"hook_epoch,omitempty"`
 }
 
 // OfflineResponse mirrors the Python OfflineResponse.
@@ -156,6 +161,10 @@ func (h *Hub) registerPeerImpl(r *http.Request, req RegisterPeerRequest, persist
 		return RegisterResponse{}, http.StatusUnprocessableEntity,
 			"name must match ^[a-zA-Z0-9._-]+$ and be <= 64 chars"
 	}
+	paneBacked := req.PaneID != nil && *req.PaneID != ""
+	if paneBacked && req.Circle != nil && !isValidIdentifier(*req.Circle) {
+		req.Circle = nil // the pane's live evidence decides its circle (#1493)
+	}
 	if req.Circle != nil && *req.Circle != "" && !isValidIdentifier(*req.Circle) {
 		return RegisterResponse{}, http.StatusUnprocessableEntity,
 			"Circle must match ^[a-zA-Z0-9._-]+$ and be <= 64 chars"
@@ -169,12 +178,16 @@ func (h *Hub) registerPeerImpl(r *http.Request, req RegisterPeerRequest, persist
 		backend = proto.AgentClaudeCode
 	}
 	role, circle, circleSource := req.Role, "", derefString(req.CircleSource)
+	var verdict paneVerdict
+	claim := service.RuntimeClaim{Session: derefString(runtimeSessionIDFromMetadata(req.Metadata)), AgentPID: derefInt(req.AgentPID)}
 	if req.PaneID != nil && *req.PaneID != "" {
-		var code int
-		var detail string
-		circle, role, code, detail = h.verifiedPaneIdentity(*req.PaneID, backend, derefString(req.Path), derefString(req.Circle), req.Role)
-		if code != http.StatusOK {
-			return RegisterResponse{}, code, detail
+		v := h.verifiedPaneIdentity(proto.PaneOf(derefString(req.TmuxSocket), *req.PaneID), backend, derefString(req.Path), derefString(req.Circle), req.Role, claim)
+		if v.status != http.StatusOK {
+			return RegisterResponse{}, v.status, v.detail
+		}
+		circle, role, verdict = v.circle, v.role, v
+		if v.locator != "" {
+			req.TmuxSession = &v.locator
 		}
 		circleSource = "tmux"
 		if h.spawn.boundary == proto.CircleBoundaryWindow {
@@ -196,8 +209,8 @@ func (h *Hub) registerPeerImpl(r *http.Request, req RegisterPeerRequest, persist
 	machine := "unknown"
 	if req.Machine != nil && *req.Machine != "" {
 		machine = *req.Machine
-	} else if hn, err := os.Hostname(); err == nil && hn != "" {
-		machine = hn
+	} else {
+		machine = h.machineName()
 	}
 	runtimeSessionID := runtimeSessionIDFromMetadata(req.Metadata)
 
@@ -234,6 +247,9 @@ func (h *Hub) registerPeerImpl(r *http.Request, req RegisterPeerRequest, persist
 		// PaneHijack / PeerRetired guards are 409s (orphan ws-hook reclaim).
 		return RegisterResponse{}, http.StatusConflict, err.Error()
 	}
+	if req.PaneID != nil && *req.PaneID != "" {
+		h.commitPlace(peerID, proto.PaneOf(derefString(req.TmuxSocket), *req.PaneID), verdict, claim, true)
+	}
 	if req.NativeName != nil {
 		h.reg.ApplyNativeName(ctx, peerID, *req.NativeName)
 	}
@@ -268,6 +284,12 @@ func (h *Hub) registerPeerImpl(r *http.Request, req RegisterPeerRequest, persist
 		}
 	}
 
+	// The hook this registration starts presents a fresh epoch, which hands
+	// it the peer's socket when it connects (#1399).
+	hookEpoch := ""
+	if req.PaneID != nil && *req.PaneID != "" && paneAssigned {
+		hookEpoch = h.epochs.mint(peerID, proto.PaneOf(derefString(req.TmuxSocket), *req.PaneID), time.Now())
+	}
 	return RegisterResponse{
 		OK:               true,
 		PeerID:           string(peerID),
@@ -276,6 +298,7 @@ func (h *Hub) registerPeerImpl(r *http.Request, req RegisterPeerRequest, persist
 		Role:             role,
 		PaneAssigned:     paneAssigned,
 		BirthCertificate: birthCert,
+		HookEpoch:        hookEpoch,
 	}, http.StatusOK, ""
 }
 
@@ -288,52 +311,103 @@ func validCircleSource(source string) bool {
 	}
 }
 
-func (h *Hub) verifiedPaneIdentity(paneID string, backend proto.AgentType, path, requestedCircle string, requestedRole proto.PeerRole) (string, proto.PeerRole, int, string) {
+// paneVerdict is the outcome of checking a pane-backed registration against
+// the daemon's tmux evidence: the verified circle and role, or an HTTP status
+// with its detail and, for a proof refusal, the proof's code.
+type paneVerdict struct {
+	circle string
+	// locator is the place's live label ("session:window"), which replaces
+	// the one a client cached: a rename since leaves that stale (#1493).
+	locator string
+	role    proto.PeerRole
+	status  int
+	detail  string
+	code    string
+	// carry is a rex record's move to the live instance, and bind says the
+	// place has a record to bind the runtime session to: both committed by
+	// commitPlace once the registration is accepted.
+	carry *service.RexCarry
+	bind  bool
+}
+
+// commitPlace records what an accepted pane-backed registration of peer
+// proved: the rex record's move its verdict staged, then the runtime session
+// the record's agent registered with, which is what a later rex restore is
+// judged by (#1550). Only after the registry accepted the registration and
+// gave peer the pane, so a refused registration, or one left pane-less beside
+// the pane's incumbent, changes nothing (#1570 review).
+//
+// The runtime's SessionStart (authoritative) commits everything. A WebSocket
+// connect only carries a record to its live instance and fills a session the
+// record lacks: its session comes from pane metadata an older hook may still
+// hold across a /clear, so it never replaces a session nor forgets a record.
+//
+// The SessionStart's change can lose a race to a connect that committed
+// first (the record moved under it): it is then judged again on the record
+// as stored, never dropped (#1570 review).
+func (h *Hub) commitPlace(peerID proto.PeerID, pane proto.Pane, v paneVerdict, claim service.RuntimeClaim, authoritative bool) {
+	if p, ok := h.reg.GetPeer(peerID); !ok || p.PaneID == nil || *p.PaneID != pane.ID {
+		return
+	}
+	own := h.spawn.svc.Ownership()
+	if v.carry != nil && (authoritative || v.carry.To != 0) {
+		if !own.CommitCarry(*v.carry) && authoritative {
+			again := own.ValidateBootstrapClaiming(pane, claim)
+			if again.Carry != nil {
+				own.CommitCarry(*again.Carry)
+			}
+			v.bind = again.OK && again.Record != nil
+		}
+	}
+	// A connect fills a record that holds no session yet (its spawn's
+	// record was written after the SessionStart registered, #1570 review),
+	// and never replaces one.
+	if v.bind {
+		own.BindRuntimeSession(pane, claim.Session, !authoritative)
+	}
+}
+
+func (h *Hub) verifiedPaneIdentity(pane proto.Pane, backend proto.AgentType, path, requestedCircle string, requestedRole proto.PeerRole, claim service.RuntimeClaim) paneVerdict {
 	if h.spawn == nil || h.spawn.svc == nil {
-		return "", "", http.StatusForbidden, "pane-backed runtime registration requires live tmux evidence"
+		return paneVerdict{status: http.StatusForbidden, detail: "pane-backed runtime registration requires live tmux evidence"}
 	}
-	proof := h.spawn.svc.Ownership().ValidateBootstrap(paneID)
+	proof := h.spawn.svc.Ownership().ValidateBootstrapClaiming(pane, claim)
 	if !proof.OK || proof.Evidence == nil {
-		return "", "", http.StatusForbidden, "pane-backed runtime registration rejected: " + proof.Error
+		detail := "pane-backed runtime registration rejected: " + proof.Error
+		if proof.Hint != "" {
+			detail += ": " + proof.Hint
+		}
+		return paneVerdict{status: http.StatusForbidden, detail: detail, code: proof.Error}
 	}
-	circle := tmuxEvidenceCircle(h.spawn.boundary, proof.Evidence)
+	circle := proof.Evidence.Circle(h.spawn.boundary)
 	role := proto.RoleAgent
 	if proof.Record != nil {
 		if proof.Record.Backend != string(backend) || service.NormPath(proof.Record.Path) != service.NormPath(path) {
-			return "", "", http.StatusForbidden, "pane-backed runtime registration does not match spawn ownership"
+			return paneVerdict{status: http.StatusForbidden, detail: "pane-backed runtime registration does not match spawn ownership"}
 		}
 		if proof.Record.Circle != circle {
-			return "", "", http.StatusForbidden, "pane-backed runtime registration circle contradicts live tmux evidence"
+			return paneVerdict{status: http.StatusForbidden, detail: "pane-backed runtime registration circle contradicts live tmux evidence"}
 		}
 		role = proto.PeerRole(proof.Record.Role)
 	}
 	if !isValidIdentifier(circle) || !role.Valid() {
-		return "", "", http.StatusConflict, "pane evidence has invalid circle or role"
+		return paneVerdict{status: http.StatusConflict, detail: "pane evidence has invalid circle or role"}
 	}
 	if service.NormPath(proof.Evidence.CurrentPath) != service.NormPath(path) {
-		return "", "", http.StatusForbidden, "pane-backed runtime path contradicts live tmux evidence"
+		return paneVerdict{status: http.StatusForbidden, detail: "pane-backed runtime path contradicts live tmux evidence"}
 	}
+	// The circle a pane-backed client sends is what it last knew: a session
+	// renamed since (or a rex label made a valid circle id) leaves it stale
+	// in a running ws-hook or Codex bridge. The daemon's own evidence decides,
+	// so a reconnect lands in the place's circle, never one it asked for
+	// (#1493).
 	if requestedCircle != "" && requestedCircle != circle {
-		return "", "", http.StatusForbidden, "pane-backed runtime registration circle contradicts pane evidence"
+		log.Printf("pane %s: registering in circle %s from live evidence, not the client's %s", pane.ID, circle, requestedCircle)
 	}
 	if requestedRole != "" && requestedRole != role {
-		return "", "", http.StatusForbidden, "pane-backed runtime registration role contradicts pane evidence"
+		return paneVerdict{status: http.StatusForbidden, detail: "pane-backed runtime registration role contradicts pane evidence"}
 	}
-	return circle, role, http.StatusOK, ""
-}
-
-func tmuxEvidenceCircle(boundary proto.CircleBoundary, evidence *service.TmuxPaneEvidence) string {
-	if evidence == nil {
-		return ""
-	}
-	if boundary == "" {
-		boundary = proto.CircleBoundarySession
-	}
-	session := evidence.SessionName
-	if session == "" {
-		session, _, _ = strings.Cut(evidence.TmuxSession, ":")
-	}
-	return proto.TmuxCircle(boundary, session, evidence.WindowID)
+	return paneVerdict{circle: circle, locator: proof.Evidence.Label, role: role, status: http.StatusOK, carry: proof.Carry, bind: proof.Record != nil}
 }
 
 // persistBinding records the session-binding observation and mints a birth
@@ -400,7 +474,9 @@ func (h *Hub) persistBinding(
 // /peers/{name}: 404 if the peer is unknown (matching Python's get_peer
 // pre-check), else remove it from the registry + durable mapping. An ambiguous
 // display_name resolves to a 409 (fail-loud), never a silent guess.
-func (h *Hub) unregisterPeerImpl(r *http.Request, name string, circle *string, terminal bool) (int, string) {
+// unregisterPeerImpl answers a status and, when it is not 200, the error's
+// detail: a sentence, or a structured body (busy) for writeJSONError.
+func (h *Hub) unregisterPeerImpl(r *http.Request, name string, circle *string, terminal bool) (int, any) {
 	ctx := r.Context()
 	p, err := h.reg.ResolvePeer(name, circle)
 	if err != nil {
@@ -414,10 +490,18 @@ func (h *Hub) unregisterPeerImpl(r *http.Request, name string, circle *string, t
 	// resurrect the same peer through reconnect. POST /peer/unregister remains a
 	// non-terminal transport repair primitive for service clients.
 	if terminal {
+		release, busy := h.holdForClose(p.PeerID)
+		if busy != nil {
+			return http.StatusConflict, busy
+		}
+		defer release()
 		// A peer a container plug owns is stopped there first, as kill_peer
 		// does: closing only the identity would leave it running.
 		if kind, err := h.stopOwnedPeer(ctx, p); err != nil {
 			return http.StatusInternalServerError, "kill_failed: the " + kind + " container could not stop the peer; it remains registered: " + err.Error()
+		}
+		if failed := h.retireClosed(ctx, p); failed != nil {
+			return failed.Status, failed.Detail
 		}
 		_, _ = h.reg.ClosePeer(ctx, p.PeerID, "operator_close")
 	}
@@ -441,6 +525,7 @@ func (h *Hub) handleRegisterPeer(w http.ResponseWriter, r *http.Request) {
 		writeError(w, code, detail)
 		return
 	}
+	h.codexSpawnRegistered(req.PaneID)
 	writeJSON(w, http.StatusOK, resp)
 }
 
@@ -473,7 +558,7 @@ func (h *Hub) handleValidateRuntimeIdentity(w http.ResponseWriter, r *http.Reque
 	if value, ok := cert.Metadata["role"].(string); ok && value != "" {
 		role = proto.PeerRole(value)
 	}
-	machine, _ := os.Hostname()
+	machine := h.machineName()
 	metadata := map[string]any{"birth_certificate_nonce": cert.Nonce}
 	if cert.RuntimeSessionID != nil {
 		metadata["hook_session_id"] = *cert.RuntimeSessionID
@@ -549,7 +634,7 @@ func (h *Hub) handleUnregisterPeerBody(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if code, detail := h.unregisterPeerImpl(r, req.Name, nil, false); code != http.StatusOK {
-		writeError(w, code, detail)
+		writeJSONError(w, code, detail)
 		return
 	}
 	writeJSON(w, http.StatusOK, okResponse{OK: true})
@@ -562,7 +647,7 @@ func (h *Hub) handleDeletePeer(w http.ResponseWriter, r *http.Request) {
 		circle = &c
 	}
 	if code, detail := h.unregisterPeerImpl(r, name, circle, true); code != http.StatusOK {
-		writeError(w, code, detail)
+		writeJSONError(w, code, detail)
 		return
 	}
 	writeJSON(w, http.StatusOK, okResponse{OK: true})
@@ -581,6 +666,16 @@ func (h *Hub) handleMarkOffline(w http.ResponseWriter, r *http.Request) {
 		h.reg.AddEvent(r.Context(), "peer_restart_offline_ignored", map[string]any{
 			"peer_id": name, "restart_id": restartID, "pane_id": body.PaneID, "agent_pid": body.AgentPID,
 			"reason": body.Reason, "source": body.Source, "terminal": body.Terminal,
+		})
+		writeJSON(w, http.StatusOK, OfflineResponse{OK: true})
+		return
+	}
+	if body.HookEpoch != nil && !h.epochs.holds(proto.PeerID(name), *body.HookEpoch) {
+		// From a hook a newer one replaced (#1399): its agent and pane are the
+		// peer's still, so the post must not take the peer offline.
+		h.reg.AddEvent(r.Context(), "peer_offline_ignored", map[string]any{
+			"peer_id": name, "pane_id": body.PaneID, "agent_pid": body.AgentPID,
+			"reason": body.Reason, "source": body.Source, "why": "not_the_current_hook",
 		})
 		writeJSON(w, http.StatusOK, OfflineResponse{OK: true})
 		return

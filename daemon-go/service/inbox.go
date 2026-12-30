@@ -382,9 +382,11 @@ func (i *Inbox) recordOutboundItem(ctx context.Context, item *state.InboxItem, s
 }
 
 // RecordRendered records that surface showed item as ref (a surface's own
-// message id), so BySurfaceRef finds the item from a reply there.
-func (i *Inbox) RecordRendered(ctx context.Context, itemID, surface, ref string) error {
-	return i.store.RecordInboxPush(ctx, itemID, state.InboxPush{Surface: surface, Status: state.PushPushed, SurfaceRef: ref})
+// message id), and as each of more (its other messages: the rest of a split
+// text, a note under it), so BySurfaceRef finds the item from a reply to any
+// of them. ref stays the one later edits and thread replies anchor to.
+func (i *Inbox) RecordRendered(ctx context.Context, itemID, surface, ref string, more ...string) error {
+	return i.store.RecordInboxPush(ctx, itemID, state.InboxPush{Surface: surface, Status: state.PushPushed, SurfaceRef: ref, Refs: more})
 }
 
 // Get returns one item ((nil, nil) when unknown).
@@ -891,6 +893,31 @@ func (i *Inbox) MarkSentRead(ctx context.Context, traceID string) {
 	if changed {
 		i.reg.AddEvent(ctx, "inbox_updated", map[string]any{"item_id": id, "read_by_recipient": true})
 	}
+}
+
+// MarkSentUncertain records on the human's sent item itemID that its
+// delivery may have landed unconfirmed and is not sent again (#1435): a
+// delivery_uncertain stage on the item's own trace, with warning as the
+// text a surface shows. Every rendering of the item reads it from there,
+// so it survives a reload; surfaces hear an inbox_updated for it.
+func (i *Inbox) MarkSentUncertain(ctx context.Context, itemID, warning string) {
+	if itemID == "" || warning == "" {
+		return
+	}
+	item, err := i.store.InboxItem(ctx, itemID)
+	if err != nil || item == nil {
+		log.Printf("inbox: mark %s uncertain: %v", itemID, err)
+		return
+	}
+	detail := map[string]any{"item_id": item.ID, "warning": warning}
+	if item.Direction == state.InboxOut {
+		// The human's own send: to_peer names its recipient, since the
+		// stage's peer is the human (#1442). A held ask passed on keeps its
+		// trace's own hops.
+		detail["to_peer"] = item.ToPeerID
+	}
+	i.trace(ctx, item, state.StageDeliveryUncertain, "uncertain", detail)
+	i.reg.AddEvent(ctx, "inbox_updated", map[string]any{"item_id": item.ID, "delivery": state.DeliveryUncertain})
 }
 
 // MarkSentLost records that the human's own mail sent as delivery traceID

@@ -13,6 +13,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"os"
 	"sync"
 	"time"
 
@@ -36,6 +37,16 @@ type Hub struct {
 	wsHandlers sync.WaitGroup
 	// paneProof is the agent-in-pane check on pane-backed connects (#1200).
 	paneProof paneProof
+	// epochs is which hook holds each pane-backed peer's socket (#1399).
+	epochs hookEpochs
+	// machine is this machine's name on the mesh (daemon.machine_name or the
+	// hostname, #1403); see machineName.
+	machine string
+	// configWarnings are the config load's warnings, which /health reports
+	// (a setting the daemon ignored, such as an unusable machine_name).
+	configWarnings []string
+	// paneGoneProbe replaces paneGone's tmux query in tests.
+	paneGoneProbe func(proto.Pane) bool
 
 	reg *peer.Registry
 	// grants: a human's "Allow <Tool> for this session" (approval_grants.go).
@@ -68,8 +79,13 @@ type Hub struct {
 	// beforeConnect, when set by a test, runs between a peer's registration
 	// and the attach of its socket.
 	beforeConnect func(proto.PeerID)
+	// beforeReplayWrite, when set by a test, runs as a held replayed row's
+	// frame is about to be written.
+	beforeReplayWrite func(state.QueuedDelivery)
 	// seeds are spawn opening messages waiting for their peers (spawn_seed.go).
 	seeds spawnSeeds
+	// codexSpawns lets one Codex spawn per path start at a time (#1560).
+	codexSpawns codexSpawnGate
 
 	// Read-path deps for the HTTP route groups. Optional and nil-safe: the
 	// peer-read handlers degrade gracefully (no inbound-health probe) when these
@@ -221,6 +237,31 @@ func (h *Hub) WithSchedules(store scheduleStore, scheduler scheduleWaker) *Hub {
 // WithLifecycle attaches the tmux-lifecycle hook route group built over the
 // supplied handler. The handler is constructed in main (it needs the tmux
 // PaneLister, a host concern). Returns the hub for chaining; call before Routes.
+// WithMachine sets this machine's name on the mesh, as main resolved it
+// (config.ResolveMachineName).
+func (h *Hub) WithMachine(name string) *Hub {
+	h.machine = name
+	return h
+}
+
+// WithConfigWarnings sets the config load's warnings for /health.
+func (h *Hub) WithConfigWarnings(warnings []string) *Hub {
+	h.configWarnings = warnings
+	return h
+}
+
+// machineName is this machine's name on the mesh: the one main set, else the
+// hostname (a hub built without WithMachine, as in tests).
+func (h *Hub) machineName() string {
+	if h.machine != "" {
+		return h.machine
+	}
+	if host, err := os.Hostname(); err == nil && host != "" {
+		return host
+	}
+	return "unknown"
+}
+
 func (h *Hub) WithLifecycle(lh *LifecycleHandler) *Hub {
 	h.lifecycle = lh
 	return h
@@ -396,6 +437,9 @@ func (h *Hub) health(w http.ResponseWriter, r *http.Request) {
 	}
 	if h.relayStatus != nil {
 		out["relay"] = h.relayStatus() // also triggers relay lazy self-heal
+	}
+	if len(h.configWarnings) > 0 {
+		out["config_warnings"] = h.configWarnings
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)

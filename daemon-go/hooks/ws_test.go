@@ -58,10 +58,10 @@ func TestClaudeInboxDelivery(t *testing.T) {
 	t.Setenv("REPOWIRE_BACKEND", "claude-code")
 	t.Setenv(claudeMessagingSocketEnv, "uds:"+socket)
 	t.Setenv(claudeMessagingTokenEnv, "session-token")
-	stop, strikes := handleMessage(ctx, client, map[string]any{
+	stop, strikes := handleMessage(ctx, client, NewDeliveryLedger(), map[string]any{
 		"type": "ask", "delivery_id": "delivery-1", "from_peer": "reviewer", "to_peer": "owner",
 		"correlation_id": "ask-1", "text": "review this", "recall": "- memory/a.md: <x>",
-	}, "", "", proto.CircleBoundarySession, 0)
+	}, proto.Pane{}, "", proto.CircleBoundarySession, 0)
 	if stop || strikes != 0 {
 		t.Fatalf("native delivery stopped hook: stop=%v strikes=%d", stop, strikes)
 	}
@@ -107,10 +107,10 @@ func TestClaudeInboxUnavailableFailsWithoutTmuxFallback(t *testing.T) {
 
 	t.Setenv("REPOWIRE_BACKEND", "claude-code")
 	t.Setenv(claudeMessagingSocketEnv, "")
-	handleMessage(ctx, client, map[string]any{
+	handleMessage(ctx, client, NewDeliveryLedger(), map[string]any{
 		"type": "ask", "delivery_id": "delivery-2", "correlation_id": "ask-2",
 		"from_peer": "reviewer", "to_peer": "owner", "text": "review this",
-	}, "%999", "claude", proto.CircleBoundarySession, 0)
+	}, testPane("%999"), "claude", proto.CircleBoundarySession, 0)
 
 	var ack map[string]any
 	if err := wsjson.Read(ctx, peer, &ack); err != nil {

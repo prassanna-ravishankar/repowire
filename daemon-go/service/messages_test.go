@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -10,6 +11,8 @@ import (
 
 	"github.com/repowire/repowire/daemon-go/proto"
 	"github.com/repowire/repowire/daemon-go/state"
+
+	"github.com/google/uuid"
 )
 
 func newMessageStore(t *testing.T) *state.Store {
@@ -484,5 +487,82 @@ func TestRefusedNotifyStaysUnreadAndIsNotDelivered(t *testing.T) {
 	res, err = d.Notify(ctx, NotifyParams{FromPeer: "alpha", ToPeer: "beta", Text: "body"})
 	if err != nil || !res.Delivered() {
 		t.Fatalf("no receipt must stay delivered: %+v %v", res, err)
+	}
+}
+
+// A cross-machine notify (at most once) whose receipt was lost with its
+// socket may have landed: a pull recipient may hold its nudge, so the
+// message stays readable rather than being discarded with the failure.
+func TestALostReceiptKeepsAPullMessageReadable(t *testing.T) {
+	ctx := context.Background()
+	alpha := peerWith("repow-default-aaaa", "alpha", "default", proto.StatusOnline)
+	beta := peerWith("repow-default-bbbb", "beta", "default", proto.StatusOnline)
+	f := &fakeTransport{ackErr: fmt.Errorf("%w: %w: repow-default-bbbb", ErrNotConnected, ErrReceiptLost)}
+	d, messages, _ := deliveryWithMessages(t, f, nil, alpha, beta)
+	if err := messages.SetMode(ctx, beta.PeerID, MessageDeliveryPull); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Notify(ctx, NotifyParams{FromPeer: "alpha", ToPeer: "beta", Text: "the whole body", NoFallbackQueue: true}); !errors.Is(err, ErrReceiptLost) {
+		t.Fatalf("err = %v", err)
+	}
+	id, _ := f.lastFrame.(map[string]any)["message_id"].(string)
+	if msg, _ := messages.Get(ctx, id); msg == nil || msg.Text != "the whole body" {
+		t.Fatalf("the nudged message %q is gone: %+v", id, msg)
+	}
+}
+
+// The same for an ask: its nudge may have landed, and its body stays readable.
+func TestALostReceiptKeepsAPullAskReadable(t *testing.T) {
+	ctx := context.Background()
+	alpha := peerWith("repow-default-aaaa", "alpha", "default", proto.StatusOnline)
+	beta := peerWith("repow-default-bbbb", "beta", "default", proto.StatusOnline)
+	f := &fakeTransport{ackErr: fmt.Errorf("%w: %w: repow-default-bbbb", ErrNotConnected, ErrReceiptLost)}
+	d, messages, _ := deliveryWithMessages(t, f, nil, alpha, beta)
+	if err := messages.SetMode(ctx, beta.PeerID, MessageDeliveryPull); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.DeliverAsk(ctx, DeliverAskParams{FromPeer: "alpha", ToPeer: "beta", Text: "the question body", CorrelationID: "ask-lost"}); !errors.Is(err, ErrReceiptLost) {
+		t.Fatalf("err = %v", err)
+	}
+	id, _ := f.lastFrame.(map[string]any)["message_id"].(string)
+	if msg, _ := messages.Get(ctx, id); msg == nil || msg.Text != "the question body" {
+		t.Fatalf("the nudged ask %q is gone: %+v", id, msg)
+	}
+}
+
+// Delivery ids are whole UUIDs, unique enough for a receiver to skip one it
+// has already injected (#1366): 8 hex digits left two deliveries in 65,536
+// sharing one within a receiver's 4,096-id ledger.
+func TestDeliveryIDsCarryAWholeUUID(t *testing.T) {
+	for _, mint := range []struct {
+		prefix string
+		id     func() string
+	}{{"notif-delivery-", NewNotifyDeliveryID}, {"ask-delivery-", NewAskDeliveryID}} {
+		id := mint.id()
+		if !strings.HasPrefix(id, mint.prefix) {
+			t.Fatalf("%s lacks %s", id, mint.prefix)
+		}
+		if _, err := uuid.Parse(strings.TrimPrefix(id, mint.prefix)); err != nil {
+			t.Fatalf("%s: not a whole UUID: %v", id, err)
+		}
+	}
+}
+
+// Read reads the stored record, so a read recorded elsewhere after msg was
+// loaded (an ACP inbox's handoff) counts (#1433 review).
+func TestMessagesReadSeesALaterRead(t *testing.T) {
+	store := newMessageStore(t)
+	ctx := context.Background()
+	msg := &state.PeerMessage{ID: "msg-read1", Kind: state.MessageNotify, PeerID: "p1", PeerName: "p1", FromName: "x", Text: "hi"}
+	if err := store.InsertPeerMessage(ctx, msg); err != nil {
+		t.Fatal(err)
+	}
+	m := NewMessages(store)
+	if m.Read(ctx, msg) {
+		t.Fatal("unread read as read")
+	}
+	m.MarkReadByID(ctx, msg.ID)
+	if msg.ReadAt != "" || !m.Read(ctx, msg) {
+		t.Fatalf("a later read went unseen: %+v", msg)
 	}
 }

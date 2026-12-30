@@ -351,16 +351,16 @@ func TestRegisterPeerRequiresCircleButAcceptsLiteralDefault(t *testing.T) {
 func TestPaneRegistrationDerivesCircleAndRoleFromSpawnOwnership(t *testing.T) {
 	t.Setenv("REPOWIRE_CONFIG_DIR", t.TempDir())
 	path, pane := t.TempDir(), "%77"
-	evidence := &service.TmuxPaneEvidence{PaneID: pane, TmuxSession: "trusted:worker", CurrentPath: path}
-	ownership := service.NewFileOwnership("test-host", func(id string) *service.TmuxPaneEvidence {
-		if id == pane {
-			return evidence
+	evidence := &service.PlaceEvidence{PlaceID: pane, Label: "trusted:worker", CurrentPath: path}
+	ownership := service.NewFileOwnership("test-host", func(place proto.Pane) (*service.PlaceEvidence, error) {
+		if place.ID == pane {
+			return evidence, nil
 		}
-		return nil
+		return nil, nil
 	})
 	ownership.Record(service.OwnershipRecord{
 		PaneID: pane, Path: path, Backend: string(proto.AgentCodex), Circle: "trusted",
-		Role: string(proto.RoleAgent), TmuxSession: evidence.TmuxSession, Machine: "test-host",
+		Role: string(proto.RoleAgent), TmuxSession: evidence.Label, Machine: "test-host",
 	})
 
 	h := newTestHub(t)
@@ -388,11 +388,11 @@ func TestPaneRegistrationDerivesCircleAndRoleFromSpawnOwnership(t *testing.T) {
 func TestManualPaneRegistrationUsesLiveTmuxCircleAndAgentRole(t *testing.T) {
 	t.Setenv("REPOWIRE_CONFIG_DIR", t.TempDir())
 	path, pane := t.TempDir(), "%79"
-	ownership := service.NewFileOwnership("test-host", func(id string) *service.TmuxPaneEvidence {
-		if id == pane {
-			return &service.TmuxPaneEvidence{PaneID: pane, TmuxSession: "manual:window", CurrentPath: path}
+	ownership := service.NewFileOwnership("test-host", func(place proto.Pane) (*service.PlaceEvidence, error) {
+		if place.ID == pane {
+			return &service.PlaceEvidence{PlaceID: pane, Label: "manual:window", CurrentPath: path}, nil
 		}
-		return nil
+		return nil, nil
 	})
 	h := newTestHub(t)
 	h.WithSpawn(service.NewSpawnService(nil, ownership, nil, nil), nil, nil, "test-host", proto.CircleBoundarySession)
@@ -414,11 +414,11 @@ func TestManualPaneRegistrationUsesLiveTmuxCircleAndAgentRole(t *testing.T) {
 func TestWindowBoundaryRegistrationUsesStableWindowCircle(t *testing.T) {
 	t.Setenv("REPOWIRE_CONFIG_DIR", t.TempDir())
 	path, pane := t.TempDir(), "%80"
-	ownership := service.NewFileOwnership("test-host", func(id string) *service.TmuxPaneEvidence {
-		if id == pane {
-			return &service.TmuxPaneEvidence{PaneID: pane, SessionName: "mesh", WindowID: "@19", TmuxSession: "mesh:renamable", CurrentPath: path}
+	ownership := service.NewFileOwnership("test-host", func(place proto.Pane) (*service.PlaceEvidence, error) {
+		if place.ID == pane {
+			return &service.PlaceEvidence{PlaceID: pane, SessionName: "mesh", WindowID: "@19", Label: "mesh:renamable", CurrentPath: path}, nil
 		}
-		return nil
+		return nil, nil
 	})
 	h := newTestHub(t)
 	h.WithSpawn(service.NewSpawnService(nil, ownership, nil, nil), nil, nil, "test-host", proto.CircleBoundaryWindow)
@@ -449,23 +449,35 @@ func TestPaneRegistrationRejectsUnprovedOrContradictoryIdentity(t *testing.T) {
 	}
 
 	t.Setenv("REPOWIRE_CONFIG_DIR", t.TempDir())
-	evidence := &service.TmuxPaneEvidence{PaneID: pane, TmuxSession: "trusted:worker", CurrentPath: path}
-	ownership := service.NewFileOwnership("test-host", func(id string) *service.TmuxPaneEvidence {
-		if id == pane {
-			return evidence
+	evidence := &service.PlaceEvidence{PlaceID: pane, Label: "trusted:worker", CurrentPath: path}
+	ownership := service.NewFileOwnership("test-host", func(place proto.Pane) (*service.PlaceEvidence, error) {
+		if place.ID == pane {
+			return evidence, nil
 		}
-		return nil
+		return nil, nil
 	})
 	ownership.Record(service.OwnershipRecord{
 		PaneID: pane, Path: path, Backend: string(proto.AgentClaudeCode), Circle: "trusted",
-		Role: string(proto.RoleAgent), TmuxSession: evidence.TmuxSession, Machine: "test-host",
+		Role: string(proto.RoleAgent), TmuxSession: evidence.Label, Machine: "test-host",
 	})
 	h.WithSpawn(service.NewSpawnService(nil, ownership, nil, nil), nil, nil, "test-host", proto.CircleBoundarySession)
 
+	// A circle that is no valid id (an older hook's raw rex label) does not
+	// refuse a pane-backed registration either.
 	if rec := postLifecycleJSON(t, mux, "/peers", RegisterPeerRequest{
+		Name: "worker", Path: &path, PaneID: &pane, Circle: strptr("Client Work"),
+	}); rec.Code != http.StatusOK {
+		t.Fatalf("raw label circle: want 200, got %d (%s)", rec.Code, rec.Body.String())
+	}
+	// A stale circle (a session renamed since the client learned it) does
+	// not refuse: the pane's own evidence decides the circle (#1493).
+	rec := postLifecycleJSON(t, mux, "/peers", RegisterPeerRequest{
 		Name: "worker", Path: &path, PaneID: &pane, Circle: strptr("other"),
-	}); rec.Code != http.StatusForbidden {
-		t.Fatalf("contradictory pane circle: want 403, got %d (%s)", rec.Code, rec.Body.String())
+	})
+	var stale RegisterResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &stale)
+	if rec.Code != http.StatusOK || stale.Circle != "trusted" {
+		t.Fatalf("stale pane circle: want 200 in circle trusted, got %d (%s)", rec.Code, rec.Body.String())
 	}
 	if rec := postLifecycleJSON(t, mux, "/peers", RegisterPeerRequest{
 		Name: "worker", Path: &path, PaneID: &pane, Role: proto.RoleOrchestrator,

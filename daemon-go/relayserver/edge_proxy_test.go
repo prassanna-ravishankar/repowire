@@ -115,7 +115,7 @@ func TestEdgeSecretNeverReachesADaemon(t *testing.T) {
 // secret stays on the socket address however it rotates CF-Connecting-IP.
 func TestWorkerProxyRegistrationBudgets(t *testing.T) {
 	f := newAuthFixture(t)
-	f.s.useProxy(mustProxy(t, proxyWorker, "", testEdgeSecret))
+	f.s.useProxy(mustProxy(t, proxyWorker, testEdgeSecret))
 	server := httptest.NewServer(f.s.Handler())
 	t.Cleanup(server.Close)
 	post := func(secret, cf string) int {
@@ -153,6 +153,15 @@ func TestWorkerProxyRegistrationBudgets(t *testing.T) {
 	if !limited {
 		t.Fatal("a rotating CF-Connecting-IP without the secret escaped the socket's budget")
 	}
+	// Exhausted registration buckets never touch health.
+	res, err := http.Get(server.URL + "/health")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("health after exhausted registration budgets: %d", res.StatusCode)
+	}
 }
 
 // TestUnusableProxyModeRefusesToStart: a proxy mode that is set but cannot
@@ -163,16 +172,14 @@ func TestUnusableProxyModeRefusesToStart(t *testing.T) {
 	for _, env := range []string{"REPOWIRE_RELAY_OAUTH_ISSUER", "REPOWIRE_RELAY_STATE_DB", "REPOWIRE_RELAY_OAUTH_DB", "REPOWIRE_RELAY_APNS_TEAM_ID", "REPOWIRE_RELAY_APNS_KEY_ID", "REPOWIRE_RELAY_APNS_TOPIC", "REPOWIRE_RELAY_APNS_KEY_PATH"} {
 		t.Setenv(env, "")
 	}
-	for _, tt := range []struct{ name, mode, ip, secret string }{
-		{"worker without secret", proxyWorker, "", ""},
-		{"worker with short secret", proxyWorker, "", testEdgeSecret[1:]},
-		{"worker with padded secret", proxyWorker, "", " " + testEdgeSecret},
-		{"gclb without forwarding IP", proxyGCLB, "", ""},
-		{"unknown mode", "cloudflare", "", testEdgeSecret},
+	for _, tt := range []struct{ name, mode, secret string }{
+		{"worker without secret", proxyWorker, ""},
+		{"worker with short secret", proxyWorker, testEdgeSecret[1:]},
+		{"worker with padded secret", proxyWorker, " " + testEdgeSecret},
+		{"unknown mode", "cloudflare", testEdgeSecret},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Setenv("REPOWIRE_RELAY_OAUTH_PROXY_MODE", tt.mode)
-			t.Setenv("REPOWIRE_RELAY_OAUTH_GCLB_FORWARDING_IP", tt.ip)
 			t.Setenv("REPOWIRE_RELAY_EDGE_SECRET", tt.secret)
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()

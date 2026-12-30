@@ -14,8 +14,8 @@ export default function ConceptsPage() {
         concern.
       </p>
       <p>
-        Claude Code marketplace plugin packaging is only a convenience layer;
-        it does not replace repowire setup.
+        Repowire&apos;s skills are served by its MCP servers; repowire setup
+        remains the one install path.
       </p>
     </main>
   );

@@ -225,7 +225,7 @@ func TestSendAskRealSocketAckWithin750ms(t *testing.T) {
 
 	start := time.Now()
 	hook, err := h.router.SendAsk(context.Background(), service.Sender{Name: "alpha"}, peerID, "beta", "beta",
-		"cid-real", "real ask", nil, nil, nil, "", "")
+		"cid-real", "real ask", nil, nil, nil, "", service.MessageRef{}, "")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -260,7 +260,7 @@ func TestSendNotificationRealSocketNoAckTimesOut(t *testing.T) {
 
 	start := time.Now()
 	hook, err := h.router.SendNotification(context.Background(), service.Sender{Name: "alpha"}, peerID, "gamma", "gamma",
-		"fyi no ack", nil, "", "", "")
+		"fyi no ack", nil, "", service.MessageRef{}, "")
 	if err != nil {
 		t.Fatalf("a missing ack must not error, got %v", err)
 	}
@@ -342,7 +342,7 @@ func TestHandleWSNormalizesPath(t *testing.T) {
 
 func TestHandleWSRejectsFreshPanelessOrchestrator(t *testing.T) {
 	h := newTestHub(t)
-	ownership := service.NewFileOwnership("test-host", func(string) *service.TmuxPaneEvidence { return nil })
+	ownership := service.NewFileOwnership("test-host", func(proto.Pane) (*service.PlaceEvidence, error) { return nil, nil })
 	h.WithSpawn(service.NewSpawnService(nil, ownership, nil, nil), nil, nil, "test-host", proto.CircleBoundarySession)
 	srv := httptest.NewServer(http.HandlerFunc(h.HandleWS))
 	defer srv.Close()
@@ -521,6 +521,10 @@ type fakeQueue struct {
 	enqueued   []state.QueuedDelivery
 	enqueueNil bool
 	enqueueErr error
+}
+
+func (q *fakeQueue) AppendDelivery(ctx context.Context, d state.QueuedDelivery, ttlSeconds float64, maxPerPeer int, now time.Time) (*state.QueuedDelivery, error) {
+	return q.EnqueueDelivery(ctx, d, ttlSeconds, maxPerPeer, now)
 }
 
 func (q *fakeQueue) EnqueueDelivery(ctx context.Context, d state.QueuedDelivery, ttlSeconds float64, maxPerPeer int, now time.Time) (*state.QueuedDelivery, error) {

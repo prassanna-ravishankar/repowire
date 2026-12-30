@@ -14,6 +14,7 @@ nonisolated struct AgentLink: Hashable {
 /// older work paged in stays (TimelineWindow). Message opens its Chat.
 struct AgentView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.verticalSizeClass) private var verticalSize
     let peerId: String
     /// A turn to open at (`session_id:turn_id`), from Chat's turn line.
     var turn: String?
@@ -109,6 +110,7 @@ struct AgentView: View {
             .placeContent()
         }
         .contentMargins(.horizontal, Theme.Space.l, for: .scrollContent)
+        .accessibilityIdentifier("list.work")
         .environment(\.toolCallReader, reader(peer))
         .environment(\.reading, $reading)
         .environment(\.openedCall, $openedCall)
@@ -130,7 +132,9 @@ struct AgentView: View {
         }
         // Its Expanded view; Simplified opens its conversation in Chat.
         .safeAreaBar(edge: .top) {
-            ViewSwitch(current: .expanded) { _ in model.showChat(model.conversationKey(peer)) }
+            if verticalSize != .compact {
+                ViewSwitch(current: .expanded) { _ in model.showChat(model.conversationKey(peer)) }
+            }
         }
         // Chat's composer: a plain send unless a question's Reply attached
         // it. A send brings the reader to the newest work, where it lands as
@@ -141,7 +145,8 @@ struct AgentView: View {
         .safeAreaBar(edge: .bottom) {
             VStack(spacing: Theme.Space.xs) {
                 if !feed.needsYou.isEmpty && !typing {
-                    PinnedAsks(title: "Needs you", items: feed.needsYou, feed: feed, identifier: "agent.needsYou", room: room)
+                    PinnedAsks(
+                        title: "Needs you", items: feed.needsYou, feed: feed, identifier: "agent.needsYou", room: room, restatesCards: true)
                 }
                 Composer(
                     key: model.conversationKey(peer), focused: $chat.composing, attachments: $attachments,
@@ -174,12 +179,27 @@ struct AgentView: View {
                 }
                 .accessibilityElement(children: .combine)
             }
+            if verticalSize == .compact {
+                ToolbarItem(placement: .topBarTrailing) {
+                    ViewSwitch(current: .expanded, inBar: true) { _ in model.showChat(model.conversationKey(peer)) }
+                }
+            }
             ToolbarItem(placement: .topBarTrailing) {
-                Button("About", systemImage: "info.circle") { info = true }
-                    .accessibilityIdentifier("agent.info")
+                Button("About", systemImage: "info.circle") {
+                    #if DEBUG
+                        SpeechAudit.note("About tapped")
+                    #endif
+                    info = true
+                }
+                .accessibilityIdentifier("agent.info")
             }
         }
-        .sheet(isPresented: $info) { AgentInfo(peer: peer) }
+        .sheet(isPresented: $info) {
+            AgentInfo(peer: peer)
+                #if DEBUG
+                    .onAppear { SpeechAudit.note("About shown") }
+                #endif
+        }
         .task {
             refetch.read(at: .now)
             await reload(peer, around: turn)
@@ -238,6 +258,9 @@ struct AgentView: View {
             // An older page landing meanwhile is kept: the read joins below it.
             if page == nil { page = try await model.timeline(of: peer, limit: window.readLimit, before: nil) }
             if let page { window.reread(page) }
+            #if DEBUG
+                SpeechAudit.note("Work read")
+            #endif
             error = nil
         } catch is CancellationError {
             return
@@ -482,10 +505,20 @@ private struct CallRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Space.xxs) {
             Button {
+                // A tap that once showed no effect on CI (#1384): the trace
+                // says whether this ran, what it stored, and whether the run
+                // drew unfolded.
+                #if DEBUG
+                    SpeechAudit.note("Call \(call.id ?? "?") tapped")
+                #endif
                 if call.subagent == nil {
                     opened.wrappedValue = OpenedCall(call: call, sessionId: session)
                 } else {
-                    withAnimation(Theme.Motion.quick) { open = !expanded }
+                    let unfold = !expanded
+                    withAnimation(Theme.Motion.quick) { open = unfold }
+                    #if DEBUG
+                        SpeechAudit.note("Call \(unfold ? "unfolding" : "folding"), stored \(open.map { "\($0)" } ?? "nil")")
+                    #endif
                 }
             } label: {
                 // At accessibility sizes the summary and time take their own
@@ -534,7 +567,12 @@ private struct CallRow: View {
                     .lineLimit(1)
                     .padding(.leading, Theme.Space.l + Theme.Space.s)
             }
-            if expanded { details }
+            if expanded {
+                details
+                    #if DEBUG
+                        .onAppear { SpeechAudit.note("Call \(call.id ?? "?") unfolded") }
+                    #endif
+            }
         }
     }
 
@@ -772,6 +810,7 @@ private struct AgentInfo: View {
                 }
             }
             .task { grants = (try? await model.approvalGrants(of: peer)) ?? [] }
+            .accessibilityIdentifier("list.about")
             .pageBackground()
             .navigationTitle(model.name(peer))
             .navigationBarTitleDisplayMode(.inline)

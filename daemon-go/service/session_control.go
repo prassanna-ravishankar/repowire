@@ -336,10 +336,16 @@ func (c *SessionControl) ReleaseExecutorForWork(ctx context.Context, work *state
 		switch {
 		case stop.Stopped:
 			stopped = true
-		case stop.Proof.OK && stop.Proof.PaneID != "":
-			errObj := map[string]any{"reason": "kill_failed", "peer_id": peerID, "pane_id": stop.Proof.PaneID}
+		case stop.Proof.OK && stop.Proof.PaneID != "", stop.Proof.Retryable:
+			// A proven pane that did not stop, or one that could not be read:
+			// either way the executor may still run, so the peer is kept.
+			reason := "kill_failed"
+			if stop.Proof.Retryable {
+				reason = stop.Proof.ErrCode
+			}
+			errObj := map[string]any{"reason": reason, "peer_id": peerID, "pane_id": stop.Proof.PaneID}
 			c.failOp(ctx, op.OperationID, "kill_pane", errObj)
-			return map[string]any{"status": "failed", "reason": "kill_failed", "operation_id": op.OperationID, "terminal_reason": terminalReason, "reap_error": errObj}, nil
+			return map[string]any{"status": "failed", "reason": reason, "operation_id": op.OperationID, "terminal_reason": terminalReason, "reap_error": errObj}, nil
 		default:
 			stopSkipped = stop.Proof.ErrCode
 			if stopSkipped == "" {

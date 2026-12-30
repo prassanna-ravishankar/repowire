@@ -26,8 +26,8 @@ import {
 } from "../keys";
 import { NEW_KEYS, allow } from "../limiter";
 import type { Env } from "../env";
+import { revokeTenantGrants } from "../oauth/revoke";
 import { dropKeyBindings } from "../push/store";
-import { toTenant } from "../tunnel/ops";
 import { goError, goJSON, rfc3339 } from "../wire";
 import { isObject, pathSegment, readJSON, sorted } from "./http";
 
@@ -160,7 +160,8 @@ export async function rotate(request: Request, env: Env): Promise<Response> {
 		try {
 			const shares = await env.RELAY_DB.prepare("DELETE FROM relay_shares WHERE user_id=?").bind(caller.tenant).run();
 			out.shares_revoked = shares.meta.changes;
-			// OAuth grants: lane C revokes the tenant's here once OAuth lands.
+			// OAuth grants (lane C): refused in /mcp at once, then cleared.
+			out.grants_revoked = await revokeTenantGrants(env, caller.tenant);
 		} catch (e) {
 			console.error(`relay: key rotation: revoking shares and grants for ${caller.tenant}: ${e}`);
 			out.revoke_error = "the key was rotated, but its shares and OAuth grants were not all revoked: rotate the new key to revoke them";
@@ -170,7 +171,7 @@ export async function rotate(request: Request, env: Env): Promise<Response> {
 	return goJSON(200, sorted(out));
 }
 
-const KEY_ROTATED = "this key was rotated; use its successor";
+export const KEY_ROTATED = "this key was rotated; use its successor";
 
 function optional(value: unknown, type: string): boolean {
 	return value == null || typeof value === type;
@@ -282,24 +283,4 @@ export async function revokeDevice(request: Request, env: Env, url: URL): Promis
 	if (!revoked.length) return goError(404, "no such device");
 	const ended = await endDevices(env, revoked);
 	return goJSON(200, sorted({ push_tokens_dropped: dropped, revoked: revoked.length, ...(ended ? {} : { end_error: END_ERROR }) }));
-}
-
-// legacyTunnel is /d/{token}/{path...} (relayserver legacyTunnel): old
-// clients that carry the key in the path. The key is checked as any other
-// (a retired one refused and logged), and the rest of the path, with the
-// query, goes to the owner's daemon as lane A tunnels every request.
-export async function legacyTunnel(request: Request, env: Env, url: URL): Promise<Response> {
-	const m = /^\/d\/([^/]+)\/(.*)$/.exec(url.pathname);
-	if (!m) return new Response("404 page not found\n", { status: 404, headers: { "Content-Type": "text/plain; charset=utf-8", "X-Content-Type-Options": "nosniff" } });
-	let token: string;
-	try {
-		token = decodeURIComponent(m[1]);
-	} catch {
-		return goError(401, "Invalid API key");
-	}
-	const valid = await validate(env, token, request); // an outage is the front door's 503
-	if (!valid) return goError(401, "Invalid API key");
-	const target = new URL(url);
-	target.pathname = "/" + m[2];
-	return toTenant(env, new Request(target, request), valid);
 }

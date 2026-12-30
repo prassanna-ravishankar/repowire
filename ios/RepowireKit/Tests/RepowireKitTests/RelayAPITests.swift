@@ -568,6 +568,15 @@ private func json(_ text: String) -> Data { Data(text.utf8) }
         #expect(sent.forwarded == "sent" && sent.keptAsk == "ask-3")
     }
 
+    @Test func `a send whose delivery is uncertain is accepted with its warning`() async throws {
+        let api = StubProtocol.api("conv-uncertain.test") { _ in
+            let body = #"{"ok":true,"id":"inb-4","peer":"remote:build-box:p9","duplicate":false,"#
+            return (200, json(body + #""warning":"delivery to p9 is uncertain; do not resend"}"#))
+        }
+        let sent = try await api.postConversation(ConversationPost(text: "hi", to: "p9@build-box", idempotencyKey: "k4"))
+        #expect(sent.id == "inb-4" && sent.warning == "delivery to p9 is uncertain; do not resend")
+    }
+
     @Test(arguments: [("data: {\"id\":\"1\"}", "{\"id\":\"1\"}"), (": keepalive", nil), ("data:", nil)] as [(String, String?)])
     func `extracts sse data payloads`(line: String, expected: String?) {
         #expect(ServerSentEvents.payload(line) == expected)

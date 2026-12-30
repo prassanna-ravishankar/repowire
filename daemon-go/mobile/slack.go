@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"strconv"
@@ -23,6 +24,8 @@ type Slack struct {
 	channel  string
 	apiBase  string
 	daemon   *DaemonPeer
+	// warnings posts a reply's warning once (#1445).
+	warnings replyWarnings
 	http     *http.Client
 
 	mu      sync.Mutex
@@ -325,7 +328,7 @@ func (b *Slack) onText(ctx context.Context, text, root, ts string) error {
 // sendConversation sends the human's message (chatSend) and says so in its
 // thread. An unknown outcome is returned.
 func (b *Slack) sendConversation(ctx context.Context, payload map[string]any, root, ts string) error {
-	failure, item, err := chatSend(ctx, b.daemon, "slack", ts, root, payload)
+	failure, item, warning, err := chatSend(ctx, b.daemon, "slack", ts, root, payload)
 	if detail, ok := TooLong(err); ok {
 		return b.sendThread(ctx, root, "✗ Too long to send: "+escapeSlack(detail))
 	}
@@ -340,7 +343,17 @@ func (b *Slack) sendConversation(ctx context.Context, payload map[string]any, ro
 	b.noteSent(ctx, item, ts)
 	// 👍 on the message means it is in, as on Telegram. The reaction needs
 	// the optional reactions:write scope; without it, say so in words.
-	if ts != "" && b.botAPI(ctx, "reactions.add", map[string]any{"channel": b.channel, "timestamp": ts, "name": "+1"}, nil) == nil {
+	reacted := ts != "" && b.botAPI(ctx, "reactions.add", map[string]any{"channel": b.channel, "timestamp": ts, "name": "+1"}, nil) == nil
+	if warning != "" {
+		// The send is in, but its delivery is uncertain: the caveat is the
+		// confirmation, never a plain one. A failure to post it is logged;
+		// the send is not redone.
+		if err := b.sendThread(ctx, root, "⚠️ "+escapeSlack(warning)); err != nil {
+			log.Printf("slack: post a send's warning: %v", err)
+		}
+		return nil
+	}
+	if reacted {
 		return nil
 	}
 	who := "the orchestrator"

@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -92,6 +93,10 @@ type fakeQueue struct {
 	enqueueErr error
 }
 
+func (q *fakeQueue) AppendDelivery(ctx context.Context, d state.QueuedDelivery, ttlSeconds float64, maxPerPeer int, now time.Time) (*state.QueuedDelivery, error) {
+	return q.EnqueueDelivery(ctx, d, ttlSeconds, maxPerPeer, now)
+}
+
 func (q *fakeQueue) EnqueueDelivery(ctx context.Context, d state.QueuedDelivery, ttlSeconds float64, maxPerPeer int, now time.Time) (*state.QueuedDelivery, error) {
 	if q.enqueueErr != nil {
 		return nil, q.enqueueErr
@@ -100,7 +105,9 @@ func (q *fakeQueue) EnqueueDelivery(ctx context.Context, d state.QueuedDelivery,
 		return nil, nil
 	}
 	out := d
-	out.DeliveryID = "qd-test"
+	if out.DeliveryID == "" { // as the store: a given id is kept
+		out.DeliveryID = "qd-test"
+	}
 	q.enqueued = append(q.enqueued, out)
 	return &out, nil
 }
@@ -390,7 +397,7 @@ func TestOpenScheduledAskRollsBackOnSendFailure(t *testing.T) {
 	asks := NewAskTracker(0)
 	d := NewPeerDelivery(reg, newRouterWithFake(f), f, asks, nil)
 
-	_, err := d.OpenScheduledAsk(context.Background(), "alpha", "beta", "scheduled", nil, "pull")
+	_, _, err := d.OpenScheduledAsk(context.Background(), "alpha", "beta", "scheduled", nil, "pull")
 	if err == nil {
 		t.Fatalf("expected send failure to propagate")
 	}
@@ -404,7 +411,7 @@ func TestOpenScheduledAskRequiresTracker(t *testing.T) {
 	reg := &fakeRegistry{}
 	f := &fakeTransport{}
 	d := NewPeerDelivery(reg, newRouterWithFake(f), f, nil, nil)
-	if _, err := d.OpenScheduledAsk(context.Background(), "a", "b", "x", nil, "push"); err == nil {
+	if _, _, err := d.OpenScheduledAsk(context.Background(), "a", "b", "x", nil, "push"); err == nil {
 		t.Fatalf("expected error when AskTracker is nil")
 	}
 }
@@ -613,5 +620,44 @@ func TestWaitingAskFailsLoudWithoutAQueue(t *testing.T) {
 	_, err := d.DeliverAsk(context.Background(), DeliverAskParams{FromPeer: "alpha", ToPeer: "beta", Text: "q", CorrelationID: "cid-2", DeferUnreachable: true})
 	if !errors.Is(err, ErrNotConnected) || !errors.Is(err, ErrQueueUnavailable) {
 		t.Fatalf("unreachable ask err = %v", err)
+	}
+}
+
+// An ask whose live frame may have reached its recipient, and is then queued
+// because the recipient is unreachable, is queued under that frame's own
+// delivery_id: a receiver that took the live copy skips the replay (#1366).
+func TestAQueuedAskKeepsItsLiveDeliveryID(t *testing.T) {
+	offline := peerWith("repow-default-bbbb", "beta", "default", proto.StatusOnline)
+	f := &fakeTransport{ackErr: fmt.Errorf("%w: %w", ErrNotConnected, ErrReceiptLost)}
+	q := &fakeQueue{}
+	d := NewPeerDelivery(&fakeRegistry{peers: []*proto.Peer{offline}}, newRouterWithFake(f), f, NewAskTracker(0), q)
+	if _, err := d.DeliverAsk(context.Background(), DeliverAskParams{FromPeer: "alpha", ToPeer: "beta", Text: "q", CorrelationID: "cid-live", DeferUnreachable: true}); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	live, _ := f.lastFrame.(map[string]any)["delivery_id"].(string)
+	f.mu.Unlock()
+	if len(q.enqueued) != 1 || live == "" || q.enqueued[0].DeliveryID != live {
+		t.Fatalf("live delivery_id %q, queued %+v", live, q.enqueued)
+	}
+}
+
+// A scheduled ask to a busy holder waits in its queue: OpenScheduledAsk says
+// so, so a job is not recorded delivered while its prompt waits (#1447). One
+// sent at once is not deferred.
+func TestOpenScheduledAskReportsADeferredAsk(t *testing.T) {
+	for _, tc := range []struct {
+		status proto.PeerStatus
+		want   bool
+	}{{proto.StatusBusy, true}, {proto.StatusOnline, false}} {
+		target := peerWith("repow-default-bbbb", "beta", "default", tc.status)
+		reg := &fakeRegistry{peers: []*proto.Peer{target}}
+		f := &fakeTransport{ackFrame: map[string]any{"status": "injected"}}
+		q := &fakeQueue{}
+		d := NewPeerDelivery(reg, newRouterWithFake(f), f, NewAskTracker(0), q)
+		cid, deferred, err := d.OpenScheduledAsk(context.Background(), "alpha", "beta", "scheduled", nil, "pull")
+		if err != nil || cid == "" || deferred != tc.want {
+			t.Errorf("%s holder: cid %q deferred %v err %v, want deferred %v", tc.status, cid, deferred, err, tc.want)
+		}
 	}
 }

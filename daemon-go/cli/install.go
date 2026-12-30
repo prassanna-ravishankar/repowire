@@ -26,18 +26,21 @@ import (
 	"github.com/repowire/repowire/daemon-go/config"
 	"github.com/repowire/repowire/daemon-go/hub"
 	"github.com/repowire/repowire/daemon-go/internal/fsutil"
+	"github.com/repowire/repowire/daemon-go/internal/hostid"
 	"github.com/repowire/repowire/daemon-go/logfile"
 	"github.com/repowire/repowire/daemon-go/mobile"
 	"github.com/repowire/repowire/daemon-go/proto"
 	"github.com/repowire/repowire/daemon-go/relayserver"
 	"github.com/repowire/repowire/daemon-go/service"
+	"github.com/repowire/repowire/daemon-go/state"
+	"github.com/repowire/repowire/daemon-go/tmuxcmd"
 )
 
 var execLookPath = exec.LookPath
 
 var claudeDefaultSpawnCommand = service.DefaultSpawnCommands[proto.AgentClaudeCode]
 
-const claudeChannelOptIn = "--dangerously-load-development-channels server:repowire-channel"
+const claudeChannelOptIn = "--dangerously-load-development-channels " + service.ClaudeChannelServer
 
 //go:embed assets/opencode.ts
 var opencodePlugin string
@@ -61,15 +64,30 @@ var channelLock string
 var orchestratorAssets embed.FS
 
 func runSetup(argv []string) int {
-	a := parse(argv, "git-hooks", "relay", "http-mcp", "no-service", "non-interactive", "experimental-channels", "update-checks")
+	a := parse(argv, "git-hooks", "relay", "http-mcp", "no-service", "non-interactive", "experimental-channels", "update-checks", hostid.NewMachine, hostid.ReplaceMachine)
 	if len(a.pos) > 0 {
-		return usage("setup [--git-hooks] [--relay] [--experimental-channels] [--http-mcp] [--update-checks|--no-update-checks] [--no-service] [--non-interactive]")
+		return usage("setup [--git-hooks] [--relay] [--experimental-channels] [--http-mcp] [--update-checks|--no-update-checks] [--no-service] [--non-interactive] [--new-machine|--replace-machine [--db PATH]]")
 	}
-	allowed := map[string]bool{"git-hooks": true, "relay": true, "http-mcp": true, "no-service": true, "non-interactive": true, "experimental-channels": true, "update-checks": true}
+	allowed := map[string]bool{"git-hooks": true, "relay": true, "http-mcp": true, "no-service": true, "non-interactive": true, "experimental-channels": true, "update-checks": true, hostid.NewMachine: true, hostid.ReplaceMachine: true, "db": true}
 	for name := range a.flags {
 		if !allowed[name] {
 			return fatal(fmt.Errorf("unknown setup option --%s", name))
 		}
+	}
+	adopting := a.bool(hostid.NewMachine) || a.bool(hostid.ReplaceMachine)
+	db, dbGiven := a.flags["db"]
+	if dbGiven && (!adopting || db[len(db)-1] == "true" || strings.TrimSpace(db[len(db)-1]) == "") {
+		return usage("setup --new-machine|--replace-machine --db PATH")
+	}
+	if adopting {
+		if a.bool(hostid.NewMachine) && a.bool(hostid.ReplaceMachine) {
+			return usage("setup --new-machine | --replace-machine")
+		}
+		mode := hostid.NewMachine
+		if a.bool(hostid.ReplaceMachine) {
+			mode = hostid.ReplaceMachine
+		}
+		return adoptThisMachine(mode, a.string("db", state.DefaultPath()))
 	}
 	if a.bool("git-hooks") {
 		if err := installGitHook(); err != nil {
@@ -126,6 +144,60 @@ func runSetup(argv []string) int {
 		fmt.Println(hint)
 	}
 	return 0
+}
+
+// adoptThisMachine settles a state directory copied from another machine
+// (#1407): it leaves the request beside the database at dbPath for that
+// database's daemon, which applies it at its next start (it is the
+// database's only writer). The request is bound to this machine and to the
+// install dbPath holds now, read without writing. It restarts nothing: from
+// outside, which daemon serves dbPath cannot be told for sure, and a restart
+// of the wrong one bounces the mesh for nothing.
+func adoptThisMachine(mode, dbPath string) int {
+	// Unguarded first: such a machine's daemon gives no database an install
+	// id, so asking for one would send the operator to a restart that
+	// cannot help.
+	if _, err := hostid.Raw(); err != nil {
+		fmt.Println("this machine's id cannot be read, so its daemon does not guard against a copied state directory and there is nothing to settle; a copy here needs a fresh state directory")
+		return 0
+	}
+	install, err := installID(dbPath)
+	if err != nil {
+		return fatal(err)
+	}
+	if err := hostid.WriteAdopt(dbPath, mode, install); err != nil {
+		return fatal(err)
+	}
+	if mode == hostid.NewMachine {
+		fmt.Println("this machine becomes its own install on its daemon's next start; the relay sees a new machine")
+		fmt.Println("give it a name of its own (its hostname, or daemon.machine_name in config.yaml): under the same name as another machine the relay can take it for that machine")
+		if cfg, err := config.Load(); err == nil && strings.TrimSpace(cfg.Daemon.MachineName) != "" {
+			fmt.Printf("config.yaml sets daemon.machine_name: %s, probably copied with the state directory\n", cfg.Daemon.MachineName)
+		}
+	} else {
+		fmt.Println("this machine takes over the install it was copied from on its daemon's next start; stop the daemon on the old machine")
+	}
+	if dbPath == state.DefaultPath() {
+		fmt.Println("restart the daemon to apply it (repowire daemon restart), then check the relay link: repowire status --check")
+	} else {
+		fmt.Printf("restart the daemon that serves %s to apply it, then check its relay link (its /health, relay.last_error)\n", dbPath)
+	}
+	return 0
+}
+
+// installID is the install id the database at dbPath holds, read without
+// writing, beside its running daemon.
+func installID(dbPath string) (string, error) {
+	store, err := state.OpenReadOnly(dbPath)
+	if err != nil {
+		return "", fmt.Errorf("no state database to settle at %s: %w", dbPath, err)
+	}
+	defer func() { _ = store.Close() }()
+	id, err := store.InstallID(context.Background())
+	if err == nil && id == "" {
+		err = fmt.Errorf("%s has no install id yet: start its daemon once on this version, which gives it one, then run setup again", dbPath)
+	}
+	return id, err
 }
 
 func runtimeAvailable(name string) bool {
@@ -684,8 +756,18 @@ func pluginAsset(name string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return strings.Replace(source, toolManifestMarker, string(manifest), 1), nil
+	source = strings.Replace(source, toolManifestMarker, string(manifest), 1)
+	if strings.Count(source, binaryMarker) > 1 {
+		return "", fmt.Errorf("%s plugin asset has more than one binary marker", name)
+	}
+	binary, _ := json.Marshal(executable())
+	return strings.Replace(source, binaryMarker, string(binary), 1), nil
 }
+
+// binaryMarker is where a plugin takes the repowire binary setup records,
+// so it runs the same build as the hooks (Pi claims its spawn hint with
+// `repowire hook spawn-hint`, #1542).
+const binaryMarker = `/*REPOWIRE_BINARY*/"repowire"`
 
 func removeIfExists(path string) error {
 	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
@@ -946,7 +1028,7 @@ func installTmuxLifecycle() error {
 	defs := [][]string{{"pane-exited", "-gw", exe + " lifecycle pane-died '#{hook_pane}'"}, {"session-closed", "-g", exe + " lifecycle session-closed '#{session_name}'"}, {"after-rename-session", "-g", exe + " lifecycle session-renamed '#{session_name}'"}, {"after-rename-window", "-gw", exe + " lifecycle window-renamed '#{window_name}' '#{session_name}'"}, {"client-detached", "-g", exe + " lifecycle client-detached '#{session_name}'"}}
 	for _, def := range defs {
 		command := "run-shell -b -- " + strconv.Quote(def[2])
-		if out, err := exec.Command("tmux", "set-hook", def[1], def[0]+"[42]", command).CombinedOutput(); err != nil {
+		if out, err := tmuxcmd.Command("set-hook", def[1], def[0]+"[42]", command).CombinedOutput(); err != nil {
 			return fmt.Errorf("%s: %s", def[0], strings.TrimSpace(string(out)))
 		}
 	}

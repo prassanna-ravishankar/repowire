@@ -3,6 +3,7 @@ package mobile
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -31,7 +32,7 @@ func commandDaemon(t *testing.T, conversationStatus int, conversationBody string
 		case r.URL.Path == "/inbox":
 			_, _ = w.Write([]byte(`{"items":[{"id":"inb-1","from":"alpha","text":"which branch?","created_at":"` + now + `"},{"id":"inb-3","from":"gamma","text":"deployed","created_at":"` + now + `"}]}`))
 		case r.URL.Path == "/conversation" && r.Method == http.MethodGet:
-			_, _ = w.Write([]byte(`{"items":[{"id":"inb-9","from":{"name":"alpha"},"excerpt":"tests green","created_at":"` + now + `"}]}`))
+			_, _ = w.Write([]byte(`{"items":[{"id":"inb-9","from":{"name":"alpha"},"excerpt":"tests green","created_at":"` + now + `"},{"id":"inb-10","from":{"name":"human","role":"human"},"excerpt":"ship it","delivery":"uncertain","delivery_warning":"delivery to bob@beta is uncertain; do not resend","created_at":"` + now + `"}]}`))
 		case r.URL.Path == "/conversation":
 			w.WriteHeader(conversationStatus)
 			_, _ = w.Write([]byte(conversationBody))
@@ -77,6 +78,46 @@ func TestTelegramForwardsTheItemItReplies(t *testing.T) {
 	if forward == nil || forward.payload["forward_ref"] != "600" || forward.payload["to"] != "beta" || forward.payload["text"] != "can you take this?" ||
 		forward.payload["surface"] != "telegram" || forward.payload["idempotency_key"] != "telegram:610" {
 		t.Fatalf("forward = %+v", forward)
+	}
+}
+
+// A forward the daemon accepted with a warning (an uncertain delivery to
+// another machine) says so in the chat: do not forward again (#1369 review).
+func TestTelegramShowsAForwardsWarning(t *testing.T) {
+	daemon, _ := commandDaemon(t, http.StatusOK, `{"ok":true,"forwarded":"delegated","warning":"delivery to bob@beta is uncertain; do not delegate again"}`)
+	bot, sent := commandBot(t, daemon.URL)
+	update := map[string]any{"update_id": float64(4), "message": map[string]any{
+		"message_id": float64(611), "text": "/fwd @bob@beta yours", "chat": map[string]any{"id": float64(42)},
+		"reply_to_message": map[string]any{"message_id": float64(600)},
+	}}
+	if err := bot.onUpdate(context.Background(), update); err != nil {
+		t.Fatal(err)
+	}
+	if got := sent(); len(got) != 1 || got[0] != "⚠️ delivery to bob@beta is uncertain; do not delegate again" {
+		t.Fatalf("telegram said %q", got)
+	}
+}
+
+// A warning that fails to post does not fail the update: the forward is in,
+// so the update is handled and later ones are not held up (#1369 review).
+func TestTelegramFinishesAnUpdateWhoseWarningFailsToPost(t *testing.T) {
+	daemon, _ := commandDaemon(t, http.StatusOK, `{"ok":true,"forwarded":"delegated","warning":"delivery to bob@beta is uncertain; do not delegate again"}`)
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/sendMessage") {
+			http.Error(w, `{"ok":false,"description":"down"}`, http.StatusInternalServerError)
+			return
+		}
+		_, _ = w.Write([]byte(`{"ok":true,"result":true}`))
+	}))
+	t.Cleanup(api.Close)
+	bot := NewTelegram("token", "42", NewDaemonPeer(daemon.URL, "", "telegram", "/telegram", "default"))
+	bot.apiBase = api.URL
+	update := map[string]any{"update_id": float64(5), "message": map[string]any{
+		"message_id": float64(612), "text": "/fwd @bob@beta yours", "chat": map[string]any{"id": float64(42)},
+		"reply_to_message": map[string]any{"message_id": float64(600)},
+	}}
+	if err := bot.onUpdate(context.Background(), update); err != nil {
+		t.Fatalf("an accepted forward whose warning failed to post: %v", err)
 	}
 }
 
@@ -128,6 +169,10 @@ func TestTelegramAllIsADigest(t *testing.T) {
 	}
 	if got := sent(); len(got) != 1 || !strings.Contains(got[0], "@alpha: tests green") {
 		t.Fatalf("/all = %q", got)
+	}
+	// An uncertain send keeps its caveat in the digest, with no retry (#1435).
+	if got := sent(); !strings.Contains(got[0], "ship it\n  ⚠️ delivery to bob@beta is uncertain; do not resend") {
+		t.Fatalf("/all lost the caveat: %q", got)
 	}
 	if err := bot.onText(context.Background(), "/all lots"); err != nil {
 		t.Fatal(err)
@@ -283,5 +328,85 @@ func TestResolvedNoteForTheHumansSend(t *testing.T) {
 		if got != c.want {
 			t.Errorf("%s: %q, want %q", c.resolution, got, c.want)
 		}
+	}
+}
+
+// An All page cut short by the daemon's activity scan budget carries a
+// cursor (#1443): the digest follows it until it has the n items asked for,
+// oldest first, or history ends, so "/all 3" never stops at an empty page.
+func TestTheAllDigestFollowsACutPage(t *testing.T) {
+	var paths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.RequestURI())
+		item := func(id, text string) map[string]any {
+			return map[string]any{"id": id, "excerpt": text, "from": map[string]any{"name": "alpha"}}
+		}
+		var page map[string]any
+		switch r.URL.Query().Get("before") {
+		case "":
+			page = map[string]any{"items": []any{}, "older": "c1"}
+		case "c1":
+			page = map[string]any{"items": []any{item("tr-2", "second")}, "older": "c2"}
+		default:
+			page = map[string]any{"items": []any{item("tr-0", "zeroth"), item("tr-1", "first")}, "older": "c3"}
+		}
+		_ = json.NewEncoder(w).Encode(page)
+	}))
+	defer srv.Close()
+	lines, ok := allDigest(context.Background(), NewDaemonPeer(srv.URL, "", "telegram", "", ""), "3", "/all")
+	if !ok || len(lines) != 4 || lines[0] != "Last 3, every agent:" {
+		t.Fatalf("digest = %q", lines)
+	}
+	if !strings.Contains(lines[1], "zeroth") || !strings.Contains(lines[2], "first") || !strings.Contains(lines[3], "second") {
+		t.Fatalf("digest out of order: %q", lines)
+	}
+	want := []string{"/conversation?peer=%2A&zoom=all&limit=3", "/conversation?peer=%2A&zoom=all&limit=3&before=c1", "/conversation?peer=%2A&zoom=all&limit=2&before=c2"}
+	if fmt.Sprint(paths) != fmt.Sprint(want) {
+		t.Fatalf("requests = %q\nwant %q", paths, want)
+	}
+}
+
+// A digest that stops at its page cap with history still older says so,
+// rather than passing a short or empty digest off as everything.
+func TestTheAllDigestSaysWhenItStoppedEarly(t *testing.T) {
+	pages := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		pages++
+		_ = json.NewEncoder(w).Encode(map[string]any{"items": []any{}, "older": fmt.Sprint("c", pages)})
+	}))
+	defer srv.Close()
+	lines, ok := allDigest(context.Background(), NewDaemonPeer(srv.URL, "", "telegram", "", ""), "3", "/all")
+	if !ok || len(lines) != 1 || !strings.Contains(lines[0], "older history goes on") || pages != allPages {
+		t.Fatalf("digest = %q after %d pages", lines, pages)
+	}
+}
+
+// The digest's pages share one deadline: when a slow daemon runs it out
+// after the first page, the digest shows what came and says it stopped early.
+func TestTheAllDigestKeepsToOneDeadline(t *testing.T) {
+	defer func(d time.Duration) { allDeadline = d }(allDeadline)
+	allDeadline = 150 * time.Millisecond
+	release := make(chan struct{})
+	defer close(release)
+	pages := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		pages++
+		if pages > 1 {
+			select { // slower than the deadline
+			case <-release:
+			case <-r.Context().Done():
+			}
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"items": []any{map[string]any{"id": "tr-1", "excerpt": "first", "from": map[string]any{"name": "alpha"}}}, "older": "c1"})
+	}))
+	defer srv.Close()
+	start := time.Now()
+	lines, ok := allDigest(context.Background(), NewDaemonPeer(srv.URL, "", "telegram", "", ""), "3", "/all")
+	if took := time.Since(start); took > 2*time.Second {
+		t.Fatalf("the digest took %v past its deadline", took)
+	}
+	if !ok || len(lines) != 3 || !strings.Contains(lines[1], "first") || !strings.Contains(lines[2], "Stopped early") {
+		t.Fatalf("digest = %q", lines)
 	}
 }

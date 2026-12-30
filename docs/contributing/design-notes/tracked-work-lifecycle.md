@@ -62,7 +62,13 @@ persona, or a specific backend.
 - `POST /jobs/{job_id}/retry` dispatches failed, unavailable, or delivered
   work and preserves previous attempt records. Delivered retry is an explicit
   operator recovery path for a worker that received the ask but died before
-  reporting status.
+  reporting status. A retry is of the attempt the route read: if another
+  retry got there first, it answers conflict and dispatches nothing.
+- Every write to a job is conditional on the state and current attempt its
+  writer read, and is checked again against the job it replaces when they
+  changed (#1523). A fire's turn starting moves it to `running` only while it
+  is still `delivered` or `deferred` on that attempt, so a deadline, cancel or
+  executor death that ended it first stays final.
 - `PATCH /jobs/{job_id}` / `PATCH /work/{work_id}` updates lifecycle state and
   can append a progress note. Runner-managed terminal updates must include the
   current `attempt_id`; stale attempt ids return conflict.
@@ -133,6 +139,7 @@ The daemon should expose these states as the canonical tracked-work lifecycle:
 | --- | --- | --- |
 | `queued` | The daemon accepted the work, stored it, and has not yet selected or reached an executor. | No |
 | `dispatching` | A runner atomically acquired the work and is within its visible dispatch lease. | No |
+| `deferred` | The work request waits in the selected executor's queue or inbox (it was busy, or an ACP agent's turn was running) and has not been handed over. The turn that starts with it moves the work to `running`. | No |
 | `delivered` | The daemon delivered the work request to the selected peer/session/transport, but the executor has not reported active execution. | No |
 | `running` | The executor has accepted the work and is actively working. | No |
 | `awaiting_input` | Execution is paused waiting for user, peer, approval, credential, or external input. | No |
@@ -221,7 +228,7 @@ Expected behavior:
 - Cancel-requested work cannot be moved back to `queued` through a state
   update (`409`): dispatch never acquires cancel-requested work, so it would
   stay queued forever.
-- If work is `delivered`, `running`, `awaiting_input`, or a dispatched `blocked`, the daemon
+- If work is `deferred`, `delivered`, `running`, `awaiting_input`, or a dispatched `blocked`, the daemon
   should send the runtime/backend cancel instruction when the transport exposes
   one. The current implementation attempts this only for an already-live
   daemon-owned ACP client for `assigned_peer_id`; it does not spawn a client or

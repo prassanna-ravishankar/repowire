@@ -3,7 +3,7 @@
     "machines": {
       "content": [
         {
-          "text": "{\"machines\":[{\"backends\":[],\"capabilities\":{},\"connected_at\":\"2026-01-01T00:00:00Z\",\"daemon_id\":\"laptop\",\"home\":false,\"id\":\"laptop\",\"kind\":\"daemon\"}],\"home_id\":\"\"}",
+          "text": "{\"machines\":[{\"backends\":[],\"capabilities\":{},\"connected_at\":\"2026-01-01T00:00:00Z\",\"home\":false,\"id\":\"laptop\",\"kind\":\"daemon\"}],\"home_id\":\"\"}",
           "type": "text"
         }
       ],
@@ -14,7 +14,6 @@
             "backends": [],
             "capabilities": {},
             "connected_at": "2026-01-01T00:00:00Z",
-            "daemon_id": "laptop",
             "home": false,
             "id": "laptop",
             "kind": "daemon"
@@ -102,6 +101,7 @@
       "annotations": {
         "destructiveHint": false,
         "idempotentHint": false,
+        "openWorldHint": false,
         "readOnlyHint": true
       },
       "description": "List the threads this app started on one of the user's Repowire machines (messages sent with expect_reply), including after a client timeout: open ones first (status pending), then recently answered or closed ones (status answered or closed, with a reply_preview), each newest first. An answered thread stays listed for about a day after it was sent, as long as wait can return its full reply. An empty list after reauthorizing does not prove earlier work was undelivered.",
@@ -131,6 +131,7 @@
       "annotations": {
         "destructiveHint": false,
         "idempotentHint": false,
+        "openWorldHint": false,
         "readOnlyHint": true
       },
       "description": "List the user's Repowire machines connected to this relay: each one's id (the machine the other tools take), what it can run, and which is home. An empty list means no Repowire daemon is online; it does not mean there are no saved sessions.",
@@ -154,6 +155,7 @@
       "annotations": {
         "destructiveHint": false,
         "idempotentHint": false,
+        "openWorldHint": false,
         "readOnlyHint": true
       },
       "description": "List the coding agents (Claude Code, Codex and other Repowire peers) online on one of the user's Repowire machines, with peer_id, project and current work. Use a peer_id from here as send's to; when more than one agent fits, ask the user.",
@@ -188,6 +190,7 @@
       "annotations": {
         "destructiveHint": true,
         "idempotentHint": false,
+        "openWorldHint": true,
         "readOnlyHint": false
       },
       "description": "Add a follow-up through Repowire to a thread this app started (the message_id of a send with expect_reply). It reaches the agent holding the thread, and the thread stays open: wait still returns its answer.",
@@ -230,6 +233,7 @@
       "annotations": {
         "destructiveHint": true,
         "idempotentHint": false,
+        "openWorldHint": true,
         "readOnlyHint": false
       },
       "description": "Send a message through Repowire to a coding agent on one of the user's machines, by its peer_id from peers. With expect_reply=true it returns a message_id once delivered, not when the work is done: then call wait. Without it the message is a one-way note, and the result is its delivery state. Never resend after a timeout without checking inbox: delivery may have happened.",
@@ -275,6 +279,7 @@
       "annotations": {
         "destructiveHint": false,
         "idempotentHint": false,
+        "openWorldHint": false,
         "readOnlyHint": true
       },
       "description": "Get the reply to a message this app sent through Repowire with expect_reply, waiting up to 20 seconds for it. pending leaves the agent working; resolved carries the reply, a decline, or a close reason with no text. Replies are kept by the user's Repowire daemon, not the relay, and a reauthorized connection cannot read an earlier connection's replies.",

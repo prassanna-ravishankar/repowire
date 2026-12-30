@@ -36,6 +36,7 @@ import (
 	clienthooks "github.com/repowire/repowire/daemon-go/hooks"
 	"github.com/repowire/repowire/daemon-go/peer"
 	"github.com/repowire/repowire/daemon-go/proto"
+	"github.com/repowire/repowire/daemon-go/rexcmd"
 	"github.com/repowire/repowire/daemon-go/service"
 )
 
@@ -78,7 +79,7 @@ type LifecycleHandler struct {
 	transport       LifecycleTransport
 	panes           PaneLister
 	boundary        proto.CircleBoundary
-	updatePlacement func(paneID, tmuxSession, circle string)
+	updatePlacement func(pane proto.Pane, tmuxSession, circle string)
 
 	// forgetSpawnedPane removes a pane id from the spawn-ownership set on pane
 	// death, so a tmux server restart can't reuse the id and match an externally
@@ -89,8 +90,8 @@ type LifecycleHandler struct {
 	// clearPaneRuntimeState: nil defaults to the real ClearPaneRuntimeState in
 	// NewLifecycleHandler (so pane death drops the stale meta.json that would
 	// otherwise re-prove a reused pane) — main need not wire it.
-	forgetSpawnedPane     func(paneID string)
-	clearPaneRuntimeState func(paneID string)
+	forgetSpawnedPane     func(pane proto.Pane)
+	clearPaneRuntimeState func(pane proto.Pane)
 
 	// exitWatch records whether a peer's agent was still running when a tmux
 	// signal offlined it (rfcs/agent-container.md, step 2). Optional.
@@ -118,7 +119,7 @@ func (h *LifecycleHandler) checkSignal(signal string, p *proto.Peer) {
 
 // WithPlacementUpdater keeps durable pane ownership in sync with tmux rename
 // events. It is optional because lifecycle tests and non-spawn hubs have none.
-func (h *LifecycleHandler) WithPlacementUpdater(fn func(paneID, tmuxSession, circle string)) *LifecycleHandler {
+func (h *LifecycleHandler) WithPlacementUpdater(fn func(pane proto.Pane, tmuxSession, circle string)) *LifecycleHandler {
 	h.updatePlacement = fn
 	return h
 }
@@ -130,12 +131,12 @@ func NewLifecycleHandler(
 	reg *peer.Registry,
 	transport LifecycleTransport,
 	panes PaneLister,
-	forgetSpawnedPane func(paneID string),
-	clearRuntime func(paneID string),
+	forgetSpawnedPane func(pane proto.Pane),
+	clearRuntime func(pane proto.Pane),
 	boundary proto.CircleBoundary,
 ) *LifecycleHandler {
 	if forgetSpawnedPane == nil {
-		forgetSpawnedPane = func(string) {}
+		forgetSpawnedPane = func(proto.Pane) {}
 	}
 	if clearRuntime == nil {
 		// Default to the real pane-runtime cleanup so pane death drops the stale
@@ -165,15 +166,18 @@ func NewLifecycleHandler(
 func (h *LifecycleHandler) HandlePaneDied(ctx context.Context, socket, paneID string) {
 	pane := proto.PaneOf(socket, paneID)
 	own := service.TmuxServerSocket()
+	if proto.IsRexBlock(paneID) {
+		own = service.RexServerAddress() // a closed rex block, from the rex events watch
+	}
 	local := pane.Socket == "" || own == "" || pane.Socket == own
 	if local {
-		h.forgetSpawnedPane(paneID)
+		h.forgetSpawnedPane(service.LocalPane(paneID))
 	}
 
 	p, ok := h.reg.GetPeerByPane(pane)
 	if !ok {
 		if local {
-			h.clearPaneRuntimeState(paneID)
+			h.clearPaneRuntimeState(service.LocalPane(paneID))
 		}
 		return
 	}
@@ -189,7 +193,7 @@ func (h *LifecycleHandler) HandlePaneDied(ctx context.Context, socket, paneID st
 		_ = h.transport.Close(p.PeerID)
 	}
 	if local {
-		h.clearPaneRuntimeState(paneID)
+		h.clearPaneRuntimeState(service.LocalPane(paneID))
 	}
 	log.Printf("pane_died: %s (%s) marked offline", p.DisplayName, paneID)
 }
@@ -200,6 +204,9 @@ func (h *LifecycleHandler) HandlePaneDied(ctx context.Context, socket, paneID st
 func (h *LifecycleHandler) HandleSessionClosed(ctx context.Context, sessionName string) {
 	var peers []*proto.Peer
 	for _, p := range h.reg.GetAllPeers() {
+		if p.PaneID != nil && proto.IsRexBlock(*p.PaneID) {
+			continue // a tmux session's close says nothing about a rex block, even in a same-named session
+		}
 		if p.TmuxSession == nil {
 			if p.Circle == sessionName { // legacy registration without a tmux locator
 				peers = append(peers, p)
@@ -276,7 +283,7 @@ func (h *LifecycleHandler) HandleSessionClosed(ctx context.Context, sessionName 
 			_ = h.transport.Close(p.PeerID)
 		}
 		if p.PaneID != nil && *p.PaneID != "" {
-			h.clearPaneRuntimeState(*p.PaneID)
+			h.clearPaneRuntimeState(proto.PeerPane(p))
 		}
 	}
 	log.Printf("session_closed: marked %d peers offline in circle %s (%d spared)",
@@ -286,14 +293,23 @@ func (h *LifecycleHandler) HandleSessionClosed(ctx context.Context, sessionName 
 // HandleSessionRenamed refreshes peer tmux locators; session-boundary circles
 // follow the renamed session while window-boundary circles remain stable.
 func (h *LifecycleHandler) HandleSessionRenamed(ctx context.Context, socket, newName string, paneIDs []string) int {
+	return h.sessionRenamed(ctx, socket, newName, newName, paneIDs, nil)
+}
+
+// sessionRenamed is HandleSessionRenamed with the session's circle given
+// apart from its new name: a rex session's label is its name, and its circle
+// is that label made a valid circle id (proto.RexSessionCircle). windowOf,
+// when given, is each pane's live window label: a rex label may hold ":", so
+// the old locator cannot be split to find it.
+func (h *LifecycleHandler) sessionRenamed(ctx context.Context, socket, newName, newCircle string, paneIDs []string, windowOf map[string]string) int {
 	count := 0
 	for _, paneID := range paneIDs {
 		p, ok := h.reg.GetPeerByPane(proto.PaneOf(socket, paneID))
 		if !ok {
 			continue
 		}
-		window := ""
-		if p.TmuxSession != nil {
+		window, live := windowOf[paneID]
+		if !live && p.TmuxSession != nil {
 			_, window, _ = strings.Cut(*p.TmuxSession, ":")
 		}
 		tmuxSession := newName
@@ -301,15 +317,15 @@ func (h *LifecycleHandler) HandleSessionRenamed(ctx context.Context, socket, new
 			tmuxSession += ":" + window
 		}
 		h.reg.UpdateTmuxSession(ctx, p.PeerID, tmuxSession)
-		if h.boundary == proto.CircleBoundarySession && p.Circle != newName {
-			h.reg.SetCircle(ctx, p.PeerID, newName)
+		if h.boundary == proto.CircleBoundarySession && newCircle != "" && p.Circle != newCircle {
+			h.reg.SetCircle(ctx, p.PeerID, newCircle)
 		}
 		circle := p.Circle
-		if h.boundary == proto.CircleBoundarySession {
-			circle = newName
+		if h.boundary == proto.CircleBoundarySession && newCircle != "" {
+			circle = newCircle
 		}
 		if h.updatePlacement != nil {
-			h.updatePlacement(paneID, tmuxSession, circle)
+			h.updatePlacement(proto.PaneOf(socket, paneID), tmuxSession, circle)
 		}
 		count++
 	}
@@ -327,9 +343,40 @@ func (h *LifecycleHandler) HandleWindowRenamed(ctx context.Context, socket, sess
 			tmuxSession := sessionName + ":" + newName
 			h.reg.UpdateTmuxSession(ctx, p.PeerID, tmuxSession)
 			if h.updatePlacement != nil {
-				h.updatePlacement(paneID, tmuxSession, p.Circle)
+				h.updatePlacement(proto.PaneOf(socket, paneID), tmuxSession, p.Circle)
 			}
 		}
+	}
+}
+
+// HandleRexEvent is a rex server's lifecycle event, as tmux's hooks report
+// theirs: a closed block is its pane-died, and a renamed tab or session
+// updates its peers' locators and ownership as a tmux rename does, with the
+// labels and blocks read back from the session (readSession) rather than
+// trusted from the event.
+func (h *LifecycleHandler) HandleRexEvent(ctx context.Context, socket string, ev rexcmd.Event, readSession func(string) (string, []rexcmd.Window, error)) {
+	if ev.Type == rexcmd.BlockClosedEvent {
+		h.HandlePaneDied(ctx, socket, ev.BlockID)
+		return
+	}
+	session, windows, err := readSession(ev.SessionID)
+	if err != nil {
+		log.Printf("rex %s in %s: could not read the session: %v", ev.Type, ev.SessionID, err)
+		return
+	}
+	var blocks []string
+	windowOf := map[string]string{}
+	for _, w := range windows {
+		if ev.Type == rexcmd.WindowLabelEvent && w.ID == ev.WindowID {
+			h.HandleWindowRenamed(ctx, socket, session, w.Label, w.Blocks)
+		}
+		blocks = append(blocks, w.Blocks...)
+		for _, b := range w.Blocks {
+			windowOf[b] = w.Label
+		}
+	}
+	if ev.Type == rexcmd.SessionLabelEvent {
+		h.sessionRenamed(ctx, socket, session, proto.RexSessionCircle(session), blocks, windowOf)
 	}
 }
 

@@ -13,6 +13,7 @@ import (
 
 	"github.com/repowire/repowire/daemon-go/config"
 	"github.com/repowire/repowire/daemon-go/internal/statetest"
+	"github.com/repowire/repowire/daemon-go/mcpstdio"
 )
 
 // staleCall POSTs a tools/call the way a runtime's request reaches /mcp and
@@ -255,5 +256,28 @@ func TestStaleCallsAreCountedByRuntime(t *testing.T) {
 	_ = json.NewDecoder(resp.Body).Decode(&health)
 	if got := health.MCPTools.StaleCalls; len(got) != 3 || got["claude-code"] != 1 || got["codex"] != 2 || got["other"] != 1 {
 		t.Fatalf("stale_calls = %v", got)
+	}
+}
+
+// The proxy says it is the proxy, so a 2026-07-28 call (with the
+// MCP-Protocol-Version the proxy now adds) still gets the list_changed that
+// makes Claude Code re-list.
+func TestAStaleCallThroughTheProxyOnTheNewRevisionStillRefreshes(t *testing.T) {
+	meta := map[string]any{"io.modelcontextprotocol/protocolVersion": "2026-07-28"}
+	for k, v := range claudeMeta {
+		meta[k] = v
+	}
+	msgs := staleCall(t, staleServer(t), "whoami", meta, map[string]string{
+		"Mcp-Protocol-Version": "2026-07-28", "Mcp-Method": "tools/call", "Mcp-Name": "whoami", mcpstdio.ProxyHeader: "1",
+	})
+	if len(msgs) != 2 || msgs[1]["method"] != "notifications/tools/list_changed" || !strings.Contains(staleText(t, msgs[0]), "refreshed") {
+		t.Fatalf("messages = %v", msgs)
+	}
+	// The 2026-07-28 result names its type; an older caller's does not.
+	if got := msgs[0]["result"].(map[string]any)["resultType"]; got != "complete" {
+		t.Fatalf("resultType = %v, want complete", got)
+	}
+	if old := staleCall(t, staleServer(t), "whoami", claudeMeta, nil); old[0]["result"].(map[string]any)["resultType"] != nil {
+		t.Fatalf("a 2025 caller's result = %v", old[0])
 	}
 }

@@ -12,14 +12,18 @@ import type { Env } from "./env";
 import * as proto from "./proto.gen";
 import { type Conn, RELAY_KEY_ENDS, RELAY_KEY_HASH, RELAY_KEY_RECORDED, goFrame, keyTag, sameMachine } from "./tunnel/conn";
 import { DIAL_OP, type KeyUse } from "./tunnel/ops";
-import { handlePush, observeRegistration } from "./push";
+import { handlePush, observeRegistration, observesBody } from "./push";
 import { seedHome } from "./homes-seed";
-import { HomeStore, type HomeView, byString, descriptor, homeOfflineDetail, homeView, ownerOf, parseHello } from "./tunnel/machines";
+import { HomeStore, type HomeView, byString, descriptor, homeOfflineDetail, homeTakenDetail, homeView, ownerOf, parseHello } from "./tunnel/machines";
 import { type Answer, MACHINE_DEADLINE_MS, MACHINE_QUEUE, MACHINE_WORKERS, answer, machineResponse, passBody, remotePath, remoteRequest, stringValue } from "./tunnel/crossmachine";
 import { Budget } from "./tunnel/budget";
 import { type KeyState, RegistryUnavailable, keyStates } from "./keys";
 import { byteLength, goError, goJSON, goMarshal, rfc3339Nano } from "./wire";
 import { encodeQuery, parseQuery } from "./tunnel/query";
+import type { Agent, AgentSpec, BudgetView, Managed, Settled } from "./managed/object";
+import { ACCOUNTS, type Grant, UNCEILED, accountGrant } from "./managed/grant";
+import { pilotOwner } from "./managed/owner";
+import { MANAGED, ManagedSwitch } from "./managed/switch";
 
 // The Go relay's default tunnel deadline (relayserver tunnelDeadline), and
 // how long a stream may take to start (streamStartTimeout).
@@ -83,10 +87,15 @@ const REQUEST_METHODS = new Set(["GET", "POST", "PUT", "PATCH", "DELETE"]);
 
 // One request for a daemon, as data (relayserver tunnel's request and path).
 type Outbound = { method: string; path: string; query: string; headers: Record<string, string>; body: Uint8Array; deadline: number };
+const EMPTY_BODY = new Uint8Array(0);
+// A request refused for the body budget (tunnel/budget.ts), tunnel or crossing.
+const BUDGET_REFUSAL = "The relay is carrying too much for this account right now; try again shortly";
 // One source connection's machine_requests (relayserver machineWork): ids
 // admitted (running or waiting), the waiting frames, and for each running one
 // the relay's id it went out under, so the source's disconnect can end it.
-type Work = { ws: WebSocket; ids: Set<string>; queue: Frame[]; running: Map<string, string> };
+// A waiting machine_request keeps its frame, and the bytes it holds of the
+// body budget (held), until it runs.
+type Work = { ws: WebSocket; ids: Set<string>; queue: { frame: Frame; held: number }[]; running: Map<string, string> };
 
 export class Tenant extends DurableObject<Env> {
 	// In memory only: a request in flight keeps the object awake, so nothing
@@ -105,6 +114,9 @@ export class Tenant extends DurableObject<Env> {
 	// shorten it).
 	private tunnelTimeoutMs = TUNNEL_TIMEOUT_MS;
 	private homes!: HomeStore; // unset while held
+	// Whether this tenant has the managed machine on (src/managed). Unset while held.
+	private readonly pilotSince = Date.now();
+	private managed!: ManagedSwitch;
 
 	constructor(ctx: DurableObjectState, env: Env) {
 		super(ctx, env);
@@ -113,6 +125,7 @@ export class Tenant extends DurableObject<Env> {
 		// store instead of writing.
 		if (this.held()) return;
 		this.homes = new HomeStore(ctx.storage.sql);
+		this.managed = new ManagedSwitch(ctx.storage.sql);
 		// A home carried over from the Go relay at cutover is in before any
 		// hello is settled (lane E, src/homes-seed.ts).
 		ctx.blockConcurrencyWhile(() => seedHome(ctx, env.RELAY_DB, this.homes));
@@ -146,8 +159,8 @@ export class Tenant extends DurableObject<Env> {
 	}
 
 	// tunnelRequest is a client request, buffered through the tunnel to the
-	// machine it names, whatever its path: Go's /d/ tunnel carries /ws/relay
-	// and the stream paths this way too.
+	// machine it names, whatever its path: a /ws/relay or stream path that
+	// reaches it is buffered too.
 	async tunnelRequest(request: Request): Promise<Response> {
 		this.refuseHeld();
 		const url = new URL(request.url);
@@ -156,8 +169,8 @@ export class Tenant extends DurableObject<Env> {
 		return this.tunnel(to, url, request);
 	}
 
-	// streamRequest is a client's event or pane stream (relayserver
-	// eventsStream, paneStream). A stream is a long use of its key, like a
+	// streamRequest is a client's event stream (relayserver eventsStream).
+	// A stream is a long use of its key, like a
 	// dial: one that starts in its key's overlap ends with it, even after the
 	// key's alarm fired.
 	async streamRequest(request: Request, key: KeyUse): Promise<Response> {
@@ -224,6 +237,16 @@ export class Tenant extends DurableObject<Env> {
 		if (ends > 0) await this.endKey(keyHash, ends);
 		// The sweep, for the same reason: no swept socket is accepted unarmed.
 		if (recorded) await this.keepSweeping();
+		// The hosted machine's id is reserved while managed is on
+		// (rfcs/managed-in-the-mesh.md): a daemon named managed would take its
+		// requests. Off, the name is any other machine's.
+		if (daemon === MANAGED && (await this.managedGrant())) {
+			return goJSON(409, {
+				detail: `${MANAGED} is this account's hosted machine; give this machine another name (daemon.machine_name in ~/.repowire/config.yaml)`,
+				error: proto.RelayMachineTaken,
+				machine: daemon,
+			});
+		}
 		const existing = this.connected(daemon);
 		if (existing && !sameMachine(existing.conn.install, install)) {
 			return goJSON(409, {
@@ -231,6 +254,11 @@ export class Tenant extends DurableObject<Env> {
 				error: proto.RelayMachineTaken,
 				machine: daemon,
 			});
+		}
+		// Home under another install, offline: refused too (#1582), or the
+		// newcomer would be the target of every request for home.
+		if (!existing && this.homes.takenFrom(daemon, install)) {
+			return goJSON(409, { detail: homeTakenDetail(daemon), error: proto.RelayMachineTaken, home_id: daemon, machine: daemon });
 		}
 		const [client, server] = Object.values(new WebSocketPair());
 		const conn: Conn = { id: crypto.randomUUID(), daemon, install, connectedAt: Date.now(), keyHash, recorded };
@@ -406,15 +434,37 @@ export class Tenant extends DurableObject<Env> {
 			.map((l) => l.conn)
 			.sort(byString((c) => c.daemon))
 			.map((c) => descriptor(c, ownerOf(this.ctx.id), home.machine));
+		if (await this.managedGrant()) rows.push(this.managedDescriptor());
 		return { machines: rows, ...homeView(home) };
 	}
 
 	// setHome is PUT /api/v1/machines/home: the human moves home on purpose,
 	// to an online machine with an inbox (one too old to say hello may still
 	// be home: capabilities are advice). Answers status and body.
-	async setHome(id: string): Promise<{ status: number; body: Record<string, string | boolean> }> {
+	//
+	// install is sent only by the machine naming itself (its daemon adds it).
+	// That is how a reinstalled machine, refused at the dial because home's id
+	// is held by its old install, takes its home back (#1582): home stays on
+	// the id and learns the new install, so the next dial is home coming back.
+	// A connected machine of another install under that id is refused, as
+	// its dial would be. The install is the caller's word: the boundary is
+	// the tenant's key, which could always move home, and the install only
+	// keeps two machines with one name apart. The rebind skips the inbox
+	// check, as there is no socket to ask; the machine's hello settles home
+	// on its next dial, and home is its id either way.
+	async setHome(id: string, install = ""): Promise<{ status: number; body: Record<string, string | boolean> }> {
 		this.refuseHeld();
 		const to = this.connected(id);
+		if (to && !sameMachine(to.conn.install, install)) {
+			return {
+				status: 409,
+				body: { detail: `Another machine is connected as ${id}; give this machine another name (its hostname)`, error: proto.RelayMachineTaken, machine: id },
+			};
+		}
+		if (!to && install && this.homes.takenFrom(id, install)) {
+			this.homes.put({ ...this.homes.get(), install });
+			return { status: 200, body: { home_id: id, ok: true } };
+		}
 		if (!to) {
 			return { status: 404, body: { detail: `Machine ${id} is not connected`, error: "machine_offline", machine: id } };
 		}
@@ -487,20 +537,22 @@ export class Tenant extends DurableObject<Env> {
 	// (relayserver shareStream, shareAsk): fixed requests the relay builds,
 	// with no path, query or header of the viewer's, to the share's machine
 	// ("" for home). Lane B checks the link and filters the stream; a share is
-	// no key's use. shareId names the link in the logs.
-	async shareStream(shareId: string, machine: string): Promise<Response> {
+	// no key's use. They take no share id: it is a guest capability, and a log
+	// line here must never hold one (reached over RPC, their events carry no
+	// URL either).
+	async shareStream(machine: string): Promise<Response> {
 		this.refuseHeld();
 		const to = this.target(machine.trim());
 		if (to instanceof Response) return to;
-		console.log(`relay: share ${shareId} streams from ${to.conn.daemon}`);
+		console.log(`relay: a share link streams from ${to.conn.daemon}`);
 		return this.stream(to, new URL("https://relay/events/stream"), null);
 	}
 
-	async shareAsk(shareId: string, machine: string, body: string): Promise<Response> {
+	async shareAsk(machine: string, body: string): Promise<Response> {
 		this.refuseHeld();
 		const to = this.target(machine.trim());
 		if (to instanceof Response) return to;
-		console.log(`relay: share ${shareId} asks ${to.conn.daemon}`);
+		console.log(`relay: a share link asks ${to.conn.daemon}`);
 		return this.forward(to, { method: "POST", path: "/ask", query: "", headers: { "Content-Type": "application/json" }, body: new TextEncoder().encode(body), deadline: tunnelDeadline(null, this.tunnelTimeoutMs) });
 	}
 
@@ -603,8 +655,12 @@ export class Tenant extends DurableObject<Env> {
 		// give up together.
 		const frame: Frame = { type: proto.RelayHTTPRequest, request_id: id, method: out.method, path: out.path, headers: out.headers, query_string: out.query, timeout_ms: deadline };
 		if (out.body.length) frame.body = encodeBody(out.body);
-		const text = goFrame(frame);
-		delete frame.body; // the frame's text is the one copy kept while it waits
+		let text = goFrame(frame);
+		delete frame.body;
+		// Once encoded, the body is kept only if the push observer reads it on
+		// the way back (lane D); after the send the object keeps no copy at all,
+		// only the budget hold, which stands for the answer.
+		if (!observesBody(out.method, out.path)) out.body = EMPTY_BODY;
 		const size = byteLength(text);
 		if (size > proto.RelayFrameLimit) {
 			// Base64 grows a body by a third: about 12 MiB is the most a request carries.
@@ -613,15 +669,17 @@ export class Tenant extends DurableObject<Env> {
 		// The body was read with the object open to other events: the socket
 		// may have been replaced meanwhile (relayserver addPending refuses then).
 		if (!this.current(to)) return goError(502, "Daemon disconnected");
-		if (!this.budget.reserve(size)) return goError(429, "The relay is carrying too much for this account right now; try again shortly");
+		if (!this.budget.reserve(size)) return goError(429, BUDGET_REFUSAL);
 		let response: Frame;
 		try {
-			const reply = new Promise<Frame>((resolve) => this.pending.set(id, { conn: to.conn.id, resolve }));
-			if (!send(to.ws, frame, text)) {
+			const reply = replyBy(deadline, (resolve) => this.pending.set(id, { conn: to.conn.id, resolve }));
+			const sent = send(to.ws, frame, text);
+			text = "";
+			if (!sent) {
 				this.pending.delete(id);
 				return goError(502, "Failed to reach daemon");
 			}
-			response = await Promise.race([reply, scheduler.wait(deadline).then((): Frame => ({ type: "timeout" }))]);
+			response = await reply;
 			this.pending.delete(id);
 		} finally {
 			this.budget.release(size);
@@ -679,14 +737,18 @@ export class Tenant extends DurableObject<Env> {
 
 	// onMachineList names the owner's other online machines (machines, the
 	// old shape) and describes every one, this one included (descriptors).
-	private onMachineList(ws: WebSocket, conn: Conn, frame: Frame): void {
+	private async onMachineList(ws: WebSocket, conn: Conn, frame: Frame): Promise<void> {
+		const managed = !!(await this.managedGrant());
 		const home = this.homes.get();
 		const conns = this.live()
 			.map((l) => l.conn)
 			.sort(byString((c) => c.daemon));
 		const body = {
-			machines: conns.filter((c) => c.daemon !== conn.daemon).map((c) => c.daemon),
-			descriptors: conns.map((c) => descriptor(c, ownerOf(this.ctx.id), home.machine)),
+			machines: conns
+				.filter((c) => c.daemon !== conn.daemon)
+				.map((c) => c.daemon)
+				.concat(managed ? [MANAGED] : []),
+			descriptors: conns.map((c) => descriptor(c, ownerOf(this.ctx.id), home.machine)).concat(managed ? [this.managedDescriptor()] : []),
 			...homeView(home),
 		};
 		send(ws, {}, machineResponse(stringValue(frame.id), { status: 200, body: encodeBody(new TextEncoder().encode(goMarshal(body))) }));
@@ -695,7 +757,9 @@ export class Tenant extends DurableObject<Env> {
 	// onMachineRequest admits a source's request (relayserver machineWork
 	// admit): a duplicate id in flight is 409. It runs at once if fewer than
 	// 16 of the connection's are running, else waits among at most 64; past
-	// that it is 429.
+	// that it is 429. Admitted, its body holds its bytes of the body budget
+	// until its answer is passed on (tunnel/budget.ts), waiting or running; a
+	// body that does not fit is 429 at once.
 	private async onMachineRequest(ws: WebSocket, conn: Conn, frame: Frame): Promise<void> {
 		const id = stringValue(frame.id);
 		if (!id) return;
@@ -709,60 +773,197 @@ export class Tenant extends DurableObject<Env> {
 			send(ws, {}, machineResponse(id, answer(429, "overloaded, not processed")));
 			return;
 		}
+		const held = byteLength(stringValue(frame.body));
+		if (!this.budget.reserve(held)) {
+			// The tunnel's words for the same refusal: the caller sees why, and to retry.
+			send(ws, {}, machineResponse(id, answer(429, BUDGET_REFUSAL)));
+			return;
+		}
 		work.ids.add(id);
 		if (work.running.size >= MACHINE_WORKERS) {
-			work.queue.push(frame);
+			work.queue.push({ frame, held });
 			return;
 		}
 		// Awaited, with the waiting requests this one's end lets run, so the
 		// object stays awake for them.
-		for (let next: Frame | undefined = frame; next; next = this.work.get(conn.id) === work ? work.queue.shift() : undefined) {
-			const nextId = stringValue(next.id);
-			let result: Answer;
+		for (let next: { frame: Frame; held: number } | undefined = { frame, held }; next; next = this.work.get(conn.id) === work ? work.queue.shift() : undefined) {
+			const nextId = stringValue(next.frame.id);
 			try {
-				result = await this.cross(work, conn, nextId, next);
+				let result: Answer;
+				try {
+					result = await this.cross(work, conn, nextId, next.frame);
+				} finally {
+					work.running.delete(nextId);
+					work.ids.delete(nextId);
+				}
+				send(ws, {}, machineResponse(nextId, result));
 			} finally {
-				work.running.delete(nextId);
-				work.ids.delete(nextId);
+				this.budget.release(next.held);
 			}
-			send(ws, {}, machineResponse(nextId, result));
 		}
 		if (this.work.get(conn.id) === work && !work.ids.size) this.work.delete(conn.id);
 	}
 
 	// cross re-issues a machine_request to the machine it names and waits for
 	// its answer, under one deadline that starts now (relayserver forward).
+	// The source's body is dropped once the machine has it: from then on the
+	// object keeps no copy of it, only its budget hold, which stands for the
+	// answer on its way back.
 	private async cross(work: Work, src: Conn, sourceId: string, frame: Frame): Promise<Answer> {
 		work.running.set(sourceId, "");
+		// Taken off the frame first, so no answer below leaves it reachable.
+		const body = stringValue(frame.body);
+		delete frame.body;
 		const machine = stringValue(frame.machine);
 		const route = stringValue(frame.path);
 		if (!machine || machine === src.daemon) return answer(400, "machine must name another machine");
 		if (!remotePath(route)) return answer(403, "only /remote/ paths cross machines");
-		const to = this.connected(machine);
-		if (!to) return answer(404, "machine offline");
+		return this.crossTo(src.daemon, machine, stringValue(frame.method), route, body, (id) => work.running.set(sourceId, id));
+	}
+
+	// crossTo carries one /remote request from machine `from` to `machine`
+	// and waits for its answer under one deadline that starts now. A daemon
+	// is asked over its socket as remote_request; the managed machine, while
+	// this tenant has it on, is asked in process (src/managed), under the
+	// same deadline and body limit, and with the same source identity: from
+	// is the sending connection's id, never anything the frame said. sent is
+	// told the relay id the request runs under, so the source's disconnect
+	// ends the wait (dropWork): for a daemon its answer then finds nothing,
+	// for managed the work it admitted goes on and the source reads it back.
+	private async crossTo(from: string, machine: string, method: string, route: string, body: string, sent: (id: string) => void = () => {}): Promise<Answer> {
 		const deadline = Date.now() + this.machineDeadlineMs;
 		const id = "mreq_" + crypto.randomUUID().replaceAll("-", "");
-		// The body passes through as the source sent it: never decoded here.
-		const text = remoteRequest(id, src.daemon, stringValue(frame.method), route, stringValue(frame.body), deadline);
-		const size = byteLength(text);
-		if (size > proto.RelayFrameLimit) return answer(413, "request is larger than the tunnel carries");
-		if (!this.budget.reserve(size)) return answer(429, "overloaded, not processed");
-		try {
-			const reply = new Promise<Frame>((resolve) => this.pending.set(id, { conn: to.conn.id, resolve }));
-			work.running.set(sourceId, id);
-			if (!send(to.ws, {}, text)) {
-				this.pending.delete(id);
-				return answer(502, "machine disconnected");
+		const grant = machine === MANAGED ? await this.managedGrant() : null;
+		if (grant) {
+			if (byteLength(body) > proto.RelayFrameLimit) return answer(413, "request is larger than the tunnel carries");
+			const bytes = decodeBody(body);
+			body = "";
+			// The wait is a pending entry under the relay id, as a daemon's
+			// is, and everything ends it through that entry's resolver: the
+			// answer, a failure, the source going away (dropWork) and the
+			// deadline. The resolver clears the deadline's timer, so no answer
+			// leaves a timer standing; an answer after the entry is gone (the
+			// deadline passed, or the source left) is dropped.
+			const ended = replyBy(deadline - Date.now(), (resolve) => this.pending.set(id, { conn: MANAGED, resolve }));
+			sent(id);
+			const settle = (frame: Frame) => this.pending.get(id)?.resolve(frame);
+			const failed = (e: unknown): void => {
+				console.error(`relay: managed machine failed a ${route} from ${from}: ${e}`);
+				settle({ type: "managed_failed" });
+			};
+			try {
+				this.managedStub()
+					.remote(from, method, route, bytes, deadline, grant)
+					.then((a) => settle({ type: proto.RelayHTTPResponse, status: a.status, body: encodeBody(a.body) }), failed);
+			} catch (e) {
+				failed(e);
 			}
-			const response = await Promise.race([reply, scheduler.wait(deadline - Date.now()).then((): Frame => ({ type: "timeout" }))]);
+			const response = await ended;
 			this.pending.delete(id);
 			if (response.type === "timeout") return answer(504, "machine did not respond in time");
 			if (response.type === SOURCE_GONE) return answer(502, "source disconnected");
-			if (response.type !== proto.RelayHTTPResponse) return answer(502, "machine disconnected");
-			return { status: typeof response.status === "number" ? Math.trunc(response.status) : 200, body: passBody(stringValue(response.body)) };
-		} finally {
-			this.budget.release(size);
+			if (response.type !== proto.RelayHTTPResponse) return answer(502, "managed machine failed");
+			return { status: response.status as number, body: response.body as string };
 		}
+		const to = this.connected(machine);
+		if (!to) return answer(404, "machine offline");
+		// The body passes through as the source sent it: never decoded here.
+		let text = remoteRequest(id, from, method, route, body, deadline);
+		body = "";
+		if (byteLength(text) > proto.RelayFrameLimit) return answer(413, "request is larger than the tunnel carries");
+		const reply = replyBy(deadline - Date.now(), (resolve) => this.pending.set(id, { conn: to.conn.id, resolve }));
+		sent(id);
+		const ok = send(to.ws, {}, text);
+		text = "";
+		if (!ok) {
+			this.pending.delete(id);
+			return answer(502, "machine disconnected");
+		}
+		const response = await reply;
+		this.pending.delete(id);
+		if (response.type === "timeout") return answer(504, "machine did not respond in time");
+		if (response.type === SOURCE_GONE) return answer(502, "source disconnected");
+		if (response.type !== proto.RelayHTTPResponse) return answer(502, "machine disconnected");
+		return { status: typeof response.status === "number" ? Math.trunc(response.status) : 200, body: passBody(stringValue(response.body)) };
+	}
+
+	// ---- the managed machine (src/managed). Owner mode is independent of
+	// the fixture RPCs. No request can set the allowlist.
+
+	// managedGrant is whether this tenant has the hosted machine now, and
+	// under what admin ceiling (src/managed/grant.ts): null is off. Read on
+	// every gate and never kept, so in accounts mode a row changed by the
+	// admin is in force for the next request, with no run cut short: what
+	// the machine admitted finishes inside it. In owner and accounts modes a
+	// daemon already connected as managed keeps its name and managed stays
+	// off until it goes.
+	private async managedGrant(): Promise<Grant | null> {
+		if (!this.env.MANAGED) return null;
+		if (this.env.MANAGED_ENABLED === "owner") {
+			return pilotOwner(this.env.MANAGED_OWNER, this.ctx.id.name) && !this.connected(MANAGED) ? UNCEILED : null;
+		}
+		if (this.env.MANAGED_ENABLED === ACCOUNTS) {
+			return this.connected(MANAGED) ? null : accountGrant(this.env.RELAY_DB, ownerOf(this.ctx.id));
+		}
+		return this.env.MANAGED_ENABLED === "1" && this.managed.on() ? UNCEILED : null;
+	}
+
+	// managedStub is this tenant's Managed object; only after managedGrant.
+	private managedStub(): DurableObjectStub<Managed> {
+		if (!this.env.MANAGED) throw new Error("managed is on with no MANAGED binding");
+		return this.env.MANAGED.getByName(ownerOf(this.ctx.id));
+	}
+
+	// managedDescriptor is the hosted machine as a GET /api/v1/machines row.
+	private managedDescriptor(): Record<string, unknown> {
+		return { id: MANAGED, owner: ownerOf(this.ctx.id), kind: MANAGED, backends: [MANAGED], capabilities: {}, home: false, connected_at: rfc3339Nano(this.env.MANAGED_ENABLED === "1" ? this.managed.since() : this.pilotSince) };
+	}
+
+	// managedSet turns the managed machine on or off for this tenant. On is
+	// refused 409 while a daemon is connected as managed: it would lose its
+	// name under it, and its requests would go to the hosted machine.
+	async managedSet(on: boolean): Promise<{ status: number; detail?: string }> {
+		this.refuseHeld();
+		if (this.env.MANAGED_ENABLED !== "1") return { status: 503, detail: "managed is not configured on this relay" };
+		if (on && this.connected(MANAGED)) return { status: 409, detail: `a machine is connected as ${MANAGED}; rename it first` };
+		this.managed.set(on);
+		return { status: 200 };
+	}
+
+	async managedCreateAgent(spec: AgentSpec): Promise<{ status: number; agent?: Agent; detail?: string }> {
+		this.refuseHeld();
+		if (this.env.MANAGED_ENABLED !== "1" || !(await this.managedGrant())) return { status: 503, detail: "managed is off for this account" };
+		return this.managedStub().createAgent(spec);
+	}
+
+	// managedBudget is the owner's spend caps and what stands against them
+	// (src/managed/budget.ts), for the dashboard; managedBudgetSet changes
+	// the caps. Both are internal RPCs of this tenant's object, so the owner
+	// whose token woke it is the only one who reaches them. The dashboard
+	// checks the owner session. In accounts mode the view carries
+	// the admin ceiling the grant named.
+	async managedBudget(): Promise<{ status: number; budget?: BudgetView; detail?: string }> {
+		this.refuseHeld();
+		const grant = await this.managedGrant();
+		if (!grant) return { status: 503, detail: "managed is off for this account" };
+		return { status: 200, budget: await this.managedStub().budget(grant) };
+	}
+
+	async managedBudgetSet(patch: unknown): Promise<{ status: number; budget?: BudgetView; detail?: string }> {
+		this.refuseHeld();
+		const grant = await this.managedGrant();
+		if (!grant) return { status: 503, detail: "managed is off for this account" };
+		return this.managedStub().budgetSet(patch, grant);
+	}
+
+	// managedSettled is the managed machine reporting one of its asks
+	// settled to the daemon that sent it, as POST /remote/settled from
+	// machine managed. Answers the daemon's status; 404 when it is offline.
+	async managedSettled(machine: string, settled: Settled): Promise<number> {
+		this.refuseHeld();
+		if (machine === MANAGED || !(await this.managedGrant())) return 404;
+		const body = encodeBody(new TextEncoder().encode(goMarshal(settled)));
+		return (await this.crossTo(MANAGED, machine, "POST", "/remote/settled", body)).status;
 	}
 
 	async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
@@ -865,6 +1066,7 @@ export class Tenant extends DurableObject<Env> {
 		const work = this.work.get(connId);
 		if (!work) return;
 		this.work.delete(connId);
+		for (const waiting of work.queue) this.budget.release(waiting.held);
 		work.queue.length = 0;
 		for (const id of work.running.values()) {
 			const entry = this.pending.get(id);
@@ -882,6 +1084,21 @@ export class Tenant extends DurableObject<Env> {
 			entry.stream?.close();
 		}
 	}
+}
+
+// replyBy is a request's answer, or a timeout frame once ms pass, whichever
+// comes first: wait registers the resolver an answer arrives through. An
+// answer stops the timer. A Promise.race against scheduler.wait would leave
+// the losing timer holding the settled answer, body and all, until the
+// deadline (#1507).
+function replyBy(ms: number, wait: (resolve: (frame: Frame) => void) => void): Promise<Frame> {
+	return new Promise<Frame>((resolve) => {
+		const timer = setTimeout(() => resolve({ type: "timeout" }), Math.max(0, ms));
+		wait((frame) => {
+			clearTimeout(timer);
+			resolve(frame);
+		});
+	});
 }
 
 // send writes a frame to a daemon's socket, reporting whether it went: a
@@ -903,10 +1120,11 @@ function helloAck(id: string, home: string): Frame {
 }
 
 // isStream reports whether a request is one the daemon answers as a stream:
-// the event stream, or an owner's pane view (relayserver eventsStream,
-// paneStream). The Worker has checked who may open each.
+// the event stream (relayserver eventsStream). The Worker has checked who
+// may open it. The daemon's pane view is gone (#665), so native never
+// streams a pane: such a path is an ordinary buffered tunnel request.
 function isStream(method: string, path: string): boolean {
-	return (method === "GET" || method === "HEAD") && (path === "/events/stream" || /^\/peers\/[^/]+\/pane\/stream$/.test(path));
+	return (method === "GET" || method === "HEAD") && path === "/events/stream";
 }
 
 // requestShapeError refuses an MCP tool's request that could carry more than

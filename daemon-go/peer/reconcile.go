@@ -38,8 +38,10 @@ import (
 // peer's self-report (pong.pane_alive) over the socket, NOT this probe.
 type PaneProbe interface {
 	// HasRuntimeEvidence reports whether the recorded agent_pid is alive OR the
-	// tmux pane still exists for this peer (the offline-peer gate).
-	HasRuntimeEvidence(p *proto.Peer) bool
+	// tmux pane still exists for this peer (the offline-peer gate). An error
+	// means the pane's server did not answer: nothing is known, and the peer
+	// is spared (#1496).
+	HasRuntimeEvidence(p *proto.Peer) (bool, error)
 }
 
 // AskTracker is the minimal subset of the Python AskTracker the reconciler uses.
@@ -339,16 +341,20 @@ func (r *Registry) repairStaleBusyPeers(ctx context.Context) int {
 // runtimeEvidenceIDs probes paneProbe.HasRuntimeEvidence for every candidate with
 // agent_pid>0 OR a pane_id, off the registry lock and in parallel (mirroring the
 // Python asyncio.gather to_thread fan-out). Returns the set of peers WITH
-// evidence (spared). A nil paneProbe yields the empty set (no peer spared).
-func (r *Registry) runtimeEvidenceIDs(candidates []*proto.Peer) map[proto.PeerID]struct{} {
+// evidence (spared), and those whose place's server did not answer: nothing is
+// known of them, so a caller leaves them as they are, neither spared with
+// evidence nor removed (#1496). A nil paneProbe yields empty sets (no peer
+// spared).
+func (r *Registry) runtimeEvidenceIDs(candidates []*proto.Peer) (evidence, unanswered map[proto.PeerID]struct{}) {
 	rec := r.rec
 	out := make(map[proto.PeerID]struct{})
+	unanswered = make(map[proto.PeerID]struct{})
 	if rec.paneProbe == nil {
-		return out
+		return out, unanswered
 	}
 	type result struct {
-		id  proto.PeerID
-		has bool
+		id         proto.PeerID
+		has, known bool
 	}
 	var wg sync.WaitGroup
 	resCh := make(chan result, len(candidates))
@@ -359,14 +365,36 @@ func (r *Registry) runtimeEvidenceIDs(candidates []*proto.Peer) map[proto.PeerID
 		wg.Add(1)
 		go func(peer *proto.Peer) {
 			defer wg.Done()
-			resCh <- result{peer.PeerID, rec.paneProbe.HasRuntimeEvidence(peer)}
+			has, err := rec.paneProbe.HasRuntimeEvidence(peer)
+			if err != nil {
+				log.Printf("reconcile: runtime evidence for %s could not be read (%v); it is left as it is", peer.PeerID, err)
+			}
+			resCh <- result{peer.PeerID, has, err == nil}
 		}(p)
 	}
 	wg.Wait()
 	close(resCh)
 	for res := range resCh {
-		if res.has {
+		switch {
+		case !res.known:
+			unanswered[res.id] = struct{}{}
+		case res.has:
 			out[res.id] = struct{}{}
+		}
+	}
+	return out, unanswered
+}
+
+// answered is peers without those in unanswered: a pass decides nothing about
+// a peer whose runtime evidence could not be read.
+func answered(peers []*proto.Peer, unanswered map[proto.PeerID]struct{}) []*proto.Peer {
+	if len(unanswered) == 0 {
+		return peers
+	}
+	out := make([]*proto.Peer, 0, len(peers))
+	for _, p := range peers {
+		if _, ok := unanswered[p.PeerID]; !ok {
+			out = append(out, p)
 		}
 	}
 	return out
@@ -415,7 +443,8 @@ func (r *Registry) evictStalePeers(ctx context.Context) int {
 	r.mu.RUnlock()
 
 	r.forgetFreshSpares()
-	evidence := r.runtimeEvidenceIDs(stale)
+	evidence, unanswered := r.runtimeEvidenceIDs(stale)
+	stale = answered(stale, unanswered)
 
 	// Re-validate under the second lock (TOCTOU guard).
 	r.mu.Lock()

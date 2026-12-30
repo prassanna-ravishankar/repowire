@@ -39,6 +39,9 @@ type WireLedger interface {
 	// DeliveryQueued is the delivery queue's answer for a notify traced as
 	// pending: still waiting, or gone (drained or expired).
 	DeliveryQueued(ctx context.Context, deliveryID string, now time.Time) (bool, error)
+	// AskCopyQueued is the queue's answer for an ask traced as deferred:
+	// whether its holder still has a takeable copy (#1488).
+	AskCopyQueued(ctx context.Context, correlationID, peerID string, now time.Time) (bool, error)
 }
 
 // WirePeers resolves a party; *peer.Registry satisfies it.
@@ -344,6 +347,23 @@ func (w *Wire) reduceRows(ctx context.Context, traceID, kind string, rows []stat
 		}
 	} else {
 		w.reduceAsk(&t, rows, ask, tracked)
+		gone, err := w.deferredCopyGone(ctx, &t, traceID)
+		if err != nil {
+			return WireThread{}, false, err
+		}
+		if gone {
+			// The queue was read after the stages: a replay that finished
+			// in between wrote its receipt before its row left, so read
+			// the stages again before calling the copy unconfirmed.
+			if fresh, err := w.ledger.StagesFor(ctx, traceID); err == nil {
+				rows = fresh
+				t = WireThread{ID: wireDisplayID(traceID), Kind: kind, HolderTurns: -1}
+				w.reduceAsk(&t, rows, ask, tracked)
+			}
+			if t.State == "deferred" {
+				t.State = "unconfirmed"
+			}
+		}
 	}
 	if t.Open && kind == "ask" {
 		w.askStuck(ctx, &t, ask)
@@ -403,10 +423,23 @@ func (w *Wire) reduceAsk(t *WireThread, rows []state.TraceRow, ask *Ask, tracked
 		if n := len(assigns); n > 0 {
 			cur := &assigns[n-1]
 			switch {
-			case wireDelivered[r.Stage]:
+			case wireDelivered[r.Stage] && (r.PeerID == "" || proto.PeerID(r.PeerID) == cur.holder):
+				// Only the holder's own copy: a former holder's receipt
+				// (a replay it took after a reassign) says nothing of
+				// this one's (#1488 review).
 				cur.delivery = "delivered"
 			case r.Stage == "websocket_sent" && r.Detail["transport"] == "deferred" && cur.delivery == "":
 				cur.delivery = "deferred" // a busy or unreachable holder; its Stop hook (or the replay on reconnect) surfaces the ask
+			case r.Stage == "undelivered" && proto.PeerID(r.PeerID) == cur.holder:
+				cur.delivery = "undelivered" // its queued copy never reached the holder; still open (#1470)
+			case r.Stage == "reminded" && r.Status == "delivered" && proto.PeerID(r.PeerID) == cur.holder:
+				cur.delivery = "delivered" // a reminder reached it after all
+			case r.Stage == "acp_queued" && cur.delivery == "" && proto.PeerID(r.PeerID) == cur.holder:
+				// Waiting behind an ACP holder's turn, in its inbox: its
+				// prompt is written at the next turn (thread_input_accepted)
+				// (#1450). Only the holder's own copy: a former holder's
+				// stage written after a reassign says nothing of this one.
+				cur.delivery = "deferred"
 			}
 		}
 		if r.Stage == "closed" {
@@ -468,17 +501,36 @@ func (w *Wire) reduceAsk(t *WireThread, rows []state.TraceRow, ask *Ask, tracked
 	}
 }
 
+// sentItemPeer is the recipient a stage names, and whether it names it
+// outright. The inbox records the doubt on the human's own sent item with
+// the human as its peer, though the human sent it: the recipient is the
+// to_peer it carries, "" on a row from before it carried one. A read
+// receipt (recipient_read) is recorded against the recipient itself. Both
+// win over a stage the inbox wrote with the human as its peer, such as a
+// surface's inbox_read (#1442).
+func sentItemPeer(r state.TraceRow) (string, bool) {
+	switch r.Stage {
+	case state.StageDeliveryUncertain:
+		to, _ := r.Detail["to_peer"].(string)
+		return to, true
+	case state.StageRecipientRead:
+		return r.PeerID, true
+	}
+	return r.PeerID, false
+}
+
 // reduceNotify reads a notify's stages as the messaging routes record them:
 // a delivery receipt, a failure, pending (queued for an offline recipient),
 // remote_<outcome> across machines, or websocket_sent without a receipt.
 // The delivery queue records how a queued notify left it: dequeued (handed
-// to the reconnected peer, not a receipt), or expired or dropped (failures).
+// to the reconnected peer, not a receipt), or expired, dropped or lost
+// (failures).
 // A pending notify with no such stage is asked about: still queued, or,
 // for one queued before the queue recorded outcomes, unverified.
 func (w *Wire) reduceNotify(ctx context.Context, t *WireThread, id string, rows []state.TraceRow) error {
 	var sender, recipient proto.PeerID
 	var pendingAt time.Time
-	delivered, failed, unverified, dequeued, remote, outcome := false, false, false, false, "", ""
+	delivered, failed, unverified, dequeued, uncertain, remote, outcome := false, false, false, false, false, "", ""
 	for _, r := range rows {
 		at := parseWireTS(r.TS)
 		if t.CreatedAt.IsZero() {
@@ -488,13 +540,22 @@ func (w *Wire) reduceNotify(ctx context.Context, t *WireThread, id string, rows 
 		if sender == "" && r.FromPeerID != "" {
 			sender = proto.PeerID(r.FromPeerID)
 		}
-		if recipient == "" && r.PeerID != "" {
-			recipient = proto.PeerID(r.PeerID)
+		switch to, outright := sentItemPeer(r); {
+		case to != "" && outright:
+			recipient = proto.PeerID(to)
+		case to != "" && recipient == "":
+			recipient = proto.PeerID(to)
 		}
 		switch {
+		case r.Stage == state.StageRecipientRead:
+			// A delivery for a notify only: on an ask it names the first
+			// recipient, not the ask's current holder.
+			delivered = true
+		case r.Stage == state.StageDeliveryUncertain:
+			uncertain = true // it may have landed on the other machine (#1442)
 		case wireDelivered[r.Stage]:
 			delivered = true
-		case r.Stage == state.QueueExpired || r.Stage == state.QueueDropped:
+		case r.Stage == state.QueueExpired || r.Stage == state.QueueDropped || r.Stage == state.QueueLost:
 			outcome = r.Stage // the queue's own failure, shown as itself
 		case r.Status == "fail":
 			failed = true
@@ -516,6 +577,11 @@ func (w *Wire) reduceNotify(ctx context.Context, t *WireThread, id string, rows 
 		t.State = outcome
 	case failed:
 		t.State = "failed"
+	case uncertain:
+		// Sent to another machine whose confirmation was lost: never sent
+		// again, and held by no one here. Its recipient's read receipt
+		// (recipient_read, above) settles it as delivered.
+		t.State = "remote_uncertain"
 	case remote != "":
 		t.State = remote // the other machine owns the rest
 	case dequeued:
@@ -539,6 +605,20 @@ func (w *Wire) reduceNotify(ctx context.Context, t *WireThread, id string, rows 
 		t.State, t.Open = "sent", true
 	}
 	return nil
+}
+
+// deferredCopyGone asks the queue, the authority, whether an open ask read
+// deferred from its stages no longer waits there for its holder (#1488).
+// The stages cannot tell: the copy may have expired, been dropped or lost,
+// or never been traced as queued. With no takeable copy and no delivery
+// stage the ask reads unconfirmed, not undelivered: a replay can land
+// without its receipt. Read when the Wire is read, never on a timer.
+func (w *Wire) deferredCopyGone(ctx context.Context, t *WireThread, cid string) (bool, error) {
+	if !t.Open || t.State != "deferred" || t.Holder.PeerID == "" {
+		return false, nil
+	}
+	queued, err := w.ledger.AskCopyQueued(ctx, cid, string(t.Holder.PeerID), w.now())
+	return !queued && err == nil, err
 }
 
 // askStuck computes an open ask's stuck signals now (never on a timer).

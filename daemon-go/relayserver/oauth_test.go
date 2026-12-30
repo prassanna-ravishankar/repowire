@@ -28,9 +28,14 @@ type authFixture struct {
 	laptopRead                  <-chan struct{}
 }
 
-func newAuthFixture(t *testing.T) *authFixture {
+// newAuthFixture is an OAuth relay with the laptop daemon online. setup
+// runs on the server before it starts (a state DB, say).
+func newAuthFixture(t *testing.T, setup ...func(*Server)) *authFixture {
 	t.Helper()
 	s := New("")
+	for _, fn := range setup {
+		fn(s)
+	}
 	laptopDone := make(chan struct{})
 	handler := s.Handler()
 	hs := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -118,23 +123,7 @@ func jsonBody(t *testing.T, r *http.Response) map[string]any {
 }
 func (f *authFixture) authorize(t *testing.T, scope string) string {
 	t.Helper()
-	sum := sha256.Sum256([]byte(f.verifier))
-	q := url.Values{"response_type": {"code"}, "client_id": {f.clientID}, "redirect_uri": {"https://client.example/callback"}, "scope": {scope}, "resource": {f.s.oauth.issuer + "/mcp"}, "code_challenge_method": {"S256"}, "code_challenge": {base64.RawURLEncoding.EncodeToString(sum[:])}, "state": {"client-state"}}
-	res := f.request(t, "GET", "/oauth/authorize?"+q.Encode(), "", nil)
-	b, _ := io.ReadAll(res.Body)
-	res.Body.Close()
-	match := regexp.MustCompile(`name="request" value="([^"]+)"`).FindSubmatch(b)
-	if len(match) != 2 {
-		t.Fatalf("consent %d: %s", res.StatusCode, b)
-	}
-	form := url.Values{"request": {string(match[1])}, "decision": {"allow"}, "relay_secret": {f.key}}
-	cookie := ""
-	for _, c := range res.Cookies() {
-		if c.Name == "rw_oauth_csrf" {
-			cookie = c.Name + "=" + c.Value
-		}
-	}
-	res = f.request(t, "POST", "/oauth/authorize", form.Encode(), map[string]string{"Content-Type": "application/x-www-form-urlencoded", "Cookie": cookie, "Origin": f.s.oauth.issuer})
+	res := f.consent(t, scope, f.key, "")
 	res.Body.Close()
 	loc, _ := url.Parse(res.Header.Get("Location"))
 	if res.StatusCode != 303 || loc.Query().Get("code") == "" {
@@ -144,6 +133,33 @@ func (f *authFixture) authorize(t *testing.T, scope string) string {
 		t.Fatal("lost state or issuer")
 	}
 	return loc.Query().Get("code")
+}
+
+// consent opens the consent page and allows it, with secret as the relay
+// secret (none if empty) and extra cookies (a dashboard sign-in), and
+// returns the POST's answer.
+func (f *authFixture) consent(t *testing.T, scope, secret, cookies string) *http.Response {
+	t.Helper()
+	sum := sha256.Sum256([]byte(f.verifier))
+	q := url.Values{"response_type": {"code"}, "client_id": {f.clientID}, "redirect_uri": {"https://client.example/callback"}, "scope": {scope}, "resource": {f.s.oauth.issuer + "/mcp"}, "code_challenge_method": {"S256"}, "code_challenge": {base64.RawURLEncoding.EncodeToString(sum[:])}, "state": {"client-state"}}
+	res := f.request(t, "GET", "/oauth/authorize?"+q.Encode(), "", nil)
+	b, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	match := regexp.MustCompile(`name="request" value="([^"]+)"`).FindSubmatch(b)
+	if len(match) != 2 {
+		t.Fatalf("consent %d: %s", res.StatusCode, b)
+	}
+	form := url.Values{"request": {string(match[1])}, "decision": {"allow"}}
+	if secret != "" {
+		form.Set("relay_secret", secret)
+	}
+	cookie := cookies
+	for _, c := range res.Cookies() {
+		if c.Name == "rw_oauth_csrf" {
+			cookie = strings.TrimPrefix(cookie+"; "+c.Name+"="+c.Value, "; ")
+		}
+	}
+	return f.request(t, "POST", "/oauth/authorize", form.Encode(), map[string]string{"Content-Type": "application/x-www-form-urlencoded", "Cookie": cookie, "Origin": f.s.oauth.issuer})
 }
 func (f *authFixture) exchange(t *testing.T, values url.Values) (int, map[string]any) {
 	t.Helper()
@@ -224,8 +240,8 @@ func TestOAuthPKCEClientResourceAndScope(t *testing.T) {
 		t.Fatal("bad verifier accepted")
 	}
 	tokens := f.tokens(t, oauthRead)
-	status, result := f.rpc(t, tokens["access_token"].(string), "tools/call", map[string]any{"name": "ask_agent", "arguments": map[string]any{"daemon_id": "laptop", "peer_id": "p", "message": "hi"}})
-	if status != 200 || result["result"].(map[string]any)["isError"] != true {
+	status, result := f.rpc(t, tokens["access_token"].(string), "tools/call", map[string]any{"name": "send", "arguments": map[string]any{"machine": "laptop", "to": "p", "message": "hi"}})
+	if status != 200 || !refusedForScope(result) {
 		t.Fatalf("write scope bypass: %v", result)
 	}
 	oldClient := f.clientID
@@ -376,4 +392,19 @@ func TestOAuthStateBindsIssuer(t *testing.T) {
 		_ = s.Close()
 		t.Fatal("state reused with different issuer")
 	}
+}
+
+// refusedForScope reports whether a tools/call result is the write-scope
+// refusal, not some other failure.
+func refusedForScope(result map[string]any) bool {
+	res, _ := result["result"].(map[string]any)
+	if res == nil || res["isError"] != true {
+		return false
+	}
+	content, _ := res["content"].([]any)
+	if len(content) == 0 {
+		return false
+	}
+	text, _ := content[0].(map[string]any)["text"].(string)
+	return strings.Contains(text, "missing "+oauthWrite+" scope")
 }

@@ -99,8 +99,8 @@ type ResumeCheck struct {
 // RestartLastKnown is the evidence captured when a stage fails.
 type RestartLastKnown struct {
 	PIDAlive      *bool  `json:"pid_alive"`
-	OldPaneExists bool   `json:"old_pane_exists"`
-	NewPaneExists bool   `json:"new_pane_exists"`
+	OldPaneExists *bool  `json:"old_pane_exists"` // null: unknown, its server did not answer
+	NewPaneExists *bool  `json:"new_pane_exists"` // null: unknown, its server did not answer
 	PeerStatus    string `json:"peer_status,omitempty"`
 	BindingStatus string `json:"binding_status,omitempty"`
 }
@@ -337,7 +337,7 @@ func (h *Hub) restartPeer(ctx context.Context, name string, req RestartPeerReque
 	if err != nil {
 		return RestartResult{}, err
 	}
-	p := h.peerWithAdoptedOwnership(resolved)
+	p, svc := h.adoptOwnership(resolved)
 	if run := h.spawn.restarts.get(p.PeerID); run != nil && run.active() {
 		return run.snapshot(), nil
 	}
@@ -345,7 +345,7 @@ func (h *Hub) restartPeer(ctx context.Context, name string, req RestartPeerReque
 		return h.restartACP(ctx, p, req), nil
 	}
 
-	plan, result := h.prepareRestart(ctx, p, req)
+	plan, result := h.prepareRestart(ctx, p, svc, req)
 	if req.DryRun {
 		return result, nil
 	}
@@ -381,13 +381,15 @@ func (h *Hub) restartPeer(ctx context.Context, name string, req RestartPeerReque
 
 // prepareRestart builds the plan and the planned (or prepare-failed) result.
 // A dry run also previews whether the resume id validates now.
-func (h *Hub) prepareRestart(ctx context.Context, p *proto.Peer, req RestartPeerRequest) (*restartPlan, RestartResult) {
+// svc proves p's pane: one seeing p's place as its adoption read it
+// (adoptOwnership).
+func (h *Hub) prepareRestart(ctx context.Context, p *proto.Peer, svc *service.SpawnService, req RestartPeerRequest) (*restartPlan, RestartResult) {
 	result := RestartResult{
 		Outcome: restartOutcomePlanned, RestartID: newRestartID(), Stage: restartStagePrepare,
 		OldPeerID: string(p.PeerID), DisplayName: string(p.DisplayName), Circle: p.Circle, Role: p.Role,
 		OldPaneID: derefString(p.PaneID), Defaulted: []string{}, Warnings: []string{}, StartedAt: nowISO(),
 	}
-	plan, failure := h.planRestart(ctx, p, req, &result)
+	plan, failure := h.planRestart(ctx, p, svc, req, &result)
 	if failure != nil {
 		h.failPrepare(plan, &result, failure)
 	} else if req.DryRun {
@@ -414,8 +416,8 @@ func (h *Hub) restartInfo(ctx context.Context, p *proto.Peer) *PeerRestartInfo {
 	if h.spawn == nil || h.spawn.svc == nil || h.spawn.reg == nil {
 		return nil
 	}
-	p = h.peerWithAdoptedOwnership(p)
-	_, preview := h.prepareRestart(ctx, p, RestartPeerRequest{DryRun: true})
+	p, svc := h.adoptOwnership(p)
+	_, preview := h.prepareRestart(ctx, p, svc, RestartPeerRequest{DryRun: true})
 	info := &PeerRestartInfo{Restartable: preview.Failed == nil, Preview: preview}
 	if run := h.spawn.restarts.get(p.PeerID); run != nil {
 		last := run.snapshot()
@@ -464,8 +466,7 @@ func (h *Hub) restartRunFor(name string, circle *string) (*restartRun, error) {
 }
 
 // planRestart is the prepare stage minus the pane reservation.
-func (h *Hub) planRestart(ctx context.Context, p *proto.Peer, req RestartPeerRequest, result *RestartResult) (*restartPlan, *RestartFailure) {
-	svc := h.spawn.svc
+func (h *Hub) planRestart(ctx context.Context, p *proto.Peer, svc *service.SpawnService, req RestartPeerRequest, result *RestartResult) (*restartPlan, *RestartFailure) {
 	plan := &restartPlan{peer: p, message: req.Message, from: restartSender}
 	if req.FromPeer != nil && *req.FromPeer != "" {
 		plan.from = *req.FromPeer
@@ -491,10 +492,20 @@ func (h *Hub) planRestart(ctx context.Context, p *proto.Peer, req RestartPeerReq
 	}
 
 	// Destructive authority is not guessed: a live runtime needs pane proof.
-	plan.proof = h.spawn.svc.DestructivePaneProof(h.spawn.proc, p)
-	var oldPane *service.TmuxPaneEvidence
-	if plan.proof.PaneID != "" {
-		oldPane = svc.Container().Probe(plan.proof.PaneID)
+	plan.proof = svc.DestructivePaneProof(h.spawn.proc, p)
+	oldPane := plan.proof.Evidence
+	paneGone := plan.proof.ErrCode == "missing_pane" || plan.proof.ErrCode == "pane_not_live"
+	// The pane is read again only where its state decides the plan; any
+	// other refusal (rehook first, a foreign server) stands as it is. A
+	// pane_not_live proof can be stale ownership of a live pane (a reused id
+	// after a tmux restart), so absence is read, not assumed.
+	if oldPane == nil && plan.proof.PaneID != "" && (plan.proof.OK || paneGone) {
+		ev, err := svc.Container().Probe(service.LocalPane(plan.proof.PaneID))
+		if err != nil {
+			detail := h.paneControlErrorDetail(p, service.UnansweredProof(p, plan.proof.PaneID, err))
+			return plan, &RestartFailure{Reason: fmt.Sprint(detail["error"]), Hint: fmt.Sprint(detail["hint"])}
+		}
+		oldPane = ev
 	}
 	if p.AgentPID != nil {
 		plan.pid = *p.AgentPID
@@ -503,15 +514,14 @@ func (h *Hub) planRestart(ctx context.Context, p *proto.Peer, req RestartPeerReq
 	if plan.pid <= 0 && plan.proof.OK && oldPane != nil {
 		// No recorded agent pid (codex app-server peers report none): the
 		// pane's root process is the runtime when its program is the backend's.
-		if root := atoiOrZero(oldPane.PanePID); root > 0 {
+		if root := oldPane.RootPID; root > 0 {
 			if argv, _ := proc.Args(root); len(argv) > 0 && detectPaneBackend(argv[0]) == string(p.Backend) {
 				plan.pid = root
 			}
 		}
 	}
 	pidVerified := plan.proof.OK && oldPane != nil && plan.pid > 0 && proc.Alive(plan.pid) &&
-		proc.InTree(plan.pid, atoiOrZero(oldPane.PanePID))
-	paneGone := plan.proof.ErrCode == "missing_pane" || plan.proof.ErrCode == "pane_not_live"
+		proc.InTree(plan.pid, oldPane.RootPID)
 	switch {
 	case pidVerified:
 		plan.exitMode = "sigterm"
@@ -524,15 +534,31 @@ func (h *Hub) planRestart(ctx context.Context, p *proto.Peer, req RestartPeerReq
 			return plan, &RestartFailure{Reason: "runtime_alive_pane_unseen", Hint: "the peer is not offline (or its pid is alive) but its pane is not visible in tmux; refusing to launch a second runtime"}
 		}
 		plan.exitMode, plan.pid = "none", 0
+	case restoredRexBlock(p, plan, oldPane, proc):
+		// rex restored the block under a later server instance without the
+		// agent (#1494): its runtime ended with the old instance, and the
+		// block now holds something else, typically a shell. Nothing is
+		// stopped, closed or typed into; the agent relaunches in a new tab
+		// beside it.
+		plan.exitMode, plan.pid = "none", 0
 	default:
 		detail := h.paneControlErrorDetail(p, plan.proof)
 		return plan, &RestartFailure{Reason: fmt.Sprint(detail["error"]), Hint: fmt.Sprint(detail["hint"])}
 	}
 
 	// Launch template: configured command (+ the spawn profile), else default.
+	// The profile is launch arguments, not control: a record that no longer
+	// proves the place (a rex block restored under a later instance) still
+	// supplies it when it is the peer's by identity, the same place, backend
+	// and runtime session (#1555). One it cannot be matched to is said.
 	var profile *string
-	if rec := svc.Ownership().ValidateForPeer(p); rec.OK && rec.Record != nil && rec.Record.Profile != "" {
-		profile = &rec.Record.Profile
+	if rec := svc.Ownership().ValidateForPeer(p); rec.Record != nil && rec.Record.Profile != "" {
+		if rec.OK || recordIsPeers(*rec.Record, p) {
+			profile = &rec.Record.Profile
+		} else {
+			result.Defaulted = append(result.Defaulted, "profile")
+			result.Warnings = append(result.Warnings, "the spawn profile "+rec.Record.Profile+" could not be matched to this peer ("+rec.Error+"); relaunching without it")
+		}
 	}
 	base, cerr := svc.ResolveCommand(p.Backend, profile)
 	if service.IsCodexEmbeddedRefusal(cerr) {
@@ -613,13 +639,28 @@ func (h *Hub) planRestart(ctx context.Context, p *proto.Peer, req RestartPeerReq
 	if p.Circle == "" {
 		return plan, &RestartFailure{Reason: "missing_circle", Hint: "Peer has no circle to relaunch into."}
 	}
+	// The replacement goes beside the old place when it is visible, else
+	// where the configured plug puts it. In rex, refuse a relaunch that
+	// could not register there before touching the old runtime.
+	// A relaunch with no old place to go beside goes to the plug the peer
+	// ran in, which a spawn may have chosen apart from daemon.container
+	// (#1557); the default only when the peer had no place.
+	container := ""
+	if p.PaneID != nil && *p.PaneID != "" {
+		container = service.PlugKind(*p.PaneID)
+	}
+	if inRex := firstNonEmptyString(container, svc.Container().Kind()) == "rex"; (oldPane != nil && proto.IsRexBlock(plan.proof.PaneID)) || (oldPane == nil && inRex) {
+		if refusal := service.RexRefusal(p.Backend, plan.command); refusal != nil {
+			return plan, &RestartFailure{Reason: "rex_unsupported", Hint: fmt.Sprint(refusal.Detail)}
+		}
+	}
 
 	plan.spawn = service.SpawnConfig{
 		Path: cwd, Circle: p.Circle, Backend: p.Backend, Role: p.Role, PeerID: &p.PeerID,
 		TargetPane: plan.proof.PaneID, SameWindow: oldPane != nil, Message: req.Message, Profile: derefString(profile),
 	}
 	if oldPane == nil {
-		plan.spawn.TargetPane = ""
+		plan.spawn.TargetPane, plan.spawn.Container = "", container
 	}
 	if plan.exitMode != "none" {
 		if failure := h.executionIdentityGate(p); failure != nil {
@@ -654,6 +695,36 @@ func (h *Hub) executionIdentityGate(p *proto.Peer) *RestartFailure {
 // applyCommand builds plan.command from the base and resume id (any session
 // args in the template are replaced; a fresh launch carries none) and shows
 // it redacted in would_run.
+// restoredRexBlock reports whether p's place is a rex block that holds p's
+// runtime no more, typically one a rex server restart restored without its
+// program: the proof failed only because what proved p (its spawn record,
+// its pane metadata) no longer matches the block, which is still the block p
+// registered from; p is offline; its recorded
+// agent is not alive; and the block's foreground process is a shell, so no
+// agent runs or is being resumed there (rex resuming a Claude shows
+// "claude"). Each part is required: a block whose agent might still run is
+// never relaunched beside.
+func restoredRexBlock(p *proto.Peer, plan *restartPlan, ev *service.PlaceEvidence, proc service.ProcessControl) bool {
+	if ev == nil || ev.Kind != "rex" || ev.Epoch <= 0 || !proto.IsRexBlock(plan.proof.PaneID) || plan.proof.OK {
+		return false
+	}
+	switch plan.proof.ErrCode {
+	case "pane_not_live", "pane_metadata_stale", "missing_pane_metadata":
+		// The block is no longer proved p's (an old-instance record, or
+		// metadata stale or cleared when its agent exited); it is still the
+		// place p registered from.
+	default:
+		return false
+	}
+	if p.PaneID == nil || *p.PaneID != plan.proof.PaneID {
+		return false
+	}
+	if p.Status != proto.StatusOffline || (plan.pid > 0 && proc.Alive(plan.pid)) {
+		return false
+	}
+	return service.RexBlockHoldsAShell(plan.proof.PaneID)
+}
+
 func applyCommand(r *RestartResult, plan *restartPlan) error {
 	var err error
 	r.WouldRun.ResumeID = ""
@@ -703,6 +774,7 @@ func (h *Hub) runRestart(ctx context.Context, run *restartRun, plan *restartPlan
 	defer run.cancel()
 	svc := h.spawn.svc
 	reserved, restartID := "", run.snapshot().RestartID
+	reservedEpoch := 0.0 // the rex server instance the reservation was made under
 	// unfence: the old execution was not stopped by this restart (never
 	// signalled, or still alive), so its own future offline posts count again.
 	unfence := func() { h.spawn.restarts.unsupersede(plan.peer.PeerID, restartID) }
@@ -722,7 +794,7 @@ func (h *Hub) runRestart(ctx context.Context, run *restartRun, plan *restartPlan
 	// the reserved pane is the window's survivor and stays as a shell.
 	abandonReservation := func() {
 		if reserved != "" {
-			svc.Container().Stop(reserved)
+			svc.StopPlace(reserved, &service.PlaceEvidence{Epoch: reservedEpoch})
 		}
 	}
 	cleanup := context.WithoutCancel(ctx)
@@ -734,7 +806,7 @@ func (h *Hub) runRestart(ctx context.Context, run *restartRun, plan *restartPlan
 		fail(restartStagePrepare, "pane_reserve_failed", err.Error(), false)
 		return
 	}
-	plan.spawn, reserved = reservedCfg, reservedCfg.Reserved.PaneID
+	plan.spawn, reserved, reservedEpoch = reservedCfg, reservedCfg.Reserved.PaneID, reservedCfg.Reserved.Epoch
 	run.update(func(r *RestartResult) { r.NewPaneID, r.TmuxSession = reserved, reservedCfg.Reserved.TmuxSession })
 	if ctx.Err() != nil {
 		abandonReservation()
@@ -763,7 +835,7 @@ func (h *Hub) runRestart(ctx context.Context, run *restartRun, plan *restartPlan
 			return
 		}
 	case "kill_pane":
-		if !svc.Container().Stop(plan.proof.PaneID) {
+		if !svc.StopPlace(plan.proof.PaneID, plan.proof.Evidence) {
 			unfence()
 			abandonReservation()
 			fail(restartStageExit, "kill_pane_failed", "tmux kill-pane failed for the verified pane "+plan.proof.PaneID, false)
@@ -774,11 +846,16 @@ func (h *Hub) runRestart(ctx context.Context, run *restartRun, plan *restartPlan
 	// wait: the pid first (SIGTERM lets the runtime flush its session file), then the pane.
 	stage(restartStageWait)
 	if plan.exitMode != "none" {
+		var unread error // the last pane read that got no answer
 		gone := func() bool {
 			if plan.pid > 0 {
 				return !h.spawn.proc.Alive(plan.pid)
 			}
-			return svc.Container().Probe(plan.proof.PaneID) == nil
+			// Only the pane's own server saying it is gone counts: a
+			// non-answer waits on, to the bound, and never launches.
+			ev, err := svc.Container().Probe(service.LocalPane(plan.proof.PaneID))
+			unread = err
+			return err == nil && ev == nil
 		}
 		started := time.Now()
 		err := pollUntil(ctx, restartExitTimeout, gone)
@@ -793,16 +870,22 @@ func (h *Hub) runRestart(ctx context.Context, run *restartRun, plan *restartPlan
 			unfence()
 			abandonReservation()
 			reason := waitReason(err, "runtime_still_alive")
+			detail := fmt.Sprintf("%s was signalled but had not exited when the wait ended (bound %s); it may still exit. Nothing was relaunched: once it is gone, run would_run.manual", exitTarget(plan), restartExitTimeout)
+			if unread != nil {
+				// Not seen alive: tmux stopped answering, so the exit is unknown.
+				reason = "exit_unconfirmed"
+				detail = fmt.Sprintf("%s was signalled, but tmux stopped answering for its pane (%v), so whether it exited is unknown (bound %s). Nothing was relaunched: once it is gone, run would_run.manual", exitTarget(plan), unread, restartExitTimeout)
+			}
 			if cancelled {
 				reason = "cancelled"
 			}
-			fail(restartStageWait, reason, fmt.Sprintf("%s was signalled but had not exited when the wait ended (bound %s); it may still exit. Nothing was relaunched: once it is gone, run would_run.manual", exitTarget(plan), restartExitTimeout), false)
+			fail(restartStageWait, reason, detail, false)
 			return
 		}
 		if plan.proof.PaneID != "" {
-			svc.Container().Stop(plan.proof.PaneID) // the runtime is gone; clear its leftover shell
-			svc.Ownership().Forget(plan.proof.PaneID)
-			clienthooks.ClearPaneRuntimeState(plan.proof.PaneID)
+			svc.StopPlace(plan.proof.PaneID, plan.proof.Evidence)        // the runtime is gone; clear its leftover shell
+			svc.Ownership().Forget(service.LocalPane(plan.proof.PaneID)) // a proof is always the daemon's own server's
+			clienthooks.ClearPaneRuntimeState(service.LocalPane(plan.proof.PaneID))
 		}
 		if cancelled {
 			h.goneOffline(cleanup, run, plan)
@@ -897,7 +980,7 @@ func (h *Hub) runRestart(ctx context.Context, run *restartRun, plan *restartPlan
 	result := run.snapshot()
 	h.restartEvent(ctx, "peer_restart_restarted", result, nil)
 	if plan.message != nil && strings.TrimSpace(*plan.message) != "" && h.ask != nil && h.ask.delivery != nil && h.ask.reg != nil {
-		h.holdSpawnSeed(ctx, spawned.PaneID, result.DisplayName, registered.Backend, registered.Path, plan.from, *plan.message)
+		h.holdSpawnSeed(ctx, spawned.PaneID, result.DisplayName, registered.Backend, registered.Path, plan.from, *plan.message, false)
 	}
 	h.notifyRestarted(ctx, result)
 }
@@ -994,12 +1077,27 @@ func (h *Hub) restartEvidence(plan *restartPlan, r *RestartResult) RestartLastKn
 	}
 	lk.BindingStatus = plan.bindingStatus
 	container := h.spawn.svc.Container()
-	if r.OldPaneID != "" {
-		lk.OldPaneExists = container.Probe(r.OldPaneID) != nil
+	// exists reads place once; nil (unknown) when its server did not answer,
+	// or answered as another server.
+	exists := func(place proto.Pane) *bool {
+		if place.ID == "" {
+			return new(bool)
+		}
+		ev, err := container.Probe(place)
+		if err != nil {
+			return nil
+		}
+		there := ev != nil
+		return &there
 	}
-	if r.NewPaneID != "" {
-		lk.NewPaneExists = container.Probe(r.NewPaneID) != nil
+	// A place that did not answer the proof is not asked again: it can only
+	// stall as long once more. The old pane is read on the peer's own
+	// server, so one on another server reads unknown, not a same-numbered
+	// pane here.
+	if !plan.proof.Retryable {
+		lk.OldPaneExists = exists(proto.Pane{Socket: proto.PeerPane(plan.peer).Socket, ID: r.OldPaneID})
 	}
+	lk.NewPaneExists = exists(service.LocalPane(r.NewPaneID))
 	if plan.peer.AgentPID != nil && *plan.peer.AgentPID > 0 {
 		alive := h.spawn.proc.Alive(*plan.peer.AgentPID)
 		lk.PIDAlive = &alive
@@ -1184,6 +1282,13 @@ func (h *Hub) connectedHookVersion(p *proto.Peer) (int, bool) {
 	return 0, false
 }
 
+// recordIsPeers reports whether rec was written for p's own runtime: the
+// place p registered from, p's backend, and the session p registered with.
+func recordIsPeers(rec service.OwnershipRecord, p *proto.Peer) bool {
+	session := derefString(runtimeSessionIDFromMetadata(p.Metadata))
+	return session != "" && rec.RuntimeSession == session && p.PaneID != nil && *p.PaneID == rec.PaneID && rec.Backend == string(p.Backend)
+}
+
 func derefInt(v *int) int {
 	if v == nil {
 		return 0
@@ -1196,11 +1301,6 @@ func waitReason(err error, timeout string) string {
 		return "cancelled"
 	}
 	return timeout
-}
-
-func atoiOrZero(s string) int {
-	n, _ := strconv.Atoi(s)
-	return n
 }
 
 // roleClaimer and eventRegistry are optional registry seams (*peer.Registry

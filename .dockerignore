@@ -1,7 +1,0 @@
-.git
-.venv
-bin
-site
-web/.next
-web/node_modules
-web/out

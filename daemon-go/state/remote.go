@@ -203,6 +203,25 @@ func (s *Store) AdvanceInbound(ctx context.Context, id, from, to string) (bool, 
 	return changed(res, err)
 }
 
+// OpenInboundUncertain opens a received ask whose delivery may have landed
+// unconfirmed, with its delivery_uncertain stage in the same transaction,
+// so no repeat create ever finds it open without its doubt (#1435).
+func (s *Store) OpenInboundUncertain(ctx context.Context, id, from, toPeerID string) (bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := recordTrace(ctx, tx, id, "ask", StageDeliveryUncertain, "uncertain", id, toPeerID, "", nil); err != nil {
+		return false, err
+	}
+	ok, err := changed(tx.ExecContext(ctx, `UPDATE remote_inbound SET state = ? WHERE id = ? AND state = ?`, RemoteOpen, id, from))
+	if err != nil || !ok {
+		return ok, err
+	}
+	return true, tx.Commit()
+}
+
 // SettleInbound writes a record's result. The first settlement wins; a later
 // one reports false and changes nothing.
 func (s *Store) SettleInbound(ctx context.Context, id, closeReason string, reply *string, files []string, now int64) (bool, error) {

@@ -3,5 +3,5 @@
   "compilerOptions": {
     "types": ["../worker-configuration.d.ts", "@cloudflare/vitest-plugin/types"]
   },
-  "include": ["./**/*.ts", "../src/env.d.ts"]
+  "include": ["./**/*.ts", "../src/env.d.ts", "../src/text-modules.d.ts"]
 }

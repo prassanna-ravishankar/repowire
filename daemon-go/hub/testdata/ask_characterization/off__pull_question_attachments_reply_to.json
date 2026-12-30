@@ -15,7 +15,9 @@
     "trace \u003ccid1\u003e routed ",
     "reg.CheckAccess(\"repow-a\", \"repow-b\", bypass=true, nil) -\u003e repow-a repow-b \u003cnil\u003e",
     "transport.SendAndWaitDeliveryAck(repow-b)",
-    "trace \u003ccid1\u003e thread_input_accepted "
+    "trace \u003ccid1\u003e thread_input_accepted ",
+    "trace ask-prior acked ",
+    "trace ask-prior closed "
   ],
   "delivered_to": [
     "repow-b"
@@ -83,6 +85,26 @@
       "stage": "thread_input_accepted",
       "status": "",
       "trace": "\u003ccid1\u003e"
+    },
+    {
+      "detail": {
+        "close_reason": "reply_to"
+      },
+      "from": "repow-b",
+      "peer": "repow-a",
+      "stage": "acked",
+      "status": "",
+      "trace": "ask-prior"
+    },
+    {
+      "detail": {
+        "close_reason": "reply_to"
+      },
+      "from": "repow-b",
+      "peer": "repow-a",
+      "stage": "closed",
+      "status": "",
+      "trace": "ask-prior"
     }
   ],
   "tracker": [

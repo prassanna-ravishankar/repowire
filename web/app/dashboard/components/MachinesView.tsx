@@ -11,6 +11,7 @@ import { runtimeName } from "../lib/utils";
 import type { Machine } from "../types";
 import { EmptyState } from "../../ui";
 import { When } from "./When";
+import { ManagedBudget } from "./ManagedBudget";
 
 function ordered(machines: Machine[], homeId: string): Machine[] {
   return [...machines].sort((a, b) => Number(b.id === homeId) - Number(a.id === homeId) || a.id.localeCompare(b.id));
@@ -89,7 +90,7 @@ export function MachinesView({ apiBase, state }: { apiBase: string; state: Machi
                     <dt className="text-outline">Can</dt>
                     <dd className="text-on-surface-variant">{caps.length ? caps.join(", ") : "nothing advertised (an older daemon)"}</dd>
                   </dl>
-                  {!isHome && state.homeId && (
+                  {m.kind === "managed" ? <ManagedBudget /> : !isHome && state.homeId && (
                     <div className="mt-2 pl-6 text-xs">
                       {confirming === m.id ? (
                         <span className="flex flex-wrap items-center gap-x-3 gap-y-1">

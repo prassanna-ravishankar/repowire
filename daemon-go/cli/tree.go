@@ -12,7 +12,6 @@ import (
 
 	"github.com/repowire/repowire/daemon-go/config"
 	"github.com/repowire/repowire/daemon-go/logfile"
-	"github.com/repowire/repowire/daemon-go/proto"
 	"github.com/spf13/cobra"
 )
 
@@ -36,7 +35,7 @@ func topCommands() []*cobra.Command {
 		hiddenCmd(leafCmd("rehook [NAME_OR_ID] [flags]", "Short for peers rehook", "peer rehook", prefixed(runPeer, "rehook"))),
 		leafCmd("spawn PATH [flags]", "Start a new agent in PATH", "peer new", prefixed(runPeer, "new")),
 		leafCmd("send TO MESSAGE [flags]", "Send mail; --wait blocks for the reply, --forward MESSAGE_ID hands a message on", "send", runSend),
-		leafCmd("reply MESSAGE_ID [MESSAGE] [flags]", "Reply to a message: as this agent (its Codex thread or tmux pane), or as you at a plain terminal; --withdraw withdraws one you sent, MESSAGE as the reason", "reply", runReply),
+		leafCmd("reply MESSAGE_ID [MESSAGE] [flags]", "Reply to a message: as this agent (its Codex thread, tmux pane or rex block), or as you at a plain terminal; --withdraw withdraws one you sent, MESSAGE as the reason", "reply", runReply),
 		inboxCmd(),
 		orchestratorCommand(),
 		advancedCommand(),
@@ -161,7 +160,7 @@ func machinesCmd() *cobra.Command {
 
 func peersCommand() *cobra.Command {
 	cmd := groupWithKeys("peers", "List and manage the agents on the mesh", "peer", runPeer, []leaf{
-		{"list [flags]", "List agents (the default)"}, {"describe NAME_OR_ID [flags]", "Show one agent"}, {"whoami [flags]", "Show this agent (its Codex thread or tmux pane)"},
+		{"list [flags]", "List agents (the default)"}, {"describe NAME_OR_ID [flags]", "Show one agent"}, {"whoami [flags]", "Show this agent (its Codex thread, tmux pane or rex block)"},
 		{"restart NAME_OR_ID [flags]", "Restart and resume an agent"}, {"doctor NAME_OR_ID [flags]", "Diagnose an agent"}, {"rehook NAME_OR_ID | --stale [flags]", "Repair inbound delivery; --stale: every hook on an older binary"},
 		{"register [flags]", "Register an agent"}, {"unregister NAME_OR_ID", "Retire an agent"}, {"prune [flags]", "Remove offline agents"},
 		{"claim-role orchestrator [flags]", "Claim the orchestrator role"}, {"delivery push|pull [flags]", "Choose full messages or one-line nudges"},
@@ -184,7 +183,7 @@ func peersCommand() *cobra.Command {
 }
 
 func inboxCmd() *cobra.Command {
-	cmd := leafCmd("inbox [--peer NAME|--human] [flags]", "Your mail: this agent's (its Codex thread or tmux pane), or yours at a plain terminal", "inbox", runInboxCommand)
+	cmd := leafCmd("inbox [--peer NAME|--human] [flags]", "Your mail: this agent's (its Codex thread, tmux pane or rex block), or yours at a plain terminal", "inbox", runInboxCommand)
 	cmd.AddCommand(
 		leafCmd("read ID [--peek] [--json]", "Show one message and mark it read", "inbox read", prefixed(runInboxCommand, "read")),
 		leafCmd("wait ID [--timeout S]", "Block for the reply to a send that expects one", "peer wait", prefixed(runPeer, "wait")),
@@ -277,7 +276,7 @@ type mailbox struct{ id, name string }
 func (m mailbox) human() bool { return m.id == "" }
 
 // mailOwner picks the mailbox: --human, --peer NAME, the identity
-// REPOWIRE_PEER_ID claims, else the agent registered to this tmux pane. A
+// REPOWIRE_PEER_ID claims, else this Codex thread's peer, else the agent registered to this tmux pane or rex block. A
 // person's terminal (no pane, or a pane the daemon answers 404 for) is the
 // human, said on stderr inside tmux. An agent runtime whose identity does not
 // resolve, and any failure to look the pane up, stops the command instead, so
@@ -301,31 +300,39 @@ func mailOwner(c *client, argv []string) (mailbox, []string, error) {
 	if id := os.Getenv("REPOWIRE_PEER_ID"); id != "" {
 		return mailbox{id: id, name: id}, rest, nil
 	}
+	// A Codex thread comes before the place, as for the sender identity: a
+	// pane or rex block it inherited may be another agent's (#1491 review).
+	if id, err := codexThreadPeer(c); err != nil {
+		return mailbox{}, nil, err
+	} else if id != "" {
+		return mailbox{id: id, name: id}, rest, nil
+	}
 	refuse := func(why string) (mailbox, []string, error) {
 		return mailbox{}, nil, fmt.Errorf("%s, and this is an agent runtime (%s): pass --peer NAME, or --human to act as the human", why, agentMarker())
 	}
-	pane := os.Getenv("TMUX_PANE")
+	place := callerPlace()
+	pane := place.ID
 	if pane == "" {
 		if agentMarker() != "" {
-			return refuse("no tmux pane or REPOWIRE_PEER_ID names this agent")
+			return refuse("no tmux pane, rex block or REPOWIRE_PEER_ID names this agent")
 		}
 		return mailbox{}, rest, nil
 	}
-	peer, err := c.request(http.MethodGet, proto.PaneLookupPath(pane), nil)
+	peer, err := c.request(http.MethodGet, place.LookupPath(), nil)
 	var de *daemonError
 	if errors.As(err, &de) && de.status == http.StatusNotFound {
 		if agentMarker() != "" {
-			return refuse("no agent is registered to tmux pane " + pane)
+			return refuse("no agent is registered to place " + pane)
 		}
-		fmt.Fprintf(os.Stderr, "repowire: no agent is registered to tmux pane %s; acting as you (human)\n", pane)
+		fmt.Fprintf(os.Stderr, "repowire: no agent is registered to place %s; acting as you (human)\n", pane)
 		return mailbox{}, rest, nil
 	}
 	if err != nil {
-		return mailbox{}, nil, fmt.Errorf("could not tell which agent tmux pane %s is: %w (pass --peer NAME or --human)", pane, err)
+		return mailbox{}, nil, fmt.Errorf("could not tell which agent place %s is: %w (pass --peer NAME or --human)", pane, err)
 	}
 	id := first(stringValue(peer, "peer_id"), stringValue(peer, "display_name"), stringValue(peer, "name"))
 	if id == "" {
-		return mailbox{}, nil, fmt.Errorf("the daemon named no agent for tmux pane %s (pass --peer NAME or --human)", pane)
+		return mailbox{}, nil, fmt.Errorf("the daemon named no agent for place %s (pass --peer NAME or --human)", pane)
 	}
 	return mailbox{id: id, name: first(stringValue(peer, "display_name"), stringValue(peer, "name"), id)}, rest, nil
 }

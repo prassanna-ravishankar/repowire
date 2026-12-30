@@ -8,7 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strconv"
+	"sync/atomic"
 	"testing"
 
 	clienthooks "github.com/repowire/repowire/daemon-go/hooks"
@@ -51,6 +51,8 @@ func (r *fakeSpawnRegistry) ResolvePeerStrict(identifier string, circle *string)
 func (r *fakeSpawnRegistry) AllocateAndRegister(_ context.Context, _ peer.AllocateParams) (proto.PeerID, proto.DisplayName, error) {
 	return r.allocID, r.allocName, nil
 }
+
+func (r *fakeSpawnRegistry) GetAllPeers() []*proto.Peer { return r.peers }
 
 func (r *fakeSpawnRegistry) GetPeer(id proto.PeerID) (*proto.Peer, bool) {
 	for _, p := range r.peers {
@@ -98,7 +100,9 @@ type fakeTmux struct {
 	spawnConfig service.SpawnConfig
 	killed      []string
 	killOK      bool
-	evidence    map[string]*service.TmuxPaneEvidence
+	evidence    map[string]*service.PlaceEvidence
+	unanswered  error        // Probe's answer when set
+	probes      atomic.Int32 // Probe calls
 }
 
 func (f *fakeTmux) Kind() string { return "tmux" }
@@ -114,9 +118,17 @@ func (f *fakeTmux) Stop(paneID string) bool {
 	f.killed = append(f.killed, paneID)
 	return f.killOK
 }
-func (f *fakeTmux) Probe(paneID string) *service.TmuxPaneEvidence { return f.evidence[paneID] }
 
-func newHermeticSpawnService(t *testing.T, tmux *fakeTmux, own service.PaneOwnership, commands map[proto.AgentType]string, allowedPaths []string) *service.SpawnService {
+// Probe is the evidence for place, or unanswered when set: tmux gave no answer.
+func (f *fakeTmux) Probe(place proto.Pane) (*service.PlaceEvidence, error) {
+	f.probes.Add(1)
+	if f.unanswered != nil {
+		return nil, f.unanswered
+	}
+	return f.evidence[place.ID], nil
+}
+
+func newHermeticSpawnService(t *testing.T, tmux service.Container, own service.PaneOwnership, commands map[proto.AgentType]string, allowedPaths []string) *service.SpawnService {
 	t.Helper()
 	bin := t.TempDir()
 	for _, name := range []string{"claude", "codex"} {
@@ -131,6 +143,12 @@ func newHermeticSpawnService(t *testing.T, tmux *fakeTmux, own service.PaneOwner
 // service.SpawnService uses an in-memory PaneOwnership (REPOWIRE_CONFIG_DIR sandboxed to a
 // temp dir so the on-disk JSON never touches the real ~/.repowire).
 func newSpawnTestHub(t *testing.T, reg *fakeSpawnRegistry, tmux *fakeTmux) (*httptest.Server, *service.SpawnService) {
+	t.Helper()
+	return newSpawnTestHubOn(t, reg, tmux)
+}
+
+// newSpawnTestHubOn is newSpawnTestHub over any container.
+func newSpawnTestHubOn(t *testing.T, reg *fakeSpawnRegistry, tmux service.Container) (*httptest.Server, *service.SpawnService) {
 	t.Helper()
 	t.Setenv("REPOWIRE_CONFIG_DIR", t.TempDir())
 	t.Setenv("REPOWIRE_CACHE_DIR", t.TempDir())
@@ -167,9 +185,9 @@ func TestWindowBoundarySpawnUsesSourcePaneEvidence(t *testing.T) {
 	root, pane := t.TempDir(), "%12"
 	tmux := &fakeTmux{
 		spawnResult: service.SpawnResult{DisplayName: "worker", TmuxSession: "mesh:work", PaneID: "%13"},
-		evidence: map[string]*service.TmuxPaneEvidence{
-			pane: {PaneID: pane, SessionName: "mesh", WindowID: "@7", TmuxSession: "mesh:work", CurrentPath: root},
-			"@7": {PaneID: pane, SessionName: "mesh", WindowID: "@7", TmuxSession: "mesh:work", CurrentPath: root},
+		evidence: map[string]*service.PlaceEvidence{
+			pane: {PlaceID: pane, SessionName: "mesh", WindowID: "@7", Label: "mesh:work", CurrentPath: root},
+			"@7": {PlaceID: pane, SessionName: "mesh", WindowID: "@7", Label: "mesh:work", CurrentPath: root},
 		},
 	}
 	own := service.NewFileOwnership("test-host", tmux.Probe)
@@ -219,6 +237,7 @@ func TestKillPeerSpawnedPaneKillsAndUnregisters(t *testing.T) {
 		Circle:      "default",
 		Role:        proto.RoleAgent,
 		PaneID:      &pane,
+		TmuxSocket:  daemonSocket(),
 		TmuxSession: strp("default:proj"),
 	}
 	reg := &fakeSpawnRegistry{peers: []*proto.Peer{p}}
@@ -226,7 +245,7 @@ func TestKillPeerSpawnedPaneKillsAndUnregisters(t *testing.T) {
 	srv, svc := newSpawnTestHub(t, reg, tmux)
 
 	// Mark the pane as daemon-spawned this life — the strongest destructive proof.
-	svc.Ownership().MarkSpawned(pane)
+	svc.Ownership().MarkSpawned(service.LocalPane(pane), 0)
 
 	resp := postSpawnJSON(t, srv, "/kill-peer", KillPeerRequest{PeerIdentifier: string(p.PeerID)})
 	defer resp.Body.Close()
@@ -491,7 +510,7 @@ func TestSpawnClaudeCodeIsPendingHook(t *testing.T) {
 	if out.PeerID != nil {
 		t.Fatalf("peer_id = %v, want nil (hook self-registers)", *out.PeerID)
 	}
-	if !svc.Ownership().IsSpawned(pane) {
+	if !svc.Ownership().IsSpawned(service.LocalPane(pane)) {
 		t.Fatalf("pane %s not marked spawned after /spawn", pane)
 	}
 }
@@ -513,10 +532,12 @@ func TestSpawnRejectsDoubleSelector(t *testing.T) {
 // writeSpawnTestPaneMeta writes a ws-hook meta.json for a pane directly.
 func writeSpawnTestPaneMeta(t *testing.T, paneID string, meta map[string]any) {
 	t.Helper()
-	metaPath := clienthooks.WSHookMetaPath(paneID)
+	pane := service.LocalPane(paneID)
+	metaPath := clienthooks.WSHookMetaPath(pane)
 	if err := os.MkdirAll(filepath.Dir(metaPath), 0o755); err != nil {
 		t.Fatalf("mkdir pane logs: %v", err)
 	}
+	meta["tmux_socket"], meta["pane_id"] = pane.Socket, pane.ID // as a hook writes it (#1399)
 	raw, _ := json.Marshal(meta)
 	if err := os.WriteFile(metaPath, raw, 0o644); err != nil {
 		t.Fatalf("write meta: %v", err)
@@ -531,7 +552,7 @@ func TestDestructivePaneProof_VerifiedByPaneMetadata(t *testing.T) {
 	t.Setenv("REPOWIRE_CONFIG_DIR", t.TempDir())
 
 	pane, occupant := "%77", startOccupant(t)
-	tmux := &fakeTmux{killOK: true, evidence: map[string]*service.TmuxPaneEvidence{pane: {PaneID: pane, TmuxSession: "sess", PanePID: strconv.Itoa(occupant)}}}
+	tmux := &fakeTmux{killOK: true, evidence: map[string]*service.PlaceEvidence{pane: {PlaceID: pane, Label: "sess", RootPID: occupant}}}
 	own := service.NewFileOwnership("test-host", tmux.Probe)
 	svc := newHermeticSpawnService(t, tmux, own,
 		map[proto.AgentType]string{proto.AgentClaudeCode: "claude"}, []string{t.TempDir()})
@@ -539,7 +560,7 @@ func TestDestructivePaneProof_VerifiedByPaneMetadata(t *testing.T) {
 	h.WithSpawn(svc, nil, service.NewAskTracker(0), "test-host", proto.CircleBoundarySession)
 
 	id := proto.PeerID("repow-ops-abc123")
-	p := &proto.Peer{PeerID: id, PaneID: &pane}
+	p := &proto.Peer{PeerID: id, PaneID: &pane, TmuxSocket: daemonSocket()}
 
 	writeSpawnTestPaneMeta(t, pane, map[string]any{"peer_id": string(id), "agent_pid": occupant})
 	if proof := h.spawn.svc.DestructivePaneProof(h.spawn.proc, p); !proof.OK || proof.Mode != "verified_pane_metadata" {

@@ -41,6 +41,9 @@ export interface Peer {
   ephemeral?: boolean;
   addressable?: boolean;
   addressable_reason?: string;
+  /** When a new ws-hook was started for the agent that has not connected for
+   *  over 30 s: the older hook still holds its socket (#1399). Absent otherwise. */
+  handover_pending_since?: string;
   metadata?: {
     branch?: string;
     agent_nickname?: string;

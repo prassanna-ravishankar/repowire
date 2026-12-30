@@ -103,6 +103,13 @@ function str(value: unknown): string {
 	return typeof value === "string" ? value : "";
 }
 
+// observesBody says whether observeRegistration reads a request's body: only
+// an app's push device registration. The Tenant keeps no other tunnelled
+// body once it is sent.
+export function observesBody(method: string, path: string): boolean {
+	return method === "POST" && path === "/push/devices";
+}
+
 // observeRegistration follows the app's device registry through the tunnel.
 // An accepted POST /push/devices opens a possession challenge (it never binds
 // by itself); an accepted DELETE /push/devices/{token} unbinds the token if
@@ -113,7 +120,7 @@ export async function observeRegistration(env: PushEnv, req: { method: string; p
 	if (req.method === "DELETE" && req.path.startsWith("/push/devices/")) {
 		return unbind(env.RELAY_DB, normalToken(req.path.slice("/push/devices/".length)), tenant);
 	}
-	if (req.method !== "POST" || req.path !== "/push/devices") return;
+	if (!observesBody(req.method, req.path)) return;
 	let reg: { token?: unknown; environment?: unknown };
 	try {
 		reg = JSON.parse(new TextDecoder().decode(req.body));

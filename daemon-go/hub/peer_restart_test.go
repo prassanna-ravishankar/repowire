@@ -3,6 +3,7 @@ package hub
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
 	"net/http"
@@ -18,6 +19,7 @@ import (
 	"github.com/repowire/repowire/daemon-go/internal/statetest"
 	"github.com/repowire/repowire/daemon-go/peer"
 	"github.com/repowire/repowire/daemon-go/proto"
+	"github.com/repowire/repowire/daemon-go/rexcmd"
 	"github.com/repowire/repowire/daemon-go/service"
 	"github.com/repowire/repowire/daemon-go/state"
 )
@@ -26,7 +28,11 @@ import (
 // the pane it reserved, the command it was handed, and every signal and kill.
 type fakeRuntime struct {
 	mu         sync.Mutex
-	evidence   map[string]*service.TmuxPaneEvidence
+	evidence   map[string]*service.PlaceEvidence
+	unreadable error // set: its place gave no conclusive answer
+	silentStop bool  // set: tmux stops answering once a place is stopped
+	answers    int   // set: tmux stops answering after this many probes
+	probes     int   // Probe calls
 	nextPane   string
 	created    []service.SpawnConfig
 	launched   []service.SpawnConfig
@@ -40,6 +46,7 @@ type fakeRuntime struct {
 	dieAfter   time.Duration // >0: the runtime exits this long after SIGTERM
 	onTerm     func(pid int)
 	onLaunch   func(cfg service.SpawnConfig)
+	onReserve  func()
 }
 
 func (f *fakeRuntime) Kind() string { return "tmux" }
@@ -59,7 +66,10 @@ func (f *fakeRuntime) Reserve(cfg service.SpawnConfig) (service.PanePlacement, e
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.created = append(f.created, cfg)
-	f.evidence[f.nextPane] = &service.TmuxPaneEvidence{PaneID: f.nextPane, SessionName: "mesh", WindowID: "@3", WindowPanes: 2, TmuxSession: "mesh:work", PanePID: "900"}
+	if f.onReserve != nil {
+		f.onReserve()
+	}
+	f.evidence[f.nextPane] = &service.PlaceEvidence{PlaceID: f.nextPane, SessionName: "mesh", WindowID: "@3", Label: "mesh:work", RootPID: 900}
 	return service.PanePlacement{PaneID: f.nextPane, TmuxSession: "mesh:work", DisplayName: "proj"}, nil
 }
 
@@ -68,13 +78,32 @@ func (f *fakeRuntime) Stop(paneID string) bool {
 	defer f.mu.Unlock()
 	f.killed = append(f.killed, paneID)
 	delete(f.evidence, paneID)
+	if f.silentStop {
+		f.unreadable = errors.New("tmux did not answer: signal: killed")
+	}
 	return true
 }
 
-func (f *fakeRuntime) Probe(paneID string) *service.TmuxPaneEvidence {
+// Probe is the evidence for place, or unreadable when set: tmux gave no
+// answer.
+func (f *fakeRuntime) Probe(place proto.Pane) (*service.PlaceEvidence, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.evidence[paneID]
+	f.probes++
+	if f.unreadable != nil {
+		return nil, f.unreadable
+	}
+	if f.answers > 0 && f.probes > f.answers {
+		return nil, errors.New("tmux stopped answering: signal: killed")
+	}
+	return f.evidence[place.ID], nil
+}
+
+// has reports whether the fake holds place id, without counting a probe.
+func (f *fakeRuntime) has(id string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.evidence[id] != nil
 }
 
 func (f *fakeRuntime) Args(pid int) ([]string, bool) {
@@ -213,7 +242,7 @@ func newRestartFixture(t *testing.T, commands map[proto.AgentType]string) *resta
 
 	project := service.NormPath(t.TempDir())
 	rt := &fakeRuntime{
-		evidence: map[string]*service.TmuxPaneEvidence{restartOldPane: {PaneID: restartOldPane, SessionName: "mesh", WindowID: "@3", WindowPanes: 1, TmuxSession: "mesh:work", CurrentPath: project, PanePID: "100"}},
+		evidence: map[string]*service.PlaceEvidence{restartOldPane: {PlaceID: restartOldPane, SessionName: "mesh", WindowID: "@3", Label: "mesh:work", CurrentPath: project, RootPID: 100}},
 		nextPane: "%11",
 		alive:    map[int]bool{101: true},
 		args:     map[int]string{101: "claude --dangerously-skip-permissions"},
@@ -228,13 +257,13 @@ func newRestartFixture(t *testing.T, commands map[proto.AgentType]string) *resta
 	}
 	svc := service.NewSpawnService(rt, own, commands, []string{t.TempDir()}).
 		WithRuntimeConfig(nil, map[string]string{"PATH": bin, "SECRET_TOKEN": "s3cr3t"})
-	own.MarkSpawned(restartOldPane)
+	own.MarkSpawned(service.LocalPane(restartOldPane), 0)
 
 	pane, pid := restartOldPane, 101
 	p := &proto.Peer{
 		PeerID: "repow-mesh-old", DisplayName: "proj", Path: project, Machine: "test-host",
 		Backend: proto.AgentClaudeCode, Circle: "mesh", Status: proto.StatusOnline, Role: proto.RoleAgent,
-		PaneID: &pane, AgentPID: &pid, Metadata: map[string]any{"hook_session_id": "5e1f0c2a-0000-4000-8000-000000000001", "hook_version": float64(proto.CurrentHookVersion)},
+		PaneID: &pane, TmuxSocket: daemonSocket(), AgentPID: &pid, Metadata: map[string]any{"hook_session_id": "5e1f0c2a-0000-4000-8000-000000000001", "hook_version": float64(proto.CurrentHookVersion)},
 	}
 	reg := &restartRegistry{fakeSpawnRegistry: fakeSpawnRegistry{peers: []*proto.Peer{p}}}
 	f := &restartFixture{rt: rt, reg: reg, peer: p, project: project, home: home, bin: bin, notes: make(chan service.NotifyParams, 4)}
@@ -243,7 +272,7 @@ func newRestartFixture(t *testing.T, commands map[proto.AgentType]string) *resta
 		newPane := cfg.Reserved.PaneID
 		reg.register(&proto.Peer{
 			PeerID: *cfg.PeerID, DisplayName: "proj", Path: cfg.Path, Backend: cfg.Backend, Circle: cfg.Circle,
-			Status: proto.StatusOnline, Role: proto.RoleAgent, PaneID: &newPane, Metadata: map[string]any{"hook_session_id": "5e1f0c2a-0000-4000-8000-000000000001"},
+			Status: proto.StatusOnline, Role: proto.RoleAgent, PaneID: &newPane, TmuxSocket: daemonSocket(), Metadata: map[string]any{"hook_session_id": "5e1f0c2a-0000-4000-8000-000000000001"},
 		})
 	}
 	h := &Hub{}
@@ -427,7 +456,7 @@ func TestRestartWaitTimeoutLeavesOldRuntimeAndRelaunchesNothing(t *testing.T) {
 	if !slices.Equal(f.rt.killed, []string{"%11"}) {
 		t.Fatalf("killed = %v, want only the reserved pane", f.rt.killed)
 	}
-	if lk := out.Failed.LastKnown; lk.PIDAlive == nil || !*lk.PIDAlive || !lk.OldPaneExists || lk.NewPaneExists {
+	if lk := out.Failed.LastKnown; lk.PIDAlive == nil || !*lk.PIDAlive || lk.OldPaneExists == nil || !*lk.OldPaneExists || lk.NewPaneExists == nil || *lk.NewPaneExists {
 		t.Fatalf("last_known = %+v", lk)
 	}
 }
@@ -443,7 +472,7 @@ func TestRestartRegisterTimeoutIsNotAManualRelaunch(t *testing.T) {
 	if out.Failed == nil || out.Failed.Stage != restartStageRegister || out.Failed.Reason != "registration_timeout" || out.NeedsManualRelaunch {
 		t.Fatalf("failed = %+v manual=%v", out.Failed, out.NeedsManualRelaunch)
 	}
-	if out.WouldRun.Command == "" || out.WouldRun.CWD != f.project || !out.Failed.LastKnown.NewPaneExists {
+	if out.WouldRun.Command == "" || out.WouldRun.CWD != f.project || out.Failed.LastKnown.NewPaneExists == nil || !*out.Failed.LastKnown.NewPaneExists {
 		t.Fatalf("failure must carry the exact command and evidence: %+v", out)
 	}
 	if len(f.launchedCommands()) != 1 {
@@ -453,7 +482,7 @@ func TestRestartRegisterTimeoutIsNotAManualRelaunch(t *testing.T) {
 
 func TestRestartRefusesUnprovenLivePane(t *testing.T) {
 	f := newRestartFixture(t, map[proto.AgentType]string{proto.AgentClaudeCode: "claude"})
-	f.h.spawn.svc.Ownership().Forget(restartOldPane)
+	f.h.spawn.svc.Ownership().Forget(service.LocalPane(restartOldPane))
 
 	out := f.restart(t, RestartPeerRequest{})
 
@@ -489,6 +518,11 @@ func TestRestartBestGuessesMissingFields(t *testing.T) {
 	}
 	if f.rt.created[0].SameWindow || len(f.rt.terminated) != 0 {
 		t.Fatalf("an offline peer with no pane has nothing to stop or split: %+v term=%v", f.rt.created[0], f.rt.terminated)
+	}
+	// With no old place to go beside, it relaunches in the plug it ran in
+	// (its pane %10: tmux), whatever daemon.container says (#1557 review).
+	if f.rt.created[0].Container != "tmux" {
+		t.Fatalf("relaunched in container %q, want the peer's own tmux", f.rt.created[0].Container)
 	}
 }
 
@@ -1018,14 +1052,14 @@ func TestRestartCancelAfterSignalKeepsTheWindowAndReportsTheEndState(t *testing.
 	if out.Failed == nil || out.Failed.Stage != restartStageWait || out.Failed.Reason != "cancelled" || !out.NeedsManualRelaunch || !out.CancelRequested {
 		t.Fatalf("result = %+v manual=%v", out.Failed, out.NeedsManualRelaunch)
 	}
-	if f.rt.Probe("%11") == nil || slices.Contains(f.rt.killed, "%11") {
+	if !f.rt.has("%11") || slices.Contains(f.rt.killed, "%11") {
 		t.Fatalf("the reserved pane must survive as the window's shell; killed=%v", f.rt.killed)
 	}
 	lk := out.Failed.LastKnown
-	if lk.PIDAlive == nil || *lk.PIDAlive != f.rt.Alive(101) || lk.OldPaneExists != (f.rt.Probe(restartOldPane) != nil) || !lk.NewPaneExists {
+	if lk.PIDAlive == nil || *lk.PIDAlive != f.rt.Alive(101) || lk.OldPaneExists == nil || *lk.OldPaneExists != (f.rt.has(restartOldPane)) || lk.NewPaneExists == nil || !*lk.NewPaneExists {
 		t.Fatalf("last_known %+v does not match the end state (pid alive=%v)", lk, f.rt.Alive(101))
 	}
-	if *lk.PIDAlive || lk.OldPaneExists {
+	if *lk.PIDAlive || *lk.OldPaneExists {
 		t.Fatalf("the old runtime had exited: %+v", lk)
 	}
 	if _, fenced := f.h.restartFencedOffline(f.peer.PeerID, restartOldPane, 101); !fenced {
@@ -1129,5 +1163,235 @@ func TestRestartClosesTheBridgeSocketOnlyAfterLaunch(t *testing.T) {
 	}
 	if !connectedAtLaunch || tr.IsConnected(f.peer.PeerID) {
 		t.Fatalf("bridge socket connected at launch=%v after=%v; want open through exit, closed after launch", connectedAtLaunch, tr.IsConnected(f.peer.PeerID))
+	}
+}
+
+// rexRestartFixture is newRestartFixture with the peer in a rex block the
+// daemon spawned, answered by a fake rex: writeWho sets the server's start.
+func rexRestartFixture(t *testing.T, commands map[proto.AgentType]string, backend proto.AgentType) (f *restartFixture, calls string, writeWho func(string)) {
+	t.Helper()
+	f = newRestartFixture(t, commands)
+	const block, server = "block:01a27fb9-8a0b-7afc-9340-08e7336abbac", "unix:///run/rex/test-restart.sock"
+	dir := t.TempDir()
+	view, _ := os.ReadFile("../rexcmd/testdata/session.json")
+	proc, _ := os.ReadFile("../rexcmd/testdata/process.json")
+	who := filepath.Join(dir, "who.json")
+	writeWho = func(started string) {
+		if err := os.WriteFile(who, []byte(`{"endpoint":"`+server+`","started_at":"`+started+`"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeWho("2026-12-17T00:28:32Z")
+	for name, body := range map[string][]byte{"view.json": view, "proc.json": proc} {
+		if err := os.WriteFile(filepath.Join(dir, name), body, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	script := "#!/bin/sh\nd=" + dir + "\necho \"$*\" >> $d/calls.log\nfor a in \"$@\"; do case \"$a\" in\n whoami) cat $d/who.json; exit 0;;\n inspect) cat $d/view.json; exit 0;;\n process) cat $d/proc.json; exit 0;;\n block.close) exit 0;;\nesac; done\nexit 2\n"
+	if err := os.WriteFile(filepath.Join(dir, "rex"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("REX_BIN_DIR", dir)
+	service.ResetRexServerAddress()
+	t.Cleanup(service.ResetRexServerAddress)
+	socket := service.RexServerAddress()
+	if socket != server {
+		t.Fatalf("rex server %q, want the fake's", socket)
+	}
+	pane := block
+	f.peer.PaneID, f.peer.TmuxSocket, f.peer.AgentPID, f.peer.Backend = &pane, &socket, nil, backend
+	spawnedUnder, err := rexcmd.Started("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.h.spawn.svc.Ownership().MarkSpawned(service.LocalPane(block), spawnedUnder)
+	return f, filepath.Join(dir, "calls.log"), writeWho
+}
+
+// A rex server restart between restart's proof and its close restores the
+// old block id with another process in it: restart re-reads the block's
+// server instance at the close and refuses, closing nothing (Codex review of
+// #1487, round 6). The proof's instance is the one the block was spawned in.
+func TestRestartDoesNotCloseARexBlockARestartedServerRestored(t *testing.T) {
+	const block, reserved = "block:01a27fb9-8a0b-7afc-9340-08e7336abbac", "block:02b38fc0-9b1c-7bfd-a451-19f8447bbcd0"
+	f, callsLog, writeWho := rexRestartFixture(t, nil, proto.AgentCodex)
+	f.writeCodexSession(t, "5e1f0c2a-0000-4000-8000-000000000001")
+	f.rt.nextPane = reserved
+	f.rt.onReserve = func() { writeWho("2026-12-17T03:00:00Z") } // rex restarts mid-restart
+
+	out := f.restart(t, RestartPeerRequest{})
+	f.rt.mu.Lock()
+	killed := append([]string(nil), f.rt.killed...)
+	f.rt.mu.Unlock()
+	calls, _ := os.ReadFile(callsLog)
+	// Neither the old block nor the abandoned reservation is closed: the
+	// old one's proof is from another instance, and the reservation carries
+	// none of its own here.
+	if out.Outcome == "restarted" || strings.Contains(string(calls), "block.close") || slices.Contains(killed, block) || slices.Contains(killed, reserved) {
+		t.Fatalf("restart closed a rex block without proof: outcome %q failed %+v, killed %v", out.Outcome, out.Failed, killed)
+	}
+	if out.Failed == nil || out.Failed.Reason != "kill_pane_failed" {
+		t.Fatalf("restart = %+v, want it refused at the close (kill_pane_failed)", out)
+	}
+}
+
+// A relaunch that could not register from a rex block (Claude switched to
+// channel mode since the peer spawned) is refused before the old runtime is
+// touched (Codex review of #1487, round 7).
+func TestRestartRefusesARelaunchThatCannotRegisterInRex(t *testing.T) {
+	channel := "claude --dangerously-load-development-channels " + service.ClaudeChannelServer
+	f, callsLog, _ := rexRestartFixture(t, map[proto.AgentType]string{proto.AgentClaudeCode: channel}, proto.AgentClaudeCode)
+	f.writeClaudeSession(t, "5e1f0c2a-0000-4000-8000-000000000001")
+	// The running agent: pid 101 in the block's process tree, launched in
+	// channel mode.
+	b, _, err := rexcmd.Inspect("", *f.peer.PaneID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid := 101
+	f.peer.AgentPID = &pid
+	f.rt.mu.Lock()
+	f.rt.paneRoot[101], f.rt.args[101] = b.RootPID, channel
+	f.rt.mu.Unlock()
+	out := f.restart(t, RestartPeerRequest{})
+	calls, _ := os.ReadFile(callsLog)
+	f.rt.mu.Lock()
+	created, killed := len(f.rt.created), len(f.rt.killed)
+	f.rt.mu.Unlock()
+	if out.Failed == nil || out.Failed.Reason != "rex_unsupported" || created != 0 || killed != 0 || strings.Contains(string(calls), "block.close") {
+		t.Fatalf("restart = %+v failed %+v (reserved %d, killed %d), want rex_unsupported before anything", out, out.Failed, created, killed)
+	}
+}
+
+// After a rex server restart rex restores a block under its id without the
+// agent (a Codex, or a Claude without rex's hook): the block holds a shell,
+// and the peer's proof is from the old instance. Restart relaunches the
+// agent in a new tab beside the block, stopping, closing and typing into
+// nothing; any sign the runtime may still run refuses as before (#1494).
+func TestRestartRelaunchesBesideARexBlockRestoredWithoutItsAgent(t *testing.T) {
+	const block, reserved = "block:01a27fb9-8a0b-7afc-9340-08e7336abbac", "block:02b38fc0-9b1c-7bfd-a451-19f8447bbcd0"
+	for _, tc := range []struct {
+		name       string
+		status     proto.PeerStatus
+		alive      bool
+		foreground string
+		want       bool
+	}{
+		{"restored without its agent", proto.StatusOffline, false, "-zsh", true},
+		{"peer still online", proto.StatusOnline, false, "-zsh", false},
+		{"agent pid alive", proto.StatusOffline, true, "-zsh", false},
+		// rex is resuming the agent in the block; its hook has not
+		// registered yet (Codex review of #1553).
+		{"agent resuming in the block", proto.StatusOffline, false, "claude", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, callsLog, writeWho := rexRestartFixture(t, nil, proto.AgentClaudeCode)
+			f.writeClaudeSession(t, "5e1f0c2a-0000-4000-8000-000000000001")
+			f.rt.nextPane = reserved
+			old, err := rexcmd.Started("")
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.h.spawn.svc.Ownership().Record(service.OwnershipRecord{PaneID: block, Path: f.project, Backend: string(proto.AgentClaudeCode),
+				Circle: "mesh", Role: string(proto.RoleAgent), TmuxSession: "mesh:work", Machine: "test-host", ServerEpoch: old})
+			writeWho("2026-12-17T03:00:00Z") // rex restarted and restored the block
+			proc := `{"child":{"pid":44306,"name":"login"},"foreground":{"pid":24276,"name":"` + tc.foreground + `","cwd":"/work/project"}}`
+			if err := os.WriteFile(filepath.Join(filepath.Dir(callsLog), "proc.json"), []byte(proc), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			pid := 101
+			f.peer.AgentPID, f.peer.Status = &pid, tc.status
+			f.rt.mu.Lock()
+			f.rt.alive[101] = tc.alive
+			f.rt.mu.Unlock()
+			f.h.spawn.transportPane = func(proto.PeerID) (string, bool) { return reserved, true }
+			// The relaunched agent's hook registers from its block on the rex server.
+			register := f.rt.onLaunch
+			f.rt.onLaunch = func(cfg service.SpawnConfig) {
+				register(cfg)
+				if p, ok := f.reg.GetPeer(*cfg.PeerID); ok {
+					socket := service.RexServerAddress()
+					p.TmuxSocket = &socket
+				}
+			}
+
+			out := f.restart(t, RestartPeerRequest{})
+			calls, _ := os.ReadFile(callsLog)
+			f.rt.mu.Lock()
+			killed, terminated := append([]string(nil), f.rt.killed...), len(f.rt.terminated)
+			f.rt.mu.Unlock()
+			if strings.Contains(string(calls), "block.close") || slices.Contains(killed, block) || terminated != 0 {
+				t.Fatalf("restart touched the restored block: killed %v, terminated %d", killed, terminated)
+			}
+			if got := out.Outcome == restartOutcomeRestarted; got != tc.want {
+				t.Fatalf("outcome %q failed %+v, want restarted=%v", out.Outcome, out.Failed, tc.want)
+			}
+			if tc.want && out.NewPaneID != reserved {
+				t.Fatalf("relaunched in %q, want a new tab %q", out.NewPaneID, reserved)
+			}
+		})
+	}
+}
+
+// Restart beside a rex block restored without its agent keeps the spawn
+// profile when the old-instance record is the peer's by identity (its block,
+// backend and runtime session), though the record no longer proves the
+// block; a record with no session to match says it relaunched without it
+// (#1555).
+func TestRestartBesideARestoredRexBlockKeepsTheProfile(t *testing.T) {
+	const block, reserved = "block:01a27fb9-8a0b-7afc-9340-08e7336abbac", "block:02b38fc0-9b1c-7bfd-a451-19f8447bbcd0"
+	for _, tc := range []struct {
+		name    string
+		session string
+		kept    bool
+	}{
+		{"the peer's record", "5e1f0c2a-0000-4000-8000-000000000001", true},
+		{"a record from before sessions", "", false},
+		{"another conversation's record", "5e1f0c2a-0000-4000-8000-000000000002", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, callsLog, writeWho := rexRestartFixture(t, map[proto.AgentType]string{proto.AgentClaudeCode: "claude"}, proto.AgentClaudeCode)
+			f.h.spawn.svc.WithRuntimeConfig(map[proto.AgentType]map[string][]string{proto.AgentClaudeCode: {"deep": {"--model", "opus"}}}, map[string]string{"PATH": f.bin})
+			f.writeClaudeSession(t, "5e1f0c2a-0000-4000-8000-000000000001")
+			f.rt.nextPane = reserved
+			old, err := rexcmd.Started("")
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.h.spawn.svc.Ownership().Record(service.OwnershipRecord{PaneID: block, Path: f.project, Backend: string(proto.AgentClaudeCode),
+				Circle: "mesh", Role: string(proto.RoleAgent), TmuxSession: "mesh:work", Machine: "test-host", ServerEpoch: old,
+				Profile: "deep", RuntimeSession: tc.session})
+			writeWho("2026-12-17T03:00:00Z")
+			proc := `{"child":{"pid":44306,"name":"login"},"foreground":{"pid":24276,"name":"-zsh","cwd":"/work/project"}}`
+			if err := os.WriteFile(filepath.Join(filepath.Dir(callsLog), "proc.json"), []byte(proc), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			pid := 101
+			f.peer.AgentPID, f.peer.Status = &pid, proto.StatusOffline
+			f.rt.mu.Lock()
+			f.rt.alive[101] = false
+			f.rt.mu.Unlock()
+			f.h.spawn.transportPane = func(proto.PeerID) (string, bool) { return reserved, true }
+			register := f.rt.onLaunch
+			f.rt.onLaunch = func(cfg service.SpawnConfig) {
+				register(cfg)
+				if p, ok := f.reg.GetPeer(*cfg.PeerID); ok {
+					socket := service.RexServerAddress()
+					p.TmuxSocket = &socket
+				}
+			}
+
+			out := f.restart(t, RestartPeerRequest{})
+			if out.Outcome != restartOutcomeRestarted {
+				t.Fatalf("outcome %q failed %+v", out.Outcome, out.Failed)
+			}
+			got := f.launchedCommands()
+			if len(got) != 1 || strings.Contains(got[0], "--model opus") != tc.kept {
+				t.Fatalf("launched %q, want the profile kept=%v", got, tc.kept)
+			}
+			if said := slices.Contains(out.Defaulted, "profile"); said == tc.kept {
+				t.Fatalf("defaulted %v, want profile said=%v", out.Defaulted, !tc.kept)
+			}
+		})
 	}
 }

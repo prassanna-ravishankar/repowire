@@ -21,9 +21,10 @@ package hub
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
-	"os"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -44,6 +45,7 @@ type spawnRegistry interface {
 	AllocateAndRegister(ctx context.Context, p peer.AllocateParams) (proto.PeerID, proto.DisplayName, error)
 	GetPeer(id proto.PeerID) (*proto.Peer, bool)
 	GetPeerByPane(pane proto.Pane) (*proto.Peer, bool)
+	GetAllPeers() []*proto.Peer
 	UnregisterPeer(ctx context.Context, identifier string, circle *string) (bool, error)
 	ClosePeer(ctx context.Context, id proto.PeerID, reason string) (int, error)
 	MarkOffline(ctx context.Context, id proto.PeerID, terminal bool) (int, error)
@@ -100,7 +102,6 @@ func (h *Hub) registerSpawnRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /peers/{name}/restart", h.requireAuth(h.handleRestartPeer))
 	mux.HandleFunc("GET /peers/{name}/restart", h.requireAuth(h.handleRestartStatus))
 	mux.HandleFunc("DELETE /peers/{name}/restart", h.requireAuth(h.handleRestartCancel))
-	h.registerPaneViewRoutes(mux)
 	mux.HandleFunc("POST /peers/{name}/fork-backend", h.requireAuth(h.handleForkBackend))
 	mux.HandleFunc("POST /peers/{name}/rehook", h.requireAuth(h.handleRehookPeer))
 	mux.HandleFunc("POST /peers/rehook", h.requireAuth(h.handleRehookStale))
@@ -132,6 +133,16 @@ type SpawnConfigResponse struct {
 	// here, else the circle most of this machine's live agents are in; ""
 	// when there is none, and the surface asks.
 	DefaultCircle string `json:"default_circle"`
+	// SessionAdoption are the backends whose spawn takes session_id, to
+	// adopt an existing conversation (#1197). A daemon that predates it
+	// omits the field, and would ignore session_id: a client checks here
+	// first, so its opening message never goes to a new conversation.
+	SessionAdoption []proto.AgentType `json:"session_adoption"`
+	// Container is daemon.container, where a spawn goes by default;
+	// Containers are those a spawn's container may name (#1557). A daemon
+	// that predates the choice omits both, and would ignore container.
+	Container  string   `json:"container"`
+	Containers []string `json:"containers"`
 }
 
 func (h *Hub) handleSpawnConfig(w http.ResponseWriter, r *http.Request) {
@@ -152,12 +163,23 @@ func (h *Hub) handleSpawnConfig(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, SpawnConfigResponse{
 		Enabled:         svc.Enabled(),
 		CircleBoundary:  h.spawn.boundary,
+		Container:       h.spawn.svc.Container().Kind(),
+		Containers:      service.Containers,
 		Commands:        commands,
 		Profiles:        spawnProfiles(svc.Profiles()),
 		AllowedCommands: allowed,
 		AllowedPaths:    svc.AllowedPaths(),
 		DefaultCircle:   h.defaultSpawnCircle(),
+		SessionAdoption: h.sessionAdoption(),
 	})
+}
+
+// sessionAdoption are the backends this daemon adopts a conversation for.
+func (h *Hub) sessionAdoption() []proto.AgentType {
+	if h.acp == nil {
+		return []proto.AgentType{}
+	}
+	return []proto.AgentType{proto.AgentAntigravity}
 }
 
 // defaultSpawnCircle is the circle a new agent here most likely belongs
@@ -218,9 +240,50 @@ type SpawnRequest struct {
 	Message    *string          `json:"message"`
 	Role       proto.PeerRole   `json:"role"`
 	SourcePane string           `json:"source_pane,omitempty"`
+	// Container places this spawn in "tmux" or "rex" instead of
+	// daemon.container, which it never changes (#1557). Empty: rex when the
+	// spawner sits in a proven rex block, else daemon.container.
+	Container string `json:"container,omitempty"`
+	// fork marks a backend fork: its SourcePane is the source peer's, not
+	// the caller's, so it is no evidence of where the caller sits.
+	fork bool
+	// briefFrom is who the opening message is delivered from, as briefSender
+	// checked it. FromPeer stays as sent: placement reads it.
+	briefFrom string
 	// FromPeer is the spawner's identity, used as the sender of the opening
 	// message once the new peer registers. Empty → the daemon's MCP identity.
 	FromPeer string `json:"from_peer,omitempty"`
+	// SessionID adopts a conversation the runtime already has, started
+	// outside the mesh, instead of opening a new one: ACP backends only
+	// (antigravity), in the conversation's own directory (#1197).
+	// A pointer, so a session_id given empty is told from one not given: an
+	// empty one is refused, never read as a fresh spawn.
+	SessionID *string `json:"session_id,omitempty"`
+}
+
+// UnmarshalJSON reads a session_id given as null as given empty, so the
+// spawn refuses it (invalid_session_id) rather than starting a fresh
+// conversation that would take the opening message (#1460).
+func (r *SpawnRequest) UnmarshalJSON(b []byte) error {
+	type plain SpawnRequest
+	if err := json.Unmarshal(b, (*plain)(r)); err != nil {
+		return err
+	}
+	r.SessionID = givenSessionID(b, r.SessionID)
+	return nil
+}
+
+// givenSessionID is id, or an empty id when body gives session_id as null:
+// a null is a value the caller sent, not a key left out.
+func givenSessionID(body []byte, id *string) *string {
+	var raw struct {
+		SessionID json.RawMessage `json:"session_id"`
+	}
+	if id != nil || json.Unmarshal(body, &raw) != nil || string(raw.SessionID) != "null" {
+		return id
+	}
+	empty := ""
+	return &empty
 }
 
 // SpawnResponse mirrors spawn.py SpawnResponse.
@@ -233,7 +296,9 @@ type SpawnResponse struct {
 	Warnings          []string `json:"warnings"`
 	// SeedState reports what happened to the opening message: "" when none was
 	// given, "awaiting_registration" while the daemon waits for the new peer to
-	// register before notifying it, "undeliverable" when it cannot be sent.
+	// register before notifying it, "delivered", "queued" when it waits in
+	// an ACP peer's inbox (behind any older mail there), or "undeliverable"
+	// when it cannot be sent.
 	SeedState string `json:"seed_state,omitempty"`
 }
 
@@ -279,6 +344,13 @@ func (h *Hub) spawnPeer(ctx context.Context, req SpawnRequest) (SpawnResponse, e
 	if req.Role == "" {
 		req.Role = proto.RoleAgent
 	}
+	if req.Message != nil && strings.TrimSpace(*req.Message) != "" {
+		from, err := h.briefSender(req.FromPeer)
+		if err != nil {
+			return SpawnResponse{}, err
+		}
+		req.briefFrom = from
+	}
 
 	// Single runtime selector (mirrors SpawnRequest._single_runtime_selector).
 	if req.Backend != nil && req.Command != nil {
@@ -315,6 +387,23 @@ func (h *Hub) spawnPeer(ctx context.Context, req SpawnRequest) (SpawnResponse, e
 		}}
 	}
 
+	if req.SessionID != nil && (*req.SessionID == "" || len(*req.SessionID) > 256 || strings.ContainsAny(*req.SessionID, "\x00\n\r")) {
+		return SpawnResponse{}, &service.SpawnError{Status: http.StatusUnprocessableEntity, Detail: map[string]any{
+			"error": "invalid_session_id", "hint": "session_id names the conversation to adopt; leave it out to start a new one.",
+		}}
+	}
+	if req.SessionID != nil && !acpBackend(backend) {
+		return SpawnResponse{}, &service.SpawnError{Status: http.StatusUnprocessableEntity, Detail: map[string]any{
+			"error": "session_id_unsupported", "backend": string(backend),
+			"hint": "session_id adopts an existing conversation, which only the antigravity backend supports; for the others, resume a session with `repowire session resume`.",
+		}}
+	}
+
+	container, cerr := h.spawnContainer(ctx, req, backend, boundary)
+	if cerr != nil {
+		return SpawnResponse{}, cerr
+	}
+
 	svc := h.spawn.svc
 	// Resolve command BEFORE spawn so a 422/403 surfaces without a pane.
 	command, err := svc.ResolveCommand(backend, req.Profile)
@@ -324,11 +413,22 @@ func (h *Hub) spawnPeer(ctx context.Context, req SpawnRequest) (SpawnResponse, e
 	if acpBackend(backend) {
 		return h.spawnACP(ctx, req, backend, command)
 	}
-	result, err := svc.Spawn(service.SpawnConfig{
-		Path: req.Path, Circle: req.Circle, TargetPane: req.SourcePane,
+	var result service.SpawnResult
+	// Only App Server Codex is claimed by the bridge's ambiguous scan;
+	// hooks-only Codex claims its hint by its own pane.
+	if backend == proto.AgentCodex && !svc.CodexOnHooks(nil) {
+		release, gerr := h.codexSpawns.enter(ctx, service.NormPath(req.Path), h.codexSpawnSettled)
+		if gerr != nil {
+			return SpawnResponse{}, gerr
+		}
+		defer func() { release(result.PaneID) }() // "" when the launch failed or panicked
+	}
+	result, err = svc.Spawn(service.SpawnConfig{
+		Path: req.Path, Circle: req.Circle, TargetPane: req.SourcePane, Container: container,
 		Backend: backend, Command: command, Message: req.Message, Role: req.Role, Profile: derefString(req.Profile),
 	})
 	if err != nil {
+		result = service.SpawnResult{}
 		return SpawnResponse{}, err
 	}
 
@@ -397,22 +497,28 @@ func (h *Hub) spawnPeer(ctx context.Context, req SpawnRequest) (SpawnResponse, e
 				"so ask/notify delivery queues until the peer drains it with `repowire peers asks` / `repowire peers deliveries`.")
 	}
 
-	if req.Message != nil && strings.TrimSpace(*req.Message) != "" {
-		switch {
-		case h.ask == nil || h.ask.delivery == nil || h.ask.reg == nil:
-			resp.SeedState = "undeliverable"
-			resp.Warnings = append(resp.Warnings, "opening message not delivered: delivery service unavailable")
-		case result.PaneID == "":
-			resp.SeedState = "undeliverable"
-			resp.Warnings = append(resp.Warnings, "opening message not delivered: spawn returned no pane to await")
-		default:
-			resp.SeedState = "awaiting_registration"
-			from := firstNonempty(req.FromPeer, mcpDefaultIdentity)
-			h.holdSpawnSeed(h.spawn.ctx, result.PaneID, result.DisplayName, backend, req.Path, from, *req.Message)
-		}
+	var warning string
+	if resp.SeedState, warning = h.holdOpeningMessage(result.PaneID, result.DisplayName, backend, req.Path, req.briefFrom, req.Message, true); warning != "" {
+		resp.Warnings = append(resp.Warnings, warning)
 	}
-
 	return resp, nil
+}
+
+// holdOpeningMessage holds message for the runtime launched on pane until it
+// registers there (holdSpawnSeed), and says how that went: seed state
+// "awaiting_registration", or "undeliverable" with a warning; "" when there
+// is no message. brief marks a spawn's opening message as its task.
+func (h *Hub) holdOpeningMessage(pane, name string, backend proto.AgentType, path, from string, message *string, brief bool) (state, warning string) {
+	switch {
+	case message == nil || strings.TrimSpace(*message) == "":
+		return "", ""
+	case h.ask == nil || h.ask.delivery == nil || h.ask.reg == nil:
+		return "undeliverable", "opening message not delivered: delivery service unavailable"
+	case pane == "":
+		return "undeliverable", "opening message not delivered: spawn returned no pane to await"
+	}
+	h.holdSpawnSeed(h.spawn.ctx, pane, name, backend, path, firstNonempty(from, mcpDefaultIdentity), *message, brief)
+	return "awaiting_registration", ""
 }
 
 // turnStateRegistry is the optional seam for seeding pending_first_turn after a
@@ -492,6 +598,12 @@ func (h *Hub) killPeer(ctx context.Context, req KillPeerRequest) (KillResponse, 
 		return KillResponse{}, err
 	}
 
+	release, busy := h.holdForClose(resolved.PeerID)
+	if busy != nil {
+		return KillResponse{}, &service.SpawnError{Status: http.StatusConflict, Detail: busy}
+	}
+	defer release()
+
 	// A plug that owns the peer outright stops it by peer; the operator close
 	// then applies as for every other backend.
 	if kind, err := h.stopOwnedPeer(ctx, resolved); err != nil {
@@ -503,15 +615,29 @@ func (h *Hub) killPeer(ctx context.Context, req KillPeerRequest) (KillResponse, 
 			"detail":    err.Error(),
 		}}
 	} else if kind != "" {
-		h.closeKilledPeer(ctx, resolved.PeerID)
+		if err := h.closeKilledPeer(ctx, resolved); err != nil {
+			return KillResponse{}, err
+		}
 		return KillResponse{OK: true, Container: kind}, nil
 	}
 
-	peerCopy := h.peerWithAdoptedOwnership(resolved)
-	stop := h.spawn.svc.StopProven(h.spawn.proc, peerCopy, "")
+	peerCopy, svc := h.adoptOwnership(resolved)
+	stop := svc.StopProven(h.spawn.proc, peerCopy, "")
+	if stop.Proof.Retryable {
+		// The place could not be read, so nothing is known about it: keep the
+		// peer and say so, rather than close an identity whose agent may run.
+		return KillResponse{}, &service.SpawnError{Status: http.StatusServiceUnavailable, Detail: map[string]any{
+			"error":               stop.Proof.ErrCode,
+			"hint":                stop.Proof.Hint,
+			"pane_id":             stop.Proof.PaneID,
+			"retry_after_seconds": 5,
+		}}
+	}
 	if !stop.Proof.OK || stop.Proof.PaneID == "" {
 		// No proof: close the identity but DO NOT touch any pane. tmux_killed=null.
-		h.closeKilledPeer(ctx, peerCopy.PeerID)
+		if err := h.closeKilledPeer(ctx, peerCopy); err != nil {
+			return KillResponse{}, err
+		}
 		return KillResponse{OK: true, TmuxKilled: nil}, nil
 	}
 	if !stop.Stopped {
@@ -522,7 +648,9 @@ func (h *Hub) killPeer(ctx context.Context, req KillPeerRequest) (KillResponse, 
 			"pane_id": stop.Proof.PaneID,
 		}}
 	}
-	h.closeKilledPeer(ctx, peerCopy.PeerID)
+	if err := h.closeKilledPeer(ctx, peerCopy); err != nil {
+		return KillResponse{}, err
+	}
 	t := true
 	return KillResponse{OK: true, TmuxKilled: &t}, nil
 }
@@ -547,9 +675,51 @@ func (h *Hub) stopOwnedPeer(ctx context.Context, p *proto.Peer) (string, error) 
 // that outlives its pane (a Codex App Server thread) reconnects within a second
 // and registers again under a new peer_id (#530). The id is already resolved, so
 // UnregisterPeer's ambiguity error can't fire.
-func (h *Hub) closeKilledPeer(ctx context.Context, id proto.PeerID) {
-	_, _ = h.spawn.reg.ClosePeer(ctx, id, "operator_close")
-	_, _ = h.spawn.reg.UnregisterPeer(ctx, string(id), nil)
+func (h *Hub) closeKilledPeer(ctx context.Context, p *proto.Peer) error {
+	if failed := h.retireClosed(ctx, p); failed != nil {
+		return failed
+	}
+	_, _ = h.spawn.reg.ClosePeer(ctx, p.PeerID, "operator_close")
+	_, _ = h.spawn.reg.UnregisterPeer(ctx, string(p.PeerID), nil)
+	return nil
+}
+
+// holdForClose takes id's lifecycle reservation in the ACP plug for an
+// operator close (kill, DELETE), so the close never races a start, restart
+// or exit of the peer. While one of those holds it, the close is refused as
+// busy, with when to retry: a start is bounded, so busy never lasts (#1197).
+func (h *Hub) holdForClose(id proto.PeerID) (release func(), busy map[string]any) {
+	if h.acp == nil {
+		return func() {}, nil
+	}
+	release, err := h.acp.Hold(id)
+	if err != nil {
+		return nil, map[string]any{"error": "busy", "peer_id": string(id), "hint": err.Error(), "retry_after_seconds": 2}
+	}
+	return release, nil
+}
+
+// retireClosed ends what an operator-closed peer leaves behind in the ACP
+// plug, whether or not its agy was still running: its conversation's binding
+// is archived, so the conversation is adopted as a new peer. Kill and
+// DELETE /peers/{name} both call it, holding id (holdForClose), before they
+// close the identity: a failed archive fails the close, which leaves the
+// peer registered, offline (its agy is stopped), for a retry. Only an agy
+// peer, running or not, has a conversation here: other closes never wait on
+// it.
+func (h *Hub) retireClosed(ctx context.Context, p *proto.Peer) *service.SpawnError {
+	if h.acp == nil || !acpBackend(p.Backend) {
+		return nil
+	}
+	id := p.PeerID
+	if err := h.acp.Retire(ctx, id); err != nil {
+		_, _ = h.reg.MarkOfflineWithReason(ctx, id, false, "close_failed")
+		return &service.SpawnError{Status: http.StatusInternalServerError, Detail: map[string]any{
+			"error": "kill_failed", "peer_id": string(id), "detail": err.Error(),
+			"hint": "The peer's conversation could not be archived; it remains registered. Retry the close.",
+		}}
+	}
+	return nil
 }
 
 // ---------------------------------------------------------------------------
@@ -684,6 +854,7 @@ func (h *Hub) handleForkBackend(w http.ResponseWriter, r *http.Request) {
 		sourcePane = *peerCopy.PaneID
 	}
 	spawnResp, spawnErr := h.spawnPeer(ctx, SpawnRequest{
+		fork:       true,
 		Path:       peerCopy.Path,
 		Backend:    &req.NewBackend,
 		Circle:     spawnCircle,
@@ -815,11 +986,52 @@ func (h *Hub) rehookPeer(ctx context.Context, peerCopy *proto.Peer, apply bool) 
 	// Ownership gate: prove the pane is real AND belongs to THIS peer. Accept
 	// durable spawn-ownership proof OR live tmux evidence whose current_path
 	// matches the peer's path.
-	paneVerified := h.spawn.svc.Ownership().IsSpawned(*peerCopy.PaneID) ||
+	//
+	// Every proof here is on the daemon's own tmux server (#1399). A pane on
+	// another server is refused by name. A peer that never named its server
+	// (an older hook) is what rehook repairs: as at registration, its pane is
+	// taken to be on the daemon's server and must prove itself there; the new
+	// hook then names the server.
+	pane, local := proto.PeerPane(peerCopy), service.LocalPane(*peerCopy.PaneID)
+	if local.Socket == "" {
+		if err := service.LocalServerUnread(); err != nil {
+			// Not "no server": tmux did not say which server is the daemon's.
+			return resp, routeErr(http.StatusServiceUnavailable, map[string]any{
+				"error":   "tmux_unavailable",
+				"hint":    "tmux did not say which server is the daemon's (" + err.Error() + "); nothing was changed. Retry once tmux answers.",
+				"pane_id": pane.ID,
+			})
+		}
+		return resp, routeErr(http.StatusConflict, map[string]any{
+			"error": "pane_not_live", "hint": "The daemon has no tmux server running, so the peer's pane is not on it.",
+			"pane_id": pane.ID,
+		})
+	}
+	if pane.Socket == "" {
+		pane = local
+		cp := *peerCopy
+		cp.TmuxSocket = &pane.Socket
+		peerCopy = &cp
+	}
+	if !pane.Same(local) {
+		return resp, routeErr(http.StatusConflict, map[string]any{
+			"error":   "foreign_tmux_server",
+			"hint":    "The peer's pane is on tmux server " + pane.Socket + ", not the daemon's; rehook it from its own tmux session (restart the agent there). See #1400.",
+			"pane_id": pane.ID,
+		})
+	}
+	paneVerified := h.spawn.svc.Ownership().IsSpawned(pane) ||
 		h.spawn.svc.Ownership().ValidateForPeer(peerCopy).OK
 	if !paneVerified {
-		if ev := h.spawn.svc.Container().Probe(*peerCopy.PaneID); ev != nil &&
-			peerCopy.Path != "" && service.NormPath(ev.CurrentPath) == service.NormPath(peerCopy.Path) {
+		ev, err := h.spawn.svc.Container().Probe(pane)
+		if err != nil {
+			return resp, routeErr(http.StatusServiceUnavailable, map[string]any{
+				"error":   "tmux_unavailable",
+				"hint":    "tmux did not answer for the pane (" + err.Error() + "); nothing was changed. Retry once tmux answers.",
+				"pane_id": pane.ID,
+			})
+		}
+		if ev != nil && peerCopy.Path != "" && service.NormPath(ev.CurrentPath) == service.NormPath(peerCopy.Path) {
 			paneVerified = true
 		}
 	}
@@ -848,7 +1060,10 @@ func (h *Hub) rehookPeer(ctx context.Context, peerCopy *proto.Peer, apply bool) 
 	if stale {
 		repair = replacePane // a healthy hook: only one recorded as this peer's
 	}
-	respawned, err := repair(*peerCopy.PaneID, string(peerCopy.PeerID), string(peerCopy.DisplayName), string(peerCopy.Backend), peerCopy.Path, agentPID)
+	// The new hook presents a fresh epoch: its connect hands it the peer's
+	// socket and retires the hook it replaces (#1399).
+	epoch := h.epochs.mint(peerCopy.PeerID, pane, time.Now())
+	respawned, err := repair(pane, string(peerCopy.PeerID), string(peerCopy.DisplayName), string(peerCopy.Backend), peerCopy.Path, agentPID, epoch)
 	if err != nil {
 		return resp, routeErr(http.StatusConflict, map[string]any{"error": "rehook_failed", "hint": err.Error()})
 	}
@@ -963,7 +1178,22 @@ func (h *Hub) sameHostOK(w http.ResponseWriter, p *proto.Peer, hint string) bool
 // return a copy carrying the record's pane/tmux/machine (so a rehydrated peer that
 // lost its pane fields across restart still has a kill handle).
 func (h *Hub) peerWithAdoptedOwnership(p *proto.Peer) *proto.Peer {
-	v := h.spawn.svc.Ownership().ValidateForPeer(p)
+	adopted, _ := h.adoptOwnership(p)
+	return adopted
+}
+
+// adoptOwnership is peerWithAdoptedOwnership, with the spawn service the
+// destructive control goes on through: one that does not ask again a place
+// whose server did not answer the adoption (service.SpawnService.Remembering),
+// so a silent tmux costs the control one bounded wait (#1510).
+func (h *Hub) adoptOwnership(p *proto.Peer) (*proto.Peer, *service.SpawnService) {
+	svc := h.spawn.svc.Remembering()
+	return adoptedPeer(p, svc.Ownership().ValidateForPeer(p)), svc
+}
+
+// adoptedPeer is p, or a copy carrying v's record's pane when v uniquely
+// adopts a different one.
+func adoptedPeer(p *proto.Peer, v service.OwnershipValidation) *proto.Peer {
 	if !v.OK || v.Record == nil {
 		return p
 	}
@@ -971,9 +1201,11 @@ func (h *Hub) peerWithAdoptedOwnership(p *proto.Peer) *proto.Peer {
 		return p
 	}
 	cp := *p
-	paneID := v.Record.PaneID
+	// Ownership adopts records of the daemon's own tmux server only, so the
+	// adopted pane is on that server (#1399).
+	pane := service.LocalPane(v.Record.PaneID)
 	tmux := v.Record.TmuxSession
-	cp.PaneID = &paneID
+	cp.PaneID, cp.TmuxSocket = &pane.ID, &pane.Socket
 	cp.TmuxSession = &tmux
 	cp.Machine = v.Record.Machine
 	return &cp
@@ -1019,11 +1251,153 @@ func (h *Hub) writeQuiesceError(w http.ResponseWriter, qerr error, ctx context.C
 	})
 }
 
-// selfHostname returns the daemon hostname for the same-host gate (used by main
-// wiring; here for the package's convenience).
-func selfHostname() string {
-	if hn, err := os.Hostname(); err == nil && hn != "" {
-		return hn
+// spawnContainer is the plug req's new place goes to: req.Container when
+// given (refused when unknown, for a backend the daemon runs itself, or
+// against a window-boundary source pane in the other plug); else "rex" when
+// the spawner sits in a rex block it proved at registration; else "" for
+// daemon.container (#1557).
+func (h *Hub) spawnContainer(ctx context.Context, req SpawnRequest, backend proto.AgentType, boundary proto.CircleBoundary) (string, error) {
+	if req.Container == "" {
+		// No choice: the container the circle's live agents run in, when
+		// they all agree; else rex beside a spawner in a proven rex block;
+		// else daemon.container (""). A backend fork's source pane is the
+		// source peer's, not the caller's, so a fork infers nothing, and
+		// rex is never inferred for a backend that cannot run there.
+		if req.fork || acpBackend(backend) {
+			return "", nil
+		}
+		// The command the spawn will launch: rex refuses some by their
+		// command (Claude in channel mode), not only by backend.
+		command := ""
+		if h.spawn != nil && h.spawn.svc != nil {
+			command, _ = h.spawn.svc.ResolveCommand(backend, req.Profile)
+		}
+		runs := func(kind string) bool { return kind != "rex" || service.RexRefusal(backend, command) == nil }
+		if h.spawn != nil && h.spawn.reg != nil {
+			h.spawn.reg.LazyRepair(ctx) // the circle's statuses, not a stale snapshot
+		}
+		if kind := h.circleContainer(req.Circle); kind != "" && runs(kind) {
+			return kind, nil
+		}
+		if h.spawnerInRex(req.SourcePane, req.FromPeer) && runs("rex") {
+			return "rex", nil
+		}
+		return "", nil
 	}
-	return "unknown"
+	refuse := func(code, hint string) error {
+		return &service.SpawnError{Status: http.StatusUnprocessableEntity, Detail: map[string]any{"error": code, "container": req.Container, "hint": hint}}
+	}
+	if !slices.Contains(service.Containers, req.Container) {
+		return "", refuse("invalid_container", "container is tmux or rex")
+	}
+	if acpBackend(backend) {
+		return "", refuse("container_unsupported", string(backend)+" runs as a daemon child, in no container")
+	}
+	if boundary == proto.CircleBoundaryWindow {
+		// The spawn goes into the window its source pane or circle names,
+		// in that window's own container.
+		target := req.SourcePane
+		if target == "" {
+			target = proto.RexWindowOfCircle(req.Circle) // "" for a tmux window circle
+		}
+		if kind := service.PlugKind(target); kind != req.Container {
+			return "", refuse("container_mismatch", "under daemon.circle_boundary: window the spawn goes into its source pane's or circle's window, which is in "+kind)
+		}
+	}
+	return req.Container, nil
+}
+
+// spawnerInRex reports whether block is a rex block on the daemon's rex
+// server that a live registered peer holds (its pane was proved from rex's
+// own evidence when it registered), that peer is the spawner when one is
+// named (by peer id), and rex reads the block live now. The spawner's environment alone
+// ($REX_BLOCK, sent as source_pane) is never enough.
+// circleContainer is the container every live pane-backed agent of circle
+// on this host runs in, or "" when it has none or they run in both: a
+// circle can span containers (same name, same circle), and only a circle
+// that agrees decides.
+func (h *Hub) circleContainer(circle string) string {
+	if circle == "" || h.spawn == nil || h.spawn.reg == nil {
+		return ""
+	}
+	kind := ""
+	for _, p := range h.spawn.reg.GetAllPeers() {
+		if p.Circle != circle || p.Status == proto.StatusOffline || p.PaneID == nil || *p.PaneID == "" ||
+			(p.Machine != "" && p.Machine != h.spawn.selfMachine) {
+			continue
+		}
+		switch k := service.PlugKind(*p.PaneID); {
+		case kind == "":
+			kind = k
+		case kind != k:
+			return ""
+		}
+	}
+	return kind
+}
+
+func (h *Hub) spawnerInRex(block, fromPeer string) bool {
+	if !proto.IsRexBlock(block) || h.spawn == nil || h.spawn.reg == nil || h.spawn.svc == nil {
+		return false
+	}
+	pane := service.LocalPane(block)
+	if pane.Socket == "" {
+		return false
+	}
+	p, ok := h.spawn.reg.GetPeerByPane(pane)
+	if !ok || p.Status == proto.StatusOffline {
+		return false
+	}
+	if fromPeer != "" && fromPeer != string(p.PeerID) {
+		return false // a display name can be shared: only the holder's id counts
+	}
+	ev, err := h.spawn.svc.Container().Probe(pane)
+	return err == nil && ev != nil
+}
+
+// briefSenders are the names a brief may come from without being a peer: the
+// human (and the surfaces that speak for them), the daemon, and an
+// unidentified MCP or CLI caller (the CLI outside tmux or rex).
+var briefSenders = map[string]bool{"human": true, "dashboard": true, "telegram": true, "slack": true, "system": true, mcpDefaultIdentity: true, "repowire-cli": true}
+
+// humanSenders are the brief senders that speak for the human: the registry
+// reserves them, so they resolve to the human peer, never a squatter.
+var humanSenders = map[string]bool{"human": true, "dashboard": true, "telegram": true, "slack": true}
+
+// briefSender is the sender a spawn's opening message is delivered from: a
+// reserved name, or the one peer from names, as its peer_id. The brief is the
+// worker's task, so it never carries free text that would read as another
+// peer's name.
+func (h *Hub) briefSender(from string) (string, error) {
+	from = strings.TrimPrefix(strings.TrimSpace(from), "@")
+	if from == "" {
+		return mcpDefaultIdentity, nil
+	}
+	peers := h.spawn.reg.ResolvePeerStrict(from, nil)
+	if name := strings.ToLower(from); briefSenders[name] {
+		// The registry reserves the human's names (they resolve to the human
+		// peer); a peer may hold the others, and Notify would then deliver
+		// from it unchecked.
+		if len(peers) > 0 && !humanSenders[name] {
+			return "", &service.SpawnError{Status: http.StatusUnprocessableEntity, Detail: map[string]any{
+				"error": "ambiguous_sender", "from_peer": from,
+				"hint": "A peer holds that reserved name; give the sender's peer_id.",
+			}}
+		}
+		return name, nil
+	}
+	switch len(peers) {
+	case 1:
+		return string(peers[0].PeerID), nil
+	case 0:
+		return "", &service.SpawnError{Status: http.StatusUnprocessableEntity, Detail: map[string]any{
+			"error": "unknown_sender", "from_peer": from,
+			"hint": "from_peer names who the opening message is from: an existing peer, or human or system.",
+		}}
+	default:
+		return "", &service.SpawnError{Status: http.StatusUnprocessableEntity, Detail: map[string]any{
+			"error": "ambiguous_sender", "from_peer": from,
+			"hint": "Several peers have that name; give the sender's peer_id.",
+		}}
+	}
 }

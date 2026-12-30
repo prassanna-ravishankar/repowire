@@ -3,6 +3,7 @@ apps depend on, checked from outside. Run the same checks against a local Go
 relay, `wrangler dev` and the Cloudflare shadow; the results must match.
 
     uv run --with websockets --with httpx python scripts/relay-conformance.py URL [--idle SECONDS] [--expect FILE] [--held]
+    uv run --with websockets --with httpx python scripts/relay-conformance.py URL --smoke [--issuer URL] [--relay cloudflare]
 
 A section that cannot run (an endpoint missing, say) records one failure and
 the next section still runs. With --expect, only the listed checks must pass:
@@ -16,7 +17,9 @@ A run mints 3 relay keys; the relay allows 3 new keys a minute per client, so
 leave a few minutes between runs against one relay.
 
 Uses throwaway rw_conformance-* keys only. Never point it at relay.repowire.io
-or give it a real key: it rotates the keys it makes.
+or give it a real key: it rotates the keys it makes. The one exception is
+--smoke: read-only requests an anonymous client may send, for the cutover's
+checks on production.
 """
 
 import argparse
@@ -98,6 +101,13 @@ ACCESS_GO: dict[str, str] = {
 }
 # Where native answers differently on purpose. Every entry says why.
 ACCESS_NATIVE: dict[str, str] = {
+    # Retired on native (decision, 2026-12-15): the relay Worker does not serve
+    # /d/; production routes it to a 410 stub that logs nothing.
+    "GET /d/{key}/peers": "404 404 404 404 404 404",
+    # Retired on native (#665): the daemon's pane view is gone, but daemons
+    # from before still serve it, so native refuses the path itself, before
+    # any key lookup, rather than let the plain tunnel open it to every key.
+    "GET /peers/alice/pane/stream (cookie)": "404 404 404 404 404 404",
 }
 
 
@@ -302,7 +312,8 @@ async def oauth_grant(http: httpx.AsyncClient, base: str, key: str) -> dict:
     back = urllib.parse.urlparse(r.headers.get("location", ""))
     got = dict(urllib.parse.parse_qsl(back.query))
     if r.status_code != 303 or got.get("state") != state or "code" not in got:
-        raise RuntimeError(f"consent {r.status_code} {r.headers.get('location', '')[:80]}")
+        alert = re.search(r'<p role="alert">(.*?)</p>', r.text)  # the consent page's refusal
+        raise RuntimeError(f"consent {r.status_code} {r.headers.get('location', '')[:80]}{html.unescape(alert.group(1)) if alert else r.text[:80]}")
     t = await http.post("/oauth/token", data={"grant_type": "authorization_code", "code": got["code"], "redirect_uri": redirect, "client_id": c["client_id"], "code_verifier": verifier, "resource": resource})
     return {"client": c["client_id"], "status": t.status_code, **(t.json() if t.status_code == 200 else {})}
 
@@ -342,7 +353,7 @@ async def mcp_bearer(http: httpx.AsyncClient, base: str, key: str) -> str:
     return g["access_token"]
 
 
-async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: str | None = None, mcp_test_auth: bool = False, only: set[str] | None = None) -> None:
+async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: str | None = None, mcp_test_auth: bool = False, only: set[str] | None = None, crossing_runs: int = 1) -> None:
     async with httpx.AsyncClient(base_url=base, timeout=60, follow_redirects=False) as http:
         key = desk = cookie = again = None
 
@@ -486,6 +497,18 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
                 r = await http.post("/oauth/revoke", data={"token": g["refresh_token"], "client_id": g["client"]})
                 status, _ = await tools(g["access_token"])
                 check("oauth flow: revoke ends the grant", r.status_code == 200 and status == 401, f"revoke {r.status_code}, then MCP {status}")
+                # Native only, on purpose (relay.md, intentional differences): a
+                # key in its rotation overlap still connects daemons but no
+                # longer approves apps, since a rotation often answers a leak.
+                # Go approves with it until the overlap ends.
+                if (await http.get("/health")).headers.get("x-repowire-relay") == "native":
+                    r = await http.post("/api/v1/keys/rotate", headers={"Authorization": f"Bearer {owner}"}, json={"keep_shares": True})
+                    try:
+                        await grant()
+                        refused = "approved"
+                    except RuntimeError as e:
+                        refused = str(e)
+                    check("native: consent refuses a key in its rotation overlap", r.status_code == 200 and refused.startswith("consent 409"), f"rotate {r.status_code}, {refused}")
             finally:
                 await daemon.close()
 
@@ -505,6 +528,13 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
 
             status, real_ip = await claim({})
             check("pairing claim records an address", status == 200 and real_ip != "", f"{status}")
+            # On Cloudflare, the edge's own view of this client is the truth the
+            # recorded address must match (the Worker vouches for it to the
+            # relay). Off Cloudflare there is no trace, so the check is skipped.
+            trace = await http.get("/cdn-cgi/trace")
+            edge_ip = next((line[3:] for line in trace.text.splitlines() if line.startswith("ip=")), "") if trace.status_code == 200 else ""
+            if edge_ip:
+                check("pairing claim records the caller's address as Cloudflare's edge sees it", real_ip == edge_ip, "same" if real_ip == edge_ip else "differs")
             status, ip = await claim({"X-Repowire-Edge-Secret": "forged-" + "x" * 40, "CF-Connecting-IP": "203.0.113.77"})
             # Cloudflare's edge refuses a client-supplied CF-Connecting-IP itself
             # (403, error code 1000); elsewhere the relay must ignore it.
@@ -791,7 +821,8 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
         async def tunnel_rules():
             # Who reaches the tunnel and how: paths outside the daemon's roots,
             # a browser without a key, an app with a bad one, the caller's
-            # deadline, and the owner-only pane view.
+            # deadline, and the owner-only pane view (Go), which native
+            # refuses outright (#665).
             owner = new_key()  # its own tenant: earlier sections may have rotated theirs away
             jar = {"rw_token": owner}
             seen: list = []
@@ -824,12 +855,22 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
                 await http.get("/peers", cookies=jar, headers={"X-Repowire-Timeout": asked})
                 deadlines.append(seen[-1].get("timeout_ms") if seen else None)
             check("X-Repowire-Timeout sets the deadline, capped at 90s", deadlines == [45000, 90000, 30000], str(deadlines))
-            r = await http.get("/peers/a%20b/pane/stream", headers={"Authorization": f"Bearer {owner}"})
-            check("pane stream takes the cookie only", r.status_code == 401, str(r.status_code))
-            seen.clear()
-            r = await http.get("/peers/a%20b/pane/stream?rows=5", cookies=jar)
-            req = seen[-1] if seen else {}
-            check("pane stream reaches the daemon as one escaped segment", r.status_code == 200 and req.get("type") == "http_stream_request" and req.get("path") == "/peers/a%20b/pane/stream" and req.get("query_string") == "rows=5", f"{r.status_code} {req.get('path')} {req.get('query_string')}")
+            if (await http.get("/health")).headers.get("x-repowire-relay") == "native":
+                # Old daemons still serve the pane view: no credential, and no
+                # spelling the daemon's mux would read as it, reaches one.
+                seen.clear()
+                got = []
+                for path in ("/peers/a%20b/pane/stream?rows=5", "/peers/x/pane", "/peers/x/%70ane/stream"):
+                    for how in ({"headers": {"Authorization": f"Bearer {owner}"}}, {"cookies": jar}, {"headers": {"X-API-Key": new_key()}}, {}):
+                        got.append((await http.get(path, **how)).status_code)
+                check("native: pane paths are refused at the relay (old daemons never see them)", set(got) == {404} and not seen, f"{sorted(set(got))} seen={[m.get('path') for m in seen]}")
+            else:
+                r = await http.get("/peers/a%20b/pane/stream", headers={"Authorization": f"Bearer {owner}"})
+                check("pane stream takes the cookie only", r.status_code == 401, str(r.status_code))
+                seen.clear()
+                r = await http.get("/peers/a%20b/pane/stream?rows=5", cookies=jar)
+                req = seen[-1] if seen else {}
+                check("pane stream reaches the daemon as one escaped segment", r.status_code == 200 and req.get("type") == "http_stream_request" and req.get("path") == "/peers/a%20b/pane/stream" and req.get("query_string") == "rows=5", f"{r.status_code} {req.get('path')} {req.get('query_string')}")
             # A dial that is not a WebSocket handshake is refused before it
             # can replace the connected daemon.
             r = await http.get("/ws/relay?daemon_id=rules&install=conformance", headers={"Authorization": f"Bearer {owner}"})
@@ -898,7 +939,7 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
             # once while they wait on the machine.
             big = 10 << 20
             payload = base64.b64encode(b"m" * big).decode()
-            for i in range(4):
+            for i in range(2):  # two fit the Tenant's 32 MiB body budget (tunnel/budget.ts)
                 await alpha.ws.send(json.dumps({"type": "machine_request", "id": f"blob-{i}", "machine": "beta", "method": "POST", "path": "/remote/blob", "body": payload}))
 
             async def remotes(route: str, n: int) -> list:
@@ -909,7 +950,7 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
                     await asyncio.sleep(0.1)
                 raise RuntimeError(f"{len([m for m in beta.seen if m.get('path') == route])} of {n} {route} reached the machine")
 
-            blobs = await remotes("/remote/blob", 4)
+            blobs = await remotes("/remote/blob", 2)
             t0 = time.monotonic()
             await alpha.ws.send(json.dumps({"type": "machine_request", "id": "small", "machine": "beta", "method": "GET", "path": "/remote/small"}))
             (small,) = await remotes("/remote/small", 1)
@@ -918,8 +959,8 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
             took = time.monotonic() - t0
             for m in blobs:
                 await beta.ws.send(json.dumps({"type": "http_response", "request_id": m["request_id"], "status": 200, "body": payload}))
-            answers = [await answer(f"blob-{i}") for i in range(4)]
-            check("4 concurrent 10 MiB cross-machine requests, both ways",
+            answers = [await answer(f"blob-{i}") for i in range(2)]
+            check("2 concurrent 10 MiB cross-machine requests, both ways",
                   all(len(base64.b64decode(m.get("body", ""))) == big for m in blobs) and all(st == 200 and len(b) == big for st, b in answers),
                   str([(st, len(b)) for st, b in answers]))
             check("a small cross-machine request is answered at once while they wait", quick == (200, b"s") and took < 2.0, f"{quick[0]} in {took:.2f}s")
@@ -955,9 +996,9 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
                 return r.status_code == 200 and len(r.content) == big
 
             async def small():
-                # Once all eight are in flight, waiting on the daemon.
+                # Once all six are in flight, waiting on the daemon.
                 for _ in range(600):
-                    if sum(1 for m in d.seen if m.get("path", "").startswith("/attachments/")) == 8:
+                    if sum(1 for m in d.seen if m.get("path", "").startswith("/attachments/")) == 6:
                         break
                     await asyncio.sleep(0.1)
                 t0 = time.monotonic()
@@ -967,25 +1008,27 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
                 return r.status_code == 200 and r.content == b"0", took
 
             async def downs_after_ups():
-                # The daemon parks every transfer until all eight are in, and
+                # The daemon parks every transfer until all six are in, and
                 # each waits at most the relay's 30 s for its answer. Over a
                 # real uplink the uploads take longer than that, so the
                 # downloads start only once the uploads have reached the daemon.
                 for _ in range(1200):
-                    if sum(1 for m in d.seen if m.get("path") == "/attachments/up") == 4:
+                    if sum(1 for m in d.seen if m.get("path") == "/attachments/up") == 2:
                         break
                     await asyncio.sleep(0.1)
                 return await asyncio.gather(*[down() for _ in range(4)])
 
-            *ups, downs, (quick, took) = await asyncio.gather(*[up() for _ in range(4)], downs_after_ups(), small())
+            # Two uploads fill the 32 MiB body budget; downloads hold only
+            # their small requests, so four run beside them.
+            *ups, downs, (quick, took) = await asyncio.gather(*[up() for _ in range(2)], downs_after_ups(), small())
             ok = [*ups, *downs]
-            check("8 concurrent 10 MiB transfers in one tenant", all(ok), f"{sum(ok)}/8")
+            check("2 uploads and 4 downloads of 10 MiB at once in one tenant", all(ok), f"{sum(ok)}/6")
             check("a small request is answered at once while they are in flight", quick and took < 2.0, f"{took:.2f}s")
             await d.close()
 
         @section("budget edge")
         async def budget_edge():
-            # The Tenant's body budget (64 MiB of waiting frames) filled to just
+            # The Tenant's body budget (32 MiB in flight) filled to just
             # under its edge with tunnel and cross-machine traffic at once, all
             # held at the daemons: every request is answered and no daemon's
             # socket drops, so the object did not reset. Frames are base64:
@@ -1005,8 +1048,8 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
                 await reply(ws, msg, str(len(body)).encode())
 
             alpha.handler = hold
-            sizes = {"up-1": 10 << 20, "up-2": 10 << 20, "up-3": 7 << 20}  # 13.3 + 13.3 + 9.3 MiB of frames
-            crossing = 2 * (10 << 20)  # two cross-machine requests: 26.7 MiB of frames; 62.7 MiB in all
+            sizes = {"up-1": 10 << 20, "up-2": 3 << 20}  # 13.3 + 4 MiB of frames
+            crossing = 10 << 20  # one cross-machine request: 13.3 MiB of body; 30.7 MiB in all
 
             async def upload(name: str):
                 r = await http.post(f"/attachments/{name}?machine=edge-alpha", cookies=jar, content=b"u" * sizes[name], timeout=120)
@@ -1015,15 +1058,15 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
             uploads = [asyncio.create_task(upload(n)) for n in sizes]
             for _ in range(1200):
                 ups = sum(1 for m in alpha.seen if m.get("path", "").startswith("/attachments/up-"))
-                if ups == 3:
+                if ups == 2:
                     break
                 await asyncio.sleep(0.1)
-            payload = base64.b64encode(b"m" * (crossing // 2)).decode()
-            for i in range(2):
+            payload = base64.b64encode(b"m" * crossing).decode()
+            for i in range(1):
                 await alpha.ws.send(json.dumps({"type": "machine_request", "id": f"edge-{i}", "machine": "edge-beta", "method": "POST", "path": "/remote/blob", "body": payload}))
             for _ in range(600):
                 blobs = [m for m in beta.seen if m.get("type") == "remote_request"]
-                if len(blobs) == 2:
+                if len(blobs) == 1:
                     break
                 await asyncio.sleep(0.1)
             in_flight = (ups, len(blobs))
@@ -1033,7 +1076,7 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
                 await beta.ws.send(json.dumps({"type": "http_response", "request_id": m["request_id"], "status": 200, "body": base64.b64encode(str(got).encode()).decode()}))
             done = await asyncio.gather(*uploads)
             answers = []
-            for i in range(2):
+            for i in range(1):
                 for _ in range(300):
                     got = [m for m in alpha.seen if m.get("type") == "machine_response" and m.get("id") == f"edge-{i}"]
                     if got:
@@ -1041,11 +1084,94 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
                         break
                     await asyncio.sleep(0.1)
             alive = not alpha.task.done() and not beta.task.done()
-            check("the body budget's edge (62.7 MiB of tunnel and cross-machine frames) never resets the Tenant",
-                  in_flight == (3, 2) and alive and done == [(200, str(n).encode()) for n in sizes.values()] and answers == [(200, str(crossing // 2).encode())] * 2,
+            check("the body budget's edge (30.7 MiB of tunnel and cross-machine bodies) never resets the Tenant",
+                  in_flight == (2, 1) and alive and done == [(200, str(n).encode()) for n in sizes.values()] and answers == [(200, str(crossing).encode())],
                   f"in flight {in_flight}, sockets {'open' if alive else 'dropped'}, uploads {[c for c, _ in done]}, crossed {answers}")
             await alpha.close()
             await beta.close()
+
+        @section("crossing memory")
+        async def crossing_memory():
+            # #1507: a Tenant's isolate (128 MB) was killed when 3 or more 10 MiB
+            # crossings ran at once both ways, because every waiting crossing
+            # kept copies of its body the budget never counted. N concurrent
+            # 10 MiB machine_requests, each answered with 10 MiB, each round
+            # in its own tenant: two fit the 32 MiB body budget and are
+            # answered 200, a third is 429 at once, and neither daemon's
+            # socket drops. A kill shows
+            # as both sockets closing 1006 with crossings unanswered. Only a
+            # deployed relay enforces the limit: run it there with
+            # --crossing-runs 10 (wrangler dev proves the shape, not the edge).
+            big = 10 << 20
+            payload = base64.b64encode(b"m" * big).decode()
+
+            async def crossing_round(n: int, i: int) -> tuple[list[int], bool]:
+                owner = new_key()
+                alpha = await Daemon(base, owner, f"mem-alpha-{n}-{i}", f"install-mem-alpha-{n}-{i}").connect()
+                beta = await Daemon(base, owner, f"mem-beta-{n}-{i}", f"install-mem-beta-{n}-{i}").connect()
+                try:
+                    for b in range(n):
+                        await alpha.ws.send(json.dumps({"type": "machine_request", "id": f"mem-{b}", "machine": f"mem-beta-{n}-{i}", "method": "POST", "path": "/remote/blob", "body": payload}))
+
+                    def answers() -> dict:
+                        return {m.get("id"): m for m in alpha.seen if m.get("type") == "machine_response"}
+
+                    remotes: list = []
+                    for _ in range(600):  # admitted ones reach beta; the rest are refused at once
+                        remotes = [m for m in beta.seen if m.get("type") == "remote_request"]
+                        if len(remotes) + len(answers()) >= n or alpha.task.done() or beta.task.done():
+                            break
+                        await asyncio.sleep(0.1)
+                    try:
+                        for m in remotes:
+                            await beta.ws.send(json.dumps({"type": "http_response", "request_id": m["request_id"], "status": 200, "body": payload}))
+                    except websockets.ConnectionClosed:
+                        pass  # a reset mid-round: counted below, and the next round still runs
+                    for _ in range(600):
+                        if len(answers()) >= n or alpha.task.done() or beta.task.done():
+                            break
+                        await asyncio.sleep(0.1)
+                    await asyncio.sleep(2)  # a reset as the last answer lands still shows
+                    got = answers()
+                    statuses = []
+                    for b in range(n):
+                        m = got.get(f"mem-{b}")
+                        if m is None:
+                            statuses.append(0)  # unanswered
+                        elif m.get("status") == 200 and len(base64.b64decode(m.get("body", ""))) == big:
+                            statuses.append(200)
+                        else:
+                            statuses.append(m.get("status") or -1)
+                    alive = not alpha.task.done() and not beta.task.done()
+                    return statuses, alive
+                finally:
+                    for d in (alpha, beta):
+                        try:
+                            await d.close()
+                        except websockets.ConnectionClosed:
+                            pass
+
+            # Two never reset. Three: the third is 429, but its 10 MiB frame
+            # still arrives and is parsed before the refusal, so a burst can
+            # still reset the isolate now and then (about 1 round in 10 on
+            # the shadow, a known residual: only the sender can bound what
+            # arrives). A round that resets is retried once, as a caller
+            # would; a second reset in a row fails.
+            for n in (2, 3):
+                rounds, kills = [], 0
+                for i in range(crossing_runs):
+                    st, alive = await crossing_round(n, i)
+                    if n == 3 and (not alive or 0 in st):
+                        kills += 1
+                        st, alive = await crossing_round(n, crossing_runs + i)
+                    kills += not alive or 0 in st
+                    rounds.append((st, alive))
+                if n == 2:
+                    ok = all(alive and st == [200, 200] for st, alive in rounds)
+                    check("2 concurrent 10 MiB crossings both ways never reset the Tenant", ok, f"{crossing_runs} runs, {kills} reset: {[st for st, _ in rounds]}")
+                else:
+                    ok = all(alive and st == [200, 200, 429] for st, alive in rounds)
+                    check("3 concurrent 10 MiB crossings: the third is 429; a round that resets is retried once", ok, f"{crossing_runs} runs, {kills} reset: {[st for st, _ in rounds]}")
 
         # ---- lane B (keys, pairing, shares): new sections below this line ----
         @section("limits")
@@ -1198,7 +1324,12 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
         @section("legacy")
         async def legacy():
             # Old clients carry the key in the path: /d/{key}/{path...} goes to
-            # the key's daemon as /{path...}; a bad key is Go's 401.
+            # the key's daemon as /{path...}; a bad key is Go's 401. Native
+            # retires it (decision, 2026-12-15): the relay Worker does not serve
+            # /d/ at all, so a key in the path reaches nothing there. In
+            # production a zone route sends /d/* to a stub Worker that answers
+            # 410 and logs nothing; shadows have no such route, so the stub is
+            # a T0 smoke check in the cutover runbook, not a row here.
             owner, seen = new_key(), []
 
             async def serve(ws, msg):
@@ -1213,13 +1344,17 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
                     break
                 await asyncio.sleep(0.1)
             bad = await http.get("/d/rw_short/peers")
+            if (await http.get("/health")).headers.get("x-repowire-relay") == "native":
+                check("native: legacy /d/ is retired (never reaches the daemon)", r.status_code == 404 and bad.status_code == 404 and not seen,
+                      f"{r.status_code} {bad.status_code} {seen[:1]}")
+                await daemon.close()
+                return  # nothing behind /d/ to attack
             check("legacy /d/{key}/ path tunnels to the daemon", r.status_code == 200 and seen[:1] == [("GET", "/peers")] and bad.status_code == 401 and bad.json() == {"detail": "Invalid API key"},
                   f"{r.status_code} {seen[:1]} {bad.status_code}")
 
             # Attack paths: /d/ reaches only the buffered tunnel. A paired
             # device's key asking for /ws/relay through it never connects as
-            # a daemon, and the owner's daemon stays connected (no 4000); a
-            # pane stream through it is one buffered request, never live.
+            # a daemon, and the owner's daemon stays connected (no 4000).
             p = (await http.post("/api/v1/pair", headers={"X-API-Key": owner})).json()
             # The devices section spends this client's claims (10, then one
             # every 6 s): wait out the refill.
@@ -1241,10 +1376,6 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
             listed = [d.get("daemon_id") for d in (await http.get("/api/v1/daemons", headers={"X-API-Key": owner})).json()]
             stays = not daemon.task.done() and daemon.ws.protocol.close_rcvd is None
             check("a device key's legacy /d/ dial never connects", bool(device) and status != 101 and stays and listed == ["legacy"], f"{status} stays={stays} {listed}")
-            before = len(daemon.seen)
-            r = await http.get(f"/d/{owner}/peers/x/pane/stream", timeout=10)
-            kinds = [m.get("type") for m in daemon.seen[before:] if m.get("path") == "/peers/x/pane/stream"]
-            check("a legacy /d/ pane stream is buffered, never live", r.status_code == 200 and kinds == ["http_request"], f"{r.status_code} {kinds}")
             await daemon.close()
 
         @section("access")
@@ -1494,14 +1625,16 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
                 again, _ = await mcp_rpc(http, bearer, "tools/call", {"name": "send", "arguments": {"machine": "mcp-desk", "to": "repow-mcp-1", "message": "conformance note 2"}})
                 notes = [json.loads(b) for m, p, b in got if m == "POST" and p == "/notify"]
                 senders = {n.get("from_peer") for n in notes}
-                # The sender is the connection's (Go's "relay-mcp-" + grant
-                # id; under test auth, "test-" + the key's hash prefix), the
-                # same on every call, and never the key itself.
+                # The sender is the connection's ("relay-mcp-" + grant id;
+                # under test auth, "test-" + the key's hash prefix), the same
+                # on every call, and never the key itself. The grant id's form
+                # is the OAuth provider's own: Go mints "rwg_" ids, native's
+                # library mints its own, and the daemon reads it as opaque.
                 if bearer == owner:
                     want_sender = "test-" + hashlib.sha256(owner.encode()).hexdigest()[:16]
                     sender_ok = senders == {want_sender}
                 else:
-                    sender_ok = len(senders) == 1 and re.fullmatch(r"relay-mcp-rwg_[A-Za-z0-9_-]+", next(iter(senders)) or "") is not None
+                    sender_ok = len(senders) == 1 and re.fullmatch(r"relay-mcp-[A-Za-z0-9_-]{8,}", next(iter(senders)) or "") is not None
                 check("mcp send delivers a note through the daemon, from this connection", status == 200 and again == 200 and sent_out.get("delivery_state") == "delivered" and len(notes) == 2 and notes[0].get("to_peer") == "repow-mcp-1" and sender_ok and not any(owner in (x or "") for x in senders),
                       f"{status} {sent_out} notes={len(notes)} senders={sorted(x or '' for x in senders)}")
                 desk.handler = None
@@ -1519,16 +1652,15 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
                     phone = await pair_device(http, owner, "mcp phone")
                     status, _ = await mcp_rpc(http, phone["api_key"], "initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "conformance", "version": "1"}})
                     check("mcp refuses a device key as the bearer", status == 401, str(status))
-                    # Go's consent takes any live key of a tenant whose daemon is
-                    # online, a device's included (relayserver oauthConsent:
-                    # keyFor, no device check). Pinned as Go does it; whether a
-                    # device should grant at all is an open question (lane C).
+                    # Consent is the account's act: a device's key never grants
+                    # (relayserver oauthConsent, errConsentDeviceKey), so no
+                    # grant can outlive the device's revocation.
                     try:
                         g = await oauth_grant(http, base, phone["api_key"])
-                        device_grant = (g["status"], "access_token" in g)
+                        device_grant = f"granted {g['status']}"
                     except Exception as e:  # a relay without OAuth must not end the section
-                        device_grant = (0, str(e)[:60])
-                    check("oauth consent takes a device key's relay secret, as Go does", device_grant == (200, True), str(device_grant))
+                        device_grant = str(e)
+                    check("oauth consent refuses a device key's relay secret", device_grant.startswith("consent 403") and "paired device's key" in device_grant, device_grant[:120])
                     revoked = await http.delete(f"/api/v1/devices/{phone['key_id']}", headers={"Authorization": f"Bearer {owner}"})
                     status, _ = await mcp_rpc(http, phone["api_key"], "initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "conformance", "version": "1"}})
                     check("mcp refuses a revoked device key", revoked.status_code == 200 and status == 401, f"revoke {revoked.status_code}, then {status}")
@@ -1537,7 +1669,7 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
                         revoked_grant = f"granted {g['status']}"
                     except Exception as e:
                         revoked_grant = str(e)
-                    check("oauth consent refuses a revoked device key's relay secret", revoked_grant.startswith("consent 403"), revoked_grant[:80])
+                    check("oauth consent refuses a revoked device key's relay secret", revoked_grant.startswith("consent 403") and "No connected daemon matches" in revoked_grant, revoked_grant[:120])
                 except Exception as e:
                     check("mcp device-key checks ran", False, f"{type(e).__name__}: {e}"[:120])
             finally:
@@ -1561,7 +1693,7 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
                 check(f"{name} section ran", False, f"{type(e).__name__}: {e}"[:200])
 
 async def run_held(base: str) -> None:
-    # A relay held for a rollback (RELAY_HOLD=1, stage 1 and native alike)
+    # A relay held for a rollback (RELAY_HOLD=1)
     # answers everything 503 with Retry-After, so daemons back off and nothing
     # writes the state being copied back.
     async with httpx.AsyncClient(base_url=base, timeout=60, follow_redirects=False) as http:
@@ -1575,24 +1707,58 @@ async def run_held(base: str) -> None:
         check("held: a daemon's dial is 503", await dial_status(base, new_key(), "desk") == 503)
 
 
+async def run_smoke(base: str, issuer: str, relay: str | None) -> None:
+    # Read-only checks a production relay can take: no key is minted, nothing
+    # is registered, and every request is one an anonymous client may send.
+    # The cutover's before/after check (relay.repowire.io on GKE, then on
+    # Cloudflare) and the production Worker's workers.dev URL before T0.
+    async with httpx.AsyncClient(base_url=base, timeout=30, follow_redirects=False) as http:
+        r = await http.get("/health")
+        check("smoke: health is 200", r.status_code == 200, str(r.status_code))
+        served = r.headers.get("x-repowire-relay", "")
+        print(f"INFO  X-Repowire-Relay: {served or '(none)'}", flush=True)
+        if relay is not None:
+            check(f"smoke: X-Repowire-Relay is {relay}", served == relay, served or "(none)")
+        check("smoke: a daemon's dial without a key is 401", await dial_status(base, None, "smoke") == 401)
+        r = await http.get("/")
+        check("smoke: / serves the page", r.status_code == 200 and "<html" in r.text.lower(), str(r.status_code))
+        r = await http.get("/dashboard")
+        check("smoke: dashboard without cookie redirects to /", r.status_code == 302 and r.headers.get("location") == "/", str(r.status_code))
+        r = await http.get("/favicon.ico")
+        check("smoke: favicon served", r.status_code == 200, str(r.status_code))
+        r = await http.get("/.well-known/oauth-authorization-server")
+        meta = r.json() if r.status_code == 200 else {}
+        check(f"smoke: oauth metadata names issuer {issuer}", meta.get("issuer") == issuer and "registration_endpoint" in meta, f"{r.status_code} {meta.get('issuer')}")
+        r = await http.get("/.well-known/oauth-protected-resource/mcp")
+        check("smoke: mcp resource metadata is 200", r.status_code == 200, str(r.status_code))
+        r = await http.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, headers={"Accept": "application/json, text/event-stream"})
+        check("smoke: mcp with no bearer is 401 naming its resource metadata", r.status_code == 401 and "oauth-protected-resource/mcp" in r.headers.get("www-authenticate", ""), str(r.status_code))
+
+
 def main() -> None:
     p = argparse.ArgumentParser()
     p.add_argument("url")
     p.add_argument("--idle", type=float, default=5, help="idle gap in the event stream; 110 proves the 100 s edge limit")
     p.add_argument("--held", action="store_true", help="the relay is held (RELAY_HOLD=1): run only the hold checks")
+    p.add_argument("--smoke", action="store_true", help="read-only checks only (no key minted, nothing written): the one mode allowed against relay.repowire.io")
+    p.add_argument("--issuer", help="with --smoke: the OAuth issuer to expect (default: the URL); the production Worker on workers.dev expects https://relay.repowire.io")
+    p.add_argument("--relay", help="with --smoke: the X-Repowire-Relay value to expect (cloudflare after the cutover; GKE sends none)")
     p.add_argument("--expect", help="file, or directory of *.expected files, of check names that must pass (one per line, # comments); the rest are reported, not failed")
     p.add_argument("--apns-stub", type=int, metavar="PORT", help="run a stub APNs on this port (the relay's APNS_ENDPOINT must point at it) for the push checks")
     p.add_argument("--apns-key", metavar="PEM", help="the relay's throwaway APNs key, to verify its ES256 signature (needs --with cryptography)")
     p.add_argument("--mcp-test-auth", action="store_true", help="this run started the relay with MCP test auth (conformance/dev-vars.sh): skip the check that a relay key is refused as the MCP bearer")
+    p.add_argument("--crossing-runs", type=int, default=1, metavar="N", help="rounds of the crossing memory section (#1507): 10 against the native shadow")
     p.add_argument("--only", help="comma-separated section names: run just those (a drill, never a parity run)")
     p.add_argument("--access-dump", metavar="JSON", help="write the access matrix this relay answered (to read ACCESS_GO from a Go relay)")
     a = p.parse_args()
     global ACCESS_DUMP
     ACCESS_DUMP = a.access_dump
-    if "relay.repowire.io" in a.url:
-        sys.exit("refusing: never run against the production relay")
+    if "relay.repowire.io" in a.url and not a.smoke:
+        sys.exit("refusing: only --smoke may run against the production relay")
+    if (a.issuer or a.relay) and not a.smoke:
+        sys.exit("--issuer and --relay go with --smoke")
     url = a.url.rstrip("/")
-    asyncio.run(run_held(url) if a.held else run(url, a.idle, a.apns_stub, Path(a.apns_key).read_text() if a.apns_key else None, a.mcp_test_auth, set(a.only.split(",")) if a.only else None))
+    asyncio.run(run_smoke(url, a.issuer or url, a.relay) if a.smoke else run_held(url) if a.held else run(url, a.idle, a.apns_stub, Path(a.apns_key).read_text() if a.apns_key else None, a.mcp_test_auth, set(a.only.split(",")) if a.only else None, a.crossing_runs))
     failed = [n for n, ok, _ in RESULTS if not ok]
     print(f"\n{len(RESULTS) - len(failed)}/{len(RESULTS)} passed")
     if not a.expect:

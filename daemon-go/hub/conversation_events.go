@@ -163,7 +163,11 @@ func (h *Hub) announceItem(ctx context.Context, id, op string) {
 	if it.Surface != "" {
 		payload["surface"] = it.Surface
 	}
-	sig := it.Peer + "|" + it.Kind + "|" + it.State + "|" + it.ThreadID + "|" + fmt.Sprint(it.Unread)
+	if it.DeliveryState != "" {
+		payload["delivery"] = it.DeliveryState
+	}
+	// A delivery caveat recorded or settled is a change too (#1435 review).
+	sig := it.Peer + "|" + it.Kind + "|" + it.State + "|" + it.ThreadID + "|" + fmt.Sprint(it.Unread) + "|" + it.DeliveryState + "|" + it.DeliveryWarning
 	if a := h.convEvents; a != nil {
 		if a.last == nil || len(a.last) >= lastCap {
 			a.last = map[string]string{}

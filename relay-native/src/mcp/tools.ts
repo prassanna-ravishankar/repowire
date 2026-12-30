@@ -3,7 +3,8 @@
 // TestRelayMCPGolden), and each tool's result is framed as the Go SDK frames
 // it: the value as structuredContent and as its JSON text, or an error as
 // isError text.
-import { ProtocolError, ProtocolErrorCode, Server } from "@modelcontextprotocol/server";
+import { McpServer, ProtocolError, ProtocolErrorCode, Server } from "@modelcontextprotocol/server";
+import type { SkillCatalog } from "@modelcontextprotocol/server/ext/skills";
 import type { Env } from "../env";
 import type { HomeView } from "../tunnel/machines";
 import { goMarshal } from "../wire";
@@ -24,6 +25,12 @@ const TOOLS: Record<string, { scope: McpScope; run: Tool }> = {
 	reply: { scope: "write", run: reply },
 };
 
+// No list_changed ever leaves this relay (it refuses subscriptions/listen and
+// has no stale-tool answer), so it advertises listChanged for no list; the
+// daemon keeps tools.listChanged because its stale-tool answer sends one inline
+// (daemon-go/hub/mcp_stale.go). Deliberately unlike the Go capture (#1548).
+const CAPABILITIES = { ...golden.initialize.capabilities, tools: {} };
+
 // The low-level Server, not McpServer: the tool list is the Go relay's,
 // served as captured rather than rebuilt from schemas, so it stays byte for
 // byte (the SDK keeps Server for such advanced uses).
@@ -31,7 +38,24 @@ const TOOLS: Record<string, { scope: McpScope; run: Tool }> = {
 // relay's is), bound to that request's auth.
 export function mcpServer(env: Env, auth: McpAuth): Server {
 	const init = golden.initialize;
-	const server = new Server(init.serverInfo, { capabilities: init.capabilities, instructions: init.instructions });
+	return withTools(new Server(init.serverInfo, { capabilities: CAPABILITIES, instructions: init.instructions }), env, auth);
+}
+
+// modernServer serves the 2026-07-28 revision (createMcpHandler, routes.ts):
+// the same tools on the same low-level handlers, plus the relay's skills,
+// which need that revision. An McpServer only because the Skills extension
+// attaches to one; no tool is registered through it.
+export function modernServer(env: Env, auth: McpAuth, skills: SkillCatalog): McpServer {
+	const init = golden.initialize;
+	// Set explicitly: McpServer defaults both lists' listChanged to true.
+	const capabilities = { ...CAPABILITIES, tools: { listChanged: false }, resources: { listChanged: false } };
+	const mcp = new McpServer(init.serverInfo, { capabilities, instructions: init.instructions });
+	withTools(mcp.server, env, auth);
+	skills.attach(mcp);
+	return mcp;
+}
+
+function withTools(server: Server, env: Env, auth: McpAuth): Server {
 	server.setRequestHandler("tools/list", async () => ({ tools: golden.tools }) as never);
 	server.setRequestHandler("tools/call", async (request) => {
 		const { name, arguments: args = {} } = request.params;
@@ -72,10 +96,10 @@ async function machines(env: Env, auth: McpAuth): Promise<unknown> {
 	return { machines: descriptors.map(toolRow), ...home };
 }
 
-// toolRow is proto.MachineToolRow: daemon_id plus the descriptor's tool keys.
+// toolRow is proto.MachineToolRow: the descriptor's tool keys.
 // A Go map marshals with its keys sorted, so the row is built sorted.
 function toolRow(descriptor: Record<string, unknown>): Record<string, unknown> {
-	const row: Record<string, unknown> = { daemon_id: descriptor.id };
+	const row: Record<string, unknown> = {};
 	for (const key of golden.machine_tool_keys) {
 		if (key in descriptor) row[key] = descriptor[key];
 	}

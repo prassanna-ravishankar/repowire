@@ -24,7 +24,7 @@ func releaseWork() *state.TrackedWork {
 func TestReleaseExecutorStopsTheExecutorsPane(t *testing.T) {
 	pane := "%7"
 	agent := 4242
-	live := &proto.Peer{PeerID: "repow-x", PaneID: &pane, AgentPID: &agent}
+	live := &proto.Peer{PeerID: "repow-x", PaneID: &pane, TmuxSocket: localSocket(), AgentPID: &agent}
 	for _, tc := range []struct {
 		name        string
 		stop        func(p *proto.Peer) StopOutcome
@@ -38,7 +38,12 @@ func TestReleaseExecutorStopsTheExecutorsPane(t *testing.T) {
 		}, "released", false, "missing_pane_metadata"},
 		{"proven but tmux refused", func(p *proto.Peer) StopOutcome {
 			return StopOutcome{Proof: DestructiveProof{OK: true, PaneID: *p.PaneID}}
-		}, "failed", false, ""},
+		}, "failed", false, "kill_failed"},
+		// A place that could not be read decided nothing: the executor may
+		// still run, so the release fails and the peer is kept (#1487).
+		{"the place could not be read", func(p *proto.Peer) StopOutcome {
+			return StopOutcome{Proof: DestructiveProof{PaneID: *p.PaneID, ErrCode: "rex_unavailable", Retryable: true}}
+		}, "failed", false, "rex_unavailable"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			spawner := &scSpawner{stop: tc.stop}
@@ -52,6 +57,9 @@ func TestReleaseExecutorStopsTheExecutorsPane(t *testing.T) {
 			}
 			if len(spawner.stopped) != 1 || *spawner.stopped[0].PaneID != pane || spawner.stopped[0].AgentPID == nil {
 				t.Fatalf("StopProven got %v, want the live peer in pane %s", spawner.stopped, pane)
+			}
+			if tc.status == "failed" && out["reason"] != tc.skipped {
+				t.Fatalf("reason = %v, want %s", out["reason"], tc.skipped)
 			}
 			if tc.status == "released" {
 				if out["pane_stopped"] != tc.paneStopped {
@@ -80,26 +88,28 @@ func TestReleaseExecutorLeavesAnUnregisteredExecutorsPaneAlone(t *testing.T) {
 }
 
 type stopContainer struct {
-	evidence map[string]*TmuxPaneEvidence
+	evidence map[string]*PlaceEvidence
 	stopped  []string
 }
 
 func (c *stopContainer) Kind() string                               { return "tmux" }
 func (c *stopContainer) Reserve(SpawnConfig) (PanePlacement, error) { return PanePlacement{}, nil }
 func (c *stopContainer) Launch(SpawnConfig) (SpawnResult, error)    { return SpawnResult{}, nil }
-func (c *stopContainer) Probe(pane string) *TmuxPaneEvidence        { return c.evidence[pane] }
-func (c *stopContainer) Stop(pane string) bool                      { c.stopped = append(c.stopped, pane); return true }
+func (c *stopContainer) Probe(pane proto.Pane) (*PlaceEvidence, error) {
+	return c.evidence[pane.ID], nil
+}
+func (c *stopContainer) Stop(pane string) bool { c.stopped = append(c.stopped, pane); return true }
 
 // StopProven pinned to a pane refuses a proof for any other pane.
 func TestStopProvenRefusesAProofForAnotherPane(t *testing.T) {
 	t.Setenv("REPOWIRE_CONFIG_DIR", t.TempDir())
 	t.Setenv("HOME", t.TempDir()) // StopProven clears ws-hook pane files under ~/.cache
-	ct := &stopContainer{evidence: map[string]*TmuxPaneEvidence{}}
+	ct := &stopContainer{evidence: map[string]*PlaceEvidence{}}
 	own := NewFileOwnership("test-host", ct.Probe)
-	own.MarkSpawned("%8")
+	own.MarkSpawned(LocalPane("%8"), 0)
 	svc := NewSpawnService(ct, own, nil, nil)
 	pane := "%8"
-	p := &proto.Peer{PeerID: "repow-x", PaneID: &pane}
+	p := &proto.Peer{PeerID: "repow-x", PaneID: &pane, TmuxSocket: localSocket()}
 
 	if out := svc.StopProven(NewProcessControl(), p, "%7"); out.Stopped || out.Proof.ErrCode != "pane_mismatch" || len(ct.stopped) != 0 {
 		t.Fatalf("pinned to %%7: got %+v, stopped %v; want pane_mismatch and no stop", out, ct.stopped)

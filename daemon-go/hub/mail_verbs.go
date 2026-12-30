@@ -283,6 +283,7 @@ func (h *Hub) sendMail(ctx context.Context, delivery *service.PeerDelivery, req 
 	var names []string
 	circles := map[string]*string{}
 	add := func(name string, in *string) error {
+		name = h.localAddress(name)
 		key, err := h.mailKey(name, in)
 		if err != nil || seen[key] {
 			return err
@@ -312,6 +313,7 @@ func (h *Hub) sendMail(ctx context.Context, delivery *service.PeerDelivery, req 
 	}
 	var cc []string
 	for _, name := range req.Cc {
+		name = h.localAddress(name)
 		key, err := h.mailKey(name, circle)
 		if err != nil {
 			return SendResult{}, err
@@ -363,8 +365,11 @@ func (h *Hub) sendMail(ctx context.Context, delivery *service.PeerDelivery, req 
 		result = SendResult{ThreadID: many.ParentID}
 		for _, child := range many.Children {
 			sent := MailDelivery{To: child.Peer, State: "delivered"}
-			if child.Error != nil {
+			switch {
+			case child.Error != nil:
 				sent.State, sent.Error = "", *child.Error
+			case child.Deferred:
+				sent.State = "deferred" // waiting in its inbox, as one recipient's would
 			}
 			result.Recipients = append(result.Recipients, sent)
 		}
@@ -447,7 +452,8 @@ type mailRef struct {
 	id     string // as given
 	thread string // its ask's correlation id, or ""
 	msg    *state.PeerMessage
-	// sender is how to address its sender: a peer id, or "human".
+	// sender is how to address its sender: a peer id, or "human", already
+	// read (senderAddress, #1468).
 	sender string
 }
 
@@ -491,7 +497,9 @@ func (h *Hub) senderAddress(peerID, name string) string {
 	if peerID != "" && !proto.IsRemotePeerID(proto.PeerID(peerID)) {
 		return peerID
 	}
-	return firstNonempty(name, peerID)
+	// A recorded name is what a client typed (a /notify from_peer may be
+	// "@name"): it is read here, the edge for a stored sender (#1468).
+	return h.localAddress(firstNonempty(name, peerID))
 }
 
 // inThread reports whether me took part in ask: its asker, or a recipient
@@ -599,6 +607,7 @@ func (h *Hub) forwardMail(ctx context.Context, delivery *service.PeerDelivery, r
 	if strings.TrimSpace(req.To) == "" {
 		return ForwardResult{}, routeErr(http.StatusUnprocessableEntity, "to is required")
 	}
+	req.To = h.localAddress(req.To) // read once, at the edge (#1468)
 	ref, me, err := h.resolveMail(ctx, req.FromPeer, req.MessageID)
 	if err != nil {
 		return ForwardResult{}, err
@@ -661,7 +670,7 @@ func (h *Hub) waitMail(ctx context.Context, req WaitRequest) (any, error) {
 		}
 		id = msg.CorrelationID
 	}
-	if _, ok := h.ask.askMany.Status(id, time.Time{}); ok {
+	if h.ask.askMany.Exists(id) {
 		return h.waitFanOut(ctx, id, req)
 	}
 	return h.waitOnAck(ctx, id, AskWaitRequest{PeerID: req.FromPeer, TimeoutSeconds: req.TimeoutSeconds})
@@ -670,7 +679,7 @@ func (h *Hub) waitMail(ctx context.Context, req WaitRequest) (any, error) {
 // waitFanOut waits on each child of a fan-out in turn, all within the one
 // timeout, then returns the fan-out's result.
 func (h *Hub) waitFanOut(ctx context.Context, parentID string, req WaitRequest) (map[string]any, error) {
-	status, _ := h.ask.askMany.Status(parentID, time.Time{})
+	status, _ := h.ask.askMany.Status(ctx, parentID, time.Time{})
 	if asker, _ := status["from_peer"].(string); asker != "" && !h.samePeer(asker, req.FromPeer) {
 		return nil, routeErr(http.StatusForbidden, map[string]any{"error": "not_the_asker", "correlation_id": parentID, "asker": asker})
 	}
@@ -693,7 +702,7 @@ func (h *Hub) waitFanOut(ctx context.Context, parentID string, req WaitRequest) 
 			return nil, routeErr(http.StatusInternalServerError, err.Error())
 		}
 	}
-	return h.askManyResult(parentID)
+	return h.askManyResult(ctx, parentID)
 }
 
 // samePeer reports whether a and b name one peer.
@@ -768,10 +777,7 @@ func registerMCPMailTools(srv *mcp.Server, h *Hub, delivery *service.PeerDeliver
 		if err != nil {
 			return "", err
 		}
-		if result.Delegated != nil {
-			return fmt.Sprintf("forwarded thread %s to @%s; the reply goes to the original sender", result.ThreadID, result.Delegated.DelegatedTo), nil
-		}
-		return "forwarded " + mailLine(*result.Sent), nil
+		return forwardToolResult(result), nil
 	})
 	addMCPTool(srv, "wait", "Block until the reply to a send with expect_reply arrives (for a send to several peers, until each has replied), or until the timeout. Returns the reply, or status pending.", func(ctx context.Context, caller string, a mcpWaitMailArgs) (string, error) {
 		timeout := float64(defaultInt(a.TimeoutSeconds, 600))
@@ -817,6 +823,26 @@ func mailLine(d MailDelivery) string {
 		out += " (" + state + ")"
 	}
 	return out
+}
+
+// forwardToolResult is the forward tool's text: a delegation names the
+// thread and carries any warning (an uncertain delivery to another machine:
+// do not forward again).
+func forwardToolResult(r ForwardResult) string {
+	if r.Delegated == nil {
+		text := "forwarded " + mailLine(*r.Sent)
+		if r.Sent.State == "uncertain" {
+			// A quoted copy is new mail each time: forwarding it again could
+			// land a second copy.
+			text += "; do not forward it again"
+		}
+		return text
+	}
+	text := fmt.Sprintf("forwarded thread %s to @%s; the reply goes to the original sender", r.ThreadID, r.Delegated.DelegatedTo)
+	if w := r.Delegated.Warning; w != "" {
+		text += "; " + w
+	}
+	return text
 }
 
 func sendToolResult(r SendResult) string {

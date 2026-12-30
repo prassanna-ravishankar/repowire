@@ -50,11 +50,11 @@ func TestAPluggedPeersDeliveryGoesToItsPlug(t *testing.T) {
 	rt.Plug(plug)
 	router := NewMessageRouter(rt, nil)
 
-	hook, err := router.SendNotification(context.Background(), Sender{Name: "alpha"}, "acp-peer", "agy", "agy", "hi", nil, "", "", "")
+	hook, err := router.SendNotification(context.Background(), Sender{Name: "alpha"}, "acp-peer", "agy", "agy", "hi", nil, "", MessageRef{}, "")
 	if err != nil || hook["status"] != "accepted" || plug.lastTarget != "acp-peer" || ws.lastTarget != "" {
 		t.Fatalf("plugged: hook %v err %v plug %q ws %q", hook, err, plug.lastTarget, ws.lastTarget)
 	}
-	if _, err := router.SendNotification(context.Background(), Sender{Name: "alpha"}, "ws-peer", "beta", "beta", "hi", nil, "", "", ""); err != nil || ws.lastTarget != "ws-peer" {
+	if _, err := router.SendNotification(context.Background(), Sender{Name: "alpha"}, "ws-peer", "beta", "beta", "hi", nil, "", MessageRef{}, ""); err != nil || ws.lastTarget != "ws-peer" {
 		t.Fatalf("websocket: err %v ws %q", err, ws.lastTarget)
 	}
 	ws.lastTarget, plug.lastTarget = "", ""

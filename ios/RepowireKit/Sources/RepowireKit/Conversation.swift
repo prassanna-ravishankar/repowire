@@ -151,6 +151,16 @@ public struct ConversationItem: Codable, Hashable, Sendable, Identifiable {
     /// On the last item an agent sent in one of its turns: that turn, in
     /// one line under it (#1013). Absent for runtimes without a transcript.
     public var turn: AgentTurn?
+    /// On your send: "uncertain" when it may have reached an agent on another
+    /// machine whose connection ended before it confirmed (daemon #1435). It
+    /// is never sent again, and the value never reverts.
+    public var delivery: String?
+    /// The daemon's words for that, present only with "uncertain".
+    public var deliveryWarning: String?
+
+    /// What to say beside your send whose delivery is uncertain: accepted,
+    /// never retried, never to be resent.
+    public var deliveryCaveat: String? { delivery == "uncertain" ? deliveryWarning : nil }
 
     public var date: Date? { MeshEvent.parseDate(createdAt) }
     public var isFromHuman: Bool { from.isHuman }
@@ -393,10 +403,14 @@ public struct ConversationSent: Codable, Hashable, Sendable {
     public var keptAsk: String?
     public var correlationId: String?
     public var duplicate: Bool?
+    /// Accepted with a caveat (daemon #1415): delivery to another machine is
+    /// uncertain, because the agent's connection ended before it confirmed.
+    /// It is never sent again, and the human must not resend or forward it.
+    public var warning: String?
 
     public init(
         id: String? = nil, peer: String? = nil, answered: String? = nil, forwarded: String? = nil, keptAsk: String? = nil,
-        correlationId: String? = nil, duplicate: Bool? = nil
+        correlationId: String? = nil, duplicate: Bool? = nil, warning: String? = nil
     ) {
         self.id = id
         self.peer = peer
@@ -405,6 +419,7 @@ public struct ConversationSent: Codable, Hashable, Sendable {
         self.keptAsk = keptAsk
         self.correlationId = correlationId
         self.duplicate = duplicate
+        self.warning = warning
     }
 }
 

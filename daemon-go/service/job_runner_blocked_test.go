@@ -125,7 +125,7 @@ func TestRunJobWakesTheRunner(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := NewJobRunner(store, nil, nil)
-	if _, err := r.RunJob(ctx, work.WorkID, true, false); err != nil {
+	if _, err := r.RunJob(ctx, work.WorkID, true, false, nil); err != nil {
 		t.Fatal(err)
 	}
 	select {

@@ -220,6 +220,9 @@ func (s *Server) sameOrigin(r *http.Request) bool {
 	return r.Header.Get("Origin") == "" || r.Header.Get("Origin") == s.oauth.issuer
 }
 
+// errConsentDeviceKey is the consent page's answer to a paired device's key.
+const errConsentDeviceKey = "This is a paired device's key, which cannot connect apps. Enter the relay secret from your machine's daemon (relay.api_key), then try again."
+
 var consentTemplate = template.Must(template.New("consent").Parse(`<!doctype html><html><head><meta name="viewport" content="width=device-width"><title>Connect Repowire</title><style>body{font:17px system-ui;max-width:520px;margin:8vh auto;padding:24px;color:#19283a;background:#f6f8fb}input,button{font:inherit;padding:12px;margin:8px 0}input{box-sizing:border-box;width:100%}button{cursor:pointer}small{color:#536275}</style></head><body><h1>Connect to Repowire</h1><p><strong>{{.Name}}</strong> requests access to your relay-connected machines.</p><p>Read agents and replies{{if .Write}}; send messages and work requests{{end}}.</p><p><small>Client-provided name. Callback: {{.Redirect}}</small></p><form method="post" action="/oauth/authorize"><input type="hidden" name="request" value="{{.Request}}">{{if .Error}}<p role="alert">{{.Error}}</p>{{end}}{{if .LoggedIn}}<p>You are signed in to the relay.</p>{{else}}<label>Relay secret<input type="password" name="relay_secret" autocomplete="current-password" placeholder="rw_…" required></label>{{end}}<p>Access lasts up to 30 days. You can revoke it from Connected apps. Allowing access also signs this browser into your relay dashboard for 30 days.</p><button name="decision" value="allow">Allow access</button> <button name="decision" value="deny" formnovalidate>Cancel</button></form></body></html>`))
 
 func (s *Server) oauthAuthorize(w http.ResponseWriter, r *http.Request) {
@@ -285,7 +288,18 @@ func (s *Server) oauthConsent(w http.ResponseWriter, r *http.Request) {
 	}
 	// An arbitrary well-shaped key is a namespace, not proof of an existing mesh.
 	// First authorization requires the daemon holding that exact secret online.
-	if decision == "allow" && (!ok || s.anyDaemon(key.UserID) == nil) {
+	// A paired device's key never grants: consent is the account's act, and a
+	// grant would outlive the device's revocation (by secret or by its
+	// dashboard cookie alike).
+	refusal := ""
+	switch {
+	case decision != "allow":
+	case ok && key.device():
+		refusal = errConsentDeviceKey
+	case !ok || s.anyDaemon(key.UserID) == nil:
+		refusal = "No connected daemon matches this secret. Check the secret and ensure your daemon is online, then try again."
+	}
+	if refusal != "" {
 		var client storedOAuthClient
 		err := s.oauth.store.view(func(d *oauthData) error {
 			var exists bool
@@ -301,7 +315,7 @@ func (s *Server) oauthConsent(w http.ResponseWriter, r *http.Request) {
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(http.StatusForbidden)
-		_ = consentTemplate.Execute(w, map[string]any{"Name": client.Name, "Redirect": p.Redirect, "Request": r.PostForm.Get("request"), "Write": contains(strings.Fields(p.Scope), oauthWrite), "Error": "No connected daemon matches this secret. Check the secret and ensure your daemon is online, then try again."})
+		_ = consentTemplate.Execute(w, map[string]any{"Name": client.Name, "Redirect": p.Redirect, "Request": r.PostForm.Get("request"), "Write": contains(strings.Fields(p.Scope), oauthWrite), "Error": refusal})
 		return
 	}
 	var code string

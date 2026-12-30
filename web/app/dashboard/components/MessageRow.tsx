@@ -134,6 +134,11 @@ export function MessageRow({
             <MessageBody text={answerText(item)} className="inline-block align-top" />
           </div>
         )}
+        {item.delivery === "uncertain" && item.delivery_warning && (
+          <p data-testid="delivery-warning" className="mt-1 font-mono text-[10px] text-warning">
+            {item.delivery_warning}
+          </p>
+        )}
         {resolutionText(item) && (
           <p className="mt-1 font-mono text-[10px] text-fg-subtle">
             {resolutionText(item)}

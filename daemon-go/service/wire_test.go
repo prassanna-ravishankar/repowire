@@ -24,10 +24,27 @@ type fakeWireLedger struct {
 	many   int             // StagesForMany calls
 	turns  map[string]int  // peer -> assistant turns in any window
 	queued map[string]bool // delivery ids still in the queue
+	copies map[string]bool // correlation_id|peer_id ask copies still in the queue
+	onCopy func()          // runs inside AskCopyQueued, as a replay finishing then would
 }
 
 func (f *fakeWireLedger) DeliveryQueued(_ context.Context, id string, _ time.Time) (bool, error) {
 	return f.queued[id], nil
+}
+
+func (f *fakeWireLedger) AskCopyQueued(_ context.Context, cid, peer string, _ time.Time) (bool, error) {
+	if f.onCopy != nil {
+		f.onCopy()
+	}
+	return f.copies[cid+"|"+peer], nil
+}
+
+// queue puts peer's copy of ask cid in the fake queue.
+func (f *fakeWireLedger) queue(cid, peer string) {
+	if f.copies == nil {
+		f.copies = map[string]bool{}
+	}
+	f.copies[cid+"|"+peer] = true
 }
 
 func (f *fakeWireLedger) add(id, kind, stage, status, peer, from string, at time.Time, detail map[string]any) {
@@ -297,10 +314,11 @@ func TestWireReadsTheStagesTheDaemonWrites(t *testing.T) {
 	notify("notif-dequeued", state.TraceRow{Stage: "pending"}, state.TraceRow{Stage: state.QueueDequeued, Status: "ok"})
 	notify("notif-expired", state.TraceRow{Stage: "pending"}, state.TraceRow{Stage: state.QueueExpired, Status: "fail"})
 	notify("notif-dropped", state.TraceRow{Stage: "pending"}, state.TraceRow{Stage: state.QueueDropped, Status: "fail", Detail: map[string]any{"reason": "queue_cap"}})
+	notify("notif-lost", state.TraceRow{Stage: "pending"}, state.TraceRow{Stage: state.QueueLost, Status: "fail"})
 	for id, want := range map[string]string{
 		"notif-queued": "queued undelivered", "notif-drained": "unverified", "notif-receipt": "delivered",
 		"notif-noreceipt": "unverified", "notif-remote": "remote_queued", "notif-failed": "failed",
-		"notif-dequeued": "dequeued", "notif-expired": "expired", "notif-dropped": "dropped",
+		"notif-dequeued": "dequeued", "notif-expired": "expired", "notif-dropped": "dropped", "notif-lost": "lost",
 	} {
 		got, _, err := w.Thread(ctx, id)
 		if err != nil {
@@ -332,8 +350,173 @@ func TestWireReadsTheStagesTheDaemonWrites(t *testing.T) {
 	for _, st := range fixture.Traces {
 		ledger.add(cid, "ask", st.Stage, st.Status, st.Peer, st.From, time.Now(), st.Detail)
 	}
+	ledger.queue(cid, "repow-b")
 	if got, _, _ := w.Thread(ctx, cid); got.State != "deferred" {
 		t.Fatalf("busy holder: state %q, want deferred", got.State)
+	}
+	// The queue, not the stages, says whether the holder can still take it:
+	// with its copy gone and no delivery stage, it is unconfirmed (#1488).
+	ledger.copies[cid+"|repow-b"] = false
+	if got, _, _ := w.Thread(ctx, cid); got.State != "unconfirmed" || !got.Open {
+		t.Fatalf("busy holder, copy gone: state %q open %v, want open unconfirmed", got.State, got.Open)
+	}
+	// A replay that finishes between the stage read and the queue read wrote
+	// its receipt before its row left: the Wire reads the stages again.
+	ledger.onCopy = func() {
+		ledger.onCopy = nil
+		ledger.add(cid, "ask", "thread_input_accepted", "ok", "repow-b", "repow-a", time.Now(), map[string]any{"transport": "ws_replay"})
+	}
+	if got, _, _ := w.Thread(ctx, cid); got.State != "delivered" {
+		t.Fatalf("taken during the read: state %q, want delivered", got.State)
+	}
+
+	// An open ask whose holder's queued copy never reached it reads
+	// undelivered, and a stage for another peer says nothing of it (#1470).
+	warned := func(peer string) string {
+		cid, err := w.asks.Register(ctx, RegisterAskParams{FromPeerID: "repow-a", ToPeerID: "repow-b", SkipHistory: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ledger.add(cid, "ask", "created", "ok", "repow-b", "repow-a", time.Now(), nil)
+		ledger.add(cid, "ask", "pending", "ok", "repow-b", "repow-a", time.Now(), map[string]any{"reason": "offline"})
+		ledger.add(cid, "ask", "undelivered", "fail", peer, "repow-a", time.Now(), map[string]any{"queue_outcome": state.QueueLost})
+		got, _, _ := w.Thread(ctx, cid)
+		return got.State
+	}
+	if got := warned("repow-b"); got != "undelivered" {
+		t.Fatalf("warned ask: state %q, want undelivered", got)
+	}
+	if got := warned("repow-c"); got == "undelivered" {
+		t.Fatal("another peer's undelivered stage marked the holder's ask")
+	}
+	// A reminder that reaches the holder afterwards shows it has the ask
+	// (Codex review of #1502).
+	reminded := func() string {
+		cid, err := w.asks.Register(ctx, RegisterAskParams{FromPeerID: "repow-a", ToPeerID: "repow-b", SkipHistory: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ledger.add(cid, "ask", "created", "ok", "repow-b", "repow-a", time.Now(), nil)
+		ledger.add(cid, "ask", "undelivered", "fail", "repow-b", "repow-a", time.Now(), map[string]any{"queue_outcome": state.QueueLost})
+		ledger.add(cid, "ask", "reminded", "delivered", "repow-b", "repow-a", time.Now(), nil)
+		got, _, _ := w.Thread(ctx, cid)
+		return got.State
+	}
+	if got := reminded(); got != "delivered" {
+		t.Fatalf("a reminder reached the holder: state %q, want delivered", got)
+	}
+
+	// An ask queued behind an ACP holder's turn is deferred until its
+	// prompt is written, then delivered (#1450).
+	acp := func() string {
+		cid, err := w.asks.Register(ctx, RegisterAskParams{FromPeerID: "repow-a", ToPeerID: "repow-b", SkipHistory: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ledger.add(cid, "ask", "created", "ok", "repow-b", "repow-a", time.Now(), nil)
+		ledger.add(cid, "ask", "acp_queued", "ok", "repow-b", "repow-a", time.Now(), map[string]any{"note": "queued in the agent's inbox"})
+		return cid
+	}
+	waiting, written := acp(), acp()
+	ledger.queue(waiting, "repow-b")
+	ledger.add(written, "ask", "thread_input_accepted", "ok", "repow-b", "repow-a", time.Now(), map[string]any{"transport": "acp"})
+	// Delegated to gamma before the former holder's queue stage was
+	// written: that stage says nothing of gamma's delivery.
+	movedACP, err := w.asks.Register(ctx, RegisterAskParams{FromPeerID: "repow-a", ToPeerID: "repow-b", SkipHistory: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = w.asks.Claim(movedACP); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = w.asks.Delegate(ctx, movedACP, DelegateParams{To: "repow-c", ToName: "gamma"}); err != nil {
+		t.Fatal(err)
+	}
+	ledger.add(movedACP, "ask", "created", "ok", "repow-b", "repow-a", time.Now(), nil)
+	ledger.add(movedACP, "ask", "delegated", "ok", "repow-c", "repow-b", time.Now(), nil)
+	ledger.add(movedACP, "ask", "acp_queued", "ok", "repow-b", "repow-a", time.Now(), nil)
+	// A former holder's receipt, written after the ask moved on (a replay it
+	// took late), says nothing of the new holder's copy; the new holder's
+	// own receipt does (#1488 review).
+	movedThenTaken := func(taker string) string {
+		cid, err := w.asks.Register(ctx, RegisterAskParams{FromPeerID: "repow-a", ToPeerID: "repow-b", SkipHistory: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = w.asks.Claim(cid); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err = w.asks.Delegate(ctx, cid, DelegateParams{To: "repow-c", ToName: "gamma"}); err != nil {
+			t.Fatal(err)
+		}
+		ledger.add(cid, "ask", "created", "ok", "repow-b", "repow-a", time.Now(), nil)
+		ledger.add(cid, "ask", "delegated", "ok", "repow-c", "repow-b", time.Now(), nil)
+		ledger.add(cid, "ask", "thread_input_accepted", "ok", taker, "repow-a", time.Now(), map[string]any{"transport": "ws_replay"})
+		return cid
+	}
+	lateFormer, takenByNew := movedThenTaken("repow-b"), movedThenTaken("repow-c")
+	for cid, want := range map[string]string{waiting: "deferred", written: "delivered", movedACP: "delegated", lateFormer: "delegated", takenByNew: "delivered"} {
+		if got, _, _ := w.Thread(ctx, cid); got.State != want || !got.Open {
+			t.Errorf("acp ask %s: state %q open %v, want open %q", cid, got.State, got.Open, want)
+		}
+	}
+
+	// The human's mail to another machine whose confirmation was lost: the
+	// inbox writes its doubt with the human as the stage's peer. The thread
+	// is closed, uncertain, and held by its recipient, or by no one on a row
+	// from before the stage named one (#1442).
+	uncertain := func(id string, detail map[string]any) {
+		ledger.add(id, "notify", state.StageDeliveryUncertain, "uncertain", "repow-h", "", at, detail)
+	}
+	uncertain("notif-uncertain", map[string]any{"item_id": "inb-1", "warning": "uncertain", "to_peer": "beta:repow-x"})
+	uncertain("notif-uncertain-legacy", map[string]any{"item_id": "inb-2", "warning": "uncertain"})
+	// Its recipient's read receipt, kept on the human's item, settles it.
+	uncertain("notif-uncertain-read", map[string]any{"item_id": "inb-3", "warning": "uncertain", "to_peer": "beta:repow-x"})
+	ledger.add("notif-uncertain-read", "notify", state.StageRecipientRead, "ok", "beta:repow-x", "repow-h", at, map[string]any{"item_id": "inb-3"})
+	// A surface read the item first, writing a stage with the human as its
+	// peer: the doubt's named recipient still holds it.
+	ledger.add("notif-uncertain-surface", "notify", "inbox_read", "", "repow-h", "repow-h", at, map[string]any{"item_id": "inb-4", "surface": "dashboard"})
+	uncertain("notif-uncertain-surface", map[string]any{"item_id": "inb-4", "warning": "uncertain", "to_peer": "beta:repow-x"})
+	// Mail with no doubt that a surface read before its recipient did: the
+	// receipt names the recipient.
+	ledger.add("notif-surface-then-read", "notify", "inbox_read", "", "repow-h", "repow-h", at, map[string]any{"item_id": "inb-5", "surface": "dashboard"})
+	ledger.add("notif-surface-then-read", "notify", state.StageRecipientRead, "ok", "beta:repow-x", "repow-h", at, map[string]any{"item_id": "inb-5"})
+	for id, want := range map[string]struct {
+		state  string
+		holder proto.PeerID
+	}{
+		"notif-uncertain":         {"remote_uncertain", "beta:repow-x"},
+		"notif-uncertain-legacy":  {"remote_uncertain", ""},
+		"notif-uncertain-read":    {"delivered", "beta:repow-x"},
+		"notif-uncertain-surface": {"remote_uncertain", "beta:repow-x"},
+		"notif-surface-then-read": {"delivered", "beta:repow-x"},
+	} {
+		got, _, err := w.Thread(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Open || got.State != want.state || got.Holder.PeerID != want.holder {
+			t.Errorf("%s = open %v, state %q, holder %q; want closed %s held by %q", id, got.Open, got.State, got.Holder.PeerID, want.state, want.holder)
+		}
+	}
+
+	// On an ask, a read receipt names its first recipient, not the holder
+	// it was delegated to since: it is no delivery to that holder.
+	moved, err := w.asks.Register(ctx, RegisterAskParams{FromPeerID: "repow-h", ToPeerID: "repow-b", SkipHistory: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.asks.Claim(moved); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := w.asks.Delegate(ctx, moved, DelegateParams{To: "repow-a", ToName: "alpha"}); err != nil {
+		t.Fatal(err)
+	}
+	ledger.add(moved, "ask", "created", "ok", "repow-b", "repow-h", time.Now(), nil)
+	ledger.add(moved, "ask", "delegated", "ok", "repow-a", "repow-b", time.Now(), nil)
+	ledger.add(moved, "ask", state.StageRecipientRead, "ok", "repow-b", "repow-h", time.Now(), map[string]any{"item_id": "inb-6"})
+	if got, _, _ := w.Thread(ctx, moved); got.State == "delivered" {
+		t.Fatalf("an ask's receipt counted as delivery to its holder: %q", got.State)
 	}
 
 	// wire_show resolves only ask and notify threads.

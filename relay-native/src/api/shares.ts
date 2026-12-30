@@ -138,8 +138,9 @@ export async function revokeShare(request: Request, env: Env, url: URL): Promise
 		if (!s) return goError(404, "Share token not found");
 		if (s.user_id !== key.tenant) return goError(403, "Not your share token");
 		await env.RELAY_DB.prepare("DELETE FROM relay_shares WHERE share_id=?").bind(id).run();
-	} catch (e) {
-		console.error(`relay: share store: ${e}`);
+	} catch {
+		// Not logged: this request's URL holds the share id, and Workers Logs
+		// attaches it to any console event (src/reqlog.ts holdsCapability).
 		return goError(503, "Share store unavailable");
 	}
 	return goJSON(200, { ok: true, share_id: id });
@@ -157,7 +158,7 @@ async function lookup(env: Env, url: URL): Promise<Share | null | Error> {
 	try {
 		return await share(env, id);
 	} catch (e) {
-		console.error(`relay: share store: ${e}`);
+		// Not logged: a /s/ URL holds the share id (src/reqlog.ts holdsCapability).
 		return e instanceof Error ? e : new Error(String(e));
 	}
 }

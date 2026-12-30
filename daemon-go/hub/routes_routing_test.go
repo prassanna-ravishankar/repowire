@@ -460,14 +460,14 @@ func TestLiveRouteWithoutFallbackRefusesLoudly(t *testing.T) {
 }
 
 // @route was the reserved address of the experiment's live mode. It is gone:
-// under any strategy it is an ordinary name, and only an absent to_peer
-// reaches the strategy.
+// under any strategy it is an ordinary name (a leading "@" is dropped, as for
+// any name, #1465), and only an absent to_peer reaches the strategy.
 func TestRouteTargetIsAnOrdinaryName(t *testing.T) {
 	for _, to := range []string{"@route", " @Route ", "@ROUTE"} {
 		arm := &stubArm{name: "stub", scores: []routing.Score{{PeerID: "repow-c", Score: 1}}}
 		rig := newRoutingRig(t, liveCfg("stub"), map[string]routing.Arm{"stub": arm})
 		status, _, raw := rig.ask(t, AskRequest{FromPeer: "alpha", ToPeer: to, Text: "x"})
-		if status != http.StatusNotFound || arm.calls != 0 || !strings.Contains(raw, "Unknown peer: "+to) {
+		if status != http.StatusNotFound || arm.calls != 0 || !strings.Contains(raw, "Unknown peer: "+strings.TrimPrefix(to, "@")) {
 			t.Fatalf("%q: status %d calls %d body %s", to, status, arm.calls, raw)
 		}
 	}

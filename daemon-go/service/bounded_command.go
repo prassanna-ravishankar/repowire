@@ -6,6 +6,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/repowire/repowire/daemon-go/tmuxcmd"
 )
 
 // tmuxTimeout and processQueryTimeout bound the daemon's tmux and ps calls.
@@ -29,9 +31,10 @@ func BoundedCommand(timeout time.Duration, name string, args ...string) (*exec.C
 	return cmd, cancel
 }
 
-// TmuxCommand is a tmux invocation bounded by tmuxTimeout.
+// TmuxCommand is a tmux invocation bounded by tmuxTimeout, with tmuxcmd's
+// arguments (UTF-8 output under any locale, #1402).
 func TmuxCommand(args ...string) (*exec.Cmd, context.CancelFunc) {
-	return BoundedCommand(tmuxTimeout, "tmux", args...)
+	return BoundedCommand(tmuxTimeout, "tmux", tmuxcmd.Args(args...)...)
 }
 
 // PSOutput runs ps bounded by processQueryTimeout and returns trimmed stdout.

@@ -1,8 +1,9 @@
 package hooks
 
 import (
-	"os/exec"
 	"strings"
+
+	"github.com/repowire/repowire/daemon-go/proto"
 )
 
 func RunLifecycle(args []string) int {
@@ -50,7 +51,7 @@ func listHookPanes(session bool) []string {
 		args = append(args, "-s")
 	}
 	args = append(args, "-F", "#{pane_id}")
-	out, err := exec.Command("tmux", args...).Output()
+	out, err := tmuxCmd(proto.EnvTmuxSocket(), args...).Output()
 	if err != nil {
 		return nil
 	}

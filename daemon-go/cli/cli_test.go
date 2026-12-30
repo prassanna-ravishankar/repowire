@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"github.com/repowire/repowire/daemon-go/config"
-	"github.com/repowire/repowire/daemon-go/hooks"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -17,7 +15,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/repowire/repowire/daemon-go/proto"
+	"github.com/repowire/repowire/daemon-go/config"
+	"github.com/repowire/repowire/daemon-go/hooks"
+
 	"gopkg.in/yaml.v3"
 )
 
@@ -76,12 +76,90 @@ func TestCLIPeerIdentityOutsideTmuxIsAdminIdentity(t *testing.T) {
 	}
 }
 
-func TestTmuxCircleFromOutput(t *testing.T) {
-	if got := tmuxCircleFromOutput(proto.CircleBoundarySession, "mesh\t@9\n"); got != "mesh" {
-		t.Fatalf("session circle = %q", got)
+// inRexBlock places this test in a rex block on a server that does not
+// exist, outside tmux, with a fake rex that answers inspect and process from
+// the rexcmd fixtures, so nothing reaches a live rex or tmux server.
+func inRexBlock(t *testing.T) (block, server string) {
+	t.Helper()
+	block, server = "block:01a27fb9-8a0b-7afc-9340-08e7336abbac", "unix:///no/such/rex.sock"
+	t.Setenv("CODEX_THREAD_ID", "")
+	t.Setenv("TMUX", "")
+	t.Setenv("TMUX_PANE", "")
+	t.Setenv("REX_BLOCK", block)
+	t.Setenv("REX_SERVER", server)
+	fixtures, err := filepath.Abs("../rexcmd/testdata")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if got := tmuxCircleFromOutput(proto.CircleBoundaryWindow, "mesh\t@9\n"); got != "window-9" {
-		t.Fatalf("window circle = %q", got)
+	dir := t.TempDir()
+	script := "#!/bin/sh\nfor a in \"$@\"; do case \"$a\" in inspect) cat '" + fixtures + "/session.json'; exit 0;; process) cat '" + fixtures + "/process.json'; exit 0;; esac; done\necho \"Error: unexpected call: $*\" >&2; exit 2\n"
+	if err := os.WriteFile(filepath.Join(dir, "rex"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("REX_BIN_DIR", dir)
+	return block, server
+}
+
+// Inside a rex block the CLI names its agent by $REX_BLOCK on $REX_SERVER,
+// as the hooks do (#1491), not by $TMUX_PANE alone.
+func TestCLIPeerIdentityNamesTheRexBlock(t *testing.T) {
+	block, rexServer := inRexBlock(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/peers/by-pane/"+block || r.URL.Query().Get("tmux_socket") != rexServer {
+			t.Errorf("request = %s %s", r.Method, r.URL.String())
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"peer_id": "repow-rex"})
+	}))
+	defer server.Close()
+	if identity, err := cliPeerIdentity(&client{base: server.URL, http: server.Client()}); err != nil || identity != "repow-rex" {
+		t.Fatalf("identity = %q, err = %v", identity, err)
+	}
+}
+
+// A shell in a tmux nested in a rex block that lost $TMUX_PANE is not the
+// outer block's agent (#1491 review): it names no place.
+func TestCallerPlaceInTmuxWithoutAPaneIsNotTheRexBlock(t *testing.T) {
+	inRexBlock(t)
+	t.Setenv("TMUX", "/no/such/rwsock,1,0")
+	if got := callerPlace(); got.ID != "" {
+		t.Fatalf("callerPlace() = %+v, want none", got)
+	}
+}
+
+// A spawn's opening message is sent from its spawner: a person's pane no
+// agent holds (404) sends it unattributed, and any other identity failure
+// stops the spawn rather than send it under a default identity.
+func TestSenderForMessage(t *testing.T) {
+	t.Setenv("CODEX_THREAD_ID", "")
+	t.Setenv("TMUX", "/no/such/rwsock,1,0")
+	t.Setenv("TMUX_PANE", "%25")
+	for status, wantErr := range map[int]bool{http.StatusNotFound: false, http.StatusInternalServerError: true} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(status)
+			_ = json.NewEncoder(w).Encode(map[string]any{"detail": "no"})
+		}))
+		from, err := senderForMessage(&client{base: server.URL, http: server.Client()})
+		server.Close()
+		if (err != nil) != wantErr || from != "" {
+			t.Errorf("status %d: from %q, err %v", status, from, err)
+		}
+	}
+}
+
+// The circle of a rex block is its session's, as the hooks derive it, so
+// spawn and whoami --register default to it.
+func TestOwnCircleInARexBlock(t *testing.T) {
+	inRexBlock(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	config := filepath.Join(home, "config.yaml")
+	if err := os.WriteFile(config, []byte("daemon:\n  circle_boundary: session\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("REPOWIRE_CONFIG", config)
+	t.Setenv("REPOWIRE_DAEMON__CIRCLE_BOUNDARY", "")
+	if got := ownCircle(); got != "mesh" {
+		t.Fatalf("ownCircle() = %q, want the rex session's circle", got)
 	}
 }
 
@@ -109,12 +187,13 @@ func TestOrchestratorStartOnlyIncludesSourcePaneForCurrentCircle(t *testing.T) {
 	port := endpoint.Port()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("CODEX_THREAD_ID", "")
 	t.Setenv("TMUX_PANE", "%42")
 	bin := filepath.Join(home, "bin")
 	if err := os.Mkdir(bin, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(bin, "tmux"), []byte("#!/bin/sh\nprintf 'mesh\\t@9\\n'\n"), 0o700); err != nil {
+	if err := os.WriteFile(filepath.Join(bin, "tmux"), []byte("#!/bin/sh\nprintf 'mesh\\t@9\\tmain\\n'\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -1095,8 +1174,8 @@ func TestSetupDropsTheOldDefaultRelayURL(t *testing.T) {
 
 // A shell a Codex thread runs is that thread's peer: an App Server thread has
 // no pane, and the pane it inherited (the App Server's) is another agent's.
-// A thread closed on the mesh, or one the daemon does not know, falls back to
-// the pane.
+// A thread closed on the mesh, or one the daemon does not know, takes its
+// pane's agent only when that agent is the thread itself (#1536).
 func TestCLIPeerIdentityIsTheCodexThreadsPeerFirst(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("TMUX_PANE", "%25")
@@ -1127,9 +1206,63 @@ func TestCLIPeerIdentityIsTheCodexThreadsPeerFirst(t *testing.T) {
 	}
 	_ = hooks.WriteRuntimeIdentity("codex", "thread-gone", map[string]any{"birth_certificate": map[string]any{"peer_id": "repow-1-unknown", "nonce": "n"}})
 	_ = hooks.WriteRuntimeIdentity("codex", "thread-closed", map[string]any{"birth_certificate": map[string]any{"peer_id": "repow-1-thread", "nonce": "n"}, "mesh_closed": true})
-	for thread, want := range map[string]string{"thread-a": "repow-1-thread", "thread-gone": "repow-1-pane", "thread-closed": "repow-1-pane", "no-identity": "repow-1-pane", "": "repow-1-pane"} {
+	for thread, want := range map[string]string{"thread-a": "repow-1-thread", "": "repow-1-pane"} {
 		if got := identityOf(thread); got != want {
 			t.Errorf("thread %q: identity %q, want %q", thread, got, want)
+		}
+	}
+	// The pane's agent is someone else: the thread does not borrow it.
+	for _, thread := range []string{"thread-gone", "thread-closed", "no-identity"} {
+		t.Setenv("CODEX_THREAD_ID", thread)
+		if id, err := cliPeerIdentity(c); err == nil || !strings.Contains(err.Error(), "--from-peer") {
+			t.Errorf("thread %q: identity %q, %v; want a refusal naming --from-peer", thread, id, err)
+		}
+	}
+}
+
+// A Codex thread's pane agent is the caller when it is that thread: a Codex
+// peer whose runtime session is $CODEX_THREAD_ID (#1536).
+func TestACodexThreadTakesAPaneAgentThatIsItself(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("TMUX_PANE", "%25")
+	t.Setenv("TMUX", "/no/such/rwsock,1,0")
+	pane := map[string]any{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/peers/by-pane/%25" {
+			_ = json.NewEncoder(w).Encode(pane)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer server.Close()
+	c := &client{base: server.URL, http: server.Client()}
+	t.Setenv("CODEX_THREAD_ID", "thread-t")
+	for name, c2 := range map[string]struct {
+		peer map[string]any
+		ok   bool
+	}{
+		"the thread, by hook session":    {map[string]any{"peer_id": "repow-1-t", "backend": "codex", "metadata": map[string]any{"hook_session_id": "thread-t"}}, true},
+		"the thread, by runtime session": {map[string]any{"peer_id": "repow-1-t", "backend": "codex", "metadata": map[string]any{"runtime_session_id": "thread-t"}}, true},
+		"another thread":                 {map[string]any{"peer_id": "repow-1-u", "backend": "codex", "metadata": map[string]any{"hook_session_id": "thread-u", "runtime_session_id": "thread-t"}}, false},
+		"a Claude with that session":     {map[string]any{"peer_id": "repow-1-c", "backend": "claude-code", "metadata": map[string]any{"session_id": "thread-t"}}, false},
+		"a Codex with no session":        {map[string]any{"peer_id": "repow-1-n", "backend": "codex"}, false},
+	} {
+		for k := range pane {
+			delete(pane, k)
+		}
+		for k, v := range c2.peer {
+			pane[k] = v
+		}
+		id, err := cliPeerIdentity(c)
+		if c2.ok && (err != nil || id != c2.peer["peer_id"]) {
+			t.Errorf("%s: %q, %v; want %v", name, id, err, c2.peer["peer_id"])
+		}
+		if !c2.ok && err == nil {
+			t.Errorf("%s: identity %q; want a refusal", name, id)
+		}
+		// spawn -m: the refusal is surfaced, not sent unattributed.
+		if from, err := senderForMessage(c); !c2.ok && (err == nil || from != "") {
+			t.Errorf("%s: spawn sender %q, %v; want the refusal", name, from, err)
 		}
 	}
 }
@@ -1153,6 +1286,7 @@ func TestPeersWhoamiShowsTheCodexThreadsPeer(t *testing.T) {
 	}))
 	defer server.Close()
 	endpoint, _ := url.Parse(server.URL)
+	pinDaemon(t, endpoint)
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("TMUX_PANE", "%25")
@@ -1171,5 +1305,234 @@ func TestPeersWhoamiShowsTheCodexThreadsPeer(t *testing.T) {
 	}
 	if len(asked) == 0 || asked[len(asked)-1] != "/peers/repow-1-thread" {
 		t.Fatalf("whoami asked %v", asked)
+	}
+}
+
+// Bare `peers whoami` in an unresolved Codex thread's shell does not print
+// the agent of the rex block it inherited as the caller (#1491 review).
+func TestPeersWhoamiRefusesAnInheritedBlocksAgent(t *testing.T) {
+	inRexBlock(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"peer_id": "repow-1-claude", "backend": "claude-code"})
+	}))
+	defer server.Close()
+	endpoint, _ := url.Parse(server.URL)
+	pinDaemon(t, endpoint)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("CODEX_THREAD_ID", "thread-unregistered")
+	configPath := filepath.Join(home, "config.yaml")
+	t.Setenv("REPOWIRE_CONFIG", configPath)
+	if err := os.WriteFile(configPath, []byte(fmt.Sprintf("daemon:\n  host: %s\n  port: %s\n", endpoint.Hostname(), endpoint.Port())), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code := Run([]string{"peers", "whoami"}); code == 0 {
+		t.Fatal("whoami printed the block's Claude as this Codex thread")
+	}
+}
+
+// --session asks the daemon first: one that predates adoption (no
+// session_adoption in /spawn/config) would ignore session_id and start a new
+// conversation, so the CLI never posts the spawn to it (#1197 review).
+func TestSpawnSessionNeedsADaemonThatAdopts(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		config map[string]any
+		posted bool
+	}{
+		{"old daemon", map[string]any{"enabled": true}, false},
+		{"adopts", map[string]any{"enabled": true, "session_adoption": []string{"antigravity"}}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			posted := false
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.Method == http.MethodGet && r.URL.Path == "/spawn/config":
+					_ = json.NewEncoder(w).Encode(tc.config)
+				case r.Method == http.MethodPost && r.URL.Path == "/spawn":
+					posted = true
+					_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+				default:
+					_ = json.NewEncoder(w).Encode(map[string]any{})
+				}
+			}))
+			defer server.Close()
+			t.Setenv("TMUX_PANE", "")
+			c := &client{base: server.URL, http: server.Client()}
+			code := peerCommand(c, []string{"new", t.TempDir(), "--backend", "antigravity", "--circle", "dev", "--session", "s-1"})
+			if posted != tc.posted || (code == 0) != tc.posted {
+				t.Fatalf("posted = %v, exit = %d; want posted %v", posted, code, tc.posted)
+			}
+		})
+	}
+}
+
+// A bare or empty --session is refused before the daemon is asked anything:
+// it never becomes the id "true" (#1197 review).
+func TestAnEmptySessionFlagIsRefused(t *testing.T) {
+	for _, argv := range [][]string{{"--session", ""}, {"--session"}, {"--session="}} {
+		asked := false
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			asked = true
+			_ = json.NewEncoder(w).Encode(map[string]any{"session_adoption": []string{"antigravity"}})
+		}))
+		t.Setenv("TMUX_PANE", "")
+		c := &client{base: server.URL, http: server.Client()}
+		full := append([]string{"new", t.TempDir(), "--backend", "antigravity", "--circle", "dev"}, argv...)
+		if code := peerCommand(c, full); code == 0 || asked {
+			t.Errorf("%v: exit %d, asked the daemon %v; want refused before asking", argv, code, asked)
+		}
+		server.Close()
+	}
+}
+
+// A bare --include-hidden lists hidden peers too: the list asks without the
+// listed filter (#1197 review).
+func TestABareIncludeHiddenDropsTheListedFilter(t *testing.T) {
+	var query url.Values
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		query = r.URL.Query()
+		_ = json.NewEncoder(w).Encode(map[string]any{"peers": []any{}})
+	}))
+	defer server.Close()
+	c := &client{base: server.URL, http: server.Client()}
+	_ = peerCommand(c, []string{"list", "--include-hidden", "--json"})
+	if query == nil || query.Has("listed") {
+		t.Fatalf("query = %v, want no listed filter", query)
+	}
+}
+
+// --container asks the daemon first: one that predates the choice would
+// ignore container and spawn in its default (#1557 review).
+func TestSpawnContainerNeedsADaemonThatOffersIt(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		config    map[string]any
+		container string
+		posted    bool
+	}{
+		{"old daemon", map[string]any{"enabled": true}, "rex", false},
+		{"offered", map[string]any{"enabled": true, "containers": []string{"tmux", "rex"}}, "rex", true},
+		{"not offered", map[string]any{"enabled": true, "containers": []string{"tmux", "rex"}}, "docker", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var body map[string]any
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.Method == http.MethodGet && r.URL.Path == "/spawn/config":
+					_ = json.NewEncoder(w).Encode(tc.config)
+				case r.Method == http.MethodPost && r.URL.Path == "/spawn":
+					_ = json.NewDecoder(r.Body).Decode(&body)
+					_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+				default:
+					_ = json.NewEncoder(w).Encode(map[string]any{})
+				}
+			}))
+			defer server.Close()
+			t.Setenv("TMUX_PANE", "")
+			t.Setenv("TMUX", "")
+			t.Setenv("REX_BLOCK", "")
+			c := &client{base: server.URL, http: server.Client()}
+			code := peerCommand(c, []string{"new", t.TempDir(), "--circle", "dev", "--container", tc.container})
+			if posted := body != nil; posted != tc.posted || (code == 0) != tc.posted {
+				t.Fatalf("posted = %v, exit = %d; want posted %v", posted, code, tc.posted)
+			}
+			if tc.posted && body["container"] != tc.container {
+				t.Fatalf("posted container %v", body["container"])
+			}
+		})
+	}
+}
+
+// `peers whoami` in an unresolved Codex thread's shell does not print its
+// pane's agent as the caller when that agent is not the thread (#1536).
+func TestPeersWhoamiRefusesAnInheritedPanesAgent(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"peer_id": "repow-1-claude", "backend": "claude-code"})
+	}))
+	defer server.Close()
+	endpoint, _ := url.Parse(server.URL)
+	pinDaemon(t, endpoint)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("TMUX_PANE", "%25")
+	t.Setenv("TMUX", "/no/such/rwsock,1,0")
+	t.Setenv("CODEX_THREAD_ID", "thread-unknown")
+	configPath := filepath.Join(home, "config.yaml")
+	t.Setenv("REPOWIRE_CONFIG", configPath)
+	if err := os.WriteFile(configPath, []byte(fmt.Sprintf("daemon:\n  host: %s\n  port: %s\n", endpoint.Hostname(), endpoint.Port())), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code := Run([]string{"peers", "whoami"}); code == 0 {
+		t.Fatal("whoami printed another agent as this thread")
+	}
+	if code := Run([]string{"peers", "whoami", "--peer-id", "repow-1-claude"}); code != 0 {
+		t.Fatalf("an explicit --peer-id exited %d", code)
+	}
+}
+
+// `peers whoami --register` in a Codex thread's shell registers the thread,
+// never the pane it inherited (claiming that could detach the agent there),
+// with the thread as a codex peer's runtime session; the certificate the
+// daemon answers with is recorded under the thread, so its shells then name
+// that peer as their caller (#1536).
+func TestRegisteringFromACodexThreadRecordsTheThread(t *testing.T) {
+	var bodies []map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			_ = json.NewEncoder(w).Encode(map[string]any{"peer_id": strings.TrimPrefix(r.URL.Path, "/peers/")})
+			return
+		}
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		bodies = append(bodies, body)
+		_ = json.NewEncoder(w).Encode(map[string]any{"peer_id": "repow-1-t", "birth_certificate": map[string]any{"peer_id": "repow-1-t", "nonce": "n"}})
+	}))
+	defer server.Close()
+	endpoint, _ := url.Parse(server.URL)
+	pinDaemon(t, endpoint)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("TMUX_PANE", "%25")
+	t.Setenv("TMUX", "/no/such/rwsock,1,0")
+	t.Setenv("CODEX_THREAD_ID", "thread-t")
+	configPath := filepath.Join(home, "config.yaml")
+	t.Setenv("REPOWIRE_CONFIG", configPath)
+	if err := os.WriteFile(configPath, []byte(fmt.Sprintf("daemon:\n  host: %s\n  port: %s\n", endpoint.Hostname(), endpoint.Port())), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, backend := range []string{"codex", "claude-code"} {
+		if code := Run([]string{"peers", "whoami", "--register", "--backend", backend, "--circle", "c"}); code != 0 {
+			t.Fatalf("%s: register exited %d", backend, code)
+		}
+	}
+	if len(bodies) != 2 {
+		t.Fatalf("requests = %v", bodies)
+	}
+	for _, body := range bodies {
+		if body["pane_id"] != nil || body["tmux_socket"] != nil {
+			t.Fatalf("a thread registered its inherited pane: %v", body)
+		}
+	}
+	codex, _ := bodies[0]["metadata"].(map[string]any)
+	claude, _ := bodies[1]["metadata"].(map[string]any)
+	if codex["runtime_session_id"] != "thread-t" || claude["runtime_session_id"] != nil {
+		t.Fatalf("codex metadata %v, claude metadata %v", codex, claude)
+	}
+	c := &client{base: server.URL, http: server.Client()}
+	if id, err := cliPeerIdentity(c); err != nil || id != "repow-1-t" {
+		t.Fatalf("after registering, this thread is %q, %v; want repow-1-t", id, err)
+	}
+}
+
+// pinDaemon points the CLI at endpoint whatever the environment says: the
+// daemon host and port variables outrank the config file.
+func pinDaemon(t *testing.T, endpoint *url.URL) {
+	t.Helper()
+	for _, name := range []string{"REPOWIRE_DAEMON__HOST", "REPOWIRE_DAEMON_HOST"} {
+		t.Setenv(name, endpoint.Hostname())
+	}
+	for _, name := range []string{"REPOWIRE_DAEMON__PORT", "REPOWIRE_DAEMON_PORT"} {
+		t.Setenv(name, endpoint.Port())
 	}
 }

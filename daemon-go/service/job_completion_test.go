@@ -44,38 +44,48 @@ func TestJobCompletionArmsAndCompletesFromChatTurns(t *testing.T) {
 	}
 }
 
+// An executor's death fails its delivered or deferred fire, whether it is seen
+// going terminal or found gone at a daemon restart: a deferred prompt waits on
+// an executor that will never take it (#1447).
 func TestJobCompletionFailsWorkWhenExecutorDies(t *testing.T) {
-	ctx := context.Background()
-	store, err := state.NewStore(filepath.Join(t.TempDir(), "state.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
-	work, err := store.CreateWork(ctx, state.WorkCreate{Title: "terminal executor"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	attemptID := "attempt-abcdef012345"
-	if _, err := store.AcquireForDispatch(ctx, work.WorkID, state.AcquireOptions{RunnerOwnerID: "test", AttemptID: attemptID, IgnoreDueAt: true}); err != nil {
-		t.Fatal(err)
-	}
-	status, phase, assigned := "delivered", "delivered", "repow-dead-worker"
-	if _, err := store.UpdateAttempt(ctx, work.WorkID, attemptID, state.AttemptUpdate{Status: &status, Phase: &phase, AssignedPeerID: &assigned}); err != nil {
-		t.Fatal(err)
-	}
+	for _, held := range []string{"delivered", "deferred"} {
+		for _, restart := range []bool{false, true} {
+			ctx := context.Background()
+			store, err := state.NewStore(filepath.Join(t.TempDir(), "state.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			work, err := store.CreateWork(ctx, state.WorkCreate{Title: "terminal executor"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			attemptID := "attempt-abcdef012345"
+			if _, err := store.AcquireForDispatch(ctx, work.WorkID, state.AcquireOptions{RunnerOwnerID: "test", AttemptID: attemptID, IgnoreDueAt: true}); err != nil {
+				t.Fatal(err)
+			}
+			status, phase, assigned := held, held, "repow-dead-worker"
+			if _, err := store.UpdateAttempt(ctx, work.WorkID, attemptID, state.AttemptUpdate{Status: &status, Phase: &phase, AssignedPeerID: &assigned}); err != nil {
+				t.Fatal(err)
+			}
 
-	completion := NewJobCompletion(store, nil, nil, nil, nil)
-	completion.OnPeerTerminalOffline(proto.PeerID(assigned), "agent process exited")
+			detail := "agent process exited"
+			if restart {
+				// The registry no longer knows the executor.
+				detail = "daemon_restart_reconcile"
+				NewJobCompletion(store, nil, nil, &fakeRegistry{}, nil).ReconcileInflight(ctx)
+			} else {
+				NewJobCompletion(store, nil, nil, nil, nil).OnPeerTerminalOffline(proto.PeerID(assigned), detail)
+			}
 
-	failed, err := store.GetWork(ctx, work.WorkID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if failed.State != "failed" || failed.Phase == nil || *failed.Phase != "executor_died" {
-		t.Fatalf("work not failed after executor death: %#v", failed)
-	}
-	if failed.Error["detail"] != "agent process exited" {
-		t.Fatalf("terminal reason not preserved: %#v", failed.Error)
+			failed, err := store.GetWork(ctx, work.WorkID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if failed.State != "failed" || failed.Phase == nil || *failed.Phase != "executor_died" || failed.Error["detail"] != detail {
+				t.Errorf("%s, restart %v: work not failed after executor death: %#v", held, restart, failed)
+			}
+			store.Close()
+		}
 	}
 }
 
@@ -257,5 +267,59 @@ func TestAMaximalJobTurnIsNeverCut(t *testing.T) {
 	completion.OnChatTurn(ctx, proto.PeerID(assigned), "assistant", answer["text"].(string))
 	if completed, _ := store.GetWork(ctx, work.WorkID); completed.State != "completed" {
 		t.Fatalf("job not completed after a cut answer: %s", completed.State)
+	}
+}
+
+// A reminder quotes its ask without the job markers: only the dispatch
+// prompt's own delivery starts the fire, never a reminder of it (#1523).
+func TestAReminderOfADispatchPromptDoesNotArmItsFire(t *testing.T) {
+	ctx := context.Background()
+	store, err := state.NewStore(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	work, err := store.CreateWork(ctx, state.WorkCreate{Title: "test job"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	attemptID := "attempt-0123456789ab"
+	if _, err := store.AcquireForDispatch(ctx, work.WorkID, state.AcquireOptions{RunnerOwnerID: "test", AttemptID: attemptID, IgnoreDueAt: true}); err != nil {
+		t.Fatal(err)
+	}
+	status, assigned := "deferred", "repow-test-worker"
+	if _, err := store.UpdateAttempt(ctx, work.WorkID, attemptID, state.AttemptUpdate{Status: &status, Phase: &status, AssignedPeerID: &assigned}); err != nil {
+		t.Fatal(err)
+	}
+	prompt := "job_id: " + work.WorkID + "\nattempt_id: " + attemptID + "\n\nSummarise the release notes."
+	preview := AskPreview(prompt)
+	if preview != "Summarise the release notes." {
+		t.Fatalf("preview = %q", preview)
+	}
+	completion := NewJobCompletion(store, nil, nil, nil, nil)
+	completion.OnChatTurn(ctx, proto.PeerID(assigned), "user", "You still have open asks.\nStill open, from @jobs: "+preview)
+	if got, _ := store.GetWork(ctx, work.WorkID); got.State != "deferred" {
+		t.Fatalf("after a reminder: %s, want deferred", got.State)
+	}
+	completion.OnChatTurn(ctx, proto.PeerID(assigned), "user", prompt)
+	if got, _ := store.GetWork(ctx, work.WorkID); got.State != "running" {
+		t.Fatalf("after its prompt: %s, want running", got.State)
+	}
+}
+
+// An ask that names a job in its prose is quoted with the ID.
+func TestAskPreviewKeepsIDsInProse(t *testing.T) {
+	q := "Is work-0123456789ab safe to retry after attempt-0123456789ab?"
+	if got := AskPreview(q); got != q {
+		t.Fatalf("preview = %q", got)
+	}
+}
+
+// A preview is one line of at most 150 characters.
+func TestAskPreviewIsOneShortLine(t *testing.T) {
+	long := strings.Repeat("word ", 60)
+	got := AskPreview("a\n\n b\t" + long)
+	if strings.ContainsAny(got, "\n\t") || len([]rune(got)) != 150 || !strings.HasPrefix(got, "a b word") || !strings.HasSuffix(got, "…") {
+		t.Fatalf("preview = %q (%d)", got, len([]rune(got)))
 	}
 }

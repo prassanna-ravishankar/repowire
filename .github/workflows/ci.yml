@@ -15,9 +15,6 @@ jobs:
           go-version-file: daemon-go/go.mod
           cache-dependency-path: daemon-go/go.sum
 
-      - name: Check remote plugin adapters
-        run: python3 scripts/package-remote-plugin.py --check
-
       - name: Vet, build, and race-test
         run: cd daemon-go && go vet ./... && go build ./... && go test -race ./...
 
@@ -74,8 +71,10 @@ jobs:
       - run: npm ci
       - run: npm run check
       - run: npm test
+      - name: startup budget (every dial waits for the Worker's startup)
+        run: python3 startup-budget.py
       - name: migration tool (lane E) unit tests, offline
-        run: python3 -m unittest migrate/test_migrate.py
+        run: python3 -m unittest migrate/test_migrate.py migrate/test_oauth_clients.py
       - run: npx wrangler d1 migrations apply RELAY_DB --local
       - name: conformance ratchet
         run: |
@@ -128,13 +127,3 @@ jobs:
         working-directory: daemon-go/cli/assets/plugin-types
         run: bun install --frozen-lockfile && bunx tsc -p .
 
-  image:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/build-push-action@v6
-        with:
-          context: .
-          push: false
-          tags: repowire-relay:test

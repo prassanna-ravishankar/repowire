@@ -877,3 +877,62 @@ func TestProgressThreadWithoutAnAsk(t *testing.T) {
 		t.Fatalf("unknown ask: %q", got)
 	}
 }
+
+// The human's notify to a peer whose inbox hands it over at once (an idle
+// ACP peer reads it before the send returns) is recorded as its sent item
+// read: the receipt is taken from the stored message, not the one loaded
+// before the send (#1433 review).
+func TestAHumansNotifyReadBeforeItsItemExistsIsRecordedRead(t *testing.T) {
+	f := newInboxFixture(t, config.HumanConfig{})
+	ctx := context.Background()
+	f.delivery.WithMessages(NewMessages(f.store))
+	f.transport.receipts[f.alpha.PeerID] = func(frame map[string]any) map[string]any {
+		id, _ := frame["message_id"].(string)
+		if _, err := f.store.MarkPeerMessageRead(ctx, id); err != nil {
+			t.Error(err)
+		}
+		return map[string]any{"status": "queued"}
+	}
+	res, err := f.delivery.Notify(ctx, NotifyParams{FromPeer: "prass", ToPeer: "alpha", Text: "ship it", Surface: "dashboard", BypassCircle: true})
+	if err != nil || !res.Queued() {
+		t.Fatalf("notify: %+v %v", res, err)
+	}
+	item, err := f.store.OutboundItemByTrace(ctx, res.DeliveryID)
+	if err != nil || item == nil || item.ReadAt == "" {
+		t.Fatalf("sent item %+v %v, want read", item, err)
+	}
+}
+
+// A notify queued in a peer's own inbox (an ACP peer) has not been shown:
+// its recall hits are not used up, so the next delivery may still carry
+// them (#1433 review).
+func TestAQueuedNotifyLeavesItsRecallUnshown(t *testing.T) {
+	f := newInboxFixture(t, config.HumanConfig{})
+	ctx := context.Background()
+	f.beta.Role = proto.RoleOrchestrator
+	f.delivery.recall = testRecall(t, 3600)
+	var recalls []string
+	status := "queued"
+	f.transport.receipts[f.beta.PeerID] = func(frame map[string]any) map[string]any {
+		r, _ := frame["recall"].(string)
+		recalls = append(recalls, r)
+		return map[string]any{"status": status}
+	}
+	send := func() {
+		t.Helper()
+		if _, err := f.delivery.Notify(ctx, NotifyParams{FromPeer: "alpha", ToPeer: "beta", Text: testflightReport, BypassCircle: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	send()
+	send()
+	if len(recalls) != 2 || recalls[0] == "" || recalls[1] == "" {
+		t.Fatalf("recalls %q, want both queued sends to carry the hit", recalls)
+	}
+	status = "accepted" // delivered: shown, so the next within the window has none
+	send()
+	send()
+	if len(recalls) != 4 || recalls[2] == "" || recalls[3] != "" {
+		t.Fatalf("recalls %q, want the delivered one to use the hit up", recalls)
+	}
+}
