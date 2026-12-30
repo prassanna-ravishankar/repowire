@@ -518,14 +518,13 @@ func TestALostReceiptOutlivesAQueueFailure(t *testing.T) {
 	alpha := peerWith("repow-default-aaaa", "alpha", "default", proto.StatusOnline)
 	beta := peerWith("repow-default-bbbb", "beta", "default", proto.StatusOnline)
 	f := &fakeTransport{ackErr: fmt.Errorf("%w: %w: repow-default-bbbb", ErrNotConnected, ErrReceiptLost)}
-	diskErr := errors.New("disk I/O error")
 	d, messages, _ := deliveryWithMessages(t, f, nil, alpha, beta)
-	d.store = &fakeQueue{enqueueErr: diskErr}
+	d.store = &fakeQueue{enqueueErr: errors.New("disk I/O error")}
 	if err := messages.SetMode(ctx, beta.PeerID, MessageDeliveryPull); err != nil {
 		t.Fatal(err)
 	}
 	_, err := d.Notify(ctx, NotifyParams{FromPeer: "alpha", ToPeer: "beta", Text: "the whole body"})
-	if !errors.Is(err, ErrReceiptLost) || !errors.Is(err, diskErr) || errors.Is(err, ErrNotConnected) {
+	if !errors.Is(err, ErrReceiptLost) || !errors.Is(err, ErrQueueUnavailable) || errors.Is(err, ErrNotConnected) {
 		t.Fatalf("err = %v", err)
 	}
 	id, _ := f.lastFrame.(map[string]any)["message_id"].(string)

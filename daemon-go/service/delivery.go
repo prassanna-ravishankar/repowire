@@ -592,7 +592,7 @@ func (d *PeerDelivery) queueAsk(ctx context.Context, params DeliverAskParams, de
 		Metadata:          messageMetadata(msg, pull, false),
 	}, target)
 	if err != nil {
-		return err
+		return fmt.Errorf("ask %s: %w", cid, err)
 	}
 	if queued == nil {
 		return ErrQueueUnavailable // queue disabled (cap or ttl <= 0): nothing durable was written
