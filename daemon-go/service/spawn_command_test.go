@@ -123,6 +123,59 @@ func TestTmuxSpawnUsesExactCircle(t *testing.T) {
 	}
 }
 
+func TestTmuxSpawnRefusesACircleTmuxWouldRename(t *testing.T) {
+	srv, dir := privateTmux(t)
+	// "v1.0" must not be read as pane 0 of this window.
+	srv.Start("-s", "mesh", "-n", "v1", "sleep 60")
+	for _, args := range [][]string{
+		{"set-option", "-g", "default-shell", "/bin/sh"},
+		{"set-option", "-g", "default-command", "sleep 60"},
+	} {
+		if _, err := tmuxQuery(args...); err != nil {
+			t.Fatalf("setup %v: %v", args, err)
+		}
+	}
+	spawn := func(circle string) (SpawnResult, error) {
+		return (tmuxContainer{}).Launch(SpawnConfig{Circle: circle, Path: dir, Backend: proto.AgentCodex, Command: "sleep 60"})
+	}
+	for _, circle := range []string{"client.work", "v1.0", "a:b", `a\b`, "a\tb", "a\xffb", "a#{pid}", "#S", "a##b"} {
+		_, err := spawn(circle)
+		refusal, ok := AsSpawnError(err)
+		if !ok || refusal.Status != 422 {
+			t.Errorf("spawn into circle %q: err = %v, want a 422", circle, err)
+			continue
+		}
+		if detail, _ := refusal.Detail.(map[string]any); detail["error"] != "circle_unsupported" || detail["circle"] != circle {
+			t.Errorf("circle %q refused with %+v", circle, refusal.Detail)
+		}
+	}
+	if got, err := tmuxQuery("list-sessions", "-F", "#{session_name}"); err != nil || got != "mesh" {
+		t.Fatalf("sessions after the refusals = %q, %v; want only mesh", got, err)
+	}
+	// tmux keeps these as they are.
+	for _, circle := range []string{"issue#12", "sp ace", "ünï-1_x"} {
+		result, err := spawn(circle)
+		if tmuxtest.NoPTY(err) {
+			t.Skipf("spawn into circle %q: host cannot give tmux a pane: %v", circle, err)
+		}
+		if err != nil {
+			t.Errorf("spawn into circle %q: %v", circle, err)
+			continue
+		}
+		if got, err := tmuxQuery("display-message", "-p", "-t", result.PaneID, "#{session_name}"); err != nil || got != circle {
+			t.Errorf("circle %q spawned in session %q, %v", circle, got, err)
+		}
+	}
+	// A live session's name is taken as it is, whatever tmux would make of it.
+	made, err := tmuxQuery("new-session", "-d", "-P", "-F", "#{session_name}", "-s", `x\y`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := spawn(made); err != nil {
+		t.Errorf("spawn into live session %q: %v", made, err)
+	}
+}
+
 type placementTmux struct {
 	evidence   map[string]*PlaceEvidence
 	unanswered error // Probe's answer when set
