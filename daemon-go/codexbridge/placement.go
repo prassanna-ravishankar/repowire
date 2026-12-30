@@ -114,7 +114,7 @@ func rexCircle(ctx context.Context, cwd string, boundary proto.CircleBoundary) (
 	if len(blocks) == 0 {
 		return "", nil
 	}
-	processes, err := boundedcmd.Output(boundedcmd.Command(ctx, "ps", "-axo", "pid=,ppid=,command="))
+	processes, err := boundedcmd.Command(ctx, "ps", "-axo", "pid=,ppid=,command=").Output()
 	if err != nil {
 		return "", fmt.Errorf("rex scan: ps: %w", err)
 	}
