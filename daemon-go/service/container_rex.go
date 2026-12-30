@@ -194,13 +194,6 @@ func (c rexContainer) Launch(cfg SpawnConfig) (SpawnResult, error) {
 	return SpawnResult{DisplayName: placement.DisplayName, TmuxSession: placement.TmuxSession, PaneID: placement.PaneID, Message: cfg.Message, Epoch: epoch}, nil
 }
 
-// rexLaunchScript is the script the placeholder runs. It removes itself first
-// (it holds the launch env), then execs command, so the agent replaces the
-// script's shell and is the block's root process, which restart signals when
-// the peer reports no agent pid (Codex). Only a command that is certainly one
-// simple command is exec'd directly: no sh exec's the last command of sh -c
-// for certain (dash does not). Anything else runs as tmux's respawn-pane runs
-// it, through exec sh -c, where the agent may stay the shell's child.
 // rexLaunchAck bounds how long Launch waits for the placeholder to take its
 // script: it is waiting on read, so it answers in milliseconds.
 var rexLaunchAck = 5 * time.Second
@@ -231,11 +224,18 @@ func awaitLaunchTaken(path, block string) error {
 }
 
 // rexLaunchScript is the script the placeholder runs. Its first act, removing
-// itself, is its claim on the launch and its acknowledgement to
-// awaitLaunchTaken: the claim is the unlink itself, which only one of the
-// script and Launch's timeout cleanup can win, so the agent starts only when
-// the script won (an `rm` without -f fails on a path already removed), and
-// never after Launch has reported that nothing started (#1596 review).
+// itself (it holds the launch env), is its claim on the launch and its
+// acknowledgement to awaitLaunchTaken: only one of the script and Launch's
+// timeout cleanup can win the unlink, so the agent starts only when the script
+// won (an `rm` without -f fails on a path already removed), and never after
+// Launch has reported that nothing started (#1596 review).
+//
+// It then execs command, so the agent replaces the script's shell and is the
+// block's root process, which restart signals when the peer reports no agent
+// pid (Codex). Only a command that is certainly one simple command is exec'd
+// directly: no sh exec's the last command of sh -c for certain (dash does
+// not). Anything else runs as tmux's respawn-pane runs it, through exec sh -c,
+// where the agent may stay the shell's child.
 func rexLaunchScript(command string) string {
 	line := "exec sh -c " + ShellQuote(command)
 	if simpleCommand(command) {
