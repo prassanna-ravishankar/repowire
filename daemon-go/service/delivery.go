@@ -176,10 +176,19 @@ func (d *PeerDelivery) WithQueuedHook(queued func(proto.PeerID)) *PeerDelivery {
 // enqueue stores a delivery for target. An ACP peer's queue is its only
 // inbox (#1433), so it keeps the inbox's policy whether or not its process
 // runs: a disabled setting means the inbox default, and at the cap the
-// delivery is refused, never an accepted one dropped.
+// delivery is refused, never an accepted one dropped. A write that fails for
+// any other reason is ErrQueueUnavailable; nil with no error is a queue that
+// is disabled.
 func (d *PeerDelivery) enqueue(ctx context.Context, row state.QueuedDelivery, target *proto.Peer) (*state.QueuedDelivery, error) {
+	unavailable := func(err error) error {
+		return fmt.Errorf("%w: %s for %s: %v", ErrQueueUnavailable, row.Kind, target.PeerID, err)
+	}
 	if !IsACPPeer(target) {
-		return d.store.EnqueueDelivery(ctx, row, d.queueTTLSeconds, d.queueMax, time.Time{})
+		queued, err := d.store.EnqueueDelivery(ctx, row, d.queueTTLSeconds, d.queueMax, time.Time{})
+		if err != nil {
+			return nil, unavailable(err)
+		}
+		return queued, nil
 	}
 	ttl, max := acpInboxLimits(d.queueTTLSeconds, d.queueMax)
 	queued, err := d.store.AppendDelivery(ctx, row, ttl, max, time.Time{})
@@ -191,10 +200,13 @@ func (d *PeerDelivery) enqueue(ctx context.Context, row state.QueuedDelivery, ta
 		}
 		return nil, errACPInboxFull()
 	}
-	if err == nil && d.queued != nil {
+	if err != nil {
+		return nil, unavailable(err)
+	}
+	if d.queued != nil {
 		d.queued(target.PeerID)
 	}
-	return queued, err
+	return queued, nil
 }
 
 // WithOperationStore gives delivery the session bindings, so frames and
@@ -450,7 +462,7 @@ func (d *PeerDelivery) Notify(ctx context.Context, params NotifyParams) (_ Notif
 
 	if wsRecipientWaits(target) {
 		return d.queueNotify(ctx, params, fromID, fromName, target, msg,
-			fmt.Errorf("peer %s is busy and durable queue is unavailable", target.DisplayName), true, pull)
+			fmt.Errorf("%w: peer %s is busy", ErrQueueUnavailable, target.DisplayName), true, pull)
 	}
 
 	hookDelivery, err := d.router.SendNotification(
@@ -579,12 +591,8 @@ func (d *PeerDelivery) queueAsk(ctx context.Context, params DeliverAskParams, de
 		Attachments:       attachments,
 		Metadata:          messageMetadata(msg, pull, false),
 	}, target)
-	var refused *DeliveryInjectionError
-	if errors.As(err, &refused) {
-		return err // a full agent inbox, said as such
-	}
 	if err != nil {
-		return fmt.Errorf("%w: ask %s for %s: %v", ErrQueueUnavailable, cid, target.PeerID, err)
+		return err
 	}
 	if queued == nil {
 		return ErrQueueUnavailable // queue disabled (cap or ttl <= 0): nothing durable was written

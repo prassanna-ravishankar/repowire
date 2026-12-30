@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/repowire/repowire/daemon-go/proto"
@@ -191,6 +192,44 @@ func TestNotifyHandlerQueueUnavailable(t *testing.T) {
 	_ = json.NewDecoder(resp.Body).Decode(&body)
 	if body["ok"] != false || body["reason"] != "queue_unavailable" || body["queued"] != false {
 		t.Errorf("body = %v, want ok=false reason=queue_unavailable queued=false", body)
+	}
+}
+
+// The same answer when the durable queue is what cannot hold it: its write
+// fails, or it is off for a recipient that is busy. With the queue off, an
+// unreachable recipient is still reported as unreachable.
+func TestNotifyHandlerDurableQueueUnavailable(t *testing.T) {
+	online := func() *proto.Peer { return peerWith("repow-default-bbbb", "beta", "default", proto.StatusOnline) }
+	busy := func() *proto.Peer {
+		p := inPane(online())
+		p.Status = proto.StatusBusy
+		return p
+	}
+	failing := &fakeQueue{enqueueErr: errors.New("disk I/O error")}
+	off := &fakeQueue{enqueueNil: true}
+	for _, tc := range []struct {
+		name   string
+		target *proto.Peer
+		queue  *fakeQueue
+		reason string
+	}{
+		{"unreachable, write fails", online(), failing, "queue_unavailable"},
+		{"busy, write fails", busy(), failing, "queue_unavailable"},
+		{"busy, queue off", busy(), off, "queue_unavailable"},
+		{"unreachable, queue off", online(), off, "no_live_transport"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ft := &fakeTransport{ackErr: service.ErrNotConnected}
+			delivery := service.NewPeerDelivery(&fakeRegistry{peers: []*proto.Peer{tc.target}}, newRouterWithFake(ft), ft, nil, tc.queue)
+			mr := NewMessagingRoutes(delivery, noopRepairer{}, nil)
+			w := httptest.NewRecorder()
+			mr.handleNotify(w, httptest.NewRequest(http.MethodPost, "/notify", strings.NewReader(`{"from_peer":"alpha","to_peer":"beta","text":"hi"}`)))
+			var body map[string]any
+			_ = json.NewDecoder(w.Body).Decode(&body)
+			if w.Code != http.StatusServiceUnavailable || body["reason"] != tc.reason || body["queued"] != false {
+				t.Fatalf("answer = %d %v, want 503 %s", w.Code, body, tc.reason)
+			}
+		})
 	}
 }
 
