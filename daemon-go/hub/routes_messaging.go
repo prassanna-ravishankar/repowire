@@ -299,6 +299,9 @@ func (mr *MessagingRoutes) writeNotifyError(w http.ResponseWriter, ctx context.C
 			"from_peer_name": req.FromPeer,
 			"to_peer_name":   req.ToPeer,
 		})
+	case errors.Is(err, service.ErrQueueUnavailable):
+		// The store failed, not the sender's access: retry later.
+		writeJSON(w, http.StatusServiceUnavailable, accessErrorBody("queue_unavailable", "failed", "queue_unavailable", msg, req))
 	case errors.Is(err, service.ErrThreadNotHuman):
 		writeJSON(w, http.StatusUnprocessableEntity, accessErrorBody("invalid_request", "failed", "thread_not_human", msg, req))
 	case errors.As(err, new(*proto.NotAddressableError)):
