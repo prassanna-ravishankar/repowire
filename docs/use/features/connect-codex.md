@@ -125,12 +125,8 @@ Hooks-only Codex (no App Server, see below) keeps a Stop hook that blocks, only
 to hand over the mail queued for it during the turn, reminder included: it has
 no other way to receive mail. Nothing else blocks.
 
-Tmux remains useful for hosting and restarting a TUI, but it is not used for
-message delivery. When exactly one tmux circle matches a Codex thread's working
-directory, Repowire preserves that session/window circle even when several
-panes in that circle share the path, without binding the peer to a pane. Spawn
-hints take precedence. A standalone thread with no safe
-placement evidence joins the explicit `default` circle.
+Tmux and rex remain useful for hosting and restarting a TUI, but neither is used
+for message delivery.
 
 Final App Server chat events include completed command, file-change, MCP, and
 other supported tool-call summaries for the dashboard. Registration metadata includes
@@ -142,6 +138,24 @@ Server. `repowire daemon restart`, `restart bridge`, `stop`, and `uninstall`
 never stop Codex threads. The App Server runs with the environment of the Codex
 TUI that started it, so custom model providers that rely on an `env_key` work
 as they do in plain Codex.
+
+### How a Codex thread gets its circle
+
+The first of these that applies decides:
+
+1. The spawn hint, for a thread Repowire spawned.
+2. `REPOWIRE_CODEX_CIRCLE`, in the environment of the bridge service, for a
+   thread new to the mesh.
+3. The tmux panes and rex blocks running Codex in the thread's working
+   directory, when all of them are in one circle (the session's or the
+   window's, by `daemon.circle_boundary`).
+4. `default`, or the circle the daemon already stored for a known thread.
+
+An App Server thread does not name its pane, so step 3 finds a circle and never
+binds the peer to a pane or block: Repowire does not stop one on this evidence.
+Matches in different circles, a tmux and a rex one included, are ambiguous and
+skip to step 4. So does a tmux or rex that is running but does not answer (the
+rex scan is given two seconds). The bridge log says why a scan was not used.
 
 ## Verifying
 
@@ -173,8 +187,9 @@ with their conversations intact.
 - Codex peer never registers → run `repowire daemon status`, then inspect
   `~/.repowire/codex-bridge.log`. `codex app-server daemon version` shows
   whether Codex's shared server is running and which version it serves.
-- Codex joins `default` instead of a tmux circle → more than one Codex tmux
-  circle matched the same working directory, or none did. Spawn it through
+- Codex joins `default` instead of its tmux or rex circle → Codex runs in the
+  same working directory in more than one circle, or in none, or tmux or rex
+  did not answer (`~/.repowire/codex-bridge.log` says which). Spawn it through
   Repowire for an explicit circle.
 - MCP tools return errors → check `~/.codex/config.toml` contains
   `[mcp_servers.repowire]` and that `repowire` is on the service `PATH`.

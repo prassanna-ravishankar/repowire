@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/repowire/repowire/daemon-go/proto"
+	"github.com/repowire/repowire/daemon-go/tmuxcmd"
 )
 
 // tmuxContainer is the tmux plug of the Container socket
@@ -366,31 +367,8 @@ func tmuxSaysGone(err error, socket string) bool {
 	if !errors.As(err, &exit) {
 		return false
 	}
-	path, ok := tmuxNoServerAt(strings.TrimSpace(string(exit.Stderr)))
+	path, ok := tmuxcmd.NoServerAt(strings.TrimSpace(string(exit.Stderr)))
 	return ok && socket != "" && proto.CanonicalSocket(path) == proto.CanonicalSocket(socket)
-}
-
-// tmuxNoServerAt is the socket path tmux found no server at, from its
-// diagnostic: "no server running on <path>" (Linux), or "error connecting
-// to <path> (No such file or directory)" or "(Connection refused)" (a socket
-// with no server). Any other connect error (a path that is not a socket, no
-// permission) is not one.
-func tmuxNoServerAt(stderr string) (string, bool) {
-	for _, line := range strings.Split(stderr, "\n") {
-		if path, ok := strings.CutPrefix(line, "no server running on "); ok {
-			return strings.TrimSpace(path), true
-		}
-		rest, ok := strings.CutPrefix(line, "error connecting to ")
-		if !ok {
-			continue
-		}
-		for _, why := range []string{" (No such file or directory)", " (Connection refused)"} {
-			if path, ok := strings.CutSuffix(strings.TrimSpace(rest), why); ok {
-				return path, true
-			}
-		}
-	}
-	return "", false
 }
 
 // tmuxStderr is tmux's diagnostic in err, for an error message.

@@ -57,7 +57,11 @@ func executable(path string) bool {
 // bounded by Timeout. It never starts a missing server: a probe must not
 // conjure the place it is asking about.
 func Command(server string, args ...string) (*exec.Cmd, context.CancelFunc) {
-	ctx, cancel := context.WithTimeout(context.Background(), Timeout)
+	return command(context.Background(), server, args...)
+}
+
+func command(ctx context.Context, server string, args ...string) (*exec.Cmd, context.CancelFunc) {
+	ctx, cancel := context.WithTimeout(ctx, Timeout)
 	full := []string{"--autostart=false"}
 	if server != "" {
 		full = append(full, "-S", server)
@@ -67,7 +71,11 @@ func Command(server string, args ...string) (*exec.Cmd, context.CancelFunc) {
 
 // Output runs Command and returns stdout, with rex's stderr in the error.
 func Output(server string, args ...string) ([]byte, error) {
-	cmd, cancel := Command(server, args...)
+	return output(context.Background(), server, args...)
+}
+
+func output(ctx context.Context, server string, args ...string) ([]byte, error) {
+	cmd, cancel := command(ctx, server, args...)
 	defer cancel()
 	out, err := cmd.Output()
 	if errors.Is(err, exec.ErrNotFound) {
@@ -100,6 +108,24 @@ var notFoundPattern = regexp.MustCompile(`(?m)^Error: (?:block|session|window) t
 func NotFound(err error) bool {
 	var rexErr *Error
 	return errors.As(err, &rexErr) && notFoundPattern.MatchString(rexErr.Stderr)
+}
+
+// NoServer reports that there is no rex to ask: no CLI, or no server running.
+// Then no block exists either; any other failure says nothing about that.
+func NoServer(err error) bool {
+	var rexErr *Error
+	return errors.Is(err, exec.ErrNotFound) ||
+		errors.As(err, &rexErr) && strings.HasPrefix(rexErr.Stderr, "Error: no Rex server is running")
+}
+
+// noProcessPattern is rex's answer for a block that is no terminal (a tunnel,
+// a file system).
+var noProcessPattern = regexp.MustCompile(`(?m)^Error: block \S+ has no method "process"`)
+
+// runsNothing reports that rex, reached, said the block runs no program.
+func runsNothing(err error) bool {
+	var rexErr *Error
+	return errors.As(err, &rexErr) && noProcessPattern.MatchString(rexErr.Stderr)
 }
 
 // Gone asks server whether block id is gone: sure only on rex's own answer,
@@ -222,42 +248,54 @@ func Inspect(server, id string) (b Block, found bool, err error) {
 	return b, true, err
 }
 
-// ListBlocks reads every block on server, each as Inspect would: one
-// listing, one inspect per session and one process read per block. Blocks
-// rex stops answering for in between are left out.
-func ListBlocks(server string) ([]Block, error) {
-	out, err := Output(server, "ls", "--json")
+// ListBlocks reads every terminal block on server, each as Inspect would: one
+// listing, one inspect per session and one process read per block, all within
+// ctx. A session or block closed in between is left out; one rex did not
+// answer for is an error, so a caller may read absence from the list.
+func ListBlocks(ctx context.Context, server string) ([]Block, error) {
+	out, err := output(ctx, server, "ls", "--json")
 	if err != nil {
 		return nil, err
 	}
 	var list struct {
-		Sessions []struct {
+		Sessions *[]struct {
 			SessionID string `json:"session_id"`
 		} `json:"sessions"`
 	}
 	if err := json.Unmarshal(out, &list); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("unreadable rex listing: %w", err)
+	}
+	if list.Sessions == nil {
+		return nil, fmt.Errorf("rex listed no sessions array: %q", out)
 	}
 	var blocks []Block
-	for _, session := range list.Sessions {
-		view, err := Output(server, "session", "inspect", session.SessionID, "--json")
-		if err != nil {
+	for _, session := range *list.Sessions {
+		view, err := output(ctx, server, "session", "inspect", session.SessionID, "--json")
+		if NotFound(err) {
 			continue
 		}
+		if err != nil {
+			return nil, err
+		}
 		var s sessionView
-		if json.Unmarshal(view, &s) != nil {
-			continue
+		if err := json.Unmarshal(view, &s); err != nil {
+			return nil, fmt.Errorf("unreadable rex session view: %w", err)
 		}
 		for _, w := range s.Windows {
 			for _, layer := range w.Layers {
 				for _, blk := range layer.Blocks {
-					proc, err := Output(server, "block", "call", "-s", blk.BlockID, "-b", blk.BlockID, "process", "{}")
-					if err != nil {
+					proc, err := output(ctx, server, "block", "call", "-s", blk.BlockID, "-b", blk.BlockID, "process", "{}")
+					if NotFound(err) || runsNothing(err) {
 						continue
 					}
-					if b, err := parseBlock(blk.BlockID, view, proc); err == nil {
-						blocks = append(blocks, b)
+					if err != nil {
+						return nil, err
 					}
+					b, err := parseBlock(blk.BlockID, view, proc)
+					if err != nil {
+						return nil, err
+					}
+					blocks = append(blocks, b)
 				}
 			}
 		}
