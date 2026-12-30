@@ -121,7 +121,7 @@ export function rowEnds(row: KeyRow): number | null {
 // The read goes to the D1 primary, never a replica or a Sessions read: a
 // replica that lags a rotation would take a fresh successor for a plain key
 // under the wrong tenant, and would let a revoked key work.
-export async function validate(env: Env, key: string | null, request?: Request): Promise<APIKey | null> {
+export async function validate(env: Pick<Env, "RELAY_DB">, key: string | null, request?: Request): Promise<APIKey | null> {
 	if (!key || !validKeyShape(key)) return null;
 	const hash = await secretHash(key);
 	const row = await keyRow(env, hash);
@@ -145,7 +145,7 @@ export class RegistryUnavailable extends Error {
 	}
 }
 
-async function keyRow(env: Env, hash: string): Promise<KeyRow | null> {
+async function keyRow(env: Pick<Env, "RELAY_DB">, hash: string): Promise<KeyRow | null> {
 	try {
 		return await env.RELAY_DB.prepare(`SELECT ${KEY_COLUMNS} FROM relay_keys WHERE key_hash=?`).bind(hash).first<KeyRow>();
 	} catch (e) {

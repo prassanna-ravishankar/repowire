@@ -1255,3 +1255,40 @@ func TestADiscoveredThreadTakesARexHintTheScanCannotSee(t *testing.T) {
 		t.Fatalf("pane %q on %q circle %q, want the block on its server", pane, server, circle)
 	}
 }
+
+// A registration refused because rex (or tmux) did not answer for the hinted
+// block is retryable: the thread keeps its placement and the retry registers
+// into the same block, so an unanswered probe never drops the thread's circle
+// and proof (#1500). Only pane_not_live, rex saying the block is gone, drops
+// it.
+func TestRegisterKeepsARexBlockItsServerDidNotAnswerFor(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	const block, server = "block:01a27fb9-8a0b-7afc-9340-08e7336abbac", "unix:///run/rex/server.sock"
+	var bodies []map[string]any
+	answered := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		bodies = append(bodies, body)
+		if !answered {
+			answered = true
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"detail":"pane-backed runtime registration rejected: tmux_unavailable: tmux did not answer (request timed out); nothing was decided about the pane. Retry once tmux answers."}`))
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"peer_id": "repow-stable", "display_name": "repo-codex", "circle": "mesh", "role": "agent"})
+	}))
+	t.Cleanup(srv.Close)
+	stubTmuxPlacement(t, tmuxPlacement{})
+	p := &threadPeer{bridge: &Bridge{daemonHTTP: srv.URL}, id: "thread-1", cwd: t.TempDir(), circle: "mesh", role: "agent", peerID: "repow-stable", hintedPane: block, hintedServer: server, tmux: map[string]any{"pane_id": block}}
+
+	if err := p.register(context.Background()); err == nil {
+		t.Fatal("the unanswered attempt must fail")
+	}
+	if err := p.register(context.Background()); err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	if len(bodies) != 2 || bodies[1]["pane_id"] != block || bodies[1]["tmux_socket"] != server {
+		t.Fatalf("registrations = %#v, want the retry in the same block on its server", bodies)
+	}
+}

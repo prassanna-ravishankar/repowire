@@ -73,6 +73,24 @@ describe("AgentView", () => {
     expect(await screen.findByText("Sent")).toBeTruthy();
   });
 
+  it("does not carry a failed send or the next draft to another agent", async () => {
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      if (init?.method === "POST") return Response.json({ detail: "Offline" }, { status: 503 });
+      return Response.json(url.includes("/conversation") ? { items: [], open_asks: [] } : TIMELINE);
+    });
+    const view = (peer: Peer) => <AgentView peer={peer} apiBase="" signal={0} onBack={() => {}} onMessage={() => {}} onChanged={() => {}} />;
+    const { rerender } = render(view(PEER));
+    const composer = screen.getByTestId("composer");
+    fireEvent.change(composer, { target: { value: "Private to builder" } });
+    fireEvent.keyDown(composer, { key: "Enter" });
+    await screen.findByText("Retry");
+    fireEvent.change(composer, { target: { value: "Next draft" } });
+    await act(async () => rerender(view({ ...PEER, peer_id: "p-2", name: "review", display_name: "review" })));
+    expect(screen.queryByText("Retry")).toBeNull();
+    expect(screen.queryByText("Private to builder")).toBeNull();
+    expect(screen.getByTestId("composer")).toHaveValue("");
+  });
+
   it("answers the agent's newest open ask, as Simplified does", async () => {
     const posts = stubWithAsks([
       { id: "inbox-1", peer: "p-1", correlation_id: "c1", excerpt: "Which branch?", created_at: "2026-12-06T10:00:00Z" },
