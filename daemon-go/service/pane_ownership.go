@@ -228,15 +228,19 @@ type fileOwnership struct {
 // a kill retryable until a server starts (#1513). A discovery that got no
 // answer still probes, and so reads unanswered.
 //
-// The socket is read again after the discovery's outcome: a discovery that
-// succeeds between the two reads clears the outcome, and only the socket it
-// found tells that apart from "no server". A found socket stays found, so
-// the second read sees it (#1513 review).
+// "No server" is the socket and its discovery's outcome read together
+// (LocalServerState): a discovery between two reads, which found a server
+// or got no answer, can never pair a stale outcome with a fresh socket
+// (#1513 review).
 func (o *fileOwnership) probeOwn(id string) (*PlaceEvidence, error) {
 	pane := o.local(id)
-	if pane.Socket == "" && !proto.IsRexBlock(id) && LocalServerUnread() == nil {
-		if pane = o.local(id); pane.Socket == "" {
+	if pane.Socket == "" && !proto.IsRexBlock(id) {
+		socket, unread := LocalServerState()
+		if socket == "" && unread == nil {
 			return nil, nil
+		}
+		if socket != "" {
+			pane.Socket = socket
 		}
 	}
 	return o.probe(pane)

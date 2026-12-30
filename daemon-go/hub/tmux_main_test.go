@@ -17,5 +17,6 @@ func TestMain(m *testing.M) {
 	// own (#1399). No server runs there: tests that need one start a tmuxtest
 	// server and point service.LocalServerSocket at it.
 	service.LocalServerSocket = func() string { return service.TestDaemonSocket }
+	service.LocalServerState = func() (string, error) { return service.LocalServerSocket(), service.LocalServerUnread() }
 	os.Exit(tmuxtest.Main(m))
 }

@@ -37,15 +37,27 @@ var tmuxSocketNow = time.Now
 // reads to pick its server is the same (in the daemon, for good); an unknown
 // one for tmuxUnknownTTL.
 func TmuxServerSocket() string {
+	socket, _ := tmuxServerState()
+	return socket
+}
+
+// LocalServerState is the daemon's own tmux server and why it names none,
+// from one discovery: "" with a nil error is tmux saying no server runs. A
+// reader deciding on that pair takes it here, never from two reads a
+// discovery could fall between (#1513 review). Tests replace it with
+// LocalServerSocket.
+var LocalServerState = tmuxServerState
+
+func tmuxServerState() (string, error) {
 	env := os.Getenv("TMUX") + "\x00" + os.Getenv("TMUX_TMPDIR") + "\x00" + os.Getenv("PATH")
 	ownTmuxSocket.Lock()
 	defer ownTmuxSocket.Unlock()
 	if ownTmuxSocket.env == env {
 		if ownTmuxSocket.socket != "" {
-			return ownTmuxSocket.socket
+			return ownTmuxSocket.socket, nil
 		}
 		if !ownTmuxSocket.unknownAt.IsZero() && tmuxSocketNow().Sub(ownTmuxSocket.unknownAt) < tmuxUnknownTTL {
-			return ""
+			return "", ownTmuxSocket.unread
 		}
 	}
 	cmd, cancel := TmuxCommand("display-message", "-p", "#{socket_path}")
@@ -60,7 +72,7 @@ func TmuxServerSocket() string {
 		ownTmuxSocket.unknownAt = tmuxSocketNow()
 		ownTmuxSocket.unread = tmuxServerUnread(err, out)
 	}
-	return socket
+	return socket, ownTmuxSocket.unread
 }
 
 // tmuxServerUnread is why a socket discovery named no server: nil when tmux

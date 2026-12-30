@@ -15,8 +15,8 @@ import (
 func TestALegacyRecordWithNoTmuxServerIsGone(t *testing.T) {
 	t.Setenv("REPOWIRE_CONFIG_DIR", t.TempDir())
 	t.Setenv("HOME", t.TempDir())
-	prevSocket, prevUnread := LocalServerSocket, LocalServerUnread
-	t.Cleanup(func() { LocalServerSocket, LocalServerUnread = prevSocket, prevUnread })
+	prevSocket, prevUnread, prevState := LocalServerSocket, LocalServerUnread, LocalServerState
+	t.Cleanup(func() { LocalServerSocket, LocalServerUnread, LocalServerState = prevSocket, prevUnread, prevState })
 	LocalServerSocket = func() string { return "" }
 
 	probed := 0
@@ -53,5 +53,22 @@ func TestALegacyRecordWithNoTmuxServerIsGone(t *testing.T) {
 	probed = 0
 	if v := own.ValidateForPeer(p); probed == 0 || v.OK {
 		t.Fatalf("a server found between the reads: %+v (probed %d), want the pane read", v, probed)
+	}
+
+	// A no-server answer whose cache lapses, with the next discovery getting
+	// no answer, reads unanswered: the outcome comes with its own socket
+	// read, never from an earlier one (#1513 review).
+	LocalServerSocket = func() string { return "" }
+	answered := false
+	LocalServerUnread = func() error {
+		if !answered {
+			answered = true
+			return nil
+		}
+		return errors.New("tmux timed out")
+	}
+	LocalServerState = func() (string, error) { return "", errors.New("tmux timed out") }
+	if v := own.ValidateForPeer(p); v.Unanswered == nil {
+		t.Fatalf("a discovery that lapsed into a timeout: %+v, want unanswered", v)
 	}
 }
