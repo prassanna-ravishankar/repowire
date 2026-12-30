@@ -7,6 +7,7 @@ import (
 	"strings"
 	"text/tabwriter"
 
+	"github.com/repowire/repowire/daemon-go/proto"
 	"golang.org/x/term"
 )
 
@@ -23,10 +24,10 @@ func printPeers(result map[string]any) {
 func renderPeers(w io.Writer, result map[string]any, width int) {
 	peers := anySlice(result["peers"])
 	if width <= 0 {
-		fmt.Fprintln(w, "peer_id\tname\tproject\tcircle\trole\tstatus\tpath\tbackend\tturn_state\tmodel\tsource\tinitiator\taddressable\tparent_peer_id\thandover_pending_since")
+		fmt.Fprintln(w, "peer_id\tname\tproject\tcircle\trole\tstatus\tpath\tbackend\tturn_state\tmodel\tsource\tinitiator\taddressable\tparent_peer_id\thandover_pending_since\tlabel")
 		for _, raw := range peers {
 			p, _ := raw.(map[string]any)
-			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%t\t%s\t%s\n", peerField(p, "peer_id"), peerName(p), peerProject(p), peerField(p, "circle"), peerField(p, "role"), peerField(p, "status"), peerField(p, "path"), peerField(p, "backend"), peerField(p, "turn_state"), peerField(p, "model"), peerField(p, "source"), peerField(p, "initiator"), peerAddressable(p), peerField(p, "parent_peer_id"), peerField(p, "handover_pending_since"))
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%t\t%s\t%s\t%s\n", peerField(p, "peer_id"), peerName(p), peerProject(p), peerField(p, "circle"), peerField(p, "role"), peerField(p, "status"), peerField(p, "path"), peerField(p, "backend"), peerField(p, "turn_state"), peerField(p, "model"), peerField(p, "source"), peerField(p, "initiator"), peerAddressable(p), peerField(p, "parent_peer_id"), peerField(p, "handover_pending_since"), peerField(p, "label"))
 		}
 		return
 	}
@@ -42,6 +43,7 @@ func renderPeers(w io.Writer, result map[string]any, width int) {
 				fmt.Fprintln(w)
 			}
 			fmt.Fprintln(w, truncate(peerName(p)+"  "+peerField(p, "status")+peerOriginTag(p), width))
+			writePeerLabel(w, p, width)
 			fmt.Fprintln(w, truncate("  "+strings.Join(nonempty(peerRole(p), peerField(p, "backend"), peerField(p, "circle"), peerProject(p)), " · "), width))
 			fmt.Fprintln(w, truncate("  "+peerField(p, "peer_id")+"  "+peerField(p, "path"), width))
 		}
@@ -55,6 +57,7 @@ func renderPeers(w io.Writer, result map[string]any, width int) {
 		for _, raw := range peers {
 			p, _ := raw.(map[string]any)
 			writePeerRow(w, columns, peerName(p), peerField(p, "status"), peerRole(p), peerField(p, "backend"), peerField(p, "circle")+peerOriginTag(p))
+			writePeerLabel(w, p, width)
 		}
 		return
 	}
@@ -64,7 +67,19 @@ func renderPeers(w io.Writer, result map[string]any, width int) {
 		p, _ := raw.(map[string]any)
 		location := strings.TrimSpace(peerProject(p) + "  " + peerField(p, "path") + peerOriginTag(p))
 		writePeerRow(w, columns, peerName(p), peerField(p, "status"), peerRole(p), peerField(p, "backend"), peerField(p, "circle"), location)
+		writePeerLabel(w, p, width)
 	}
+}
+
+// writePeerLabel prints, under a peer's row, the name a person reads for it
+// (the daemon's label) when that is a session title rather than the address
+// made friendly: the NAME column stays the address used to reach the peer.
+func writePeerLabel(w io.Writer, p map[string]any, width int) {
+	label := peerField(p, "label")
+	if label == "" || label == peerName(p) || label == proto.FriendlyName(peerName(p), peerField(p, "role") == "orchestrator") {
+		return
+	}
+	fmt.Fprintln(w, truncate("  └ "+label, width))
 }
 
 // peerRole defaults to agent: the daemon fills the role on registration, so

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -165,6 +166,31 @@ func TestNotifyHandlerNoLiveTransport(t *testing.T) {
 	}
 	if !containsString(tr.stages, "no_connection") {
 		t.Errorf("trace stages = %v, want a no_connection stage", tr.stages)
+	}
+}
+
+// TestNotifyHandlerQueueUnavailable maps a store that cannot hold the message
+// to a retryable 503, never to a 403 that blames the sender (#1453).
+func TestNotifyHandlerQueueUnavailable(t *testing.T) {
+	target := peerWith("repow-default-bbbb", "beta", "default", proto.StatusOnline)
+	reg := &fakeRegistry{peers: []*proto.Peer{target}}
+	ft := &fakeTransport{
+		connected: map[proto.PeerID]bool{"repow-default-bbbb": true},
+		ackErr:    fmt.Errorf("%w: disk I/O error", service.ErrQueueUnavailable),
+	}
+	srv, _ := newMessagingTestRig(t, reg, ft)
+
+	resp := postJSON(t, srv.URL+"/notify", map[string]any{
+		"from_peer": "alpha", "to_peer": "beta", "text": "hi",
+	})
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503", resp.StatusCode)
+	}
+	var body map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&body)
+	if body["ok"] != false || body["reason"] != "queue_unavailable" || body["queued"] != false {
+		t.Errorf("body = %v, want ok=false reason=queue_unavailable queued=false", body)
 	}
 }
 
