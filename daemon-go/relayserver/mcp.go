@@ -52,11 +52,12 @@ const relayInstructions = "Repowire reaches the user's coding agents (Claude Cod
 
 func relayTool(name, description string, read bool) *mcp.Tool {
 	destructive := !read
+	openWorld := !read // A message can prompt the receiving agent to act outside the mesh.
 	scopes := []string{oauthRead}
 	if !read {
 		scopes = append(scopes, oauthWrite)
 	}
-	return &mcp.Tool{Name: name, Description: description, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: read, DestructiveHint: &destructive}, Meta: map[string]any{"securitySchemes": []map[string]any{{"type": "oauth2", "scopes": scopes}}}}
+	return &mcp.Tool{Name: name, Description: description, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: read, DestructiveHint: &destructive, OpenWorldHint: &openWorld}, Meta: map[string]any{"securitySchemes": []map[string]any{{"type": "oauth2", "scopes": scopes}}}}
 }
 func toolResult(data any) (*mcp.CallToolResult, any, error) { return nil, data, nil }
 func relayGrant(ctx context.Context, write bool) (oauthGrant, error) {

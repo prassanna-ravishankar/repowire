@@ -4,8 +4,8 @@
 // relay has one encoder; owned by the integrator.
 
 // RELAY is the X-Repowire-Relay value on every answer but a WebSocket 101,
-// so a cutover can tell which relay served a request (stage 1 says
-// "cloudflare").
+// so a client can tell which relay served a request (the retired /d/ Worker
+// says "d-retired").
 export const RELAY = "native";
 
 // goMarshal is json.Marshal, for frames as well as bodies. Go encodes a map
