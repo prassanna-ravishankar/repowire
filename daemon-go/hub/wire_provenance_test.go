@@ -2,6 +2,8 @@ package hub
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -12,6 +14,7 @@ import (
 	"github.com/repowire/repowire/daemon-go/internal/statetest"
 	"github.com/repowire/repowire/daemon-go/proto"
 	"github.com/repowire/repowire/daemon-go/service"
+	"github.com/repowire/repowire/daemon-go/state"
 )
 
 // The daemon's own ask, delegate and reassign paths record each party on the
@@ -103,6 +106,42 @@ func TestNotifyRecordsProvenance(t *testing.T) {
 	th, ok, err := mr.wire.Thread(ctx, id)
 	if err != nil || !ok || th.Protected || len(th.Provenance) != 2 || th.Provenance[0].PeerID != alpha.PeerID || th.Provenance[1].PeerID != beta.PeerID {
 		t.Fatalf("notify thread: %v %v %+v", ok, err, th)
+	}
+}
+
+// A notify that fails ends its thread, whatever the error: left at created, Wire
+// shows it as sent and open (#1622).
+func TestFailedNotifyEndsItsThread(t *testing.T) {
+	ctx := context.Background()
+	alpha, beta := alphaPeer(), betaPeer()
+	for _, tc := range []struct {
+		name, stage string
+		reg         *fakeRegistry
+		ackErr      error
+	}{
+		{"full inbox", "send_failed", &fakeRegistry{peers: []*proto.Peer{alpha, beta}}, state.ErrInboxFull},
+		{"store failure", "send_failed", &fakeRegistry{peers: []*proto.Peer{alpha, beta}}, fmt.Errorf("%w: disk I/O error", service.ErrQueueUnavailable)},
+		{"refused sender", "send_failed", &fakeRegistry{checkErr: errors.New("Unknown peer: ghost")}, nil},
+		{"no connection", "no_connection", &fakeRegistry{peers: []*proto.Peer{alpha, beta}}, service.ErrNotConnected},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ft := &fakeTransport{connected: map[proto.PeerID]bool{beta.PeerID: true}, ackErr: tc.ackErr}
+			store := statetest.NewStore(t, filepath.Join(t.TempDir(), "state.db"))
+			mr := NewMessagingRoutes(service.NewPeerDelivery(tc.reg, newRouterWithFake(ft), ft, nil, nil), noopRepairer{}, store)
+			wire := service.NewWire(service.NewAskTracker(0), store, tc.reg, store, config.Defaults().Wire.Stuck)
+			_, id, err := mr.notifyTraced(ctx, service.NotifyParams{FromPeer: "alpha", ToPeer: "beta", Text: "ping"})
+			if err == nil {
+				t.Fatal("the notify did not fail")
+			}
+			th, ok, err := wire.Thread(ctx, id)
+			if err != nil || !ok || th.State != "failed" {
+				t.Fatalf("thread: %v %v state %q, want failed", ok, err, th.State)
+			}
+			rows, err := store.StagesFor(ctx, id)
+			if err != nil || len(rows) != 2 || rows[1].Stage != tc.stage {
+				t.Fatalf("stages: %v %+v, want created then %s", err, rows, tc.stage)
+			}
+		})
 	}
 }
 
