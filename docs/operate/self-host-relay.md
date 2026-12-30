@@ -19,7 +19,7 @@ The examples use `relay.example.com` as the relay's hostname and `my-relay` as t
 | Durable Object `Limiter` | `LIMITER` | Abuse limits: one object per client network, one per relay-wide limit, and one per account that issues pairing codes. |
 | Durable Object `Bell` | `BELL` | Wakes a pairing's waiting requests, one object per pairing. |
 | Durable Object `Managed` | `MANAGED` | The hosted relay's Managed machine. Off, and unused, unless `MANAGED_ENABLED` is set. |
-| D1 database | `RELAY_DB` | Relay keys, pairings, share links, push bindings, and OAuth revocations. Its tables are the files in `relay-native/migrations/`. |
+| D1 database | `RELAY_DB` | Relay key hashes, pairings, share links, push bindings, and OAuth revocations. Its tables are the files in `relay-native/migrations/`. |
 | KV namespace | `OAUTH_KV` | Remote MCP sign-in: registered apps, grants and tokens (Cloudflare's `workers-oauth-provider`). |
 | Version metadata | `CF_VERSION_METADATA` | The deploy's version id, reported by `/health` and in the request logs. |
 
@@ -68,7 +68,7 @@ The config has two targets. A plain `wrangler` command uses the top level of `wr
         "routes": [{ "pattern": "relay.example.com", "custom_domain": true }],
         ```
 
-    - Turn off invocation logs, which record request URLs. Some URLs carry a secret, such as a share link's id. The relay writes its own [request log](relay.md#cloudflare-native-relay-intentional-differences) without them:
+    - Turn off invocation logs, which record request URLs, by replacing the existing `observability` line. Some URLs carry a secret, such as a share link's id. The relay writes its own [request log](relay.md#cloudflare-native-relay-intentional-differences) without them:
 
         ```jsonc
         "observability": { "enabled": true, "logs": { "enabled": true, "invocation_logs": false } },
@@ -156,7 +156,7 @@ For remote MCP, use `https://relay.example.com/mcp` in place of the hosted URL; 
 
 ## Who can use it
 
-A self-hosted relay accepts any well-formed relay key, as the hosted one does. Each key is its own account, isolated from the others, so nobody can see your machines without your key. But anyone who finds the URL can connect daemons of their own, and their traffic counts against your Cloudflare account's limits and bill. The relay bounds what one account can store (see [Differences from the Go relay](#differences-from-the-go-relay)), not how many accounts there are.
+A self-hosted relay accepts any well-formed relay key, as the hosted one does. Each key is its own account, isolated from the others, so nobody can see your machines without your key, or a share link, paired device or app you approved. But anyone who finds the URL can connect daemons of their own, and their traffic counts against your Cloudflare account's limits and bill. The relay bounds what one account can store (see [Differences from the Go relay](#differences-from-the-go-relay)), not how many accounts there are.
 
 The relay has no allowlist of keys. To restrict who reaches it, do it in Cloudflare:
 
@@ -171,11 +171,11 @@ Cloudflare Access does not fit in front of the whole relay: it admits a signed-i
 
 OAuth grants and tokens do not carry over, so each remote MCP client signs in again once. Client registrations do: those that have been used and have not expired are written to a separate file for KV, so a client keeps its `client_id` and does not have to be removed and added again.
 
-The tool needs Python 3.12 or later and runs `wrangler` from `relay-native/`, so install its dependencies first. Every file it writes is readable only by you: they hold key hashes, pairing hashes and push tokens. Run the commands below from the repository root.
+The tool needs Python 3.12 or later and runs `wrangler` from `relay-native/`, so install its dependencies first. Every file it writes is readable only by you: they hold key hashes, pairing hashes and push tokens. Do not commit them, and delete them when you are done. Run the commands below from the repository root.
 
 1. **Deploy the native relay held.** Follow [Deploy](#deploy) with `"RELAY_HOLD": "1"` in `vars` and without the route, so your hostname stays on the Go relay. Its `/health` answers `503`. The hold keeps the database empty, which the import requires, and keeps daemons from connecting before their home machines are in.
 2. **Stop the Go relay.** From here nothing writes its database. Daemons are disconnected until step 7.
-3. **Take a consistent copy** of its state database: the file named by `REPOWIRE_RELAY_STATE_DB`, or else by `REPOWIRE_RELAY_OAUTH_DB`. Copy its push bindings database (`REPOWIRE_RELAY_APNS_BINDINGS_DB`) too if push was on. With the relay stopped, `sqlite3 state.db ".backup snapshot.db"` makes one. Do not copy the file itself: `migrate.py` ignores any `-wal` file beside it, so rows still in the WAL would be lost.
+3. **Take a consistent copy** of its state database: the file named by `REPOWIRE_RELAY_STATE_DB`, or else by `REPOWIRE_RELAY_OAUTH_DB`. Copy its push bindings database (`REPOWIRE_RELAY_APNS_BINDINGS_DB`) too if push was on, and its OAuth database if that is a file of its own. With the relay stopped, `sqlite3 state.db ".backup snapshot.db"` makes one. Do not copy the file itself: `migrate.py` ignores any `-wal` file beside it, so rows still in the WAL would be lost.
 4. **Export** (add `--bindings bindings-snapshot.db` if you copied one):
 
     ```bash
@@ -209,7 +209,7 @@ The tool needs Python 3.12 or later and runs `wrangler` from `relay-native/`, so
     (cd relay-native && npx wrangler kv bulk put ../import.sql.oauth-clients.json --binding OAUTH_KV --remote)
     ```
 
-7. **Move the hostname.** In `wrangler.jsonc`, add the route, check that `OAUTH_ISSUER` is that hostname's origin, remove `RELAY_HOLD`, and deploy.
+7. **Move the hostname.** In `wrangler.jsonc`, add the route, check that `OAUTH_ISSUER` is that hostname's origin, remove `RELAY_HOLD`, and deploy. Delete the hostname's old DNS record first: a custom domain cannot replace a CNAME.
 
 ### Going back
 
@@ -219,7 +219,7 @@ The tool needs Python 3.12 or later and runs `wrangler` from `relay-native/`, so
 python3 relay-native/migrate/migrate.py reverse snapshot.db --out rollback.db --bindings-out rollback-bindings.db --remote --config relay-native/wrangler.jsonc
 ```
 
-Start the Go relay on `rollback.db` with its old settings, including `REPOWIRE_RELAY_OAUTH_ISSUER`, and move the hostname back. Two things are left out on purpose:
+Start the Go relay on `rollback.db` with its old settings, including `REPOWIRE_RELAY_OAUTH_ISSUER`, and move the hostname back: remove the Worker's custom domain, then restore the DNS record. Two things are left out on purpose:
 
 - **Home machines.** Each account picks its home again when a daemon connects, rather than keeping one that may have gone stale.
 - **OAuth grants and client registrations.** A grant in the snapshot may have been revoked since. Remote MCP clients register and sign in again. If the Go relay kept a separate OAuth database, start it with a new one for the same reason.
