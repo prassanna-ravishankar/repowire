@@ -28,10 +28,21 @@ func TestParseBlockFromRexJSON(t *testing.T) {
 }
 
 func TestOnlyRexsAnswerIsNotFound(t *testing.T) {
-	if !NotFound(&Error{Err: errors.New("exit status 3"), Stderr: `Error: block target "block:x" not found`}) {
-		t.Error("rex's not-found was not read as not found")
+	for _, stderr := range []string{ // as rex prints them
+		`Error: session target "block:x" not found: no open block has ID "block:x"`,
+		`Error: block target "block:x" not found: session scope: no open block has ID "block:x"`,
+		`Error: session target "session:x" not found`,
+	} {
+		if !NotFound(&Error{Err: errors.New("exit status 3"), Stderr: stderr}) {
+			t.Errorf("rex's not-found was not read as not found: %s", stderr)
+		}
 	}
-	for _, err := range []error{nil, errors.New("signal: killed"), &Error{Err: errors.New("exit status 1"), Stderr: "connection refused"}} {
+	for _, err := range []error{
+		nil,
+		errors.New("signal: killed"),
+		&Error{Err: errors.New("exit status 1"), Stderr: "connection refused"},
+		&Error{Err: errors.New("exit status 1"), Stderr: "connect /tmp/not found/rex.sock: no such file"},
+	} {
 		if NotFound(err) {
 			t.Errorf("%v read as not found", err)
 		}

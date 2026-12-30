@@ -41,12 +41,12 @@ case "$*" in *" write "*) [ -e "$d/writes" ] || { echo "Error: unexpected call: 
   if [ -e "$d/takes" ]; then for last; do :; done; f=$(printf %s "$last" | sed -E 's/.*"data":"([^"\\]*).*/\1/'); rm -f "$f"; fi; exit 0;; esac
 # default-empty: the daemon's own (default) server has no blocks; a server
 # named with -S answers as configured.
-case "$*" in *" -S "*) ;; *) [ -e "$d/default-empty" ] && { case "$*" in *inspect*) echo "Error: block not found" >&2; exit 1;; esac; };; esac
+case "$*" in *" -S "*) ;; *) [ -e "$d/default-empty" ] && { case "$*" in *inspect*) echo 'Error: session target "block:x" not found: no open block has ID "block:x"' >&2; exit 1;; esac; };; esac
 for a in "$@"; do
   case "$a" in
     ls) cat "$d/ls.json"; exit 0;;
     whoami) [ -s "$d/who.json" ] || { echo "Error: no Rex server is running" >&2; exit 1; }; cat "$d/who.json"; exit 0;;
-    inspect) [ -s "$d/view.json" ] || { echo "Error: block not found" >&2; exit 1; }; cat "$d/view.json"; exit 0;;
+    inspect) [ -s "$d/view.json" ] || { echo 'Error: session target "block:x" not found: no open block has ID "block:x"' >&2; exit 1; }; cat "$d/view.json"; exit 0;;
     block.close) exit 0;;
     process) [ -s "$d/proc.json" ] || { echo "Error: request timed out" >&2; exit 1; }; cat "$d/proc.json"; exit 0;;
   esac
