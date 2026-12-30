@@ -89,13 +89,17 @@ type Error struct {
 func (e *Error) Error() string { return e.Err.Error() + ": " + e.Stderr }
 func (e *Error) Unwrap() error { return e.Err }
 
-var notFoundPattern = regexp.MustCompile(`(?m)^Error:\s+(?:(?:block|session|window)\s+)?target\s+"[^"]+"\s+not found$`)
+// notFoundPattern is rex's answer that a target does not exist, with or
+// without the reason it adds after a colon:
+//
+//	Error: session target "block:…" not found: no open block has ID "block:…"
+var notFoundPattern = regexp.MustCompile(`(?m)^Error: (?:block|session|window) target "[^"\n]+" not found(?::|$)`)
 
 // NotFound reports that rex, reached, said the target does not exist. Any
 // other failure (no server, a timeout) says nothing about the block.
 func NotFound(err error) bool {
 	var rexErr *Error
-	return errors.As(err, &rexErr) && notFoundPattern.MatchString(strings.TrimSpace(rexErr.Stderr))
+	return errors.As(err, &rexErr) && notFoundPattern.MatchString(rexErr.Stderr)
 }
 
 // Gone asks server whether block id is gone: sure only on rex's own answer,
