@@ -1746,7 +1746,7 @@ func parseTmuxPlacement(output, processes, cwd string, boundary proto.CircleBoun
 
 func processTreeHasCodex(output string, root int) bool {
 	children := map[int][]int{}
-	commands := map[int]string{}
+	commands := map[int][]string{}
 	for _, line := range strings.Split(output, "\n") {
 		fields := strings.Fields(line)
 		if len(fields) < 3 {
@@ -1758,18 +1758,37 @@ func processTreeHasCodex(output string, root int) bool {
 			continue
 		}
 		children[parent] = append(children[parent], pid)
-		commands[pid] = strings.ToLower(strings.Join(fields[2:], " "))
+		commands[pid] = fields[2:]
 	}
 	queue := []int{root}
 	for len(queue) > 0 {
 		pid := queue[0]
 		queue = queue[1:]
-		if strings.Contains(commands[pid], "/codex") {
+		if runsCodex(commands[pid]) {
 			return true
 		}
 		queue = append(queue, children[pid]...)
 	}
 	return false
+}
+
+// runsCodex reports whether a command line runs Codex, either as the native
+// binary or as the npm script under node. Other arguments do not count, so an
+// editor open on a path that contains "codex" is not a match.
+func runsCodex(command []string) bool {
+	if len(command) == 0 {
+		return false
+	}
+	program := strings.ToLower(filepath.Base(command[0]))
+	if program == "node" {
+		for _, arg := range command[1:] {
+			if !strings.HasPrefix(arg, "-") {
+				program = strings.ToLower(filepath.Base(arg))
+				break
+			}
+		}
+	}
+	return program == "codex" || program == "codex.js"
 }
 
 func stringValue(m map[string]any, key string) string {

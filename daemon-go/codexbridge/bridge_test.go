@@ -1323,3 +1323,27 @@ func TestRegisterKeepsARexBlockItsServerDidNotAnswerFor(t *testing.T) {
 		t.Fatalf("registrations = %#v, want the retry in the same block on its server", bodies)
 	}
 }
+
+func TestProcessTreeHasCodexMatchesTheProgramOnly(t *testing.T) {
+	for _, tc := range []struct {
+		name, command string
+		want          bool
+	}{
+		{"native binary", "/opt/homebrew/bin/codex --yolo", true},
+		{"started by name", "codex", true},
+		{"npm install", "node /usr/local/bin/codex resume", true},
+		{"npm script with node flags", "/usr/bin/node --no-warnings /lib/node_modules/@openai/codex/bin/codex.js", true},
+		{"test binary", "/tmp/go-build1/b001/codexbridge.test -test.timeout=10m", false},
+		{"go test", "go test ./codexbridge", false},
+		{"editor", "vim daemon-go/codexbridge/bridge.go", false},
+		{"editor on the binary's path", "less /usr/local/bin/codex", false},
+		{"another node script", "node /src/server.js /usr/local/bin/codex", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			output := "100 1 -zsh\n101 100 " + tc.command + "\n200 1 /usr/local/bin/codex\n"
+			if got := processTreeHasCodex(output, 100); got != tc.want {
+				t.Fatalf("processTreeHasCodex(%q) = %v, want %v", tc.command, got, tc.want)
+			}
+		})
+	}
+}
