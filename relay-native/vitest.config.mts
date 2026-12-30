@@ -10,6 +10,7 @@ import { defineConfig } from "vitest/config";
 export default defineConfig(async () => {
 	await import("./build-mcp.mjs"); // /mcp loads the server from its build (wrangler builds it for dev and deploy)
 	await import("./build-managed.mjs"); // the Managed object loads its behaviour from its build
+	await import("./build-accounts.mjs");
 	await import("./stamp-build.mjs"); // /health reports the commit it stamps
 	const migrations = await readD1Migrations(path.join(import.meta.dirname, "migrations"));
 	return {
