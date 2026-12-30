@@ -4,7 +4,7 @@
         (also writes import.sql.manifest.json, and import.sql.oauth-clients.json for OAUTH_KV)
     uv run python relay-native/migrate/migrate.py import import.sql [--persist-to DIR | --remote]
     uv run python relay-native/migrate/migrate.py verify import.sql.manifest.json [--persist-to DIR | --remote]
-    uv run python relay-native/migrate/migrate.py reverse SNAPSHOT --out rollback.db [--bindings-out DB] [--persist-to DIR | --remote]
+    uv run python relay-native/migrate/migrate.py reverse SNAPSHOT --out rollback.db [--bindings-out DB] [--leave-native-records] [--persist-to DIR | --remote]
     uv run python relay-native/migrate/migrate.py clear --confirm DATABASE_NAME [--persist-to DIR | --remote]
 
 --remote takes --config, the wrangler config whose RELAY_DB names the deployed
@@ -105,8 +105,18 @@ NATIVE_ONLY = {
     "oauth_grant_revoked": "decision 1: revoked native grants; a rollback drops every grant",
     "oauth_tenant_revoked": "decision 1: per-account grant revocation watermark",
     "oauth_consent_used": "decision 1: approved consent requests, kept for 10 minutes; a rollback drops every grant",
+    "managed_signins": "GitHub sign-in state, open for minutes; Go has no Managed",
+    "managed_sessions": "Managed dashboard sessions; Go has no Managed, and members sign in again on return",
     "d1_migrations": "D1's migration ledger",
     "sqlite_sequence": "SQLite's own",
+}
+# D1 tables that are native's own durable records, which Go cannot serve. A
+# reverse leaves them in D1 (it only reads D1), so a return to native finds
+# them, but while they hold rows it refuses without --leave-native-records:
+# under Go those decisions are not enforced and the audit trail stops.
+NATIVE_RECORDS = {
+    "managed_accounts": "Managed access decisions (role, approval, monthly limit); Managed is off under Go",
+    "managed_access_events": "the Managed access audit trail; nothing is appended under Go",
 }
 # push_bindings as Go creates it (relayserver/apns_bindings.go), for a
 # rollback when the snapshot had no bindings DB (push was off in Go).
@@ -387,10 +397,15 @@ def reverse(a) -> None:
     bindings_out = Path(a.bindings_out) if a.bindings_out else None
     fresh(out, *([bindings_out] if bindings_out else []))
     d1 = D1(a.persist_to, a.remote, a.config, a.env)
-    known = {t.target for t in TABLES} | set(NATIVE_ONLY)
-    unknown = sorted(set(d1.tables()) - known)
+    present = set(d1.tables())
+    known = {t.target for t in TABLES} | set(NATIVE_ONLY) | set(NATIVE_RECORDS)
+    unknown = sorted(present - known)
     if unknown:
-        fail(f"D1 has tables a rollback would lose: {unknown}; add each to TABLES or NATIVE_ONLY")
+        fail(f"D1 has tables a rollback would lose: {unknown}; add each to TABLES, NATIVE_ONLY or NATIVE_RECORDS")
+    held = {name: n for name in sorted(present & set(NATIVE_RECORDS)) if (n := d1.count(name))}
+    if held and not a.leave_native_records:
+        listed = "; ".join(f"{name}: {n} rows, {NATIVE_RECORDS[name]}" for name, n in held.items())
+        fail(f"D1 holds native-only records Go cannot serve ({listed}); they stay in D1. Give --leave-native-records to roll back without them")
     bindings = next(t for t in TABLES if t.db == "bindings")
     binding_rows = d1.rows(bindings)
     if binding_rows and not bindings_out:
@@ -419,6 +434,8 @@ def reverse(a) -> None:
             p.unlink(missing_ok=True)
             p.with_name(p.name + "-journal").unlink(missing_ok=True)
     print("--   relay_homes                  0 rows: every tenant re-elects its home on connect")
+    for name, n in held.items():
+        print(f"--   {name:22} {n:>7} rows left in D1: {NATIVE_RECORDS[name]}")
     for name, why in ROLLBACK_EMPTY.items():
         print(f"--   {name:22}       0 rows: {why}")
     print(f"wrote {out}")
@@ -530,6 +547,7 @@ def main() -> None:
     s.add_argument("snapshot")
     s.add_argument("--out", required=True)
     s.add_argument("--bindings-out")
+    s.add_argument("--leave-native-records", action="store_true", help="roll back while D1 holds NATIVE_RECORDS rows (they stay in D1)")
     d1_args(s)
     s.set_defaults(run=reverse)
     s = sub.add_parser("clear")

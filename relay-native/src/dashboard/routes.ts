@@ -1,7 +1,7 @@
 // Lane F: the dashboard's sign-in and its static files. Sign-in matches the Go
 // relay (relayserver server.go: landing, auth, authCheck, dashboard); the
-// static paths, headers and cache rules match the stage-1 Worker
-// (deploy/cloudflare/src/index.ts), which ported repowire-web's nginx.
+// static paths, headers and cache rules are those of repowire-web's old nginx.
+import { accountsModule } from "../accounts-module";
 import landingPage from "../../assets/landing.html";
 import { pilotOwner } from "../managed/owner";
 import type { Env } from "../env";
@@ -48,7 +48,9 @@ const landing: Handler = async (request, env, url) => {
 	if (await validKey(env, cookieKey(request))) return redirect("/dashboard", 302);
 	const message = LANDING_ERRORS[url.searchParams.get("error") ?? ""];
 	const error = message ? `<p class="error">${message}</p>` : "";
-	return new Response(landingPage.replace("{{ERROR}}", error), {
+	const managed = env.MANAGED_ENABLED === "accounts" && url.origin === env.MANAGED_ORIGIN
+		? '<p class="links"><a href="/managed">Managed account</a></p>' : "";
+	return new Response(landingPage.replace("{{ERROR}}", error + managed), {
 		// Never framed: a framed sign-in form invites clickjacking (#1261).
 		headers: { "Content-Type": "text/html; charset=utf-8", "X-Frame-Options": "DENY", "Content-Security-Policy": "frame-ancestors 'none'" },
 	});
@@ -151,6 +153,7 @@ function methods(handlers: Record<string, Handler>): Handler {
 
 // Private dashboard endpoint. Never accept a device, tunnel key or caller-selected tenant.
 const budget: Handler = async (request, env, url) => {
+	if (env.MANAGED_ENABLED === "accounts") return accounts(request, env, url);
 	if (env.MANAGED_ENABLED !== "owner") return notFound();
 	const key = await validKey(env, cookieKey(request));
 	if (!key || key.device || !pilotOwner(env.MANAGED_OWNER, key.tenant)) return notFound();
@@ -171,7 +174,20 @@ const budget: Handler = async (request, env, url) => {
 	return respond(result.status, result);
 };
 
+const accounts: Handler = async (request, env, url) => {
+	if (url.origin !== env.MANAGED_ORIGIN) return notFound();
+	// Enroll before switching runtime modes. This cannot enable paid access.
+	if (env.MANAGED_ENABLED !== "accounts") {
+		if (env.MANAGED_ENABLED !== "owner" || env.MANAGED_ENROLLMENT !== "public" ||
+			!pilotOwner(env.MANAGED_OWNER, env.MANAGED_OWNER)) return notFound();
+	}
+	if (url.pathname === "/managed") return request.method === "GET" ? dashboardPage(request, env, url) : notFound();
+	return (await accountsModule.load()).handle(request, env, url);
+};
+
 export const dashboardRoutes: Route[] = [
+	route("*", "/managed", accounts),
+	route("*", "/managed/*", accounts),
 	route("*", "/", async (request, env, url) => (request.method === "GET" ? landing(request, env, url) : notFound())),
 	route("*", "/auth", methods({ POST: signIn })),
 	route("*", "/auth/check", methods({ GET: authCheck })),

@@ -1693,7 +1693,7 @@ async def run(base: str, idle: float, apns_stub: int | None = None, apns_key: st
                 check(f"{name} section ran", False, f"{type(e).__name__}: {e}"[:200])
 
 async def run_held(base: str) -> None:
-    # A relay held for a rollback (RELAY_HOLD=1, stage 1 and native alike)
+    # A relay held for a rollback (RELAY_HOLD=1)
     # answers everything 503 with Retry-After, so daemons back off and nothing
     # writes the state being copied back.
     async with httpx.AsyncClient(base_url=base, timeout=60, follow_redirects=False) as http:

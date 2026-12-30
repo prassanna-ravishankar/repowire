@@ -1,5 +1,5 @@
 // Assemble either static export. No relay bindings, Worker code or DNS changes.
-import { readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 
 const [site, dir] = process.argv.slice(2);
@@ -15,4 +15,13 @@ const cache = site === 'docs'
   ? '/assets/*\n  Cache-Control: public, max-age=86400'
   : '/_next/static/*\n  Cache-Control: public, max-age=31536000, immutable';
 writeFileSync(join(dir, '_headers'), headers + cache + '\n');
+if (site === 'web') {
+  // Managed runs on the relay's origin (its sign-in and API are same-origin
+  // there), so the static copy is dropped and its paths go to the relay.
+  for (const file of ['managed.html', 'managed.txt', 'managed']) {
+    rmSync(join(dir, file), { recursive: true, force: true });
+  }
+  const managed = 'https://relay.repowire.io/managed';
+  writeFileSync(join(dir, '_redirects'), ['/managed', '/managed/', '/managed.html'].map((from) => `${from} ${managed} 302`).join('\n') + '\n');
+}
 writeFileSync(join(dir, 'health'), 'ok\n');

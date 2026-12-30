@@ -155,6 +155,14 @@ export const oauthRoutes: Route[] = [
 	route("POST", "/oauth/authorize", page("consentPost")),
 	route("GET", "/oauth/connections", page("connectionsGet")),
 	route("POST", "/oauth/connections", page("connectionsPost")),
+	route("GET", "/.well-known/openai-apps-challenge", async (_, env) => {
+		const token = env.OPENAI_APPS_CHALLENGE;
+		const valid = token && !/\s/.test(token);
+		return new Response(valid ? token : null, {
+			status: valid ? 200 : 404,
+			headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" },
+		});
+	}),
 	route("*", "/.well-known/*", notBuilt("C (oauth)")),
 	route("*", "/oauth/*", notBuilt("C (oauth)")),
 ];
