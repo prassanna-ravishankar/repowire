@@ -213,6 +213,47 @@ func TestANotifyEndsItsThreadAsFarAsIsKnown(t *testing.T) {
 	}
 }
 
+// inboxRegistry is a fakeRegistry an inbox can use.
+type inboxRegistry struct{ *fakeRegistry }
+
+func (inboxRegistry) UpdateMetadataByName(context.Context, string, map[string]any) (bool, error) {
+	return true, nil
+}
+
+// hangUpInboxStore is an inbox whose caller hangs up as its item is stored.
+type hangUpInboxStore struct {
+	*state.Store
+	hangUp context.CancelFunc
+}
+
+func (s *hangUpInboxStore) InsertInboxItem(ctx context.Context, item *state.InboxItem) error {
+	defer s.hangUp()
+	return s.Store.InsertInboxItem(ctx, item)
+}
+
+// The human's inbox records its own outcome. Once the item is stored it was
+// delivered, whether or not the caller is still there.
+func TestANotifyStoredForTheHumanEndsItsThreadThoughTheCallerHungUp(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	human := &proto.Peer{PeerID: "repow-h", DisplayName: "prass", Role: proto.RoleHuman, Status: proto.StatusOnline}
+	reg := &fakeRegistry{peers: []*proto.Peer{alphaPeer(), human}}
+	store := statetest.NewStore(t, filepath.Join(t.TempDir(), "state.db"))
+	ft, asks := &fakeTransport{}, service.NewAskTracker(0)
+	inbox := service.NewInbox(&hangUpInboxStore{store, cancel}, inboxRegistry{reg}, ft, asks, config.HumanConfig{})
+	t.Cleanup(inbox.Close)
+	inbox.SetHuman(human.PeerID, human.DisplayName)
+	mr := NewMessagingRoutes(service.NewPeerDelivery(reg, newRouterWithFake(ft), ft, asks, nil).WithInbox(inbox), noopRepairer{}, store)
+	_, id, err := mr.notifyTraced(ctx, service.NotifyParams{FromPeer: "alpha", ToPeer: "prass", Text: "done"})
+	if err != nil || ctx.Err() == nil {
+		t.Fatalf("notify err %v, caller %v; want it stored and the caller gone", err, ctx.Err())
+	}
+	wire := service.NewWire(asks, store, reg, store, config.Defaults().Wire.Stuck)
+	if th, ok, err := wire.Thread(context.Background(), id); err != nil || !ok || th.Open || th.State != "delivered" {
+		t.Fatalf("thread: %v %v open %v state %q, want closed as delivered", ok, err, th.Open, th.State)
+	}
+}
+
 // A peer sets its own visibility over MCP. The operator route takes only the
 // daemon token.
 func TestWireVisibilitySurfaces(t *testing.T) {

@@ -28,7 +28,8 @@ var ErrNotConnected = errors.New("hub: peer not connected")
 // replacement taking the frame, it is wrapped together with ErrNotConnected,
 // so a caller that queues on that still does; one that promises at most one
 // dispatch reads it as an unknown outcome, not a refusal. When the caller gave
-// up first, it is wrapped with the context's error instead.
+// up first, or the re-send to a replacement socket failed, it is wrapped with
+// that error instead.
 var ErrReceiptLost = errors.New("hub: delivery receipt lost with its socket")
 
 // ErrTransportUnavailable means a socket existed but could not accept a write.
@@ -407,6 +408,8 @@ func (t *WebSocketTransport) SendAndWaitDeliveryAck(ctx context.Context, id prot
 				return nil, nil // no ack in time, as below
 			}
 			return nil, ended("socket closed before delivery_ack and its replacement was not ready")
+		case written: // this write failed, but an earlier socket took the frame
+			return nil, fmt.Errorf("%w: %w", ErrReceiptLost, err)
 		default:
 			return nil, err
 		}

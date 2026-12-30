@@ -44,6 +44,9 @@ const (
 // Telegram bridge retries transient failures well inside it.
 const inboxPushTimeout = 60 * time.Second
 
+// inboxStoredTimeout bounds what Store does once its item is in the store.
+const inboxStoredTimeout = 5 * time.Second
+
 // inboxCatchUpLimit bounds how many missed items a reconnecting surface is
 // sent; the rest stay readable through the inbox.
 const inboxCatchUpLimit = 20
@@ -308,6 +311,10 @@ func (i *Inbox) Store(ctx context.Context, params InboxStoreParams) (InboxReceip
 		i.liveMu.Unlock()
 		return InboxReceipt{}, err
 	}
+	// Stored is delivered: what follows is finished even if the caller has
+	// hung up, or its trace would stay open.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), inboxStoredTimeout)
+	defer cancel()
 	var targets []surfaceTarget
 	for _, target := range i.toOrigin(ctx, item, i.pushTargets(item.Kind)) {
 		if i.claim(item.ID, target.name) {
