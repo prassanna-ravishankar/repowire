@@ -1,0 +1,11 @@
+// Bindings for the opt-in Managed provider smoke (test/smoke) and nothing
+// else: it is not a Worker to deploy. Workers AI has no local simulation,
+// so the binding is remote and every call bills the account of the wrangler
+// login on the machine that runs the smoke. Not read by vitest.config.mts,
+// wrangler dev, CI or any deploy.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "repowire-relay-native-managed-smoke",
+  "compatibility_date": "2026-12-01",
+  "ai": { "binding": "AI", "remote": true }
+}

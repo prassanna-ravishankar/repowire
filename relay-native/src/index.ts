@@ -7,6 +7,7 @@ import { apiRoutes } from "./api/routes";
 import { dashboardRoutes } from "./dashboard/routes";
 import { RegistryUnavailable } from "./keys";
 import { Limiter } from "./limiter";
+import { Managed } from "./managed/object";
 import { mcpRoutes } from "./mcp/routes";
 import { oauthRoutes } from "./oauth/routes";
 import { pushRoutes } from "./push/routes";
@@ -17,12 +18,12 @@ import { tunnel, tunnelRoutes } from "./tunnel/routes";
 import { RELAY, goError } from "./wire";
 // One request-log line per request: the route by its template only, never a
 // raw path or query (invocation logs are off in production because those
-// carry keys and share ids). Stage 1 (deploy/cloudflare) logs the same shape.
+// carry keys and share ids).
 import { holdsCapability, logRequest } from "./reqlog";
 
 // Only handlers and Durable Object classes may be exported from here: workerd
 // takes every export as an entrypoint.
-export { Bell, Limiter, Tenant };
+export { Bell, Limiter, Managed, Tenant };
 
 const ROUTES: Route[] = [
 	// Which build answers (#1501): the commit it was built from, and the

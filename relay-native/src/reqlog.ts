@@ -1,13 +1,10 @@
-// One structured log line per request, written by each Cloudflare relay
+// One structured log line per request, written by the relay
 // Worker instead of Workers Logs' invocation log (off in production). The
 // invocation log records each request's URL, and some URLs carry a secret: a
 // legacy /d/{key}/... path or a dial's ?api_key= (a relay key), a share
 // link's /s/{id}. This line names the route by its template only: a path
 // segment that varies (a key, a share or pairing id, a peer, a tunneled
 // daemon path) never reaches it.
-//
-// It lives here, with the native relay, which outlives the container relay;
-// deploy/cloudflare (stage 1) imports it from here, so both log one shape.
 
 export type RouteClass = "health" | "ws" | "legacy_d" | "mcp" | "oauth" | "api" | "share" | "push" | "tunnel" | "page" | "static";
 
@@ -98,7 +95,7 @@ export function requestLog(request: Request, status: number, outcome: "ok" | "ex
 // logs or not, so a console call while handling such a request stores the
 // secret whatever the line says (2026-12-15, a share id found by --find).
 export function holdsCapability(url: URL): boolean {
-	if (url.searchParams.has("api_key")) return true;
+	if (url.pathname.startsWith("/managed/") || url.searchParams.has("api_key")) return true;
 	const { class: cls } = classify(url.pathname);
 	return cls === "share" || cls === "legacy_d" || /^\/api\/v1\/share\/[^/]+$/.test(url.pathname);
 }
