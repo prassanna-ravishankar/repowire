@@ -491,6 +491,16 @@ func (h *Hub) waitRemote(ctx context.Context, row state.RemoteOutbound, caller s
 	// later settlement is pushed (#719).
 	leave := h.remote.wait(row.ID)
 	defer leave()
+	if timeout <= 0 && row.State != state.RemoteSettled {
+		// A look (no wait) still reads the target once, bounded, so it
+		// shows what the target knows now: a reply, or its warning (#1516).
+		callCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		h.readOutbound(callCtx, row, 0, false)
+		cancel()
+		if next, err := h.store.GetOutbound(ctx, row.ID); err == nil {
+			row = next
+		}
+	}
 	deadline := time.Now().Add(timeout)
 	// A warning that arrives during this wait ends it early, as a local
 	// wait's does (#1470); one already standing does not.

@@ -113,7 +113,10 @@ func (h *Hub) remindHeld(ctx context.Context, holder proto.PeerID, start time.Ti
 				id = mid
 			}
 		}
-		res, err := h.ask.delivery.Notify(ctx, service.NotifyParams{FromPeer: reminderSender, ToPeer: string(holder), Text: reminderText(ask, id), BypassCircle: true})
+		// Sent as the notify route sends one, so its trace runs from created to
+		// its outcome: a queued copy's later exit is recorded only for a traced
+		// delivery, and the ask's "reminded" stage names it (#1516).
+		res, delivery, err := h.messaging.notifyTraced(ctx, service.NotifyParams{FromPeer: reminderSender, ToPeer: string(holder), Text: reminderText(ask, id), BypassCircle: true})
 		outcome := ""
 		switch {
 		case err != nil:
@@ -127,7 +130,14 @@ func (h *Hub) remindHeld(ctx context.Context, holder proto.PeerID, start time.Ti
 			log.Printf("ask %s: reminder to %s not delivered, retried at its next turn end: %v", ask.CorrelationID, holder, err)
 			continue
 		}
-		h.traceAsk(ctx, ask.CorrelationID, "reminded", outcome, ask, nil)
+		// A queued reminder's later acceptance is traced under its own
+		// delivery: the ask's stage names it, so the undelivered warning
+		// can clear on it (#1516).
+		var detail map[string]any
+		if outcome == "queued" {
+			detail = map[string]any{"reminder_delivery_id": delivery}
+		}
+		h.traceAsk(ctx, ask.CorrelationID, "reminded", outcome, ask, detail)
 	}
 }
 

@@ -964,6 +964,28 @@ func TestRemoteWaitHearsAnUndeliveredWarning(t *testing.T) {
 	}
 }
 
+// A look (timeout 0) at a cross-machine ask reads the target once, so it
+// shows the target's warning now, not only after a waiting read (#1516).
+func TestARemoteLookShowsTheTargetsWarning(t *testing.T) {
+	_, alpha, beta := twoMachines(t)
+	asker := alpha.agent(t, "asker", "proj", nil)
+	bob := beta.agent(t, "bob", "proj", nil)
+	_, sent := alpha.post(t, "/ask", map[string]any{"from_peer": string(asker.id), "to_peer": bob.name + "@beta", "text": "q"})
+	cid := sent["correlation_id"].(string)
+	bob.next(t, "q")
+	beta.h.ask.asks.SetUndelivered(service.Undelivered{Lost: func(_ context.Context, asks []*service.Ask) (map[string]string, error) {
+		out := map[string]string{}
+		for _, a := range asks {
+			out[a.CorrelationID] = state.QueueLost
+		}
+		return out, nil
+	}})
+	_, look := alpha.post(t, "/asks/"+cid+"/wait", map[string]any{"peer_id": string(asker.id), "timeout_seconds": 0})
+	if look["status"] != "pending" || look["undelivered"] != state.QueueLost {
+		t.Fatalf("look = %v, want pending with the target's lost warning", look)
+	}
+}
+
 // An ask delegated to another machine shows the warning its holder there
 // earns: the reconciliation read of the carrier row carries the target's
 // state back onto the original ask, while it still points at that row
