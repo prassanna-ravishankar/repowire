@@ -1,6 +1,7 @@
 package rexcmd
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -193,5 +194,53 @@ esac
 			t.Fatalf("with a session %s = %v, want an error that is not not-found", broken, err)
 		}
 		_ = os.Remove(dir + "/" + broken)
+	}
+}
+
+// ListBlocks answers for every block or not at all: a closed one and one
+// that is no terminal are left out, one rex did not answer for is an error.
+func TestListBlocksIsCompleteOrAnError(t *testing.T) {
+	dir := t.TempDir()
+	proc, err := os.ReadFile("testdata/process.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dir+"/proc.json", proc, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	script := `#!/bin/sh
+case "$*" in
+*" ls --json") printf '{"sessions":[{"session_id":"session:1"},{"session_id":"session:gone"}]}' ;;
+*"inspect session:1"*) printf '{"session_id":"session:1","label":"calm-summit","windows":[{"window_id":"window:1","layers":[{"blocks":[{"block_id":"block:shell"},{"block_id":"block:tunnel"},{"block_id":"block:closed"}]}]}]}' ;;
+*"inspect session:gone"*) echo 'Error: session target "session:gone" not found' >&2; exit 1 ;;
+*"-b block:shell process"*) cat "` + dir + `/proc.json" ;;
+*"-b block:tunnel process"*) echo 'Error: block tunnel has no method "process"; methods: accept' >&2; exit 1 ;;
+*"-b block:closed process"*) if [ -e "` + dir + `/hang" ]; then echo "Error: request timed out" >&2; exit 1; fi; echo 'Error: block target "block:closed" not found' >&2; exit 1 ;;
+*) exit 2 ;;
+esac
+`
+	if err := os.WriteFile(dir+"/rex", []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("REX_BIN_DIR", dir)
+	blocks, err := ListBlocks(context.Background(), "")
+	if err != nil || len(blocks) != 1 || blocks[0].ID != "block:shell" || blocks[0].SessionLabel != "calm-summit" {
+		t.Fatalf("blocks = %+v, %v", blocks, err)
+	}
+	if err := os.WriteFile(dir+"/hang", nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if blocks, err := ListBlocks(context.Background(), ""); err == nil || NoServer(err) {
+		t.Fatalf("an unanswered block gave %+v, %v", blocks, err)
+	}
+}
+
+func TestNoServerIsOnlyAnAbsentRex(t *testing.T) {
+	refused := func(stderr string) error { return &Error{Err: errors.New("exit status 4"), Stderr: stderr} }
+	if !NoServer(refused("Error: no Rex server is running at /x/server.sock, and autostart is disabled")) {
+		t.Fatal("rex said no server runs")
+	}
+	if NoServer(refused("Error: request timed out")) || NoServer(context.DeadlineExceeded) || NoServer(nil) {
+		t.Fatal("a rex that did not answer read as absent")
 	}
 }

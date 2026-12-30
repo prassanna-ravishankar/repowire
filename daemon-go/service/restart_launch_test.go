@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/repowire/repowire/daemon-go/internal/boundedcmd"
 	"github.com/repowire/repowire/daemon-go/proto"
 )
 
@@ -179,7 +180,7 @@ func TestBoundedCommandKillsTheProcessGroup(t *testing.T) {
 	cmd, cancel := BoundedCommand(200*time.Millisecond, script)
 	defer cancel()
 	_, _ = cmd.CombinedOutput()
-	if elapsed := time.Since(start); elapsed > 200*time.Millisecond+boundedWaitDelay+300*time.Millisecond {
+	if elapsed := time.Since(start); elapsed > 200*time.Millisecond+boundedcmd.WaitDelay+300*time.Millisecond {
 		t.Fatalf("bounded command took %s", elapsed)
 	}
 }

@@ -111,7 +111,7 @@ func TestTheTmuxScanReadsItsPanesServer(t *testing.T) {
 func TestTmuxPlacementRequiresOneMatchingCircle(t *testing.T) {
 	out := "/work/repo\tmesh\t@7\t%1\t100\n/work/other\tother\t@8\t%2\t200\n"
 	processes := "100 1 zsh\n101 100 node /usr/local/bin/codex\n200 1 zsh\n"
-	if got := parseTmuxPlacement(out, processes, "/work/repo", proto.CircleBoundarySession); got.circle != "mesh" || got.source != "tmux" || got.paneID != "%1" {
+	if got := parseTmuxPlacement(out, processes, "/work/repo", proto.CircleBoundarySession); got.circle != "mesh" || got.paneID != "%1" {
 		t.Fatalf("placement = %+v", got)
 	}
 	out += "/work/repo\tmesh\t@9\t%3\t300\n"
@@ -121,7 +121,7 @@ func TestTmuxPlacementRequiresOneMatchingCircle(t *testing.T) {
 	}
 	out += "/work/repo\tother-mesh\t@10\t%4\t400\n"
 	processes += "400 1 /opt/codex\n"
-	if got := parseTmuxPlacement(out, processes, "/work/repo", proto.CircleBoundarySession); got.circle != "" {
+	if got := parseTmuxPlacement(out, processes, "/work/repo", proto.CircleBoundarySession); got.circle != "" || got.err == nil {
 		t.Fatalf("ambiguous placement should fail loud, got %+v", got)
 	}
 }
@@ -1201,7 +1201,7 @@ func TestADiscoveredThreadTakesItsOwnPanesSpawnHint(t *testing.T) {
 	cwd := t.TempDir()
 	writeSpawnHint(t, cwd, "%22", "first", "/tmp/tmux-1/default")
 	writeSpawnHint(t, cwd, "%24", "second", "/tmp/tmux-1/default")
-	stubTmuxPlacement(t, tmuxPlacement{circle: "tmux-circle", source: "tmux", session: "1", windowID: "@9", paneID: "%24", panePID: 4242, socket: "/tmp/tmux-1/default"})
+	stubTmuxPlacement(t, tmuxPlacement{circle: "tmux-circle", session: "1", windowID: "@9", paneID: "%24", panePID: 4242, socket: "/tmp/tmux-1/default"})
 
 	p := discoveredThread(t, "thread-rexmux", cwd)
 	p.mu.Lock()
@@ -1234,7 +1234,7 @@ func TestARegisteredThreadNeverTakesAHintLater(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeSpawnHint(t, cwd, "%24", "second")
-	stubTmuxPlacement(t, tmuxPlacement{circle: "tmux-circle", source: "tmux", session: "1", windowID: "@9", paneID: "%24", panePID: 4242})
+	stubTmuxPlacement(t, tmuxPlacement{circle: "tmux-circle", session: "1", windowID: "@9", paneID: "%24", panePID: 4242})
 
 	p := discoveredThread(t, "thread-resent", cwd)
 	p.mu.Lock()
@@ -1256,7 +1256,7 @@ func TestADiscoveredThreadTakesARexHintTheScanCannotSee(t *testing.T) {
 	cwd := t.TempDir()
 	const block, rex = "block:01a27fb9-8a0b-7afc-9340-08e7336abbac", "unix:///run/rex/server.sock"
 	writeSpawnHint(t, cwd, block, "rex-circle", rex)
-	stubTmuxPlacement(t, tmuxPlacement{circle: "tmux-circle", source: "tmux", session: "1", windowID: "@9", paneID: "%40", panePID: 4242})
+	stubTmuxPlacement(t, tmuxPlacement{circle: "tmux-circle", session: "1", windowID: "@9", paneID: "%40", panePID: 4242})
 
 	p := discoveredThread(t, "thread-in-block", cwd)
 	p.mu.Lock()
@@ -1273,7 +1273,7 @@ func TestADiscoveredThreadSkipsAHintForTheSameIdOnAnotherServer(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	cwd := t.TempDir()
 	writeSpawnHint(t, cwd, "%24", "daemons", "/tmp/tmux-1/default")
-	stubTmuxPlacement(t, tmuxPlacement{circle: "tmux-circle", source: "tmux", session: "1", windowID: "@9", paneID: "%24", panePID: 4242, socket: "/tmp/tmux-1/other"})
+	stubTmuxPlacement(t, tmuxPlacement{circle: "tmux-circle", session: "1", windowID: "@9", paneID: "%24", panePID: 4242, socket: "/tmp/tmux-1/other"})
 
 	p := discoveredThread(t, "thread-elsewhere", cwd)
 	p.mu.Lock()

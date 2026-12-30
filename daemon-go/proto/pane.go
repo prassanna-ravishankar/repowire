@@ -193,6 +193,15 @@ func validCircleID(s string) bool {
 	return true
 }
 
+// RexCircle is the circle of a rex block: its session's (RexSessionCircle)
+// under the session boundary, its tab's under the window one.
+func RexCircle(boundary CircleBoundary, label, windowID string) string {
+	if boundary == CircleBoundarySession {
+		label = RexSessionCircle(label)
+	}
+	return TmuxCircle(boundary, label, windowID)
+}
+
 // RexSessionCircle is the circle a rex session's label names under the
 // session boundary: the label itself when it is a valid circle id, else the
 // label with each run of other characters made one "-" (rex accepts labels

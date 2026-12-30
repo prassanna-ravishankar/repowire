@@ -76,8 +76,8 @@ func detectRex(pane proto.Pane) placement {
 
 // circle is the place's circle under boundary.
 func (p placement) circle(boundary proto.CircleBoundary) string {
-	if p.Kind == "rex" && boundary == proto.CircleBoundarySession {
-		return proto.RexSessionCircle(p.SessionName) // as the daemon's PlaceEvidence.Circle
+	if p.Kind == "rex" {
+		return proto.RexCircle(boundary, p.SessionName, p.WindowID)
 	}
 	return proto.TmuxCircle(boundary, p.SessionName, p.WindowID)
 }
