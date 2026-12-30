@@ -94,3 +94,36 @@ describe("daemon tools, as the Go relay runs them", () => {
 		});
 	}
 });
+
+// One connection across the directory rehearsal. Exercise the real MCP and
+// tunnel handlers against a synthetic peer, without a model or a live daemon.
+it("discovers a reviewer, follows up, then reads the answer without resending", async () => {
+	const auth: McpAuth = { tenant: o.tenant, scopes: ["read", "write"], sender: "relay-mcp-demo" };
+	const peer = "repow-1-aa";
+	const answer = "checkout_timeout";
+	const ok = (body: unknown) => ({ status: 200, body });
+	const thread = { correlation_id: "ask-1", to_peer: peer, text: "Review the sample report" };
+	current = { name: "review", tool: "", args: {}, daemon: {
+		"GET /peers?listed=true&status=online": ok({ peers: [{ peer_id: peer, display_name: "demo-reviewer", status: "online", addressable: true }] }),
+		["GET /peers/" + peer]: ok({ peer_id: peer }),
+		"GET /health": ok({ capabilities: { ask_pull_delivery: true, asker_follow_up: true, ask_answered_listing: true } }),
+		"POST /ask": ok({ correlation_id: thread.correlation_id }),
+		"POST /reply": ok({ outcome: "added", sent: { to: peer, state: "delivered" } }),
+		"POST /asks/ask-1/wait": ok({ ...thread, status: "resolved", reply: answer }),
+		"GET /asks/pending?direction=outbound&include=answered&peer_id=SENDER": ok({ asks: [{ ...thread, status: "answered", reply_preview: answer }] }),
+	} };
+	seen = [];
+	const run = async (tool: string, args: Record<string, unknown> = {}) => {
+		const { result } = await call(auth, tool, tool === "machines" ? {} : { machine: "desk", ...args });
+		return (result as { structuredContent: Record<string, unknown> }).structuredContent;
+	};
+	expect((await run("machines")).machines).toContainEqual(expect.objectContaining({ id: "desk" }));
+	expect((await run("peers")).peers).toContainEqual(expect.objectContaining({ peer_id: peer }));
+	const { message_id, status } = await run("send", { to: peer, message: thread.text, expect_reply: true });
+	expect(status).toBe("pending");
+	expect(await run("reply", { message_id, message: "Only the failing test name" })).toMatchObject({ outcome: "added", delivery_state: "delivered" });
+	expect((await run("wait", { message_id })).reply).toBe(answer);
+	expect((await run("inbox")).threads).toContainEqual(expect.objectContaining({ message_id, reply_preview: answer }));
+	expect((await run("wait", { message_id })).reply).toBe(answer);
+	expect(seen.filter((r) => r.request === "POST /ask")).toHaveLength(1);
+});

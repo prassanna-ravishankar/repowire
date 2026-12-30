@@ -63,14 +63,21 @@ describe("admission", () => {
 
 	it("counts the holds of runs in flight and this run's own, so a burst cannot pass a cap", () => {
 		// $1.90 spent, $0.05 held: a $0.05 hold fits exactly, $0.06 does not.
-		expect(admission({ ...none, ownerDay: 1.9, ownerHeld: 0.05, ownerInFlight: 1 }, 0.05)).toBeNull();
-		expect(admission({ ...none, ownerDay: 1.9, ownerHeld: 0.05, ownerInFlight: 1 }, 0.06)).toMatch(/^budget_exceeded: owner/);
-		expect(admission({ ...none, agentDay: 0.9, agentHeld: 0.05, ownerInFlight: 1 }, 0.05)).toBeNull();
-		expect(admission({ ...none, agentDay: 0.9, agentHeld: 0.05, ownerInFlight: 1 }, 0.06)).toMatch(/^budget_exceeded: agent/);
+		const roomy = { ...LIMITS, runUsdMax: 1 };
+		expect(admission({ ...none, ownerDay: 1.9, ownerHeld: 0.05, ownerInFlight: 1 }, 0.05, roomy)).toBeNull();
+		expect(admission({ ...none, ownerDay: 1.9, ownerHeld: 0.05, ownerInFlight: 1 }, 0.06, roomy)).toMatch(/^budget_exceeded: owner/);
+		expect(admission({ ...none, agentDay: 0.9, agentHeld: 0.05, ownerInFlight: 1 }, 0.05, roomy)).toBeNull();
+		expect(admission({ ...none, agentDay: 0.9, agentHeld: 0.05, ownerInFlight: 1 }, 0.06, roomy)).toMatch(/^budget_exceeded: agent/);
 	});
 
 	it("caps runs in flight for the owner", () => {
 		expect(admission({ ...none, ownerInFlight: LIMITS.runsInFlight - 1 }, 0)).toBeNull();
 		expect(admission({ ...none, ownerInFlight: LIMITS.runsInFlight }, 0)).toMatch(/^busy: 4 runs in flight/);
+		// The per-run cap is weighed on the hold alone, first, and zero blocks.
+		expect(admission(none, LIMITS.runUsdMax)).toBeNull();
+		expect(admission(none, LIMITS.runUsdMax + 0.0001)).toBe("run_cap: this run could cost $0.0101; the most allowed a run is $0.0100");
+		expect(admission({ ...none, ownerInFlight: LIMITS.runsInFlight }, 0.02)).toMatch(/^run_cap/);
+		expect(admission(none, 0, { ...LIMITS, runUsdMax: 0 })).toMatch(/^run_cap/);
+		expect(admission(none, 0.008, { ...LIMITS, runUsdMax: 0.0083 })).toBeNull();
 	});
 });

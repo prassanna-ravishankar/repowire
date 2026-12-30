@@ -1,8 +1,9 @@
 // Lane F: the dashboard's sign-in and its static files. Sign-in matches the Go
 // relay (relayserver server.go: landing, auth, authCheck, dashboard); the
-// static paths, headers and cache rules match the stage-1 Worker
-// (deploy/cloudflare/src/index.ts), which ported repowire-web's nginx.
+// static paths, headers and cache rules are those of repowire-web's old nginx.
+import { accountsModule } from "../accounts-module";
 import landingPage from "../../assets/landing.html";
+import { pilotOwner } from "../managed/owner";
 import type { Env } from "../env";
 import { type APIKey, cookieKey, validate } from "../keys";
 import { type Handler, type Route, route } from "../route";
@@ -15,7 +16,7 @@ const FORM_LIMIT = 10 << 20;
 // RFC 6265 cookie-octet.
 const COOKIE_VALUE = /^[\x21\x23-\x2B\x2D-\x3A\x3C-\x5B\x5D-\x7E]+$/;
 
-// The headers repowire-web sends (web-image/security-headers.conf).
+// The headers repowire-web sends (deploy/sites/headers).
 const SECURITY_HEADERS: Record<string, string> = {
 	"X-Content-Type-Options": "nosniff",
 	"Referrer-Policy": "strict-origin-when-cross-origin",
@@ -47,7 +48,9 @@ const landing: Handler = async (request, env, url) => {
 	if (await validKey(env, cookieKey(request))) return redirect("/dashboard", 302);
 	const message = LANDING_ERRORS[url.searchParams.get("error") ?? ""];
 	const error = message ? `<p class="error">${message}</p>` : "";
-	return new Response(landingPage.replace("{{ERROR}}", error), {
+	const managed = env.MANAGED_ENABLED === "accounts" && url.origin === env.MANAGED_ORIGIN
+		? '<p class="links"><a href="/managed">Managed account</a></p>' : "";
+	return new Response(landingPage.replace("{{ERROR}}", error + managed), {
 		// Never framed: a framed sign-in form invites clickjacking (#1261).
 		headers: { "Content-Type": "text/html; charset=utf-8", "X-Frame-Options": "DENY", "Content-Security-Policy": "frame-ancestors 'none'" },
 	});
@@ -148,10 +151,47 @@ function methods(handlers: Record<string, Handler>): Handler {
 	};
 }
 
+// Private dashboard endpoint. Never accept a device, tunnel key or caller-selected tenant.
+const budget: Handler = async (request, env, url) => {
+	if (env.MANAGED_ENABLED === "accounts") return accounts(request, env, url);
+	if (env.MANAGED_ENABLED !== "owner") return notFound();
+	const key = await validKey(env, cookieKey(request));
+	if (!key || key.device || !pilotOwner(env.MANAGED_OWNER, key.tenant)) return notFound();
+	const tenant = env.TENANT.getByName(key.tenant);
+	const respond = (status: number, body: unknown) =>
+		Response.json(body, { status, headers: { "Cache-Control": "private, no-store" } });
+	if (request.method === "PATCH") {
+		if (request.headers.get("Origin") !== url.origin) return respond(403, {});
+		if (request.headers.get("Content-Type")?.split(";")[0].trim() !== "application/json") return respond(415, {});
+		const raw = await readCapped(request, 16384);
+		if (raw === null) return respond(413, {});
+		let patch: unknown;
+		try { patch = JSON.parse(raw); } catch { return respond(400, {}); }
+		const result = await tenant.managedBudgetSet(patch);
+		return respond(result.status, result);
+	}
+	const result = await tenant.managedBudget();
+	return respond(result.status, result);
+};
+
+const accounts: Handler = async (request, env, url) => {
+	if (url.origin !== env.MANAGED_ORIGIN) return notFound();
+	// Enroll before switching runtime modes. This cannot enable paid access.
+	if (env.MANAGED_ENABLED !== "accounts") {
+		if (env.MANAGED_ENABLED !== "owner" || env.MANAGED_ENROLLMENT !== "public" ||
+			!pilotOwner(env.MANAGED_OWNER, env.MANAGED_OWNER)) return notFound();
+	}
+	if (url.pathname === "/managed") return request.method === "GET" ? dashboardPage(request, env, url) : notFound();
+	return (await accountsModule.load()).handle(request, env, url);
+};
+
 export const dashboardRoutes: Route[] = [
+	route("*", "/managed", accounts),
+	route("*", "/managed/*", accounts),
 	route("*", "/", async (request, env, url) => (request.method === "GET" ? landing(request, env, url) : notFound())),
 	route("*", "/auth", methods({ POST: signIn })),
 	route("*", "/auth/check", methods({ GET: authCheck })),
+	route("*", "/dashboard/managed-budget", methods({ GET: budget, PATCH: budget })),
 	route("*", "/dashboard", methods({ GET: dashboard })),
 	route("*", "/_next/static/*", methods({ GET: asset("public, max-age=31536000, immutable") })),
 	route("*", "/_next/*", methods({ GET: asset() })),

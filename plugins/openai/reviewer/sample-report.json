@@ -1,0 +1,8 @@
+{
+  "suite": "synthetic-store",
+  "tests": [
+    {"name": "cart_add", "status": "passed"},
+    {"name": "checkout_timeout", "status": "failed"},
+    {"name": "receipt_render", "status": "passed"}
+  ]
+}

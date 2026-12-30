@@ -205,6 +205,8 @@ describe("through the managed machine", () => {
 		expect(hold).toBeGreaterThan(0.3);
 		expect(hold).toBeLessThan(0.34);
 		await setRuntime(o, providerRuntime(provider, { ...BOUNDS, maxRunUsd: 0.5 }));
+		// The platform's run bound and the owner's run cap both make room for it.
+		expect((await o.stub.managedBudgetSet({ runUsdMax: 0.5 })).status).toBe(200);
 		const epoch = await epochOf(a);
 		const ids = [1, 2, 3, 4].map(() => askId());
 		const answers = await Promise.all(ids.map((id) => request(a, "/remote/ask", { id, from: alpha, to_peer: "helper", text: "t", expected_epoch: epoch })));

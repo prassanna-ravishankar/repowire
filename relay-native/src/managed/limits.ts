@@ -6,6 +6,10 @@ export const LIMITS = {
 	ownerUsdPerDay: 2,
 	ownerUsdPerMonth: 20,
 	agentUsdPerDay: 1,
+	// The most one run may hold (its worst case, before dispatch). The
+	// owner's cap; the platform's own (provider_runtime BOUNDS.maxRunUsd)
+	// is separate and refuses first.
+	runUsdMax: 0.01,
 	// Runs an owner may have in flight at once.
 	runsInFlight: 4,
 	// Model requests one run may make, for a runtime that makes them.
@@ -47,14 +51,18 @@ export interface Spent {
 // run's hold count together against each cap, so a burst admitted together
 // cannot pass a cap, and a run that ends with its outcome unknown is charged
 // its hold rather than freeing it. A cap reached admits nothing, whatever
-// the hold.
-export function admission(spent: Spent, hold: number, limits: Limits = LIMITS): string | null {
+// the hold. ceiling is the admin's monthly ceiling (grant.ts), when the
+// mode has one: it stands over the owner's monthly cap, so the lower of the
+// two is the month's cap, and the refusal names which one bound.
+export function admission(spent: Spent, hold: number, limits: Limits = LIMITS, ceiling: number | null = null): string | null {
+	if (limits.runUsdMax <= 0 || hold > limits.runUsdMax) return `run_cap: this run could cost $${hold.toFixed(4)}; the most allowed a run is $${limits.runUsdMax.toFixed(4)}`;
 	if (spent.ownerInFlight >= limits.runsInFlight) return `busy: ${spent.ownerInFlight} runs in flight, the most allowed`;
 	const over = (label: string, used: number, cap: number, resets: string) =>
 		used >= cap || used + hold > cap ? `budget_exceeded: ${label} spent or holds $${used.toFixed(2)} of $${cap.toFixed(2)}; resets ${resets}` : null;
+	const ceiled = ceiling !== null && ceiling < limits.ownerUsdPerMonth;
 	return (
 		over("owner", spent.ownerDay + spent.ownerHeld, limits.ownerUsdPerDay, "00:00 UTC") ??
-		over("owner this month", spent.ownerMonth + spent.ownerHeld, limits.ownerUsdPerMonth, "on the 1st (UTC)") ??
+		over(ceiled ? "the account's monthly ceiling" : "owner this month", spent.ownerMonth + spent.ownerHeld, ceiled ? ceiling : limits.ownerUsdPerMonth, "on the 1st (UTC)") ??
 		over("agent", spent.agentDay + spent.agentHeld, limits.agentUsdPerDay, "00:00 UTC")
 	);
 }

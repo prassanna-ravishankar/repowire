@@ -99,8 +99,9 @@ exactly-once guarantee. A request answered and closed takes no more replies;
 start a new `send` that includes the prior context. Tools expose no spawn, kill,
 shell, file-read, broadcast, or approval capability.
 
-Requests live in the local daemon's in-memory ask tracker and follow its retention
-rules. A daemon restart can lose them. OAuth refresh preserves the connection's
+The daemon tracks requests locally. It can restore open requests after a restart
+from asynchronous storage. A restart can lose recent changes and closed replies.
+The default tracking window is 24 hours, separate from message history retention. OAuth refresh preserves the connection's
 asker identity; a newly authorized grant receives a different identity and cannot
 retrieve the old grant's replies. This version does not push unsolicited agent
 messages into an idle ChatGPT conversation.
@@ -139,8 +140,9 @@ storage. MCP uses the official Go SDK in stateless JSON-response mode.
 - Revocation: `POST /oauth/revoke` with `client_id` and a token, or use
   `/oauth/connections` after signing in to the relay. Revocation rejects subsequent
   requests; it does not cancel tasks already delivered to an agent.
-- Only credential hashes are persisted. Grants and token rotation commit before
-  credentials are returned. OAuth database failures fail closed.
+- On the hosted relay, approving consent sets an HttpOnly browser cookie
+  (`rw_token`) containing the relay key for up to 30 days. Disconnecting an
+  app revokes its grant. Clear relay site data separately to remove the cookie.
 
 This version supports dynamic registration, not Client ID Metadata Document
 fetching or confidential-client secrets. Use DCR when configuring the client.
@@ -148,7 +150,9 @@ Authorization codes expire after one minute; consent forms expire after ten.
 OAuth errors and token responses are not cacheable, and tokens are never placed
 in the MCP URL or plugin package.
 
-The Cloudflare-native relay keeps this contract on Cloudflare's OAuth library (`workers-oauth-provider`), with the grant and replay checks above held in its D1 database so they apply at once everywhere. Its few differences, and the one-time sign-in again when the hosted relay moves to it, are listed in [Cloudflare-native relay: intentional differences](../operate/relay.md#cloudflare-native-relay-intentional-differences).
+The hosted relay runs on a Cloudflare Worker using `workers-oauth-provider`.
+It uses Workers KV for OAuth client registrations and D1 for revocation and
+replay checks. See [Cloudflare-native relay differences](../operate/relay.md#cloudflare-native-relay-intentional-differences).
 
 ## Relay identity and migration
 
@@ -179,12 +183,10 @@ local development. It is never derived from request Host or forwarded headers.
 The database is bound to that issuer; changing it requires a new database and
 new client authorization. Omit the issuer to leave relay MCP disabled.
 
-Persist `/data` across container replacement and restrict database access. The
-hosted relay runs in a Cloudflare Container, whose disk is wiped on each restart,
-so Litestream streams its database to R2 and restores it at start
-(`deploy/cloudflare/`). Run one relay process per database: live tunnel ownership
-and the SQLite store are not a distributed service. Back up the database as sensitive
-state. Losing it invalidates app registrations, grants, and refresh tokens.
+For the self-hosted Go relay, persist `/data` across container replacement.
+Restrict database access and protect backups. Run one relay process per
+database because tunnel ownership and SQLite state are local to the process.
+Losing the database invalidates app registrations, grants and refresh tokens.
 
 The relay must be reachable by the MCP client, and the agent machine must maintain
 its outbound relay connection. An offline machine produces a tool error; token
@@ -224,7 +226,8 @@ caller in one rate-limit bucket. With no mode set the relay uses `direct`.
 The same setting decides the address for the new-key limit, pairing claims and
 the network shown in refused-key logs.
 
-The hosted relay runs in `cloudflare-worker` mode.
+These settings are the Go relay's. The hosted relay is the Cloudflare-native one
+and does not use them.
 `gclb`, the Google load balancer mode, was removed on 2026-12-17. A relay still
 configured with it starts anyway, logs a warning, and treats every caller's
 network as unknown: all callers share one rate-limit bucket, and no pairing

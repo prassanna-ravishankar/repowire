@@ -17,8 +17,9 @@
 // the Worker compares against).
 import type { Env } from "../env";
 import { goMarshal } from "../wire";
-import { LEDGER_SCHEMA, Ledger, type Totals } from "./ledger";
-import { LIMITS } from "./limits";
+import { BUDGET_SCHEMA, Budget, type Caps, DEFAULT_CAPS, validate } from "./budget";
+import { LEDGER_SCHEMA, Ledger, type Standing, type Totals } from "./ledger";
+import { LIMITS, utcDay } from "./limits";
 import { HUMAN_CIRCLE, type Kind, MANAGED, type Principal, framed, idTime, kindOf, principal, remoteResult, sharedCircle } from "./protocol";
 import { type AiBinding, workersAI } from "./provider";
 import { providerRuntime } from "./provider_runtime";
@@ -44,6 +45,23 @@ export interface AgentSpec {
 	display_name?: string;
 	circle?: string;
 	description?: string;
+}
+
+// BudgetView: the caps and what stands against them, for the dashboard.
+export interface BudgetView {
+	caps: Caps;
+	defaults: Caps;
+	// The admin's monthly ceiling over the owner's caps (grant.ts, accounts
+	// mode), in dollars; the lower of it and caps.ownerUsdPerMonth is the
+	// month's cap at admission. null: the mode has none.
+	ceiling_usd_per_month: number | null;
+	updated_at: number | null;
+	day: string;
+	resets: { day: string; month: string };
+	owner: Standing;
+	// Each agent with the daily cap in force for it and whether it is the
+	// agent's own (caps.agents) or the shared agentUsdPerDay.
+	agents: (Standing & { agent: string; usd_per_day: number; own_cap: boolean })[];
 }
 
 export interface Agent {
@@ -82,6 +100,7 @@ export class ManagedImpl {
 	runtime: Runtime;
 	private records: Records;
 	private ledger: Ledger;
+	private budget: Budget;
 	private rate: Rate;
 	private retention: Retention;
 	// Reads waiting on an ask's end, by id. Memory only: a read in flight
@@ -98,9 +117,10 @@ export class ManagedImpl {
 	) {
 		// The object exists only once its Tenant turned managed on, so its
 		// tables are made on its first wake.
-		ctx.storage.sql.exec(AGENTS_SCHEMA + RECORDS_SCHEMA + LEDGER_SCHEMA + RATE_SCHEMA);
+		ctx.storage.sql.exec(AGENTS_SCHEMA + RECORDS_SCHEMA + LEDGER_SCHEMA + RATE_SCHEMA + BUDGET_SCHEMA);
 		this.records = new Records(ctx.storage.sql, ctx.storage);
-		this.ledger = new Ledger(ctx.storage.sql);
+		this.budget = new Budget(ctx.storage.sql);
+		this.ledger = new Ledger(ctx.storage.sql, (agent) => this.budget.limits(agent));
 		this.rate = new Rate(ctx.storage.sql);
 		this.retention = new Retention(ctx.storage.sql, ctx.storage.kv);
 		this.runtime = runtimeFor(env);
@@ -192,6 +212,10 @@ export class ManagedImpl {
 	}
 
 	async agents(): Promise<Agent[]> {
+		return this.agentRows();
+	}
+
+	private agentRows(): Agent[] {
 		return this.ctx.storage.sql.exec("SELECT * FROM agents ORDER BY id").toArray() as unknown as Agent[];
 	}
 
@@ -199,6 +223,40 @@ export class ManagedImpl {
 	// a later usage view.
 	async usage(sinceDay: string): Promise<Totals> {
 		return this.ledger.totals(sinceDay);
+	}
+
+	// budgetView is the caps in force, the defaults they came from, and what
+	// stands against them now: the owner's and each agent's charges and the
+	// holds of their runs in flight. The dashboard's read. ceiling is the
+	// admin's monthly ceiling (grant.ts), shown apart from the owner's caps;
+	// null when the mode has none.
+	budgetView(ceiling: number | null = null): BudgetView {
+		const now = Date.now();
+		const caps = this.budget.caps();
+		return {
+			caps,
+			defaults: { ...DEFAULT_CAPS },
+			ceiling_usd_per_month: ceiling,
+			updated_at: this.budget.updatedAt(),
+			day: utcDay(now),
+			resets: { day: "00:00 UTC", month: "on the 1st (UTC)" },
+			owner: this.ledger.standing(now),
+			agents: this.agentRows().map(({ id }) => {
+				const own = Object.hasOwn(caps.agents, id);
+				return { agent: id, usd_per_day: own ? caps.agents[id] : caps.agentUsdPerDay, own_cap: own, ...this.ledger.standing(now, id) };
+			}),
+		};
+	}
+
+	// budgetSet applies the owner's patch (budget.ts validate) and answers
+	// the view afterwards; 400 with the reason when the patch is not one. The
+	// edit is one synchronous step against admissions: a request admitted
+	// before it was weighed against the old caps and keeps running.
+	budgetSet(patch: unknown, ceiling: number | null = null): { status: number; budget?: BudgetView; detail?: string } {
+		const checked = validate(patch, (id) => this.agent(id) !== null);
+		if ("detail" in checked) return { status: 400, detail: checked.detail };
+		this.ctx.storage.transactionSync(() => this.budget.set(checked.caps, Date.now()));
+		return { status: 200, budget: this.budgetView(ceiling) };
 	}
 
 	private agent(id: string): Agent | null {
@@ -214,8 +272,10 @@ export class ManagedImpl {
 	// remote answers one /remote request from machine fromMachine, which the
 	// Tenant names from the sending connection and never from the body.
 	// deadline is the relay's absolute deadline (epoch ms): work that would
-	// start after it is not started, and a wait never outlasts it.
-	async remote(fromMachine: string, method: string, path: string, body: Uint8Array, deadline: number): Promise<Answer> {
+	// start after it is not started, and a wait never outlasts it. ceiling is
+	// the admin's monthly ceiling the Tenant read with this request
+	// (grant.ts), weighed at admission; null when the mode has none.
+	async remote(fromMachine: string, method: string, path: string, body: Uint8Array, deadline: number, ceiling: number | null = null): Promise<Answer> {
 		if (method !== "POST") return refuse(405, "Method not allowed");
 		let input: Record<string, unknown>;
 		try {
@@ -283,7 +343,7 @@ export class ManagedImpl {
 			);
 			if ("conflict" in result) return refuse(409, "request id already used for a different request");
 			if ("refused" in result) return rateLimited(taken);
-			const record = result.created ? this.dispatch(result.record, late) : result.record;
+			const record = result.created ? this.dispatch(result.record, late, ceiling) : result.record;
 			return answer(200, this.receipt(record, target.display_name, epoch));
 		}
 
@@ -338,7 +398,7 @@ export class ManagedImpl {
 	// settles the record with the reason, so the source reads it in its
 	// receipt; an admitted run starts in the background, and the receipt says
 	// open (ask) or delivered (notify).
-	private dispatch(record: Inbound, late: () => boolean): Inbound {
+	private dispatch(record: Inbound, late: () => boolean, ceiling: number | null): Inbound {
 		const now = Date.now();
 		const sender = `${record.from_name}@${record.from_machine}`;
 		// The runtime's bound first: a request it would refuse never becomes a
@@ -347,7 +407,7 @@ export class ManagedImpl {
 		const settled = this.ctx.storage.transactionSync(() => {
 			if (late()) return this.records.settle(record.id, "not_delivered", null, now);
 			if ("refusal" in bound) return this.records.settle(record.id, bound.refusal, null, now);
-			const admitted = this.ledger.admit(record.to_agent, record.id, sender, bound.holdUsd, now);
+			const admitted = this.ledger.admit(record.to_agent, record.id, sender, bound.holdUsd, now, ceiling);
 			if (admitted.refusal) return this.records.settle(record.id, admitted.refusal, null, now);
 			this.records.advance(record.id, "dispatching", record.kind === "ask" ? "open" : "delivered");
 			return false;

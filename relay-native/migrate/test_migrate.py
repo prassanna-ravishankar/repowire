@@ -203,7 +203,8 @@ class MigrateTest(unittest.TestCase):
         sql = "".join(p.read_text() for p in sorted((Path(__file__).resolve().parent.parent / "migrations").glob("*.sql")))
         made = set(re.findall(r"CREATE TABLE (?:IF NOT EXISTS )?(\w+)", sql, re.IGNORECASE))
         self.assertTrue(made)
-        self.assertEqual(sorted(made - {t.target for t in migrate.TABLES} - set(migrate.NATIVE_ONLY)), [])
+        self.assertEqual(sorted(made - {t.target for t in migrate.TABLES} - set(migrate.NATIVE_ONLY) - set(migrate.NATIVE_RECORDS)), [])
+        self.assertEqual(set(migrate.NATIVE_ONLY) & set(migrate.NATIVE_RECORDS), set())
 
     # --- the remote target, and clear -------------------------------------------
 
@@ -321,6 +322,26 @@ class MigrateTest(unittest.TestCase):
         FakeD1.rows_by_table["push_bindings"] = [["'ab'", "'token-aa'", "1", "'aa'"]]
         self.assertIn("give --bindings-out", self.refuses("reverse", str(self.dir / "snap.db"), "--out", str(self.dir / "rollback.db")))
         self.assertFalse((self.dir / "rollback.db").exists())
+
+    def test_reverse_refuses_while_native_records_hold_rows(self):
+        go_snapshot(self.dir / "snap.db")
+        tables = [t.target for t in migrate.TABLES] + ["d1_migrations", *migrate.NATIVE_RECORDS, "managed_sessions", "managed_signins"]
+        with mock.patch.object(FakeD1, "tables", lambda self: tables):
+            # Empty: nothing Go cannot serve, so the rollback goes ahead as before.
+            self.main("reverse", str(self.dir / "snap.db"), "--out", str(self.dir / "empty.db"))
+            self.assertTrue((self.dir / "empty.db").exists())
+            FakeD1.rows_by_table["managed_accounts"] = [["'1'"]]
+            FakeD1.rows_by_table["managed_sessions"] = [["'d'"]]
+            said = self.refuses("reverse", str(self.dir / "snap.db"), "--out", str(self.dir / "rollback.db"))
+            self.assertIn("managed_accounts: 1 rows", said)
+            self.assertIn("--leave-native-records", said)
+            self.assertNotIn("managed_sessions", said)  # NATIVE_ONLY: dropped without asking
+            self.assertFalse((self.dir / "rollback.db").exists())
+            self.main("reverse", str(self.dir / "snap.db"), "--out", str(self.dir / "rollback.db"), "--leave-native-records")
+        db = sqlite3.connect(self.dir / "rollback.db")
+        names = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        self.assertEqual(names & {*migrate.NATIVE_RECORDS, "managed_sessions"}, set())
+        self.assertEqual(FakeD1.executed, [])  # reverse never writes to D1: the records stay
 
     def test_reverse_writes_bindings_privately(self):
         go_snapshot(self.dir / "snap.db")
