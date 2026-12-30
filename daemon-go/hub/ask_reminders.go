@@ -113,15 +113,10 @@ func (h *Hub) remindHeld(ctx context.Context, holder proto.PeerID, start time.Ti
 				id = mid
 			}
 		}
-		// The reminder is traced as its own notify, as the notify route
-		// traces one: a queued copy's later exit is recorded only for a
-		// traced delivery, and the ask's "reminded" stage names it (#1516).
-		delivery := service.NewNotifyDeliveryID()
-		if h.deliveryTraces != nil {
-			_ = h.deliveryTraces.RecordTrace(ctx, delivery, "notify", "created", "", delivery, string(holder), reminderSender,
-				map[string]any{"to_peer": string(holder), "reminds": ask.CorrelationID})
-		}
-		res, err := h.ask.delivery.Notify(ctx, service.NotifyParams{FromPeer: reminderSender, ToPeer: string(holder), Text: reminderText(ask, id), BypassCircle: true, DeliveryID: delivery})
+		// Sent as the notify route sends one, so its trace runs from created to
+		// its outcome: a queued copy's later exit is recorded only for a traced
+		// delivery, and the ask's "reminded" stage names it (#1516).
+		res, delivery, err := h.messaging.notifyTraced(ctx, service.NotifyParams{FromPeer: reminderSender, ToPeer: string(holder), Text: reminderText(ask, id), BypassCircle: true})
 		outcome := ""
 		switch {
 		case err != nil:

@@ -504,6 +504,14 @@ func TestAQueuedReminderTakenLaterClearsTheWarning(t *testing.T) {
 	if reminder == "" {
 		t.Fatalf("no queued reminder names its delivery: %+v", rows)
 	}
+	traced := map[string]bool{}
+	stages, _ := s.store.StagesFor(ctx, reminder)
+	for _, r := range stages {
+		traced[r.Stage] = true
+	}
+	if !traced["created"] || !traced["resolved_peer"] || !traced["pending"] {
+		t.Fatalf("a queued reminder is not traced as a queued notify: %+v", stages)
+	}
 	if lost, err := s.h.lostAskCopies(ctx, ask); err != nil || lost[cid] != state.QueueExpired {
 		t.Fatalf("a reminder still queued: lost = %v %v, want the warning to stand", lost, err)
 	}
