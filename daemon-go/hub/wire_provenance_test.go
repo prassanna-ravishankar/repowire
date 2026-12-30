@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/repowire/repowire/daemon-go/config"
 	"github.com/repowire/repowire/daemon-go/internal/statetest"
@@ -140,6 +141,73 @@ func TestFailedNotifyEndsItsThread(t *testing.T) {
 			rows, err := store.StagesFor(ctx, id)
 			if err != nil || len(rows) != 2 || rows[1].Stage != tc.stage {
 				t.Fatalf("stages: %v %+v, want created then %s", err, rows, tc.stage)
+			}
+		})
+	}
+}
+
+// hangUpTransport is a send whose caller hangs up while it is under way.
+type hangUpTransport struct {
+	*fakeTransport
+	hangUp context.CancelFunc
+}
+
+func (t *hangUpTransport) SendAndWaitDeliveryAck(ctx context.Context, id proto.PeerID, v any, timeout time.Duration) (map[string]any, error) {
+	t.hangUp()
+	return t.fakeTransport.SendAndWaitDeliveryAck(ctx, id, v, timeout)
+}
+
+// A notify's thread ends though its caller has hung up. One that may have
+// landed reads unverified, never as failed; the trace says why in a fixed
+// word, not in the error's text, which can name peers and circles.
+func TestANotifyEndsItsThreadAsFarAsIsKnown(t *testing.T) {
+	alpha, beta := alphaPeer(), betaPeer()
+	lost := fmt.Errorf("%w: %w: %s", service.ErrNotConnected, service.ErrReceiptLost, beta.PeerID)
+	lostToCaller := fmt.Errorf("%w: %w", service.ErrReceiptLost, context.Canceled)
+	for _, tc := range []struct {
+		name                 string
+		access, ack, queue   error
+		hangUp               bool
+		stage, reason, state string
+	}{
+		{name: "hung up before the write", hangUp: true, ack: context.Canceled, stage: "send_failed", reason: "cancelled", state: "failed"},
+		{name: "hung up after the write", hangUp: true, ack: lostToCaller, stage: "websocket_sent", reason: "receipt_lost", state: "unverified"},
+		{name: "hung up as it was delivered", hangUp: true, stage: "thread_input_accepted", state: "delivered"},
+		{name: "receipt lost, queue failed", ack: lost, queue: errors.New("disk I/O error"), stage: "websocket_sent", reason: "receipt_lost", state: "unverified"},
+		{name: "receipt lost, queue off", ack: lost, stage: "websocket_sent", reason: "receipt_lost", state: "unverified"},
+		{name: "circle refused", access: errors.New("Circle boundary: alpha (red) cannot access beta (blue)"), stage: "send_failed", reason: "circle_boundary", state: "failed"},
+		{name: "unknown peer", access: errors.New("Unknown peer: ghost"), stage: "send_failed", reason: "unknown_peer", state: "failed"},
+		{name: "no connection", ack: service.ErrNotConnected, stage: "no_connection", reason: "no_live_transport", state: "failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			ft := &fakeTransport{connected: map[proto.PeerID]bool{beta.PeerID: true}, ackErr: tc.ack, ackFrame: map[string]any{"status": "accepted"}}
+			var transport service.Transport = ft
+			if tc.hangUp {
+				transport = &hangUpTransport{ft, cancel}
+			}
+			reg := &fakeRegistry{peers: []*proto.Peer{alpha, beta}, checkErr: tc.access}
+			store := statetest.NewStore(t, filepath.Join(t.TempDir(), "state.db"))
+			queue := &fakeQueue{enqueueErr: tc.queue, enqueueNil: true}
+			mr := NewMessagingRoutes(service.NewPeerDelivery(reg, service.NewMessageRouter(transport, nil), transport, nil, queue), noopRepairer{}, store)
+			_, id, err := mr.notifyTraced(ctx, service.NotifyParams{FromPeer: "alpha", ToPeer: "beta", Text: "ping"})
+			if (err == nil) != (tc.reason == "") {
+				t.Fatalf("err = %v", err)
+			}
+
+			ctx = context.Background()
+			rows, err := store.StagesFor(ctx, id)
+			if err != nil || len(rows) < 2 {
+				t.Fatalf("stages: %v %+v, want created and an outcome", err, rows)
+			}
+			last := rows[len(rows)-1]
+			if reason, _ := last.Detail["error"].(string); last.Stage != tc.stage || reason != tc.reason {
+				t.Fatalf("last stage %s %+v, want %s %q", last.Stage, last.Detail, tc.stage, tc.reason)
+			}
+			wire := service.NewWire(service.NewAskTracker(0), store, reg, store, config.Defaults().Wire.Stuck)
+			if th, ok, err := wire.Thread(ctx, id); err != nil || !ok || th.Open || th.State != tc.state {
+				t.Fatalf("thread: %v %v open %v state %q, want closed as %s", ok, err, th.Open, th.State, tc.state)
 			}
 		})
 	}

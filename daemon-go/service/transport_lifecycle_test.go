@@ -286,6 +286,36 @@ func TestAFrameWrittenWhoseSocketEndsUnansweredIsAReceiptLost(t *testing.T) {
 	}
 }
 
+// A caller that gives up once its frame was written leaves the outcome
+// unknown too; one that gives up before that sent nothing. Neither is a lost
+// connection, which a caller would queue on.
+func TestACallerGivingUpAfterItsFrameWasWrittenLosesTheReceipt(t *testing.T) {
+	for name, written := range map[string]bool{"after the write": true, "before the write": false} {
+		t.Run(name, func(t *testing.T) {
+			tr := NewWebSocketTransport()
+			id := proto.PeerID("peer-a")
+			p := connectAckPeerReady(t, tr, id, false, !written) // never acks, or is never ready
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			got := make(chan error, 1)
+			go func() {
+				_, err := tr.SendAndWaitDeliveryAck(ctx, id, map[string]any{"type": "notify", "delivery_id": "d-gone", "text": "hi"}, 5*time.Second)
+				got <- err
+			}()
+			if written {
+				p.next(t) // it was taken
+			} else {
+				time.Sleep(50 * time.Millisecond)
+			}
+			cancel()
+			err := <-got
+			if !errors.Is(err, context.Canceled) || errors.Is(err, ErrNotConnected) || errors.Is(err, ErrReceiptLost) != written {
+				t.Fatalf("err = %v, want canceled, receipt lost %v", err, written)
+			}
+		})
+	}
+}
+
 // TestAPongAnswersOnlyThePingsOnItsOwnSocket: a pong from a socket a
 // reconnect replaced (still closing) does not answer a ping sent on the
 // replacement, and a ping on a socket that ends stops waiting.
