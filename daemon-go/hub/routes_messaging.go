@@ -240,9 +240,10 @@ func (mr *MessagingRoutes) handleNotify(w http.ResponseWriter, r *http.Request) 
 // mint the delivery id (also the trace id), record created before the send so
 // a trace exists even if delivery throws, then resolved_peer, an optional
 // pending breadcrumb when the queue fallback held the message, and the
-// terminal outcome from the receipt (never assumed). A no-live-transport
-// error records no_connection; other errors are access rejections the caller
-// maps. params.DeliveryID is overwritten.
+// terminal outcome from the receipt (never assumed). An error always ends the
+// trace: no_connection when there is no live transport, send_failed for any
+// other (a full inbox, a store failure, an access rejection the caller maps).
+// params.DeliveryID is overwritten.
 func (mr *MessagingRoutes) notifyTraced(ctx context.Context, params service.NotifyParams) (service.NotifyResult, string, error) {
 	deliveryID := service.NewNotifyDeliveryID()
 	params.DeliveryID = deliveryID
@@ -254,9 +255,11 @@ func (mr *MessagingRoutes) notifyTraced(ctx context.Context, params service.Noti
 
 	result, err := mr.delivery.Notify(ctx, params)
 	if err != nil {
+		stage := "send_failed"
 		if isTransportUnavailable(err) {
-			mr.trace(ctx, deliveryID, "notify", "no_connection", "fail", deliveryID, "", "", map[string]any{"error": err.Error()})
+			stage = "no_connection"
 		}
+		mr.trace(ctx, deliveryID, "notify", stage, "fail", deliveryID, "", "", map[string]any{"error": err.Error()})
 		return result, deliveryID, err
 	}
 
