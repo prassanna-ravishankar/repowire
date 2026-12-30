@@ -351,7 +351,8 @@ func (h *Hub) HandleWS(w http.ResponseWriter, r *http.Request) {
 		HookBuild:   derefString(cf.HookBuild),
 		AwaitReady:  true,
 	})
-	h.reg.SocketAttached(peerID) // registered attaching, so lazy repair could not demote it meanwhile
+	gen, _ := h.transport.ConnectionGeneration(peerID, conn) // 0 when a newer connect replaced it already
+	h.reg.SocketAttached(peerID, gen)                        // registered attaching, so lazy repair could not demote it meanwhile
 	if epoch.handover {
 		h.endOtherHooksOnPane(peerID, framePane)
 	}
@@ -446,17 +447,13 @@ func (h *Hub) reportStatus(ctx context.Context, id proto.PeerID, status *proto.P
 		}
 		wait.Stop()
 	}
-	if err := report(ctx, id, status, turn); errors.Is(err, errSupersededSocket) {
+	if err := report(ctx, id, status, turn); errors.Is(err, peer.ErrSupersededSocket) {
 		return // nothing changed: no turn ended, so nothing to replay for it
 	}
 	if endsTurn {
 		h.requestReplay(id)
 	}
 }
-
-// errSupersededSocket is a status report dropped because the socket that sent
-// it was replaced while it waited.
-var errSupersededSocket = errors.New("status from a superseded socket")
 
 // defaultReplayWait bounds how long a turn-ending report waits for its
 // replay before the peer reads idle (Hub.replayWait overrides it).
@@ -977,13 +974,21 @@ func (h *Hub) dispatchConnected(ctx context.Context, id proto.PeerID, conn *webs
 			turn = f.TurnState
 		}
 		h.reportStatus(ctx, id, &status, turn, func(ctx context.Context, id proto.PeerID, st *proto.PeerStatus, ts *proto.TurnState) error {
-			// Checked again where it applies: the report may have waited
-			// on its replay while a reconnect replaced its socket.
-			if conn != nil && !h.transport.IsCurrentConnection(id, conn) {
-				log.Printf("ws: status from %s's superseded socket ignored after its replay wait", id)
-				return errSupersededSocket
+			if conn == nil {
+				return h.reg.ReportStatus(ctx, id, st, ts)
 			}
-			return h.reg.ReportStatus(ctx, id, st, ts)
+			// Checked again where it applies: the report may have waited
+			// on its replay while a reconnect replaced its socket. A
+			// reconnect after this check is the registry's to refuse.
+			gen, ok := h.transport.ConnectionGeneration(id, conn)
+			err := peer.ErrSupersededSocket
+			if ok {
+				err = h.reg.ReportSocketStatus(ctx, id, gen, st, ts)
+			}
+			if errors.Is(err, peer.ErrSupersededSocket) {
+				log.Printf("ws: status from %s's superseded socket ignored", id)
+			}
+			return err
 		})
 
 	case proto.FramePong:
