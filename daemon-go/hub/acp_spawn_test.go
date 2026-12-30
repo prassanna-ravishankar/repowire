@@ -116,6 +116,11 @@ func TestSpawningAgyRunsItOverACPAndDeliversTheOpeningMessage(t *testing.T) {
 	s := newACPStack(t)
 	ctx := context.Background()
 	backend, message := proto.AgentAntigravity, "write the tests"
+	// The spawner is a peer: a brief names who it is from (briefSender).
+	spawnerName, spawnerPath := proto.DisplayName("orchestrator"), s.root
+	if _, _, err := s.reg.AllocateAndRegister(ctx, peer.AllocateParams{Circle: "dev", Backend: proto.AgentClaudeCode, Path: &spawnerPath, Role: proto.RoleAgent, PreferredDisplayName: &spawnerName}); err != nil {
+		t.Fatal(err)
+	}
 	resp, err := s.h.spawnPeer(ctx, SpawnRequest{Path: s.root, Backend: &backend, Circle: "dev", Message: &message, FromPeer: "orchestrator"})
 	if err != nil {
 		t.Fatalf("spawn: %v", err)

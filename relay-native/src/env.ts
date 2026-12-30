@@ -4,6 +4,7 @@
 // touch the same lines.
 import type { Bell } from "./api/bell";
 import type { Limiter } from "./limiter";
+import type { Managed } from "./managed/object";
 import type { PushEnv } from "./push/env";
 import type { Tenant } from "./tenant";
 
@@ -21,6 +22,7 @@ export interface Env extends PushEnv {
 	BELL: DurableObjectNamespace<Bell>; // pairing long-poll wake-ups
 
 	// ---- lane C (OAuth) ----
+	OPENAI_APPS_CHALLENGE?: string; // Public domain proof, only set on the verified host.
 	OAUTH_ISSUER?: string; // this relay's public origin, as the Go relay's REPOWIRE_RELAY_OAUTH_ISSUER
 	MCP_TEST_AUTH?: string; // "1": a relay key is an MCP bearer (dev and CI only; src/mcp/auth.ts fails closed)
 	OAUTH_KEY?: string; // secret: signs consent requests and keys grant user ids (src/oauth/server.ts hmac)
@@ -30,4 +32,16 @@ export interface Env extends PushEnv {
 
 	// ---- lane F (dashboard) ----
 	ASSETS: Fetcher; // the dashboard build (web/out)
+
+	// ---- managed (src/managed): the hosted machine, off unless both are set ----
+	MANAGED?: DurableObjectNamespace<Managed>; // one per tenant, by the tenant's name; cross-Worker in production
+	MANAGED_ENABLED?: string; // "owner": private pilot. "1": local test fixtures only.
+	MANAGED_ORIGIN?: string;
+	MANAGED_ENROLLMENT?: string; // "public" accepts requests while compute remains in owner mode.
+	GITHUB_CLIENT_ID?: string;
+	GITHUB_CLIENT_SECRET?: string;
+	MANAGED_OWNER?: string; // exact internal tenant name, a Worker secret
+	MANAGED_PROVIDER?: string; // "workers-ai": runs go to the AI binding; unset: every run is refused (no_provider)
+	MANAGED_MODEL?: string; // a Workers AI model id priced in src/managed/provider.ts; unset: its default
+	AI?: unknown; // the Workers AI binding ("ai": {"binding": "AI"}); only on the separate Managed service, see src/managed/README.md
 }

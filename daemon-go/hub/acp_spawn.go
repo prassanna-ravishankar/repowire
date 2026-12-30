@@ -80,10 +80,7 @@ func (h *Hub) spawnACP(ctx context.Context, req SpawnRequest, backend proto.Agen
 	if req.Message == nil || *req.Message == "" {
 		return resp, nil
 	}
-	from := req.FromPeer
-	if from == "" {
-		from = mcpDefaultIdentity
-	}
+	from := firstNonempty(req.briefFrom, mcpDefaultIdentity)
 	// The spawn's opening message is its brief (a restart's message is not).
 	res, err := h.ask.delivery.Notify(ctx, service.NotifyParams{FromPeer: from, ToPeer: id, Text: *req.Message, BypassCircle: true, SkipSeedGate: true, Brief: true})
 	if err == nil && res.Queued() {

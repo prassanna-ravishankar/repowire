@@ -1,0 +1,21 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "repowire-managed",
+  "main": "src/managed-service.ts",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [],
+  "observability": { "enabled": false },
+  "build": { "command": "node build-managed.mjs", "watch_dir": "src/managed" },
+  "find_additional_modules": true,
+  "rules": [{ "type": "ESModule", "globs": ["**/gen/managed.mjs"] }],
+  "durable_objects": { "bindings": [
+    { "name": "MANAGED", "class_name": "Managed" },
+    { "name": "TENANT", "class_name": "Tenant", "script_name": "repowire-relay-native" }
+  ] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Managed"] }],
+  "ai": { "binding": "AI" },
+  "vars": { "MANAGED_ENABLED": "owner", "MANAGED_PROVIDER": "workers-ai" },
+  "secrets": { "required": ["MANAGED_OWNER"] }
+}

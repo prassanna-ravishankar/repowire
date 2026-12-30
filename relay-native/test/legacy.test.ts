@@ -1,6 +1,6 @@
 // /d/{token}/{path...}, old clients' key-in-path tunnel, is retired: it is
 // Go's 404 here, whoever asks, and never reaches a daemon. relay.repowire.io
-// routes /d/* to repowire-relay-d-retired (deploy/cloudflare) instead.
+// routes /d/* to repowire-relay-d-retired (src/d-retired.ts) instead.
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import type { Env } from "../src/env";

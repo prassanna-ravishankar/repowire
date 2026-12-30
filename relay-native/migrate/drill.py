@@ -87,7 +87,7 @@ def wait_health(base: str, proc: subprocess.Popen, log: Path) -> None:
 
 def go_relay(binary: Path, db: Path, home: Path, log: Path, issuer: str) -> tuple[subprocess.Popen, str]:
     port = ensure_free(free_port())
-    # As the stage-1 image runs it (deploy/cloudflare/Dockerfile): state and
+    # As the retired hosted Go relay ran: state and
     # OAuth share one file, so the snapshot holds OAuth's tables too.
     env = {"PATH": "/usr/bin:/bin", "HOME": str(home), "REPOWIRE_RELAY_STATE_DB": str(db), "REPOWIRE_RELAY_OAUTH_DB": str(db),
            # One issuer for both relays: Go refuses an OAuth DB minted under

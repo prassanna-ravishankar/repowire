@@ -1,7 +1,9 @@
 package hub
 
 import (
+	"context"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/repowire/repowire/daemon-go/proto"
@@ -80,4 +82,49 @@ func TestLabelsAreTheSameEverywhere(t *testing.T) {
 	if !found {
 		t.Fatal("no remote inbox item")
 	}
+}
+
+// A session that reported a name of its own reads by it as written; the
+// address derived from it is what the peer is reached by.
+func TestASessionTitleIsItsLabel(t *testing.T) {
+	_, alpha, _ := humanMesh(t)
+	app := alpha.agent(t, "app", "proj", nil)
+	if name, ok := alpha.h.reg.ApplyNativeName(context.Background(), app.id, "Fix: the login flow"); !ok || name != "fix-the-login-flow" {
+		t.Fatalf("the session name gave the address %q (%v)", name, ok)
+	}
+	for _, raw := range anyList(decodeBody(t, httpGet(t, alpha.srv.URL+"/peers"))["peers"]) {
+		row := raw.(map[string]any)
+		if row["peer_id"] != string(app.id) {
+			continue
+		}
+		if row["label"] != "Fix: the login flow" || row["display_name"] != "fix-the-login-flow" || row["remote_label"] != "Fix: the login flow on alpha" {
+			t.Fatalf("titled session reads label %v, address %v, elsewhere %v", row["label"], row["display_name"], row["remote_label"])
+		}
+		return
+	}
+	t.Fatal("the session is not listed")
+}
+
+// A session titled with the human's own name does not read as the human: it
+// keeps the label its address gives.
+func TestASessionTitledAsTheHumanKeepsItsAddressLabel(t *testing.T) {
+	_, alpha, _ := humanMesh(t)
+	_, humanName := alpha.h.humanPeer()
+	if humanName == "" {
+		t.Skip("this mesh has no human")
+	}
+	app := alpha.agent(t, "app", "proj", nil)
+	title := "« " + strings.ToUpper(string(humanName)) + " »"
+	alpha.h.reg.ApplyNativeName(context.Background(), app.id, title)
+	for _, raw := range anyList(decodeBody(t, httpGet(t, alpha.srv.URL+"/peers"))["peers"]) {
+		row := raw.(map[string]any)
+		if row["peer_id"] != string(app.id) {
+			continue
+		}
+		if row["label"] == title {
+			t.Fatalf("a session titled %q reads by it", title)
+		}
+		return
+	}
+	t.Fatal("the session is not listed")
 }

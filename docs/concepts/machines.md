@@ -35,6 +35,15 @@ Each id belongs to one machine. A second install that connects with a
 connected machine's id is refused with `machine_id_taken`. Rename one of the
 hosts to fix it.
 
+Home is its id and its install, so the same holds for home while it is
+offline: another install with home's id is refused with `machine_id_taken`,
+and home and its requests stay where they are. When that install is the
+same machine reinstalled (a wiped `~/.repowire` gives it a new install), run
+`repowire machines home MACHINE_ID` on it, naming itself. That goes over
+HTTP, not the refused connection, and the daemon's next reconnect (within
+30 seconds) is home coming back. The old install, if it ever returns, is
+then the one refused.
+
 ## Home
 
 One human has one inbox. The **home machine** is the machine whose inbox is
