@@ -35,6 +35,10 @@ func fakeRexBin(t *testing.T) fakeRex {
 	script := `#!/bin/sh
 d="` + dir + `"
 echo "$*" >> "$d/calls.log"
+# writes: rex accepts the block write; with takes, the placeholder runs the
+# script, whose first act is removing itself.
+case "$*" in *" write "*) [ -e "$d/writes" ] || { echo "Error: unexpected call: $*" >&2; exit 2; }
+  if [ -e "$d/takes" ]; then for last; do :; done; f=$(printf %s "$last" | sed -E 's/.*"data":"([^"\\]*).*/\1/'); rm -f "$f"; fi; exit 0;; esac
 # default-empty: the daemon's own (default) server has no blocks; a server
 # named with -S answers as configured.
 case "$*" in *" -S "*) ;; *) [ -e "$d/default-empty" ] && { case "$*" in *inspect*) echo "Error: block not found" >&2; exit 1;; esac; };; esac
@@ -123,10 +127,10 @@ func TestARexBlockRexDoesNotAnswerForIsARetryableRefusal(t *testing.T) {
 func TestTheRexLaunchScriptMakesTheAgentTheRoot(t *testing.T) {
 	// Whether a shell execs the last command of sh -c varies (macOS's dash
 	// does, Ubuntu's does not), so the script's own line is pinned too.
-	if got, want := rexLaunchScript("env A=b sleep 30"), "rm -f \"$0\"\nexec env A=b sleep 30\n"; got != want {
+	if got, want := rexLaunchScript("env A=b sleep 30"), "rm \"$0\" || exit 1\nexec env A=b sleep 30\n"; got != want {
 		t.Fatalf("launch script %q, want %q", got, want)
 	}
-	if got, want := rexLaunchScript("true && sleep 30"), "rm -f \"$0\"\nexec sh -c 'true && sleep 30'\n"; got != want {
+	if got, want := rexLaunchScript("true && sleep 30"), "rm \"$0\" || exit 1\nexec sh -c 'true && sleep 30'\n"; got != want {
 		t.Fatalf("launch script %q, want %q", got, want)
 	}
 	var shells []string
@@ -840,5 +844,79 @@ func TestABootstrapRexDoesNotAnswerForIsRetryable(t *testing.T) {
 	rex.set(t, rex.view, "")
 	if v := own.ValidateBootstrap(LocalPane(block)); v.Error != "pane_not_live" {
 		t.Errorf("a block rex says is gone: %+v", v)
+	}
+}
+
+// A launch is reported only once the block's placeholder took the script,
+// which it acknowledges by removing it: rex accepting the write is not
+// enough (#1499). A placeholder that never takes it fails the launch, leaves
+// no hint and no script that could still run.
+func TestARexLaunchWaitsForThePlaceholderToTakeIt(t *testing.T) {
+	t.Setenv("REPOWIRE_CACHE_DIR", t.TempDir())
+	t.Setenv("TMPDIR", t.TempDir())
+	const block = "block:01a27fb9-8a0b-7afc-9340-08e7336abbac"
+	rex := fakeRexBin(t)
+	rex.set(t, rex.who, `{"endpoint":"unix:///run/rex/server.sock","started_at":"2026-12-17T03:00:00Z"}`)
+	rex.set(t, filepath.Join(rex.dir, "writes"), "1")
+	now, err := rexcmd.Started("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := rexLaunchAck
+	rexLaunchAck = 300 * time.Millisecond
+	t.Cleanup(func() { rexLaunchAck = old })
+	path := t.TempDir()
+	scripts := func() []string {
+		m, _ := filepath.Glob(filepath.Join(os.Getenv("TMPDIR"), "repowire-rex-launch-*.sh"))
+		return m
+	}
+	launch := func() error {
+		_, err := NewRexContainer().Launch(SpawnConfig{Path: path, Circle: "c", Backend: proto.AgentCodex, Command: "codex", Reserved: &PanePlacement{PaneID: block, Epoch: now}})
+		return err
+	}
+
+	// The placeholder is gone: rex takes the write, nothing runs it.
+	if err := launch(); err == nil || !strings.Contains(err.Error(), "did not take the launch") {
+		t.Fatalf("untaken launch: %v", err)
+	}
+	if hints := readHintQueue(hintPath(path, string(proto.AgentCodex))); len(hints) != 0 || len(scripts()) != 0 {
+		t.Fatalf("an untaken launch left hints %v, scripts %v", hints, scripts())
+	}
+
+	rex.set(t, filepath.Join(rex.dir, "takes"), "1")
+	if err := launch(); err != nil {
+		t.Fatalf("taken launch: %v", err)
+	}
+	if hints := readHintQueue(hintPath(path, string(proto.AgentCodex))); len(hints) != 1 || hints[0]["pane_id"] != block {
+		t.Fatalf("a taken launch left hints %v", hints)
+	}
+}
+
+// The launch script runs its command only when its own unlink claims the
+// launch: once Launch's timeout cleanup removed it first, a shell that had
+// already read the script starts nothing (#1596 review).
+func TestARexLaunchScriptRunsOnlyWhenItClaimsTheLaunch(t *testing.T) {
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "started")
+	for _, claimed := range []bool{true, false} {
+		_ = os.Remove(marker)
+		path := filepath.Join(dir, "repowire-rex-launch-x.sh")
+		script := rexLaunchScript("touch " + ShellQuote(marker))
+		if err := os.WriteFile(path, []byte(script), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if !claimed {
+			_ = os.Remove(path) // Launch's cleanup won the unlink
+		}
+		// The shell already holds the script's text, with $0 its path, as
+		// the placeholder's `sh "$f"` does.
+		_ = exec.Command("sh", "-c", script, path).Run()
+		_, err := os.Stat(marker)
+		if started := err == nil; started != claimed {
+			t.Fatalf("claimed %v: command started %v", claimed, started)
+		}
+		if _, err := os.Stat(path); err == nil {
+			t.Fatalf("claimed %v: the script is still there", claimed)
+		}
 	}
 }

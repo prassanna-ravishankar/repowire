@@ -182,6 +182,9 @@ func (c rexContainer) Launch(cfg SpawnConfig) (SpawnResult, error) {
 		input, _ := json.Marshal(map[string]string{"data": script.Name() + "\r"})
 		_, err = rexcmd.Output("", "block", "call", "-s", placement.PaneID, "-b", placement.PaneID, "write", string(input))
 	}
+	if err == nil {
+		err = awaitLaunchTaken(script.Name(), placement.PaneID)
+	}
 	if err != nil {
 		_ = os.Remove(script.Name())
 		dropHint(cfg.Path, string(cfg.Backend), placement.PaneID)
@@ -191,19 +194,54 @@ func (c rexContainer) Launch(cfg SpawnConfig) (SpawnResult, error) {
 	return SpawnResult{DisplayName: placement.DisplayName, TmuxSession: placement.TmuxSession, PaneID: placement.PaneID, Message: cfg.Message, Epoch: epoch}, nil
 }
 
-// rexLaunchScript is the script the placeholder runs. It removes itself first
-// (it holds the launch env), then execs command, so the agent replaces the
-// script's shell and is the block's root process, which restart signals when
-// the peer reports no agent pid (Codex). Only a command that is certainly one
-// simple command is exec'd directly: no sh exec's the last command of sh -c
-// for certain (dash does not). Anything else runs as tmux's respawn-pane runs
-// it, through exec sh -c, where the agent may stay the shell's child.
+// rexLaunchAck bounds how long Launch waits for the placeholder to take its
+// script: it is waiting on read, so it answers in milliseconds.
+var rexLaunchAck = 5 * time.Second
+
+// awaitLaunchTaken waits until the block's placeholder has taken the launch
+// script at path, which the script acknowledges by removing itself as its
+// first act (rexLaunchScript). rex accepting the write says only that rex
+// took the input: a placeholder that died, or a terminal that dropped the
+// line, would otherwise be reported as a launched agent with its ownership
+// recorded (#1499). Past the bound Launch removes the script itself; whichever
+// removal comes first decides, so a script taken at the last moment is still
+// a launch, and one removed here can no longer run.
+func awaitLaunchTaken(path, block string) error {
+	for deadline := time.Now().Add(rexLaunchAck); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+	}
+	err := os.Remove(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		// Not revoked: the script is still there for a late placeholder.
+		return fmt.Errorf("block %s did not take the launch within %s, and its launch script %s could not be withdrawn (%v): the launch may still start there; check the block before spawning again", block, rexLaunchAck, path, err)
+	}
+	return fmt.Errorf("block %s did not take the launch within %s (its placeholder is gone or the input was dropped); nothing was started", block, rexLaunchAck)
+}
+
+// rexLaunchScript is the script the placeholder runs. Its first act, removing
+// itself (it holds the launch env), is its claim on the launch and its
+// acknowledgement to awaitLaunchTaken: only one of the script and Launch's
+// timeout cleanup can win the unlink, so the agent starts only when the script
+// won (an `rm` without -f fails on a path already removed), and never after
+// Launch has reported that nothing started (#1596 review).
+//
+// It then execs command, so the agent replaces the script's shell and is the
+// block's root process, which restart signals when the peer reports no agent
+// pid (Codex). Only a command that is certainly one simple command is exec'd
+// directly: no sh exec's the last command of sh -c for certain (dash does
+// not). Anything else runs as tmux's respawn-pane runs it, through exec sh -c,
+// where the agent may stay the shell's child.
 func rexLaunchScript(command string) string {
 	line := "exec sh -c " + ShellQuote(command)
 	if simpleCommand(command) {
 		line = "exec " + command
 	}
-	return "rm -f \"$0\"\n" + line + "\n"
+	return "rm \"$0\" || exit 1\n" + line + "\n"
 }
 
 // simpleCommand reports whether command is certainly one simple command that
