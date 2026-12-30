@@ -1,35 +1,39 @@
-# Self-hosting the relay
+# Self-hosting the Cloudflare-native relay
+
+The relay in `relay-native/` is the one behind `relay.repowire.io`: a Cloudflare Worker with Durable Objects, D1 and KV. This page deploys it to your own Cloudflare account with `wrangler`.
 
 !!! warning "Unsupported"
-    The hosted relay at `relay.repowire.io` is the supported way to use the relay. Self-hosting is documented so you can run the same code in your own Cloudflare account, but it comes with no support: no compatibility promise across releases, no migration help, and no help with your account, limits or billing. Issues that only reproduce on a self-hosted relay may be closed.
+    The self-hosted relay is the Go relay, `repowire advanced relay start`, which runs as one process on a machine of yours (see [Self-hosted relay](relay.md#self-hosted-relay)). Running the Cloudflare-native relay in your own account is possible but unsupported: there is no compatibility promise across releases, and no help with your account, limits or billing.
 
-The relay (`relay-native/`) is a Cloudflare Worker with Durable Objects and a D1 database. Self-hosting deploys that Worker to your own Cloudflare account with `wrangler`. There is no container image or Helm chart for it.
-
-The examples below use `relay.example.com` as the relay's hostname and `my-relay` as the Worker's and database's name. Replace both with your own.
+The examples use `relay.example.com` as the relay's hostname and `my-relay` as the name of the Worker and the database. Replace both with your own.
 
 ## What it runs on
 
-Everything the relay uses is declared in `relay-native/wrangler.jsonc`, except the D1 database and the KV namespace, which you create once:
+`relay-native/wrangler.jsonc` declares everything the relay uses. You create the D1 database and the KV namespace once; a deploy creates the rest.
 
 | Resource | Binding | What it holds |
 |---|---|---|
 | Worker | | The relay: the tunnel, the HTTP API, `/mcp`, and the dashboard. |
 | Static assets | `ASSETS` | The dashboard, built from `web/` into `web/out`. |
 | Durable Object `Tenant` | `TENANT` | One object per account: its connected daemons, home machine and in-flight requests. |
-| Durable Object `Limiter` | `LIMITER` | Abuse limits, one object per client network. |
+| Durable Object `Limiter` | `LIMITER` | Abuse limits: one object per client network, one per relay-wide limit, and one per account that issues pairing codes. |
 | Durable Object `Bell` | `BELL` | Wakes a pairing's waiting requests, one object per pairing. |
-| D1 database | `RELAY_DB` | Relay keys, pairings, share links and push bindings, and the OAuth revocations that must hold at once. Its tables are the files in `relay-native/migrations/`. |
+| Durable Object `Managed` | `MANAGED` | The hosted relay's Managed machine. Off, and unused, unless `MANAGED_ENABLED` is set. |
+| D1 database | `RELAY_DB` | Relay keys, pairings, share links, push bindings, and OAuth revocations. Its tables are the files in `relay-native/migrations/`. |
 | KV namespace | `OAUTH_KV` | Remote MCP sign-in: registered apps, grants and tokens (Cloudflare's `workers-oauth-provider`). |
+| Version metadata | `CF_VERSION_METADATA` | The deploy's version id, reported by `/health` and in the request logs. |
 
-All three Durable Object classes use SQLite storage, which the free plan supports. A `wrangler deploy` creates them from the `migrations` list in `wrangler.jsonc`; you do not create them by hand. The relay needs no R2 bucket or queue.
+The Durable Object classes use SQLite storage, the kind the Workers Free plan supports. The free plan has [daily limits](https://developers.cloudflare.com/durable-objects/platform/pricing/) on requests and on rows read and written.
 
 ## What you need
 
-- A Cloudflare account. The free plan runs the relay within its daily request limits; a relay with several busy daemons may need Workers Paid.
-- Node.js 22 and npm.
-- A clone of the repository at the tag that matches your daemons (`git checkout v0.X.Y`). Run the relay and the daemons from the same release.
+- A Cloudflare account.
+- Node.js 22.19 or later, and npm.
+- A clone of the repository at the release tag your daemons run (`git checkout v0.X.Y`).
 
 ## Deploy
+
+The config has two targets. A plain `wrangler` command uses the top level of `wrangler.jsonc`, which is the one to edit. `--env production` is the hosted relay's own Worker, database and namespace: do not use it. Because that environment exists, wrangler warns that no target environment was specified; the top level is the intended one here.
 
 1. Build the dashboard, which the Worker serves as static assets:
 
@@ -37,7 +41,7 @@ All three Durable Object classes use SQLite storage, which the free plan support
     cd web && npm ci && npm run build && cd ..
     ```
 
-2. Install the Worker's dependencies and sign in to Cloudflare:
+2. Install the Worker's dependencies and sign in to Cloudflare. The remaining steps run from `relay-native/`:
 
     ```bash
     cd relay-native
@@ -45,42 +49,47 @@ All three Durable Object classes use SQLite storage, which the free plan support
     npx wrangler login
     ```
 
-3. Create the database and the KV namespace:
+3. Create the database and the KV namespace. If wrangler offers to add them to your configuration, decline, since both bindings are already there:
 
     ```bash
     npx wrangler d1 create my-relay
     npx wrangler kv namespace create my-relay-oauth
     ```
 
-    In `wrangler.jsonc`, set `name` to `my-relay`, set `d1_databases[0].database_name` to `my-relay`, and copy the `database_id` the first command printed into `d1_databases[0].database_id` and the `id` the second printed into `kv_namespaces[0].id`.
+4. Edit the top level of `wrangler.jsonc`:
 
-4. Create the tables:
+    - Set `name` to `my-relay`.
+    - In `d1_databases[0]`, set `database_name` to `my-relay` and `database_id` to the id the first command printed.
+    - In `kv_namespaces[0]`, set `id` to the id the second command printed.
+    - Add the relay's public origin (see [Settings](#settings)), and a route if you serve it on your own domain:
+
+        ```jsonc
+        "vars": { "OAUTH_ISSUER": "https://relay.example.com" },
+        "routes": [{ "pattern": "relay.example.com", "custom_domain": true }],
+        ```
+
+    - Turn off invocation logs, which record request URLs. Some URLs carry a secret, such as a share link's id. The relay writes its own [request log](relay.md#cloudflare-native-relay-intentional-differences) without them:
+
+        ```jsonc
+        "observability": { "enabled": true, "logs": { "enabled": true, "invocation_logs": false } },
+        ```
+
+    Without a route, the relay answers at `https://my-relay.<your-subdomain>.workers.dev`; use that origin as `OAUTH_ISSUER`.
+
+5. Create the tables:
 
     ```bash
     npx wrangler d1 migrations apply RELAY_DB --remote
     ```
 
-5. Set the relay's public origin (see [Settings](#settings)). In `wrangler.jsonc`, add:
-
-    ```jsonc
-    "vars": { "OAUTH_ISSUER": "https://relay.example.com" }
-    ```
-
-    Then give remote MCP sign-in its secret:
-
-    ```bash
-    openssl rand -hex 32 | npx wrangler secret put OAUTH_KEY
-    ```
-
-6. Deploy:
+6. Deploy, then set the secret that remote MCP sign-in needs:
 
     ```bash
     npx wrangler deploy
+    openssl rand -hex 32 | npx wrangler secret put OAUTH_KEY
     ```
 
-    The deploy also builds the MCP server module (`node build-mcp.mjs`, wrangler's `build.command`), which the Worker loads on the first `/mcp` call; a deploy that cannot build it fails instead of shipping without it.
-
-    The Worker answers at `https://my-relay.<your-subdomain>.workers.dev`. To serve it on your own domain, add a custom domain in `wrangler.jsonc` (`"routes": [{ "pattern": "relay.example.com", "custom_domain": true }]`) and deploy again.
+    The deploy first runs wrangler's `build.command`, which builds the modules the Worker loads on demand and stamps the commit. Later deploys keep the secret.
 
 7. Check it:
 
@@ -88,30 +97,46 @@ All three Durable Object classes use SQLite storage, which the free plan support
     curl https://relay.example.com/health
     ```
 
+    It answers `{"status": "ok", "commit": "<full sha>", "version": "<deploy version id>"}`. `"dirty": true` is expected, since your `wrangler.jsonc` differs from the commit.
+
 ## Settings
 
-The relay reads these from the Worker's environment. Set plain values under `vars` in `wrangler.jsonc`, and the APNs key with `npx wrangler secret put APNS_KEY`.
+The relay reads these from the Worker's environment. Set vars under the top-level `vars` in `wrangler.jsonc` and deploy. Set secrets with `npx wrangler secret put NAME`.
 
 | Name | Kind | Meaning |
 |---|---|---|
-| `OAUTH_ISSUER` | var | The relay's public origin, `https://relay.example.com`, with no trailing slash. Remote MCP clients sign in against it, and `/mcp` and the OAuth consent page refuse a browser request from any other origin. Leave it unset and remote MCP refuses every browser origin. It matches the Go relay's `REPOWIRE_RELAY_OAUTH_ISSUER`. |
-| `OAUTH_KEY` | secret | Signs the consent page's pending request and keys the ids the OAuth store files grants under. Without it, remote MCP sign-in answers `503`. Changing it ends every grant (see below). |
+| `OAUTH_ISSUER` | var | The relay's public origin, `https://relay.example.com`, with no trailing slash. Remote MCP clients sign in against it, and `/mcp` and the consent form refuse a browser request from any other origin with `403`. Unset, remote MCP is off: its OAuth endpoints answer `404`. It matches the Go relay's `REPOWIRE_RELAY_OAUTH_ISSUER`. |
+| `OAUTH_KEY` | secret | Signs the consent page's pending request and keys the ids OAuth grants are filed under. Without it, the consent page answers `503`. |
 | `APNS_KEY` | secret | Push notifications: the `.p8` key from Apple, as PEM or as its base64 body on one line. |
 | `APNS_TEAM_ID`, `APNS_KEY_ID`, `APNS_TOPIC` | var | Push notifications: the Apple team, the key's id, and the app's bundle id. |
-| `RELAY_HOLD` | var | `"1"` holds the relay: every new HTTP request and daemon dial gets `503` with `Retry-After: 30`. Use it while you copy data in or out. <!-- TODO(hold): state what happens to daemons already connected once the hold's socket behaviour is settled; a deploy only resets busy objects. --> |
-| `MCP_TEST_AUTH` | var | Development and CI only. Never set it on a deployed relay: with any non-loopback `OAUTH_ISSUER`, every MCP request is refused with `500`. |
+| `RELAY_HOLD` | var | `"1"` holds the relay while you copy data in or out. See [Holding the relay](#holding-the-relay). |
+| `OPENAI_APPS_CHALLENGE` | var | Only for registering your relay as an OpenAI app: the domain verification token, served at `/.well-known/openai-apps-challenge`. Unset, that path answers `404`. |
 
-Push is off unless all four `APNS_*` values are set. If only some are set, push requests are refused with `push is misconfigured on this relay`, naming the four it needs. An APNs key only signs pushes for apps in its own Apple team, so a self-hosted relay cannot push to the published Repowire iOS app. Leave push off unless you build the app under your own team.
+Leave these unset:
 
-Changing `OAUTH_KEY` ends every OAuth grant: the relay refuses a token filed under another key, so every remote MCP client signs in again. To change it:
+- `MCP_TEST_AUTH` is for development and CI. Set to `"1"` with any `OAUTH_ISSUER` that is not an `http` loopback origin, it makes `/mcp` refuse every request with `500`.
+- `APNS_ENDPOINT` is for a local test stub.
+- `MANAGED_*` and `GITHUB_CLIENT_*` configure the hosted relay's Managed machine. With `MANAGED_ENABLED` unset it is off, and the `managed_*` tables stay empty.
 
-```bash
-openssl rand -hex 32 | npx wrangler secret put OAUTH_KEY
-```
+**Push** is off unless all four `APNS_*` values are set. If only some are set, push is refused with `push is misconfigured on this relay`, naming the four it needs. An APNs key only signs pushes for apps in its own Apple team, so a self-hosted relay cannot push to the published Repowire iOS app. Leave push off unless you build the app under your own team.
+
+**Changing `OAUTH_KEY`** ends every OAuth grant: the relay refuses a token filed under another key, so every remote MCP client signs in again. Run the `secret put` command from step 6 again to change it.
+
+### Holding the relay
+
+With `RELAY_HOLD` set to `"1"` and deployed:
+
+- Every HTTP request and daemon dial, `/health` included, gets `503` with `Retry-After: 30`. No route runs.
+- A daemon that was already connected is not dropped by the deploy itself. The next frame any of an account's daemons sends closes all of that account's daemon sockets with status 1012, and the frame is not answered. The daemons then redial into the `503` until the hold lifts.
+- The relay writes nothing to D1, KV or its Durable Objects' storage. Scheduled cleanup is skipped and runs after the hold.
+
+A Durable Object that is busy when you deploy can keep running the previous version, without the hold, for up to five minutes (wrangler's default). Wait that long before you copy data out. `wrangler` commands on the database are not affected by the hold.
+
+To lift it, remove `RELAY_HOLD` and deploy again.
 
 ## Point the daemons at it
 
-On each machine, set the relay URL in `~/.repowire/config.yaml` and restart the daemon:
+On each machine, set the relay URL in `~/.repowire/config.yaml`:
 
 ```yaml
 relay:
@@ -119,73 +144,93 @@ relay:
   url: wss://relay.example.com
 ```
 
+If `relay.api_key` is not set yet, `repowire setup --relay` generates one. Then restart the daemon:
+
 ```bash
 repowire daemon restart
 ```
 
-The daemon generates its relay key (`relay.api_key`) on first run, as it does with the hosted relay. That key works on your relay as is: there is nothing to register or insert into the database. `curl -s http://127.0.0.1:8377/health | jq .relay` shows `status: connected` once the tunnel is up. Sign in to `https://relay.example.com/` with the key from `relay.api_key`.
+A key used with another relay works on yours as is: there is nothing to register first. `curl -s http://127.0.0.1:8377/health | jq .relay` shows `status: connected` once the tunnel is up. Then sign in to `https://relay.example.com/` with the key from `relay.api_key`.
 
 For remote MCP, use `https://relay.example.com/mcp` in place of the hosted URL; see [Relay MCP](../reference/relay-mcp.md).
 
 ## Who can use it
 
-Like the hosted relay, a self-hosted relay accepts any well-formed relay key. Each key is its own account, isolated from the others, so nobody can see your machines without your key. But anyone who finds the URL can connect daemons of their own, and their traffic counts against your Cloudflare account's limits and bill. The relay bounds what one account can store (see [Differences from the Go relay](#differences-from-the-go-relay)), not how many accounts there are.
+A self-hosted relay accepts any well-formed relay key, as the hosted one does. Each key is its own account, isolated from the others, so nobody can see your machines without your key. But anyone who finds the URL can connect daemons of their own, and their traffic counts against your Cloudflare account's limits and bill. The relay bounds what one account can store (see [Differences from the Go relay](#differences-from-the-go-relay)), not how many accounts there are.
 
 The relay has no allowlist of keys. To restrict who reaches it, do it in Cloudflare:
 
-- Serve the relay on a custom domain in your own zone, and set `"workers_dev": false` and `"preview_urls": false` in `wrangler.jsonc` so the `workers.dev` and preview URLs stop answering.
+- Serve the relay on a custom domain in your own zone, and set `"workers_dev": false` and `"preview_urls": false` in `wrangler.jsonc` so it has no other hostname.
 - Add a WAF custom rule on that hostname, for example one that blocks every source address outside your own networks. A phone on mobile data changes address, so an address rule also locks out the iOS app and the dashboard away from home.
 
-Cloudflare Access does not fit in front of the whole relay: it admits a signed-in browser or a request carrying a service token, and daemons and the iOS app send neither.
+Cloudflare Access does not fit in front of the whole relay: it admits a signed-in browser or a request carrying a service token, and daemons send neither.
 
 ## Moving from the Go relay
 
-If you run the Go relay (`repowire advanced relay start`), `relay-native/migrate/migrate.py` copies its state into the native relay's D1 database, and back. Keys, rotations, home machines, pairings, paired devices, share links and push bindings carry over, so daemons, signed-in browsers and paired phones keep working with the keys they hold.
+`relay-native/migrate/migrate.py` copies a Go relay's state into the native relay's D1 database, and back. Keys, rotations, home machines, pairings, paired devices, share links and push bindings carry over, so daemons, signed-in browsers and paired phones keep working with the keys they hold.
 
-OAuth grants do not carry over: each remote MCP client signs in again once after the switch.
+OAuth grants and tokens do not carry over, so each remote MCP client signs in again once. Client registrations do: those that have been used and have not expired are written to a separate file for KV, so a client keeps its `client_id` and does not have to be removed and added again.
 
-The tool needs Python 3 (standard library only; the examples run it with `uv`), and runs `wrangler` from `relay-native/`, so `wrangler.jsonc` must already name your database. It refuses to import into a database that holds rows, and every file it writes is readable only by you: they hold key hashes, pairing hashes and push tokens.
+The tool needs Python 3.12 or later and runs `wrangler` from `relay-native/`, so install its dependencies first. Every file it writes is readable only by you: they hold key hashes, pairing hashes and push tokens. Run the commands below from the repository root.
 
-1. **Deploy the native relay** as above, on its own `workers.dev` URL, with its tables created and empty. Do not move your hostname yet.
-
-    !!! warning "Send it nothing until verify passes"
-        Until step 5's verify passes, send no request at all to the native relay: no daemon, no browser, not even a `curl` of `/health`. Each account reads its imported home machine once, the first time a request reaches it. If that happens before the import, it never picks up its home.
-2. **Stop the Go relay.** From here nothing writes its database. Daemons lose the relay until step 6.
-3. **Take a consistent copy** of its state database (`REPOWIRE_RELAY_STATE_DB`), and of its push bindings database (`REPOWIRE_RELAY_APNS_BINDINGS_DB`) if push was on. With the relay stopped, `sqlite3 state.db ".backup snapshot.db"` makes one; if it is replicated with Litestream, use `litestream restore`. Do not copy the live file: `migrate.py` opens the copy read-only and ignores any `-wal` file beside it, so rows still in the WAL would be lost.
+1. **Deploy the native relay held.** Follow [Deploy](#deploy) with `"RELAY_HOLD": "1"` in `vars` and without the route, so your hostname stays on the Go relay. Its `/health` answers `503`. The hold keeps the database empty, which the import requires, and keeps daemons from connecting before their home machines are in.
+2. **Stop the Go relay.** From here nothing writes its database. Daemons are disconnected until step 7.
+3. **Take a consistent copy** of its state database: the file named by `REPOWIRE_RELAY_STATE_DB`, or else by `REPOWIRE_RELAY_OAUTH_DB`. Copy its push bindings database (`REPOWIRE_RELAY_APNS_BINDINGS_DB`) too if push was on. With the relay stopped, `sqlite3 state.db ".backup snapshot.db"` makes one. Do not copy the file itself: `migrate.py` ignores any `-wal` file beside it, so rows still in the WAL would be lost.
 4. **Export** (add `--bindings bindings-snapshot.db` if you copied one):
 
     ```bash
-    uv run python relay-native/migrate/migrate.py export snapshot.db --out import.sql
+    python3 relay-native/migrate/migrate.py export snapshot.db --out import.sql
     ```
 
-    It prints every table with its row count, and the tables it leaves out with the reason.
+    It prints every table with its row count, the tables it leaves out with the reason, and how many accounts already hold 100 live share links, the native relay's limit. It writes `import.sql`, `import.sql.manifest.json` and `import.sql.oauth-clients.json`.
+
+    If the Go relay kept its OAuth database in a file of its own, the state database has no client registrations. Export them from a copy of the OAuth database instead, and use `clients.json` in step 6:
+
+    ```bash
+    python3 relay-native/migrate/oauth_clients.py oauth-snapshot.db --out clients.json
+    ```
 
 5. **Import and verify:**
 
     ```bash
-    uv run python relay-native/migrate/migrate.py import import.sql --remote
-    uv run python relay-native/migrate/migrate.py verify import.sql.manifest.json --remote
+    python3 relay-native/migrate/migrate.py import import.sql --remote --config relay-native/wrangler.jsonc
+    python3 relay-native/migrate/migrate.py verify import.sql.manifest.json --remote --config relay-native/wrangler.jsonc
     ```
 
-    Verify must report that D1 holds every migrated row exactly. If import fails partway, delete the rows it wrote and run it again.
+    Each prints the database it targets first. Verify must report that D1 holds every migrated row exactly. Import refuses a database that already holds rows. If it fails partway, empty the migrated tables and run it again:
 
-6. **Move the hostname** to the Worker (the custom domain above). Set `OAUTH_ISSUER` to the hostname's origin in the same deploy: until it matches, remote MCP clients and the OAuth consent page are refused with `403`. Dashboard sign-in checks the page's own origin, so it is not affected.
+    ```bash
+    python3 relay-native/migrate/migrate.py clear --confirm my-relay --remote --config relay-native/wrangler.jsonc
+    ```
 
-To go back, hold the native relay (`RELAY_HOLD="1"`), then rebuild a Go state database from D1 with `reverse`. Give it the snapshot from step 3, since it reuses that snapshot's schema:
+6. **Import the client registrations**, if the export counted any:
+
+    ```bash
+    (cd relay-native && npx wrangler kv bulk put ../import.sql.oauth-clients.json --binding OAUTH_KV --remote)
+    ```
+
+7. **Move the hostname.** In `wrangler.jsonc`, add the route, check that `OAUTH_ISSUER` is that hostname's origin, remove `RELAY_HOLD`, and deploy.
+
+### Going back
+
+[Hold the native relay](#holding-the-relay), then rebuild a Go state database from D1. Give `reverse` the snapshot from step 3, since it reuses that snapshot's schema, and `--bindings-out` if D1 holds push bindings:
 
 ```bash
-uv run python relay-native/migrate/migrate.py reverse snapshot.db --out rollback.db [--bindings-out rollback-bindings.db] --remote
+python3 relay-native/migrate/migrate.py reverse snapshot.db --out rollback.db --bindings-out rollback-bindings.db --remote --config relay-native/wrangler.jsonc
 ```
 
-Start the Go relay on `rollback.db` with its old settings unchanged, including `REPOWIRE_RELAY_OAUTH_ISSUER`, and move the hostname back. `reverse` leaves home machines out on purpose, so each account picks its home again the first time a daemon connects, rather than keeping a home that may have gone stale. OAuth grants do not come back either, so remote MCP clients sign in again after a rollback too.
+Start the Go relay on `rollback.db` with its old settings, including `REPOWIRE_RELAY_OAUTH_ISSUER`, and move the hostname back. Two things are left out on purpose:
+
+- **Home machines.** Each account picks its home again when a daemon connects, rather than keeping one that may have gone stale.
+- **OAuth grants and client registrations.** A grant in the snapshot may have been revoked since. Remote MCP clients register and sign in again. If the Go relay kept a separate OAuth database, start it with a new one for the same reason.
 
 ## Differences from the Go relay
 
-The native relay answers as the Go relay does: the daemon protocol, the HTTP API, `/mcp` and the dashboard are the same, and `scripts/relay-conformance.py` checks that against both. Where it differs on purpose, the difference is listed in [Cloudflare-native relay: intentional differences](relay.md#cloudflare-native-relay-intentional-differences).
+The daemon protocol, the HTTP API, `/mcp` and the dashboard are the same, and `scripts/relay-conformance.py` checks that. Where the native relay differs on purpose, the difference is listed in [Cloudflare-native relay: intentional differences](relay.md#cloudflare-native-relay-intentional-differences).
 
 ## Upgrading
 
-Upgrade the relay before its daemons. From the new tag, apply any new migrations and deploy:
+Upgrade the relay before its daemons. Check out the new tag, carrying over your edits to the top level of `wrangler.jsonc`: keep any binding or Durable Object migration the new version adds. Then apply new database migrations and deploy:
 
 ```bash
 cd web && npm ci && npm run build && cd ..
@@ -195,7 +240,7 @@ npx wrangler d1 migrations apply RELAY_DB --remote
 npx wrangler deploy
 ```
 
-Daemons on an idle account stay connected through a deploy: their sockets are held by hibernating Durable Objects, which pick up the new code when they next wake. An account whose object is busy and does not hibernate within five minutes of the deploy is reset onto the new code, so its daemons are dropped once and redial. Do not deploy with `--durable-objects-code-update-mode immediate`: it resets every busy object at once and drops all of their daemons together.
+A deploy does not normally drop daemons: their sockets are held by hibernating Durable Objects, which pick up the new code when they next wake. An object that stays busy for five minutes after the deploy is reset onto the new code, so its daemons are dropped once and redial. Do not deploy with `--durable-objects-code-update-mode immediate`, which resets every running object at once.
 
 ## Related
 

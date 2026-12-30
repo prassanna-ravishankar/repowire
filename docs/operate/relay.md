@@ -205,7 +205,7 @@ those events today; the leak drill checks that on every run.
 
 ## Self-hosted relay
 
-Self-hosting runs the same relay server under your own deployment and points the daemon at your relay URL. To run the Cloudflare-native relay in your own Cloudflare account, see [Self-hosting the relay](self-host-relay.md).
+Self-hosting runs the [Go relay](#running-the-go-relay) (`repowire advanced relay start`) under your own deployment and points the daemon at your relay URL. The Cloudflare-native relay can also run in your own Cloudflare account, unsupported: see [Self-hosting the Cloudflare-native relay](self-host-relay.md).
 
 **Upgrade the relay before its daemons.** From v0.23.6 the daemon sends its
 relay key in an `Authorization: Bearer` header on the WebSocket dial, and no
