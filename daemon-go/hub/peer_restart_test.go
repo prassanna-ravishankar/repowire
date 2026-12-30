@@ -526,6 +526,21 @@ func TestRestartBestGuessesMissingFields(t *testing.T) {
 	}
 }
 
+// A pane the proof read gone is not read again in planning: tmux that stops
+// answering after that read does not refuse an otherwise safe offline
+// restart (#1513).
+func TestRestartTakesTheProofsReadOfAGonePane(t *testing.T) {
+	f := newRestartFixture(t, map[proto.AgentType]string{proto.AgentClaudeCode: "claude"})
+	f.peer.Status, f.peer.AgentPID = proto.StatusOffline, nil
+	delete(f.rt.evidence, restartOldPane)
+	f.rt.answers = 1 // the proof's read answers; tmux is silent after it
+
+	out := f.restart(t, RestartPeerRequest{})
+	if out.Outcome != restartOutcomeRestarted {
+		t.Fatalf("outcome = %s failed=%+v, want restarted on the proof's read", out.Outcome, out.Failed)
+	}
+}
+
 func TestRestartCancelStopsTheWait(t *testing.T) {
 	f := newRestartFixture(t, map[proto.AgentType]string{proto.AgentClaudeCode: "claude"})
 	setRestartTimings(t, time.Second, time.Minute)

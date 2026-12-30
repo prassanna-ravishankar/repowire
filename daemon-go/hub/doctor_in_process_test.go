@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/repowire/repowire/daemon-go/proto"
@@ -83,6 +85,28 @@ func TestDoctorDoesNotHoldTheHumanToASocket(t *testing.T) {
 		t.Fatalf("a pane tmux did not answer for reads missing: %v", got)
 	}
 	tmux.unanswered = nil
+
+	// While the daemon's own server is not identified, the pane's server is
+	// unknown: not "other", not missing, and the report says why (#1513).
+	prevSocket, prevUnread := service.LocalServerSocket, service.LocalServerUnread
+	t.Cleanup(func() { service.LocalServerSocket, service.LocalServerUnread = prevSocket, prevUnread })
+	service.LocalServerSocket = func() string { return "" }
+	service.LocalServerUnread = func() error { return errors.New("tmux timed out") }
+	report := paneReport()
+	if _, said := report["tmux_server"]; !said || report["tmux_server"] != nil || report["tmux_pane_exists"] != nil ||
+		!strings.Contains(fmt.Sprint(report["tmux_error"]), "not identified: tmux timed out") {
+		t.Fatalf("own server unidentified: %+v", report)
+	}
+	if got := codes(agent); got["PANE_MISSING"] {
+		t.Fatalf("own server unidentified reads missing: %v", got)
+	}
+	// Identified as another server than the pane's: the pane is on another.
+	service.LocalServerSocket = func() string { return "/nonexistent-repowire-test/elsewhere/default" }
+	if report := paneReport(); report["tmux_server"] != "other" || report["tmux_error"] != nil {
+		t.Fatalf("own server identified elsewhere: %+v", report)
+	}
+	service.LocalServerSocket, service.LocalServerUnread = prevSocket, prevUnread
+
 	delete(tmux.evidence, pane)
 	if got := codes(agent); !got["PANE_MISSING"] {
 		t.Fatalf("a pane its server says is gone = %v, want PANE_MISSING", got)
