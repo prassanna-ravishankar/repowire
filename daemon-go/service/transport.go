@@ -23,11 +23,13 @@ import (
 // ErrNotConnected is returned by Send when the target peer has no live socket.
 var ErrNotConnected = errors.New("hub: peer not connected")
 
-// ErrReceiptLost marks a frame written to a socket that ended before its
-// delivery_ack, with no replacement taking it: the peer may have taken it. It
-// is always wrapped together with ErrNotConnected, so a caller that queues on
-// that still does; one that promises at most one dispatch reads it as an
-// unknown outcome, not a refusal.
+// ErrReceiptLost marks a frame that was written and whose delivery_ack nobody
+// heard: the peer may have taken it. When its socket ended first, with no
+// replacement taking the frame, it is wrapped together with ErrNotConnected,
+// so a caller that queues on that still does; one that promises at most one
+// dispatch reads it as an unknown outcome, not a refusal. When the caller gave
+// up first, or the re-send to a replacement socket failed, it is wrapped with
+// that error instead.
 var ErrReceiptLost = errors.New("hub: delivery receipt lost with its socket")
 
 // ErrTransportUnavailable means a socket existed but could not accept a write.
@@ -248,10 +250,14 @@ func write(ctx context.Context, info *ConnectionInfo, raw []byte) error {
 
 // writeFor writes raw for a caller that may give up: a write cut short by
 // the caller's own ctx says so, rather than blaming a socket that may be fine.
+// Some or all of that frame may have gone out (ErrReceiptLost).
 func writeFor(ctx context.Context, info *ConnectionInfo, raw []byte) error {
+	if ctx.Err() != nil {
+		return ctx.Err() // before the write began: nothing goes out
+	}
 	if err := write(ctx, info, raw); err != nil {
 		if ctx.Err() != nil {
-			return ctx.Err()
+			return fmt.Errorf("%w: %w", ErrReceiptLost, ctx.Err())
 		}
 		return err
 	}
@@ -357,6 +363,13 @@ func (t *WebSocketTransport) SendAndWaitDeliveryAck(ctx context.Context, id prot
 		}
 		return fmt.Errorf("%w: %s: %s", ErrNotConnected, id, detail)
 	}
+	// gaveUp is the error for a caller whose ctx ended before the ack.
+	gaveUp := func() error {
+		if written {
+			return fmt.Errorf("%w: %w", ErrReceiptLost, ctx.Err())
+		}
+		return ctx.Err()
+	}
 	// resend moves the frame to id's replacement socket, once; false when
 	// there is none, the frame has already moved, or it may have landed and
 	// the send is at most once.
@@ -378,15 +391,14 @@ func (t *WebSocketTransport) SendAndWaitDeliveryAck(ctx context.Context, id prot
 			err = writeFor(ctx, info, raw)
 			by = time.Now().Add(timeout) // ended mid-write: no window had started
 		}
+		if err == nil || errors.Is(err, ErrReceiptLost) { // or cut mid-write: some of it may have gone out
+			written = true
+		}
 		switch {
 		case err == nil:
-			written = true
 		case ctx.Err() != nil:
-			return nil, ctx.Err()
+			return nil, gaveUp()
 		case errors.Is(err, ErrNotConnected): // the socket ended before the frame was (wholly) on it
-			if errors.Is(err, ErrReceiptLost) { // mid-write: some of it may have gone out
-				written = true
-			}
 			if resend(by) {
 				continue
 			}
@@ -396,6 +408,8 @@ func (t *WebSocketTransport) SendAndWaitDeliveryAck(ctx context.Context, id prot
 				return nil, nil // no ack in time, as below
 			}
 			return nil, ended("socket closed before delivery_ack and its replacement was not ready")
+		case written: // this write failed, but an earlier socket took the frame
+			return nil, fmt.Errorf("%w: %w", ErrReceiptLost, err)
 		default:
 			return nil, err
 		}
@@ -408,12 +422,12 @@ func (t *WebSocketTransport) SendAndWaitDeliveryAck(ctx context.Context, id prot
 			return data, nil
 		case <-window.C:
 			if ctx.Err() != nil { // the caller gave up as the window closed
-				return nil, ctx.Err()
+				return nil, gaveUp()
 			}
 			return nil, nil
 		case <-ctx.Done():
 			window.Stop()
-			return nil, ctx.Err()
+			return nil, gaveUp()
 		case <-info.ended():
 			window.Stop()
 			select {

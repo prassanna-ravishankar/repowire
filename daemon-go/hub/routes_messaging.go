@@ -240,10 +240,13 @@ func (mr *MessagingRoutes) handleNotify(w http.ResponseWriter, r *http.Request) 
 // mint the delivery id (also the trace id), record created before the send so
 // a trace exists even if delivery throws, then resolved_peer, an optional
 // pending breadcrumb when the queue fallback held the message, and the
-// terminal outcome from the receipt (never assumed). An error always ends the
-// trace: no_connection when there is no live transport, send_failed for any
-// other (a full inbox, a store failure, an access rejection the caller maps).
-// params.DeliveryID is overwritten.
+// terminal outcome from the receipt (never assumed). An error ends the trace
+// too: no_connection when there is no live transport, send_failed for any
+// other (a full inbox, a store failure, an access rejection the caller maps),
+// with its reason (notifyErrorReason). A message whose receipt was lost may
+// have landed: it ends as any unverified send does, never as a failure. The
+// outcome is recorded even if the caller has hung up; only a failing store
+// loses it. params.DeliveryID is overwritten.
 func (mr *MessagingRoutes) notifyTraced(ctx context.Context, params service.NotifyParams) (service.NotifyResult, string, error) {
 	deliveryID := service.NewNotifyDeliveryID()
 	params.DeliveryID = deliveryID
@@ -254,12 +257,17 @@ func (mr *MessagingRoutes) notifyTraced(ctx context.Context, params service.Noti
 	mr.trace(ctx, deliveryID, "notify", "created", "", deliveryID, "", "", created)
 
 	result, err := mr.delivery.Notify(ctx, params)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), auditWriteTimeout)
+	defer cancel()
 	if err != nil {
-		stage := "send_failed"
-		if isTransportUnavailable(err) {
+		stage, status, detail := "send_failed", "fail", map[string]any{"error": notifyErrorReason(err)}
+		switch {
+		case errors.Is(err, service.ErrReceiptLost):
+			stage, status, detail = "websocket_sent", "", map[string]any{"transport": "ws", "verified": false, "error": "receipt_lost"}
+		case isTransportUnavailable(err):
 			stage = "no_connection"
 		}
-		mr.trace(ctx, deliveryID, "notify", stage, "fail", deliveryID, "", "", map[string]any{"error": err.Error()})
+		mr.trace(ctx, deliveryID, "notify", stage, status, deliveryID, "", "", detail)
 		return result, deliveryID, err
 	}
 
@@ -279,37 +287,66 @@ func (mr *MessagingRoutes) notifyTraced(ctx context.Context, params service.Noti
 	return result, deliveryID, nil
 }
 
+// notifyErrorReason names what kind of error ended a notify, in a fixed word:
+// the trace ledger keeps it past content retention, so it carries no peer
+// names, circles or runtime text. The reasons POST /notify answers with are
+// the same words (writeNotifyError).
+func notifyErrorReason(err error) string {
+	msg := err.Error()
+	switch {
+	case service.IsInboxFull(err):
+		return "inbox_full"
+	case isTransportUnavailable(err):
+		return "no_live_transport"
+	case errors.Is(err, service.ErrQueueUnavailable):
+		return "queue_unavailable"
+	case errors.Is(err, service.ErrThreadNotHuman):
+		return "thread_not_human"
+	case errors.As(err, new(*proto.NotAddressableError)):
+		return "peer_not_addressable"
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		return "cancelled"
+	case strings.HasPrefix(msg, "Ambiguous peer name"):
+		return "ambiguous_peer"
+	case strings.HasPrefix(msg, "Unknown peer"):
+		return "unknown_peer"
+	case strings.HasPrefix(msg, "Circle boundary"):
+		return "circle_boundary"
+	}
+	return "other"
+}
+
 // writeNotifyError maps a delivery error to the JSON body + status code the
 // Python route returns. CheckAccess rejections are distinguished by message
 // prefix ("Unknown peer" / "Ambiguous peer name"), matching the Python
 // ValueError-string discrimination; a no-live-transport TransportError
 // (service.ErrNotConnected) becomes a 503 with a no_connection trace breadcrumb.
 func (mr *MessagingRoutes) writeNotifyError(w http.ResponseWriter, ctx context.Context, req notifyRequest, deliveryID string, err error) {
-	msg := err.Error()
-	switch {
-	case service.IsInboxFull(err):
+	msg, reason := err.Error(), notifyErrorReason(err)
+	switch reason {
+	case "inbox_full":
 		// Backpressure, not a refusal of the sender: retry later.
-		writeJSON(w, http.StatusTooManyRequests, accessErrorBody("inbox_full", "failed", "inbox_full", msg, req))
-	case isTransportUnavailable(err):
+		writeJSON(w, http.StatusTooManyRequests, accessErrorBody(reason, "failed", reason, msg, req))
+	case "no_live_transport":
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
 			"ok":             false,
 			"status":         "unavailable",
-			"delivery_state": "no_live_transport",
+			"delivery_state": reason,
 			"delivered":      false,
 			"queued":         false,
-			"reason":         "no_live_transport",
+			"reason":         reason,
 			"detail":         "Peer " + req.ToPeer + " has no live connection.",
 			"from_peer_name": req.FromPeer,
 			"to_peer_name":   req.ToPeer,
 		})
-	case errors.Is(err, service.ErrQueueUnavailable):
+	case "queue_unavailable":
 		// The store failed, not the sender's access: retry later.
-		writeJSON(w, http.StatusServiceUnavailable, accessErrorBody("queue_unavailable", "failed", "queue_unavailable", msg, req))
-	case errors.Is(err, service.ErrThreadNotHuman):
-		writeJSON(w, http.StatusUnprocessableEntity, accessErrorBody("invalid_request", "failed", "thread_not_human", msg, req))
-	case errors.As(err, new(*proto.NotAddressableError)):
+		writeJSON(w, http.StatusServiceUnavailable, accessErrorBody(reason, "failed", reason, msg, req))
+	case "thread_not_human":
+		writeJSON(w, http.StatusUnprocessableEntity, accessErrorBody("invalid_request", "failed", reason, msg, req))
+	case "peer_not_addressable":
 		// Nothing was registered or queued: the target cannot take input.
-		body := accessErrorBody("peer_not_addressable", "failed", "peer_not_addressable", msg, req)
+		body := accessErrorBody(reason, "failed", reason, msg, req)
 		var na *proto.NotAddressableError
 		_ = errors.As(err, &na)
 		body["peer_id"], body["parent_peer_id"] = na.PeerID, nil
@@ -319,10 +356,10 @@ func (mr *MessagingRoutes) writeNotifyError(w http.ResponseWriter, ctx context.C
 			}
 		}
 		writeJSON(w, http.StatusConflict, body)
-	case strings.HasPrefix(msg, "Ambiguous peer name"):
-		writeJSON(w, http.StatusConflict, accessErrorBody("ambiguous_peer", "failed", "ambiguous_peer", msg, req))
-	case strings.HasPrefix(msg, "Unknown peer"):
-		writeJSON(w, http.StatusNotFound, accessErrorBody("not_found", "unknown_peer", "unknown_peer", msg, req))
+	case "ambiguous_peer":
+		writeJSON(w, http.StatusConflict, accessErrorBody(reason, "failed", reason, msg, req))
+	case "unknown_peer":
+		writeJSON(w, http.StatusNotFound, accessErrorBody("not_found", reason, reason, msg, req))
 	default:
 		// Any other CheckAccess error is a circle/authorization rejection.
 		writeJSON(w, http.StatusForbidden, accessErrorBody("forbidden", "failed", "forbidden", msg, req))

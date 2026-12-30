@@ -511,6 +511,28 @@ func TestALostReceiptKeepsAPullMessageReadable(t *testing.T) {
 	}
 }
 
+// So it is when the queue that would have kept a copy fails as well: the
+// error names both, and still reads as the queue's to the sender.
+func TestALostReceiptOutlivesAQueueFailure(t *testing.T) {
+	ctx := context.Background()
+	alpha := peerWith("repow-default-aaaa", "alpha", "default", proto.StatusOnline)
+	beta := peerWith("repow-default-bbbb", "beta", "default", proto.StatusOnline)
+	f := &fakeTransport{ackErr: fmt.Errorf("%w: %w: repow-default-bbbb", ErrNotConnected, ErrReceiptLost)}
+	d, messages, _ := deliveryWithMessages(t, f, nil, alpha, beta)
+	d.store = &fakeQueue{enqueueErr: errors.New("disk I/O error")}
+	if err := messages.SetMode(ctx, beta.PeerID, MessageDeliveryPull); err != nil {
+		t.Fatal(err)
+	}
+	_, err := d.Notify(ctx, NotifyParams{FromPeer: "alpha", ToPeer: "beta", Text: "the whole body"})
+	if !errors.Is(err, ErrReceiptLost) || !errors.Is(err, ErrQueueUnavailable) || errors.Is(err, ErrNotConnected) {
+		t.Fatalf("err = %v", err)
+	}
+	id, _ := f.lastFrame.(map[string]any)["message_id"].(string)
+	if msg, _ := messages.Get(ctx, id); msg == nil || msg.Text != "the whole body" {
+		t.Fatalf("the nudged message %q is gone: %+v", id, msg)
+	}
+}
+
 // The same for an ask: its nudge may have landed, and its body stays readable.
 func TestALostReceiptKeepsAPullAskReadable(t *testing.T) {
 	ctx := context.Background()
