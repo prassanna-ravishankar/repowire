@@ -19,9 +19,11 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/repowire/repowire/daemon-go/internal/boundedcmd"
 )
 
-// Timeout bounds one rex call.
+// Timeout bounds one rex call, with whatever it starts (boundedcmd).
 const Timeout = 5 * time.Second
 
 // macAppCLI is where Rex.app keeps its CLI under the user's home on macOS;
@@ -66,7 +68,7 @@ func command(ctx context.Context, server string, args ...string) (*exec.Cmd, con
 	if server != "" {
 		full = append(full, "-S", server)
 	}
-	return exec.CommandContext(ctx, Binary(), append(full, args...)...), cancel
+	return boundedcmd.Command(ctx, Binary(), append(full, args...)...), cancel
 }
 
 // Output runs Command and returns stdout, with rex's stderr in the error.
@@ -77,7 +79,7 @@ func Output(server string, args ...string) ([]byte, error) {
 func output(ctx context.Context, server string, args ...string) ([]byte, error) {
 	cmd, cancel := command(ctx, server, args...)
 	defer cancel()
-	out, err := cmd.Output()
+	out, err := boundedcmd.Output(cmd)
 	if errors.Is(err, exec.ErrNotFound) {
 		return out, fmt.Errorf("rex CLI not found: not on PATH, in $REX_BIN_DIR, or in Rex.app: %w", err)
 	}

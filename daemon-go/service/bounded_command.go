@@ -4,9 +4,9 @@ import (
 	"context"
 	"os/exec"
 	"strings"
-	"syscall"
 	"time"
 
+	"github.com/repowire/repowire/daemon-go/internal/boundedcmd"
 	"github.com/repowire/repowire/daemon-go/tmuxcmd"
 )
 
@@ -14,21 +14,12 @@ import (
 const (
 	tmuxTimeout         = 5 * time.Second
 	processQueryTimeout = 2 * time.Second
-	// boundedWaitDelay caps how long Wait lingers for inherited output pipes
-	// after the process group is killed.
-	boundedWaitDelay = 500 * time.Millisecond
 )
 
-// BoundedCommand builds a command that runs in its own process group; at the
-// deadline the whole group is killed, so a grandchild holding an output pipe
-// cannot keep the call alive past timeout + boundedWaitDelay.
+// BoundedCommand is a boundedcmd.Command that ends at timeout.
 func BoundedCommand(timeout time.Duration, name string, args ...string) (*exec.Cmd, context.CancelFunc) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	cmd := exec.CommandContext(ctx, name, args...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
-	cmd.WaitDelay = boundedWaitDelay
-	return cmd, cancel
+	return boundedcmd.Command(ctx, name, args...), cancel
 }
 
 // TmuxCommand is a tmux invocation bounded by tmuxTimeout, with tmuxcmd's

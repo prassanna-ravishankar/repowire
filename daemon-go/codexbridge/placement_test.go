@@ -15,7 +15,12 @@ import (
 	"time"
 
 	"github.com/repowire/repowire/daemon-go/hooks"
+	"github.com/repowire/repowire/daemon-go/hub"
+	"github.com/repowire/repowire/daemon-go/internal/boundedcmd"
+	"github.com/repowire/repowire/daemon-go/peer"
 	"github.com/repowire/repowire/daemon-go/proto"
+	"github.com/repowire/repowire/daemon-go/service"
+	"github.com/repowire/repowire/daemon-go/state"
 )
 
 // noRexServer is rex's answer when no server runs, as rex 1.0.1 prints it.
@@ -113,6 +118,8 @@ func registers(t *testing.T, cwd string, boundary proto.CircleBoundary) registra
 	}
 }
 
+// What a thread first registers with: a circle only rex names is offered as a
+// fallback, so the daemon keeps a circle it already stored for the thread.
 func TestAHandStartedCodexJoinsTheCircleItsContainerNames(t *testing.T) {
 	cwd := t.TempDir()
 	inTmux := tmuxPlacement{circle: "tmux-circle", session: "tmux-circle", windowID: "@9", paneID: "%24", panePID: 4242}
@@ -125,19 +132,19 @@ func TestAHandStartedCodexJoinsTheCircleItsContainerNames(t *testing.T) {
 	}{
 		"its rex session's": {
 			tabs: []rexTab{{"calm-summit", "codex", cwd}, {"other", "claude", cwd}, {"third", "codex", "/elsewhere"}},
-			want: registration{circle: "calm-summit", source: "tmux"},
+			want: registration{circle: "calm-summit", source: "fallback"},
 		},
 		"a label made a valid circle id": {
 			tabs: []rexTab{{"Client Work", "codex", cwd}},
-			want: registration{circle: "Client-Work", source: "tmux"},
+			want: registration{circle: "Client-Work", source: "fallback"},
 		},
 		"its rex tab's under the window boundary": {
 			tabs: []rexTab{{"calm-summit", "codex", cwd}}, boundary: proto.CircleBoundaryWindow,
-			want: registration{circle: "window-" + rexWindow + "00", source: "tmux_window"},
+			want: registration{circle: "window-" + rexWindow + "00", source: "fallback"},
 		},
 		"two tabs of one circle": {
 			tabs: []rexTab{{"calm-summit", "codex", cwd}, {"calm-summit", "codex", cwd}},
-			want: registration{circle: "calm-summit", source: "tmux"},
+			want: registration{circle: "calm-summit", source: "fallback"},
 		},
 		"no match": {
 			tabs: []rexTab{{"calm-summit", "zsh", cwd}},
@@ -162,6 +169,10 @@ func TestAHandStartedCodexJoinsTheCircleItsContainerNames(t *testing.T) {
 		"tmux and rex in one circle": {
 			tmux: inTmux, tabs: []rexTab{{"tmux-circle", "codex", cwd}},
 			want: registration{circle: "tmux-circle", source: "tmux"},
+		},
+		"tmux and rex in one tab's circle": {
+			tmux: tmuxPlacement{circle: "window-" + rexWindow + "00"}, tabs: []rexTab{{"calm-summit", "codex", cwd}}, boundary: proto.CircleBoundaryWindow,
+			want: registration{circle: "window-" + rexWindow + "00", source: "tmux_window"},
 		},
 		"rex when tmux is ambiguous": {
 			tmux: tmuxPlacement{err: errors.New("two circles")}, tabs: []rexTab{{"calm-summit", "codex", cwd}},
@@ -225,26 +236,144 @@ func TestRegistrationWithoutRex(t *testing.T) {
 	}
 }
 
-// A rex that hangs costs its own thread rexScanBudget and nobody else
-// anything: addThread, which runs on the App Server's read loop, returns.
+// A rex that hangs costs its own thread rexScanBudget, plus the wait for a
+// pipe a stray process keeps open, and nobody else anything: addThread, which
+// runs on the App Server's read loop, returns.
 func TestAHungRexDoesNotHoldUpRegistration(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	installRex(t, "exec sleep 30")
-	stubTmuxPlacement(t, tmuxPlacement{})
 	previous := rexScanBudget
 	rexScanBudget = 300 * time.Millisecond
 	t.Cleanup(func() { rexScanBudget = previous })
+	// Slack for a loaded machine; still under rexcmd.Timeout (5s), so a scan
+	// bounded only by that fails here.
+	limit := rexScanBudget + boundedcmd.WaitDelay + 1200*time.Millisecond
 
-	ctx, cancel := context.WithCancel(context.Background())
-	b := &Bridge{ctx: ctx, daemonHTTP: "http://127.0.0.1:0", threads: map[string]*threadPeer{}}
-	start := time.Now()
-	b.addThread(map[string]any{"id": "thread-read-loop", "cwd": t.TempDir(), "threadSource": "user"}, false)
-	if took := time.Since(start); took >= rexScanBudget {
-		t.Fatalf("addThread waited %s for rex", took)
+	for name, body := range map[string]string{
+		"rex itself":              "exec sleep 30",
+		"a child holding stdout":  "sleep 30 &\nwait",
+		"a child rex left behind": "sleep 30 &\nexit 0",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			installRex(t, body)
+			stubTmuxPlacement(t, tmuxPlacement{})
+
+			ctx, cancel := context.WithCancel(context.Background())
+			b := &Bridge{ctx: ctx, daemonHTTP: "http://127.0.0.1:0", threads: map[string]*threadPeer{}}
+			start := time.Now()
+			b.addThread(map[string]any{"id": "thread-read-loop", "cwd": t.TempDir(), "threadSource": "user"}, false)
+			if took := time.Since(start); took >= rexScanBudget {
+				t.Fatalf("addThread waited %s for rex", took)
+			}
+			cancel()
+
+			start = time.Now()
+			got := registers(t, t.TempDir(), proto.CircleBoundarySession)
+			if took := time.Since(start); took > limit {
+				t.Fatalf("registration took %s, want at most %s", took, limit)
+			}
+			if got != (registration{circle: "default", source: "fallback"}) {
+				t.Fatalf("registered %+v, want default", got)
+			}
+		})
 	}
-	cancel()
-	if got := registers(t, t.TempDir(), proto.CircleBoundarySession); got != (registration{circle: "default", source: "fallback"}) {
-		t.Fatalf("registered %+v, want default", got)
+}
+
+// A bridge restart finds a known thread again. A codex in the thread's
+// directory need not be the thread's, so a circle only rex names may lift the
+// thread out of default but never out of a circle it was given, whether or
+// not the thread's certificate survived. A tmux match decides as it did.
+func TestAKnownThreadLeavesOnlyDefaultForARexCircle(t *testing.T) {
+	inTmux := func(circle string) tmuxPlacement {
+		return tmuxPlacement{circle: circle, session: circle, windowID: "@9", paneID: "%24", panePID: 4242}
+	}
+	for name, tc := range map[string]struct {
+		stored, now tmuxPlacement
+		rex, want   string
+	}{
+		"a given circle is kept":       {stored: inTmux("client-a"), rex: "client-b", want: "client-a"},
+		"default is upgraded":          {rex: "client-b", want: "client-b"},
+		"default stays with no match":  {want: "default"},
+		"tmux still moves the thread":  {stored: inTmux("client-a"), now: inTmux("client-b"), want: "client-b"},
+		"tmux and rex agreeing do too": {stored: inTmux("client-a"), now: inTmux("client-b"), rex: "client-b", want: "client-b"},
+	} {
+		for _, certificate := range []string{"kept", "lost"} {
+			t.Run(name+"/certificate "+certificate, func(t *testing.T) {
+				t.Setenv("HOME", t.TempDir())
+				cwd := t.TempDir()
+				newBridge := newDaemon(t)
+
+				installRex(t, noRexServer)
+				stubTmuxPlacement(t, tc.stored)
+				before := newBridge(cwd)
+
+				if certificate == "lost" {
+					if err := hooks.WriteRuntimeIdentity("codex", "thread-known", map[string]any{"birth_certificate": nil}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				var tabs []rexTab
+				if tc.rex != "" {
+					tabs = []rexTab{{tc.rex, "codex", cwd}}
+				}
+				fakeRexTabs(t, tabs)
+				stubTmuxPlacement(t, tc.now)
+				after := newBridge(cwd)
+
+				if after.PeerID != before.PeerID {
+					t.Fatalf("the thread changed peer: %s, then %s", before.PeerID, after.PeerID)
+				}
+				if after.Circle != tc.want {
+					t.Fatalf("circle %q, then %q, want %q", before.Circle, after.Circle, tc.want)
+				}
+			})
+		}
+	}
+}
+
+// newDaemon runs a real registry and hub. The returned function connects
+// thread-known in cwd through a new bridge, as one that just started, and
+// gives the peer the daemon then holds.
+func newDaemon(t *testing.T) func(cwd string) proto.Peer {
+	t.Helper()
+	store, err := state.NewStore(filepath.Join(t.TempDir(), "daemon.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	transport := service.NewWebSocketTransport()
+	reg, err := peer.NewRegistry(context.Background(), store, activityNoProcesses{}, transport)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg.WithSessionIndex(store)
+	mux := http.NewServeMux()
+	hub.NewHubWithTransport(reg, transport, "fixture-secret").WithReadDeps(nil, store).Routes(mux)
+	daemon := httptest.NewServer(mux)
+	t.Cleanup(daemon.Close)
+	if err := hooks.WriteRuntimeIdentity("codex", "thread-known", map[string]any{"mesh_context_injected": true}); err != nil {
+		t.Fatal(err)
+	}
+	return func(cwd string) proto.Peer {
+		t.Helper()
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		b := &Bridge{ctx: ctx, daemonHTTP: daemon.URL, daemonWS: "ws" + strings.TrimPrefix(daemon.URL, "http") + "/ws",
+			token: "fixture-secret", boundary: proto.CircleBoundarySession, threads: map[string]*threadPeer{}}
+		b.addThread(map[string]any{"id": "thread-known", "cwd": cwd, "threadSource": "user"}, false)
+		p := b.threads["thread-known"]
+		for deadline := time.Now().Add(8 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+			p.mu.Lock()
+			id, connected := p.peerID, p.conn != nil
+			p.mu.Unlock()
+			if !connected {
+				continue
+			}
+			if registered, ok := reg.GetPeer(proto.PeerID(id)); ok {
+				return *registered
+			}
+		}
+		t.Fatal("the thread did not connect")
+		return proto.Peer{}
 	}
 }
 

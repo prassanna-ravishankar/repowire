@@ -97,6 +97,7 @@ type threadPeer struct {
 	cwd        string
 	circle     string
 	circleSrc  string
+	rexCircle  string // a circle only the rex scan named, until registered
 	role       string
 	hintedID   string
 	hintedPane string
@@ -917,6 +918,9 @@ func (p *threadPeer) register(ctx context.Context) error {
 	// the thread had no peer_id yet.
 	p.pubMu.Lock()
 	err := p.registerLocked(ctx)
+	if err == nil {
+		err = p.liftFromDefault(ctx)
+	}
 	p.pubMu.Unlock()
 	if err == nil {
 		p.publish()

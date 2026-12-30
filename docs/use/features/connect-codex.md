@@ -151,11 +151,17 @@ The first of these that applies decides:
    window's, by `daemon.circle_boundary`).
 4. `default`, or the circle the daemon already stored for a known thread.
 
+A bridge restart finds known threads again and repeats step 3 for them. A match
+that includes a tmux pane replaces the stored circle. A match in rex alone
+replaces it only when it is `default`, since the Codex found there may be
+another thread's.
+
 An App Server thread does not name its pane, so step 3 finds a circle and never
 binds the peer to a pane or block: Repowire does not stop one on this evidence.
 Matches in different circles, a tmux and a rex one included, are ambiguous and
 skip to step 4. So does a tmux or rex that is running but does not answer (the
-rex scan is given two seconds). The bridge log says why a scan was not used.
+rex scan is stopped after two seconds, or half a second later when a process it
+left behind holds its output). The bridge log says why a scan was not used.
 
 ## Verifying
 
