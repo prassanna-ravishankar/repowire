@@ -171,7 +171,7 @@ Cloudflare Access does not fit in front of the whole relay: it admits a signed-i
 
 OAuth grants and tokens do not carry over, so each remote MCP client signs in again once. Client registrations do: those that have been used and have not expired are written to a separate file for KV, so a client keeps its `client_id` and does not have to be removed and added again.
 
-The tool needs Python 3.12 or later and runs `wrangler` from `relay-native/`, so install its dependencies first. Every file it writes is readable only by you: they hold key hashes, pairing hashes and push tokens. Do not commit them, and delete them when you are done. Run the commands below from the repository root.
+The tool needs Python 3.12 or later and runs `wrangler` from `relay-native/`, so install its dependencies first. Every file it writes is readable only by you: they hold key hashes, pairing hashes and push tokens. Do not commit them, and delete them when you are done. Keep `snapshot.db`, privately, for as long as you may want to go back. Run the commands below from the repository root.
 
 1. **Deploy the native relay held.** Follow [Deploy](#deploy) with `"RELAY_HOLD": "1"` in `vars` and without the route, so your hostname stays on the Go relay. Its `/health` answers `503`. The hold keeps the database empty, which the import requires, and keeps daemons from connecting before their home machines are in.
 2. **Stop the Go relay.** From here nothing writes its database. Daemons are disconnected until step 7.
@@ -209,7 +209,7 @@ The tool needs Python 3.12 or later and runs `wrangler` from `relay-native/`, so
     (cd relay-native && npx wrangler kv bulk put ../import.sql.oauth-clients.json --binding OAUTH_KV --remote)
     ```
 
-7. **Move the hostname.** In `wrangler.jsonc`, add the route, check that `OAUTH_ISSUER` is that hostname's origin, remove `RELAY_HOLD`, and deploy. Delete the hostname's old DNS record first: a custom domain cannot replace a CNAME.
+7. **Move the hostname.** Delete its old DNS record first: a custom domain cannot replace a CNAME. Then, in `wrangler.jsonc`, add the route, check that `OAUTH_ISSUER` is that hostname's origin, remove `RELAY_HOLD`, and deploy.
 
 ### Going back
 
@@ -219,7 +219,7 @@ The tool needs Python 3.12 or later and runs `wrangler` from `relay-native/`, so
 python3 relay-native/migrate/migrate.py reverse snapshot.db --out rollback.db --bindings-out rollback-bindings.db --remote --config relay-native/wrangler.jsonc
 ```
 
-Start the Go relay on `rollback.db` with its old settings, including `REPOWIRE_RELAY_OAUTH_ISSUER`, and move the hostname back: remove the Worker's custom domain, then restore the DNS record. Two things are left out on purpose:
+Start the Go relay on `rollback.db` with its old settings, including `REPOWIRE_RELAY_OAUTH_ISSUER`, and move the hostname back: remove the Worker's custom domain in the Cloudflare dashboard (deleting the route from `wrangler.jsonc` does not remove it), then restore the DNS record. Two things are left out on purpose:
 
 - **Home machines.** Each account picks its home again when a daemon connects, rather than keeping one that may have gone stale.
 - **OAuth grants and client registrations.** A grant in the snapshot may have been revoked since. Remote MCP clients register and sign in again. If the Go relay kept a separate OAuth database, start it with a new one for the same reason.
