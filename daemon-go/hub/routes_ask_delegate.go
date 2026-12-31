@@ -289,6 +289,12 @@ func delegateErr(cid string, ask *service.Ask, err error) error {
 // delegateDeliveryErr reports a delivery that failed after the hop was undone:
 // the ask is back with the delegator.
 func delegateDeliveryErr(cid string, hop service.Delegation, err error) error {
+	if service.IsInboxFull(err) {
+		return routeErr(http.StatusTooManyRequests, map[string]any{
+			"error": "inbox_full", "correlation_id": cid,
+			"hint": fmt.Sprintf("The inbox of %s is full; the ask stays with you. Retry later.", hop.ToName),
+		})
+	}
 	if di, ok := service.AsDeliveryInjection(err); ok {
 		return routeErr(http.StatusServiceUnavailable, map[string]any{
 			"error": "injection_failed", "correlation_id": cid,

@@ -202,13 +202,13 @@ func IsACPPeer(p *proto.Peer) bool {
 // retry later, not an authorization failure.
 func IsInboxFull(err error) bool {
 	var refused *DeliveryInjectionError
-	return errors.As(err, &refused) && refused.Detail == acpInboxFullDetail
+	return errors.As(err, &refused) && refused.Detail == inboxFullDetail
 }
 
-const acpInboxFullDetail = "the agent's inbox is full"
+const inboxFullDetail = "the agent's inbox is full"
 
-func errACPInboxFull() error {
-	return &DeliveryInjectionError{Status: "rejected", Detail: acpInboxFullDetail, HookDelivery: map[string]any{"status": "rejected"}}
+func errInboxFull() error {
+	return &DeliveryInjectionError{Status: "rejected", Detail: inboxFullDetail, HookDelivery: map[string]any{"status": "rejected"}}
 }
 
 // queuedFrameKey keeps a live frame on its row, so the row is sent exactly
@@ -1043,7 +1043,7 @@ func (t acpTransport) SendAndWaitDeliveryAck(ctx context.Context, id proto.PeerI
 	queued, err := t.store.AppendDelivery(ctx, row, ttl, max, time.Time{})
 	if errors.Is(err, state.ErrInboxFull) {
 		t.Wake(id) // a worker stalled on a passing store error resumes (#1433 review)
-		return nil, errACPInboxFull()
+		return nil, errInboxFull()
 	}
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrQueueUnavailable, err)

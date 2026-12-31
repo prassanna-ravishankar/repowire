@@ -327,6 +327,42 @@ func TestDelegateToBusyPeerDefersToItsQueue(t *testing.T) {
 	}
 }
 
+// A delegation or an ask to a peer whose queue has no room answers 429; a
+// delegated ask stays with the delegator (#1636).
+func TestDelegateOrAskToAFullQueueIs429(t *testing.T) {
+	alpha, beta, gamma := alphaPeer(), betaPeer(), inPane(gammaPeer())
+	gamma.Status = proto.StatusBusy
+	r := newDelegateRig(t, alpha, beta, gamma)
+	r.h.ask.delivery.WithQueueConfig(3600, 1)
+	ctx := context.Background()
+	held, err := r.store.EnqueueDelivery(ctx, state.QueuedDelivery{PeerID: string(gamma.PeerID), Kind: state.DeliveryNotify, FromPeerName: "alpha", ToPeerName: "gamma", Text: "first"}, 3600, 1, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := r.store.HoldDelivery(ctx, held.DeliveryID, "replay", time.Time{}); err != nil || !ok {
+		t.Fatalf("hold: %v %v", ok, err)
+	}
+	cid := r.ask(t, alpha, beta, "review?")
+	status, out := r.delegate(t, cid, beta, gamma, "")
+	if status != http.StatusTooManyRequests || !strings.Contains(fmt.Sprint(out), "inbox_full") {
+		t.Fatalf("delegate to a full queue: %d %v", status, out)
+	}
+	if a, ok := r.asks.Get(cid); !ok || a.ToPeerID != beta.PeerID {
+		t.Fatalf("the ask left its holder: %+v", a)
+	}
+	// An ask sent straight to it gets the same answer, and does not stay open.
+	open := r.asks.OpenCount()
+	_, err = r.h.openAsk(ctx, AskRequest{FromPeer: string(alpha.PeerID), ToPeer: string(gamma.PeerID), Text: "and you?"})
+	rec := httptest.NewRecorder()
+	writeRouteError(rec, err)
+	if rec.Code != http.StatusTooManyRequests || !strings.Contains(rec.Body.String(), `"inbox_full"`) {
+		t.Fatalf("ask to a full queue answered %d %s", rec.Code, rec.Body.String())
+	}
+	if now := r.asks.OpenCount(); now != open {
+		t.Fatalf("%d asks open after the refusal, want %d", now, open)
+	}
+}
+
 func TestConcurrentRepliesReachAskerOnce(t *testing.T) {
 	alpha, beta, gamma := alphaPeer(), betaPeer(), gammaPeer()
 	r := newDelegateRig(t, alpha, beta, gamma)

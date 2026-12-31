@@ -176,8 +176,9 @@ func (d *PeerDelivery) WithQueuedHook(queued func(proto.PeerID)) *PeerDelivery {
 // enqueue stores a delivery for target. An ACP peer's queue is its only
 // inbox (#1433), so it keeps the inbox's policy whether or not its process
 // runs: a disabled setting means the inbox default, and at the cap the
-// delivery is refused, never an accepted one dropped. A write that fails for
-// any other reason is ErrQueueUnavailable; nil with no error is a queue that
+// delivery is refused, never an accepted one dropped. A full queue is the
+// refusal IsInboxFull reports, for any peer. A write that fails for any other
+// reason is ErrQueueUnavailable; nil with no error is a queue that
 // is disabled.
 func (d *PeerDelivery) enqueue(ctx context.Context, row state.QueuedDelivery, target *proto.Peer) (*state.QueuedDelivery, error) {
 	unavailable := func(err error) error {
@@ -185,6 +186,10 @@ func (d *PeerDelivery) enqueue(ctx context.Context, row state.QueuedDelivery, ta
 	}
 	if !IsACPPeer(target) {
 		queued, err := d.store.EnqueueDelivery(ctx, row, d.queueTTLSeconds, d.queueMax, time.Time{})
+		if errors.Is(err, state.ErrInboxFull) {
+			// Every slot is held for a replay in flight (#1470).
+			return nil, errInboxFull()
+		}
 		if err != nil {
 			return nil, unavailable(err)
 		}
@@ -198,7 +203,7 @@ func (d *PeerDelivery) enqueue(ctx context.Context, row state.QueuedDelivery, ta
 		if d.queued != nil {
 			d.queued(target.PeerID)
 		}
-		return nil, errACPInboxFull()
+		return nil, errInboxFull()
 	}
 	if err != nil {
 		return nil, unavailable(err)

@@ -623,6 +623,35 @@ func TestWaitingAskFailsLoudWithoutAQueue(t *testing.T) {
 	}
 }
 
+// A queue with no room (every slot held for a replay, #1470) is a full inbox
+// for any peer, not a store that failed (#1636).
+func TestAFullQueueIsReportedAsFullForEveryPeer(t *testing.T) {
+	full := func() *fakeQueue { return &fakeQueue{enqueueErr: state.ErrInboxFull} }
+	ctx := context.Background()
+	check := func(t *testing.T, err error) {
+		t.Helper()
+		if !IsInboxFull(err) || errors.Is(err, ErrQueueUnavailable) {
+			t.Fatalf("err = %v, want a full inbox", err)
+		}
+	}
+	t.Run("busy", func(t *testing.T) {
+		f := &fakeTransport{ackFrame: map[string]any{"status": "injected"}}
+		d := NewPeerDelivery(&fakeRegistry{peers: []*proto.Peer{peerWith("repow-default-bbbb", "beta", "default", proto.StatusBusy)}}, newRouterWithFake(f), f, NewAskTracker(0), full())
+		_, err := d.Notify(ctx, NotifyParams{FromPeer: "alpha", ToPeer: "beta", Text: "later"})
+		check(t, err)
+		_, err = d.DeliverAsk(ctx, DeliverAskParams{FromPeer: "alpha", ToPeer: "beta", Text: "q", CorrelationID: "cid-1"})
+		check(t, err)
+	})
+	t.Run("unreachable", func(t *testing.T) {
+		f := &fakeTransport{ackErr: ErrNotConnected}
+		d := NewPeerDelivery(&fakeRegistry{peers: []*proto.Peer{peerWith("repow-default-bbbb", "beta", "default", proto.StatusOnline)}}, newRouterWithFake(f), f, NewAskTracker(0), full())
+		_, err := d.Notify(ctx, NotifyParams{FromPeer: "alpha", ToPeer: "beta", Text: "later"})
+		check(t, err)
+		_, err = d.DeliverAsk(ctx, DeliverAskParams{FromPeer: "alpha", ToPeer: "beta", Text: "q", CorrelationID: "cid-2", DeferUnreachable: true})
+		check(t, err)
+	})
+}
+
 // An ask whose live frame may have reached its recipient, and is then queued
 // because the recipient is unreachable, is queued under that frame's own
 // delivery_id: a receiver that took the live copy skips the replay (#1366).
