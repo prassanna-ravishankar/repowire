@@ -36,9 +36,11 @@ func fakeRexBin(t *testing.T) fakeRex {
 d="` + dir + `"
 echo "$*" >> "$d/calls.log"
 # writes: rex accepts the block write; with takes, the placeholder runs the
-# script, whose first act is removing itself.
+# script, whose first act is removing itself; with write-fails, the call
+# errors after that.
 case "$*" in *" write "*) [ -e "$d/writes" ] || { echo "Error: unexpected call: $*" >&2; exit 2; }
-  if [ -e "$d/takes" ]; then for last; do :; done; f=$(printf %s "$last" | sed -E 's/.*"data":"([^"\\]*).*/\1/'); rm -f "$f"; fi; exit 0;; esac
+  if [ -e "$d/takes" ]; then for last; do :; done; f=$(printf %s "$last" | sed -E 's/.*"data":"([^"\\]*).*/\1/'); rm -f "$f"; fi
+  [ -e "$d/write-fails" ] && { echo "Error: request timed out" >&2; exit 1; }; exit 0;; esac
 # default-empty: the daemon's own (default) server has no blocks; a server
 # named with -S answers as configured.
 case "$*" in *" -S "*) ;; *) [ -e "$d/default-empty" ] && { case "$*" in *inspect*) echo 'Error: session target "block:x" not found: no open block has ID "block:x"' >&2; exit 1;; esac; };; esac
@@ -889,6 +891,52 @@ func TestARexLaunchWaitsForThePlaceholderToTakeIt(t *testing.T) {
 	}
 	if hints := readHintQueue(hintPath(path, string(proto.AgentCodex))); len(hints) != 1 || hints[0]["pane_id"] != block {
 		t.Fatalf("a taken launch left hints %v", hints)
+	}
+}
+
+// A write call that errors says nothing about whether rex delivered the
+// input: the launch counts when the placeholder took the script, keeps its
+// hint, and otherwise is taken back (#1621).
+func TestARexWriteThatErrorsAfterDeliveryIsALaunch(t *testing.T) {
+	t.Setenv("REPOWIRE_CACHE_DIR", t.TempDir())
+	t.Setenv("TMPDIR", t.TempDir())
+	const block = "block:01a27fb9-8a0b-7afc-9340-08e7336abbac"
+	rex := fakeRexBin(t)
+	rex.set(t, rex.who, `{"endpoint":"unix:///run/rex/server.sock","started_at":"2026-12-17T03:00:00Z"}`)
+	rex.set(t, filepath.Join(rex.dir, "writes"), "1")
+	rex.set(t, filepath.Join(rex.dir, "write-fails"), "1")
+	now, err := rexcmd.Started("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := t.TempDir()
+	hints := func() []map[string]any { return readHintQueue(hintPath(path, string(proto.AgentCodex))) }
+	launch := func() (SpawnResult, error) {
+		return NewRexContainer().Launch(SpawnConfig{Path: path, Circle: "c", Backend: proto.AgentCodex, Command: "codex", Reserved: &PanePlacement{PaneID: block, Epoch: now}})
+	}
+
+	_, err = launch()
+	scripts, _ := filepath.Glob(filepath.Join(os.Getenv("TMPDIR"), "repowire-rex-launch-*.sh"))
+	if err == nil || !strings.Contains(err.Error(), "timed out") || !strings.Contains(err.Error(), "nothing was started") || errors.Is(err, ErrLaunchMayStart) || len(hints()) != 0 || len(scripts) != 0 {
+		t.Fatalf("undelivered: launch %v left hints %v, scripts %v", err, hints(), scripts)
+	}
+
+	rex.set(t, filepath.Join(rex.dir, "takes"), "1")
+	out, err := launch()
+	if err != nil || out.PaneID != block || len(hints()) != 1 || hints()[0]["pane_id"] != block {
+		t.Fatalf("delivered: launch %+v, %v left hints %v, want the block launched with its hint", out, err, hints())
+	}
+}
+
+// A script that cannot be taken back can still run: the error says so.
+func TestALaunchScriptThatCannotBeWithdrawnMayStillStart(t *testing.T) {
+	path := t.TempDir() // a directory that is not empty stands in for a script os.Remove refuses
+	if err := os.WriteFile(filepath.Join(path, "x"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cause := errors.New("request timed out")
+	if err := withdrawLaunch(path, "block:x", cause); !errors.Is(err, ErrLaunchMayStart) || !errors.Is(err, cause) || strings.Contains(err.Error(), "nothing was started") {
+		t.Fatalf("withdrawLaunch = %v", err)
 	}
 }
 
