@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1321,5 +1322,106 @@ func TestRegisterKeepsARexBlockItsServerDidNotAnswerFor(t *testing.T) {
 	}
 	if len(bodies) != 2 || bodies[1]["pane_id"] != block || bodies[1]["tmux_socket"] != server {
 		t.Fatalf("registrations = %#v, want the retry in the same block on its server", bodies)
+	}
+}
+
+func TestProcessTreeHasCodexMatchesTheProgramOnly(t *testing.T) {
+	for _, tc := range []struct {
+		name, command string
+		want          bool
+	}{
+		{"native binary", "/opt/homebrew/bin/codex --yolo", true},
+		{"started by name", "codex", true},
+		{"npm install", "node /usr/local/bin/codex resume", true},
+		{"npm script with node flags", "/usr/bin/node --no-warnings /lib/node_modules/@openai/codex/bin/codex.js", true},
+		{"release binary on macOS", "/opt/bin/codex-aarch64-apple-darwin --yolo", true},
+		{"release binary on Linux", "codex-x86_64-unknown-linux-musl", true},
+		{"codex's own helper", "/opt/bin/codex-code-mode-host --listen grpc+stdio://", false},
+		{"a file named after codex", "vim /work/codex-notes.md", false},
+		{"test binary", "/tmp/go-build1/b001/codexbridge.test -test.timeout=10m", false},
+		{"go test", "go test ./codexbridge", false},
+		{"editor", "vim daemon-go/codexbridge/bridge.go", false},
+		{"editor on the binary's path", "less /usr/local/bin/codex", false},
+		{"npm script after a preload", "node --require /work/hook.js /usr/local/bin/codex", true},
+		{"a preload named codex", "node --require /work/codex.js server.js", false},
+		{"a short preload named codex", "node -r /work/codex.js server.js", false},
+		{"an imported module named codex", "node --import /work/codex.js server.js", false},
+		{"a title of codex", "node --title codex server.js", false},
+		{"code given to node", "node -e run() /usr/local/bin/codex", false},
+		{"code given to node with =", "node --eval=run() codex", false},
+		{"code for node to print with =", "node --print=run() codex", false},
+		{"another node script", "node /src/server.js /usr/local/bin/codex", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			output := "100 1 -zsh\n101 100 " + tc.command + "\n200 1 /usr/local/bin/codex\n"
+			if got := processTreeHasCodex(output, 100); got != tc.want {
+				t.Fatalf("processTreeHasCodex(%q) = %v, want %v", tc.command, got, tc.want)
+			}
+		})
+	}
+}
+
+// ps prints a path with a space as it prints two arguments: the file that
+// exists tells them apart.
+func TestProcessTreeHasCodexUnderAPathWithASpace(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "CLI Tools")
+	file := func(name string) string {
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, nil, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	codex, node, vim := file("codex"), file("node"), file("vim")
+	script, server := file("lib/codex.js"), file("lib/server.js")
+	for _, path := range []string{script, server, file("With")} {
+		if err := os.Chmod(path, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	spaced := file("With Space/codex")
+	app := file("ChatGPT.app/Codex Framework.framework/Codex (Renderer)")
+	for name, tc := range map[string]struct {
+		command string
+		want    bool
+	}{
+		"codex":                                 {codex + " resume work", true},
+		"codex no longer on disk":               {"/Applications/CLI Tools/codex --yolo", true},
+		"node and its script":                   {node + " " + codex + " resume", true},
+		"node's script alone":                   {"node " + codex, true},
+		"codex beside a plain file":             {spaced + " resume", true},
+		"a script that is not executable":       {"node " + script + " resume", true},
+		"another script, relative argument":     {"node " + server + " work/codex", false},
+		"an editor with a relative argument":    {vim + " work/codex", false},
+		"an editor with an absolute argument":   {vim + " " + codex, false},
+		"a directory whose name starts with it": {app + " --type=renderer", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := processTreeHasCodex("100 1 "+tc.command+"\n", 100); got != tc.want {
+				t.Fatalf("processTreeHasCodex(%q) = %v, want %v", tc.command, got, tc.want)
+			}
+		})
+	}
+}
+
+// The scan of a long command line costs no more than that of the longest path
+// it could start with.
+func TestRunsCodexCostDoesNotGrowWithThePrompt(t *testing.T) {
+	prompt := strings.Fields(strings.Repeat("word ", 50_000))
+	for _, program := range []string{"/gone/CLI Tools/codex", "/gone/CLI Tools/other", "node /gone/CLI Tools/codex"} {
+		command := append(strings.Fields(program), prompt...)
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		got := runsCodex(command)
+		runtime.ReadMemStats(&after)
+		if want := strings.HasSuffix(program, "codex"); got != want {
+			t.Errorf("%s: runsCodex = %v, want %v", program, got, want)
+		}
+		if used := after.TotalAlloc - before.TotalAlloc; used > 2<<20 {
+			t.Errorf("%s: allocated %d KiB", program, used>>10)
+		}
 	}
 }

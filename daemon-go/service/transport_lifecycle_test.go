@@ -286,6 +286,65 @@ func TestAFrameWrittenWhoseSocketEndsUnansweredIsAReceiptLost(t *testing.T) {
 	}
 }
 
+// A caller that gives up once its frame was written leaves the outcome
+// unknown too; one that gives up before that sent nothing. Neither is a lost
+// connection, which a caller would queue on.
+func TestACallerGivingUpAfterItsFrameWasWrittenLosesTheReceipt(t *testing.T) {
+	for name, written := range map[string]bool{"after the write": true, "before the write": false} {
+		t.Run(name, func(t *testing.T) {
+			tr := NewWebSocketTransport()
+			id := proto.PeerID("peer-a")
+			p := connectAckPeerReady(t, tr, id, false, !written) // never acks, or is never ready
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			got := make(chan error, 1)
+			go func() {
+				_, err := tr.SendAndWaitDeliveryAck(ctx, id, map[string]any{"type": "notify", "delivery_id": "d-gone", "text": "hi"}, 5*time.Second)
+				got <- err
+			}()
+			if written {
+				p.next(t) // it was taken
+			} else {
+				time.Sleep(50 * time.Millisecond)
+			}
+			cancel()
+			err := <-got
+			if !errors.Is(err, context.Canceled) || errors.Is(err, ErrNotConnected) || errors.Is(err, ErrReceiptLost) != written {
+				t.Fatalf("err = %v, want canceled, receipt lost %v", err, written)
+			}
+		})
+	}
+}
+
+// A frame its first socket took unanswered may have landed, however the
+// re-send on the replacement then fails: the receipt is still lost, beside
+// the replacement's own error.
+func TestAFailedReSendKeepsTheFirstSocketsLostReceipt(t *testing.T) {
+	prev := writeTimeout
+	writeTimeout = 400 * time.Millisecond
+	t.Cleanup(func() { writeTimeout = prev })
+	tr := NewWebSocketTransport()
+	id := proto.PeerID("peer-a")
+	first := connectUnreadPeer(t, tr, id)
+	got := make(chan error, 1)
+	go func() {
+		_, err := tr.SendAndWaitDeliveryAck(context.Background(), id, map[string]any{"type": "notify", "delivery_id": "d-twice", "text": strings.Repeat("a", 12<<20)}, 3*time.Second)
+		got <- err
+	}()
+	if _, _, err := readWithin(first, 3*time.Second); err != nil { // taken, never acked
+		t.Fatal(err)
+	}
+	connectUnreadPeer(t, tr, id) // never reads: the re-send's write times out
+	select {
+	case err := <-got:
+		if !errors.Is(err, ErrTransportUnavailable) || !errors.Is(err, ErrReceiptLost) {
+			t.Fatalf("err = %v, want the write's failure and a lost receipt", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the send never returned")
+	}
+}
+
 // TestAPongAnswersOnlyThePingsOnItsOwnSocket: a pong from a socket a
 // reconnect replaced (still closing) does not answer a ping sent on the
 // replacement, and a ping on a socket that ends stops waiting.

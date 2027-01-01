@@ -427,7 +427,7 @@ func (d *PeerDelivery) Notify(ctx context.Context, params NotifyParams) (_ Notif
 		Surface: d.humanSurface(from, params.FromPeer, params.Surface),
 	})
 	defer func() {
-		// A receipt lost with its socket may have landed: a pull nudge in
+		// A message whose receipt was lost may have landed: a pull nudge in
 		// the agent's context still needs its message to read.
 		if err != nil && !errors.Is(err, ErrReceiptLost) {
 			d.messages.Discard(ctx, msg)
@@ -597,7 +597,7 @@ func (d *PeerDelivery) queueAsk(ctx context.Context, params DeliverAskParams, de
 		Metadata:          messageMetadata(msg, pull, false),
 	}, target)
 	if err != nil {
-		return err
+		return fmt.Errorf("ask %s: %w", cid, err)
 	}
 	if queued == nil {
 		return ErrQueueUnavailable // queue disabled (cap or ttl <= 0): nothing durable was written
@@ -649,6 +649,9 @@ func (d *PeerDelivery) queueNotify(
 		Metadata:          messageMetadata(msg, pull, params.Brief),
 	}, target)
 	if err != nil {
+		if errors.Is(transportErr, ErrReceiptLost) {
+			err = fmt.Errorf("%w: %w", ErrReceiptLost, err) // not queued, but it may have landed
+		}
 		return NotifyResult{}, err
 	}
 	if queued == nil {
