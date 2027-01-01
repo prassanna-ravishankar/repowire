@@ -725,6 +725,14 @@ func TestAgyAskManyChildIsDeferredAndAFullInboxIs429(t *testing.T) {
 	if rec.Code != http.StatusTooManyRequests {
 		t.Fatalf("full inbox answered %d %s", rec.Code, rec.Body.String())
 	}
+	// An ask too, and it does not stay open (#1636).
+	open := s.h.ask.asks.OpenCount()
+	_, err = s.h.openAsk(ctx, AskRequest{FromPeer: "orchestrator", ToPeer: string(id), Text: "and you?", BypassCircle: true})
+	rec = httptest.NewRecorder()
+	writeRouteError(rec, err)
+	if rec.Code != http.StatusTooManyRequests || !strings.Contains(rec.Body.String(), `"inbox_full"`) || s.h.ask.asks.OpenCount() != open {
+		t.Fatalf("ask to a full inbox answered %d %s, %d open, want 429 and %d", rec.Code, rec.Body.String(), s.h.ask.asks.OpenCount(), open)
+	}
 }
 
 // A send expecting replies from several recipients reports an agy child

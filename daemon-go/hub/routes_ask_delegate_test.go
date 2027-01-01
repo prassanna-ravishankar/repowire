@@ -3,6 +3,7 @@ package hub
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/repowire/repowire/daemon-go/config"
 	"github.com/repowire/repowire/daemon-go/internal/statetest"
 	"github.com/repowire/repowire/daemon-go/proto"
 	"github.com/repowire/repowire/daemon-go/service"
@@ -25,6 +27,11 @@ type recordingTransport struct {
 	mu      sync.Mutex
 	frames  map[proto.PeerID][]map[string]any
 	offline map[proto.PeerID]bool
+	// unheard peers take each frame, and its sender gets this error instead of
+	// their receipt.
+	unheard map[proto.PeerID]error
+	// onUnheard is what such a peer, or the sender, does in between.
+	onUnheard func(frame map[string]any)
 	// slow holds each send this long, widening race windows in tests.
 	slow time.Duration
 }
@@ -54,6 +61,13 @@ func (r *recordingTransport) SendAndWaitDeliveryAck(_ context.Context, id proto.
 	r.mu.Unlock()
 	time.Sleep(slow)
 	if err := r.record(id, v); err != nil {
+		return nil, err
+	}
+	if err := r.unheard[id]; err != nil {
+		if r.onUnheard != nil {
+			frame, _ := v.(map[string]any)
+			r.onUnheard(frame)
+		}
 		return nil, err
 	}
 	return map[string]any{"status": "accepted"}, nil
@@ -283,7 +297,7 @@ func TestDelegateToOfflinePeerLeavesAskWithDelegator(t *testing.T) {
 	r.wire.mu.Unlock()
 
 	status, out := r.delegate(t, cid, beta, gamma, "")
-	if status != http.StatusServiceUnavailable || !strings.Contains(fmt.Sprint(out["detail"]), "stays with you") {
+	if status != http.StatusServiceUnavailable || !strings.Contains(fmt.Sprint(out["detail"]), "stays with @beta") {
 		t.Fatalf("delegate to offline peer: %d %v", status, out)
 	}
 	ask, _ := r.asks.Get(cid)
@@ -324,6 +338,188 @@ func TestDelegateToBusyPeerDefersToItsQueue(t *testing.T) {
 	queued, err := r.store.DrainDeliveries(context.Background(), string(gamma.PeerID), 10, time.Time{})
 	if err != nil || len(queued) != 1 || queued[0].CorrelationID == nil || *queued[0].CorrelationID != cid {
 		t.Fatalf("gamma's queue = %+v (%v)", queued, err)
+	}
+}
+
+// A delegation or an ask to a peer whose queue has no room answers 429; a
+// delegated ask stays with the delegator (#1636).
+func TestDelegateOrAskToAFullQueueIs429(t *testing.T) {
+	alpha, beta, gamma := alphaPeer(), betaPeer(), inPane(gammaPeer())
+	gamma.Status = proto.StatusBusy
+	r := newDelegateRig(t, alpha, beta, gamma)
+	r.h.ask.delivery.WithQueueConfig(3600, 1)
+	ctx := context.Background()
+	held, err := r.store.EnqueueDelivery(ctx, state.QueuedDelivery{PeerID: string(gamma.PeerID), Kind: state.DeliveryNotify, FromPeerName: "alpha", ToPeerName: "gamma", Text: "first"}, 3600, 1, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := r.store.HoldDelivery(ctx, held.DeliveryID, "replay", time.Time{}); err != nil || !ok {
+		t.Fatalf("hold: %v %v", ok, err)
+	}
+	cid := r.ask(t, alpha, beta, "review?")
+	status, out := r.delegate(t, cid, beta, gamma, "")
+	if status != http.StatusTooManyRequests || !strings.Contains(fmt.Sprint(out), "inbox_full") {
+		t.Fatalf("delegate to a full queue: %d %v", status, out)
+	}
+	if a, ok := r.asks.Get(cid); !ok || a.ToPeerID != beta.PeerID {
+		t.Fatalf("the ask left its holder: %+v", a)
+	}
+	// Moved by the operator, who never held it, the answer names who does.
+	_, err = r.h.reassignAsk(ctx, cid, "gamma", "beta is busy")
+	moved := httptest.NewRecorder()
+	writeRouteError(moved, err)
+	if moved.Code != http.StatusTooManyRequests || !strings.Contains(moved.Body.String(), "stays with @beta") {
+		t.Fatalf("reassign to a full queue answered %d %s", moved.Code, moved.Body.String())
+	}
+	// An ask sent straight to it gets the same answer, and does not stay open.
+	open := r.asks.OpenCount()
+	_, err = r.h.openAsk(ctx, AskRequest{FromPeer: string(alpha.PeerID), ToPeer: string(gamma.PeerID), Text: "and you?"})
+	rec := httptest.NewRecorder()
+	writeRouteError(rec, err)
+	if rec.Code != http.StatusTooManyRequests || !strings.Contains(rec.Body.String(), `"inbox_full"`) {
+		t.Fatalf("ask to a full queue answered %d %s", rec.Code, rec.Body.String())
+	}
+	if now := r.asks.OpenCount(); now != open {
+		t.Fatalf("%d asks open after the refusal, want %d", now, open)
+	}
+}
+
+// A send whose receipt was lost may have been delivered: sent again, the work
+// could run twice. So it is never answered as a refusal or with advice to
+// retry, whatever error the receipt was lost with and whatever the queue then
+// does with a copy; and the ledger does not call it undelivered (#1637 review).
+func TestALostReceiptIsNeverAnsweredAsARefusal(t *testing.T) {
+	human := &proto.Peer{PeerID: "repow-h", DisplayName: "prass", Role: proto.RoleHuman, Status: proto.StatusOnline}
+	alpha, gamma := alphaPeer(), gammaPeer()
+	ctx := context.Background()
+	post := func(err error) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		writeRouteError(rec, err)
+		return rec
+	}
+	// The ask's own outcome: its receipt was lost, in place of a failed stage.
+	askTraced := func(t *testing.T, r *delegateRig) {
+		t.Helper()
+		if !r.traces.has("websocket_sent") || r.traces.has("no_connection") || r.traces.has("queue_failed") || r.traces.has("route_failed") || r.traces.has("injection_failed") {
+			t.Errorf("trace stages %v, want websocket_sent and no failed delivery", r.traces.stages)
+		}
+	}
+	sends := map[string]func(*testing.T, *delegateRig) *httptest.ResponseRecorder{
+		"the human's ask": func(t *testing.T, r *delegateRig) *httptest.ResponseRecorder {
+			_, err := r.h.openAsk(ctx, AskRequest{FromPeer: string(human.PeerID), ToPeer: string(gamma.PeerID), Text: "do it"})
+			askTraced(t, r)
+			return post(err)
+		},
+		"an agent's ask": func(t *testing.T, r *delegateRig) *httptest.ResponseRecorder {
+			_, err := r.h.openAsk(ctx, AskRequest{FromPeer: string(alpha.PeerID), ToPeer: string(gamma.PeerID), Text: "do it"})
+			askTraced(t, r)
+			return post(err)
+		},
+		"the human's hand-off": func(t *testing.T, r *delegateRig) *httptest.ResponseRecorder {
+			asked, err := r.h.openAsk(ctx, AskRequest{FromPeer: string(alpha.PeerID), ToPeer: string(human.PeerID), Text: "who can?"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			from := string(human.PeerID)
+			_, err = r.h.delegateAsk(ctx, asked.CorrelationID, DelegateRequest{ToPeer: string(gamma.PeerID), FromPeer: &from})
+			rec := post(err)
+			if !strings.Contains(rec.Body.String(), "stays with @prass") {
+				t.Errorf("answered %s, want its holder named", rec.Body.String())
+			}
+			return rec
+		},
+		"a notify": func(t *testing.T, r *delegateRig) *httptest.ResponseRecorder {
+			rec := httptest.NewRecorder()
+			NewMessagingRoutes(r.h.ask.delivery, noopRepairer{}, r.traces).handleNotify(rec, httptest.NewRequest(http.MethodPost, "/notify", strings.NewReader(`{"from_peer":"alpha","to_peer":"gamma","text":"do it"}`)))
+			askTraced(t, r)
+			return rec
+		},
+	}
+	for with, lostWith := range map[string]error{
+		"its connection":                service.ErrNotConnected,
+		"a failed re-send":              service.ErrTransportUnavailable,
+		"a caller that hung up":         context.Canceled,
+		"a caller that ran out of time": context.DeadlineExceeded,
+	} {
+		for then, queue := range map[string]*fakeQueue{
+			"queue off":   {enqueueNil: true},
+			"queue full":  {enqueueErr: state.ErrInboxFull},
+			"queue fails": {enqueueErr: errors.New("disk I/O error")},
+		} {
+			for what, send := range sends {
+				t.Run(what+"/"+with+"/"+then, func(t *testing.T) {
+					r := newDelegateRig(t, human, alpha, gamma)
+					inbox := service.NewInbox(r.store, inboxRegistry{r.reg.fakeRegistry}, r.wire, r.asks, config.HumanConfig{})
+					t.Cleanup(inbox.Close)
+					inbox.SetHuman(human.PeerID, human.DisplayName)
+					r.h.WithInbox(inbox)
+					r.h.ask.delivery = service.NewPeerDelivery(r.reg, service.NewMessageRouter(r.wire, nil), r.wire, r.asks, queue).WithMessages(r.messages).WithInbox(inbox)
+					r.wire.unheard = map[proto.PeerID]error{gamma.PeerID: fmt.Errorf("%w: %w", service.ErrReceiptLost, lostWith)}
+
+					rec := send(t, r)
+					if got := len(r.wire.received(gamma.PeerID)); got != 1 {
+						t.Fatalf("gamma got %d frames, want one", got)
+					}
+					body := rec.Body.String()
+					if rec.Code != http.StatusServiceUnavailable || !strings.Contains(body, "may have been delivered. Do not resend it.") || strings.Contains(strings.ToLower(body), "retry") || strings.Contains(body, "inbox_full") || strings.Contains(body, "injection_failed") {
+						t.Fatalf("answered %d %s, want 503 saying it may have been delivered", rec.Code, body)
+					}
+				})
+			}
+		}
+	}
+}
+
+// An ask answered before its receipt arrives has ended: the caller hanging up
+// then, which loses the receipt, adds no second ending to its ledger.
+func TestALostReceiptDoesNotReopenAnAnsweredAsk(t *testing.T) {
+	alpha, gamma := alphaPeer(), gammaPeer()
+	r := newDelegateRig(t, alpha, gamma)
+	ctx, hangUp := context.WithCancel(context.Background())
+	defer hangUp()
+	r.wire.unheard = map[proto.PeerID]error{gamma.PeerID: fmt.Errorf("%w: %w", service.ErrReceiptLost, context.Canceled)}
+	r.wire.onUnheard = func(frame map[string]any) {
+		if status, out := r.ack(t, frame["correlation_id"].(string), gamma, "done"); status != http.StatusOK {
+			t.Errorf("ack: %d %v", status, out)
+		}
+		hangUp()
+	}
+	_, err := r.h.openAsk(ctx, AskRequest{FromPeer: string(alpha.PeerID), ToPeer: string(gamma.PeerID), Text: "do it"})
+	rec := httptest.NewRecorder()
+	writeRouteError(rec, err)
+	if !strings.Contains(rec.Body.String(), "Do not resend it.") {
+		t.Errorf("answered %d %s", rec.Code, rec.Body.String())
+	}
+	if got := frameTexts(r.wire.received(alpha.PeerID)); len(got) != 1 || !strings.Contains(got[0], "done") {
+		t.Fatalf("alpha received %q, want gamma's answer", got)
+	}
+	ended := 0
+	for _, stage := range r.traces.stages {
+		if stage == "closed" {
+			ended++
+		}
+	}
+	if ended != 1 || r.traces.has("websocket_sent") {
+		t.Fatalf("trace stages %v, want the answer's ending alone", r.traces.stages)
+	}
+}
+
+// A hand-off whose receipt was lost, of an ask that closed before it could be
+// undone: it may still have been delivered, and nobody holds it any more.
+func TestALostHandOffOfAClosedAskStillWarns(t *testing.T) {
+	alpha, beta, gamma := alphaPeer(), betaPeer(), gammaPeer()
+	r := newDelegateRig(t, alpha, beta, gamma)
+	cid := r.ask(t, alpha, beta, "review?")
+	r.wire.unheard = map[proto.PeerID]error{gamma.PeerID: fmt.Errorf("%w: %w", service.ErrNotConnected, service.ErrReceiptLost)}
+	r.wire.onUnheard = func(map[string]any) { // as when gamma stops taking input
+		if _, ok := r.asks.Close(context.Background(), cid, "peer_not_addressable"); !ok {
+			t.Error("the ask did not close")
+		}
+	}
+	status, out := r.delegate(t, cid, beta, gamma, "")
+	detail := fmt.Sprint(out["detail"])
+	if status != http.StatusGone || !strings.Contains(detail, "may have been delivered. Do not resend it.") || !strings.Contains(detail, "closed meanwhile") || strings.Contains(detail, "stays with") {
+		t.Fatalf("hand-off answered %d %v", status, out)
 	}
 }
 

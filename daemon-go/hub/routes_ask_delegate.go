@@ -192,6 +192,10 @@ func (h *Hub) deliverHop(ctx context.Context, before, moved *service.Ask, hop se
 		if !h.ask.asks.UndoDelegation(ctx, cid, hop) {
 			// Only a path that does not claim (eviction, a demotion closing
 			// the target's asks) can get here: the ask is no longer open.
+			if errors.Is(err, service.ErrReceiptLost) {
+				return service.AskResult{}, routeErr(http.StatusGone, fmt.Sprintf(
+					"%s Ask %s was closed meanwhile.", receiptLostHint(string(hop.ToName)), cid))
+			}
 			return service.AskResult{}, routeErr(http.StatusGone, fmt.Sprintf(
 				"Delivery to %s failed (%s) and ask %s was closed meanwhile.", hop.ToName, err, cid))
 		}
@@ -287,17 +291,28 @@ func delegateErr(cid string, ask *service.Ask, err error) error {
 }
 
 // delegateDeliveryErr reports a delivery that failed after the hop was undone:
-// the ask is back with the delegator.
+// the ask is back with its holder, who is not always the one told (an operator
+// reassigns an ask another peer holds).
 func delegateDeliveryErr(cid string, hop service.Delegation, err error) error {
+	stays := fmt.Sprintf("the ask stays with @%s", hop.FromName)
+	if errors.Is(err, service.ErrReceiptLost) {
+		return routeErr(http.StatusServiceUnavailable, fmt.Sprintf("%s The ask stays with @%s.", receiptLostHint(string(hop.ToName)), hop.FromName))
+	}
+	if service.IsInboxFull(err) {
+		return routeErr(http.StatusTooManyRequests, map[string]any{
+			"error": "inbox_full", "correlation_id": cid,
+			"hint": fmt.Sprintf("The inbox of %s is full; %s. Retry later.", hop.ToName, stays),
+		})
+	}
 	if di, ok := service.AsDeliveryInjection(err); ok {
 		return routeErr(http.StatusServiceUnavailable, map[string]any{
 			"error": "injection_failed", "correlation_id": cid,
-			"hint": fmt.Sprintf("Delivery to %s failed (%s); the ask stays with you.", hop.ToName, di.Error()),
+			"hint": fmt.Sprintf("Delivery to %s failed (%s); %s.", hop.ToName, di.Error(), stays),
 		})
 	}
 	if errors.Is(err, service.ErrNotConnected) || errors.Is(err, service.ErrTransportUnavailable) {
 		return routeErr(http.StatusServiceUnavailable, fmt.Sprintf(
-			"Peer %s has no live connection. The ask stays with you.", hop.ToName))
+			"Peer %s has no live connection. The ask stays with @%s.", hop.ToName, hop.FromName))
 	}
-	return routeErr(http.StatusNotFound, err.Error()+"; the ask stays with you")
+	return routeErr(http.StatusNotFound, err.Error()+"; "+stays)
 }

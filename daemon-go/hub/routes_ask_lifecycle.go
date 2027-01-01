@@ -758,6 +758,30 @@ func (h *Hub) openAsk(ctx context.Context, req AskRequest) (AskResponse, error) 
 		DeferUnreachable: fromHuman,
 	})
 	if err != nil {
+		if errors.Is(err, service.ErrReceiptLost) {
+			// First, whatever else went wrong with it: it may have been
+			// delivered, so neither the answer nor the ledger calls it refused.
+			// Recorded even if it was the caller hanging up that lost it.
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), auditWriteTimeout)
+			defer cancel()
+			if _, closed := h.ask.asks.Close(ctx, cid, "send_failed"); closed { // not already answered
+				h.traceAsk(ctx, cid, "websocket_sent", "", tracked, receiptLostDetail())
+				h.traceSendFailed(ctx, tracked, "")
+			}
+			return AskResponse{}, routeErr(http.StatusServiceUnavailable, receiptLostHint(addressed))
+		}
+		if service.IsInboxFull(err) {
+			// Backpressure, as writeNotifyError answers it: no session refused
+			// the ask, and nothing was queued. The sender can retry.
+			h.traceAsk(ctx, cid, "queue_failed", "fail", tracked, map[string]any{"error": err.Error()})
+			_, _ = h.ask.asks.Close(ctx, cid, "send_failed")
+			h.traceSendFailed(ctx, tracked, "")
+			return AskResponse{}, routeErr(http.StatusTooManyRequests, map[string]any{
+				"error":          "inbox_full",
+				"hint":           fmt.Sprintf("The inbox of %s is full; nothing was queued. Retry later.", addressed),
+				"correlation_id": cid,
+			})
+		}
 		if di, ok := service.AsDeliveryInjection(err); ok {
 			// Fail loud: hook reached, pane rejected. Record injection_failed and
 			// 503; the socket is alive so the peer is NOT marked unreachable.
