@@ -1763,7 +1763,7 @@ func sameDir(a, b string) bool {
 
 func processTreeHasCodex(output string, root int) bool {
 	children := map[int][]int{}
-	commands := map[int]string{}
+	commands := map[int][]string{}
 	for _, line := range strings.Split(output, "\n") {
 		fields := strings.Fields(line)
 		if len(fields) < 3 {
@@ -1775,19 +1775,98 @@ func processTreeHasCodex(output string, root int) bool {
 			continue
 		}
 		children[parent] = append(children[parent], pid)
-		commands[pid] = strings.ToLower(strings.Join(fields[2:], " "))
+		commands[pid] = fields[2:]
 	}
 	queue := []int{root}
 	for len(queue) > 0 {
 		pid := queue[0]
 		queue = queue[1:]
-		if strings.Contains(commands[pid], "/codex") {
+		if runsCodex(commands[pid]) {
 			return true
 		}
 		queue = append(queue, children[pid]...)
 	}
 	return false
 }
+
+// runsCodex reports whether a command line runs Codex, either as the native
+// binary or as the npm script under node. Other arguments do not count, so an
+// editor open on a path that contains "codex" is not a match.
+func runsCodex(command []string) bool {
+	program, args := programOf(command, 0o111)
+	if program == "node" {
+		program, _ = programOf(nodeScript(args), 0)
+	}
+	return codexProgram.MatchString(program)
+}
+
+// nodeScript is node's arguments from its script on, nil when it runs none.
+func nodeScript(args []string) []string {
+	for i := 0; i < len(args); i++ {
+		switch arg := args[i]; arg {
+		case "-e", "--eval", "-p", "--print", "-pe": // code, not a script
+			return nil
+		case "-r", "--require", "--import", "--loader", "--experimental-loader",
+			"-C", "--conditions", "--env-file", "--env-file-if-exists", "--title":
+			i++ // its value is the next word
+		default:
+			if strings.HasPrefix(arg, "--eval=") || strings.HasPrefix(arg, "--print=") {
+				return nil
+			}
+			if !strings.HasPrefix(arg, "-") {
+				return args[i:]
+			}
+		}
+	}
+	return nil
+}
+
+// programOf splits a command line, as ps prints it, into the lowercase name of
+// the file it starts with and the words after it. ps does not quote, so an
+// absolute path may go on over several words: it ends where a regular file of
+// that name exists, with one of the mode bits in perm if any are given (a
+// program is executable, a script need not be). When none does (the program
+// was replaced while it runs), it ends where it names Codex, or else at the
+// first word.
+//
+// Some lines stay ambiguous and are misread: a removed or inaccessible
+// "/x/vim work/codex", and a node option's value with a space in it.
+func programOf(command []string, perm os.FileMode) (string, []string) {
+	if len(command) == 0 {
+		return "", nil
+	}
+	// ends[i] is where the candidate of i+1 words ends in text.
+	text, ends := command[0], []int{len(command[0])}
+	if filepath.IsAbs(text) {
+		for _, word := range command[1:] {
+			if strings.HasPrefix(word, "-") || filepath.IsAbs(word) || len(text)+1+len(word) > maxProgramPath {
+				break
+			}
+			text += " " + word
+			ends = append(ends, len(text))
+		}
+	}
+	name := func(i int) string { return strings.ToLower(filepath.Base(text[:ends[i]])) }
+	for i, end := range ends {
+		if info, err := os.Stat(text[:end]); err == nil && info.Mode().IsRegular() && (perm == 0 || info.Mode()&perm != 0) {
+			return name(i), command[i+1:]
+		}
+	}
+	for i := range ends {
+		if codexProgram.MatchString(name(i)) {
+			return name(i), command[i+1:]
+		}
+	}
+	return name(0), command[1:]
+}
+
+// maxProgramPath is the longest path looked for in a command line: macOS's
+// PATH_MAX. What follows the program can be a whole prompt.
+const maxProgramPath = 1024
+
+// codexProgram is a name Codex runs under: installed, as its npm script, or
+// as a release binary, which is named for its platform.
+var codexProgram = regexp.MustCompile(`^codex(\.js|-(aarch64|x86_64)-[a-z0-9_-]+)?$`)
 
 func stringValue(m map[string]any, key string) string {
 	if m == nil {
