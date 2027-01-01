@@ -316,6 +316,15 @@ func notifyErrorReason(err error) string {
 	return "other"
 }
 
+// noConnectionHint says that peer's connection failed a send. One that ended
+// before the receipt may have delivered it: sent again, it could run twice.
+func noConnectionHint(peer string, err error) string {
+	if errors.Is(err, service.ErrReceiptLost) {
+		return "Peer " + peer + " disconnected before confirming the message, which may have been delivered. Do not resend it."
+	}
+	return "Peer " + peer + " has no live connection."
+}
+
 // writeNotifyError maps a delivery error to the JSON body + status code the
 // Python route returns. CheckAccess rejections are distinguished by message
 // prefix ("Unknown peer" / "Ambiguous peer name"), matching the Python
@@ -323,6 +332,9 @@ func notifyErrorReason(err error) string {
 // (service.ErrNotConnected) becomes a 503 with a no_connection trace breadcrumb.
 func (mr *MessagingRoutes) writeNotifyError(w http.ResponseWriter, ctx context.Context, req notifyRequest, deliveryID string, err error) {
 	msg, reason := err.Error(), notifyErrorReason(err)
+	if errors.Is(err, service.ErrReceiptLost) {
+		msg = noConnectionHint(req.ToPeer, err)
+	}
 	switch reason {
 	case "inbox_full":
 		// Backpressure, not a refusal of the sender: retry later.
@@ -335,7 +347,7 @@ func (mr *MessagingRoutes) writeNotifyError(w http.ResponseWriter, ctx context.C
 			"delivered":      false,
 			"queued":         false,
 			"reason":         reason,
-			"detail":         "Peer " + req.ToPeer + " has no live connection.",
+			"detail":         noConnectionHint(req.ToPeer, err),
 			"from_peer_name": req.FromPeer,
 			"to_peer_name":   req.ToPeer,
 		})

@@ -287,23 +287,24 @@ func delegateErr(cid string, ask *service.Ask, err error) error {
 }
 
 // delegateDeliveryErr reports a delivery that failed after the hop was undone:
-// the ask is back with the delegator.
+// the ask is back with its holder, who is not always the one told (an operator
+// reassigns an ask another peer holds).
 func delegateDeliveryErr(cid string, hop service.Delegation, err error) error {
+	stays := fmt.Sprintf("the ask stays with @%s", hop.FromName)
 	if service.IsInboxFull(err) {
 		return routeErr(http.StatusTooManyRequests, map[string]any{
 			"error": "inbox_full", "correlation_id": cid,
-			"hint": fmt.Sprintf("The inbox of %s is full; the ask stays with you. Retry later.", hop.ToName),
+			"hint": fmt.Sprintf("The inbox of %s is full; %s. Retry later.", hop.ToName, stays),
 		})
 	}
 	if di, ok := service.AsDeliveryInjection(err); ok {
 		return routeErr(http.StatusServiceUnavailable, map[string]any{
 			"error": "injection_failed", "correlation_id": cid,
-			"hint": fmt.Sprintf("Delivery to %s failed (%s); the ask stays with you.", hop.ToName, di.Error()),
+			"hint": fmt.Sprintf("Delivery to %s failed (%s); %s.", hop.ToName, di.Error(), stays),
 		})
 	}
 	if errors.Is(err, service.ErrNotConnected) || errors.Is(err, service.ErrTransportUnavailable) {
-		return routeErr(http.StatusServiceUnavailable, fmt.Sprintf(
-			"Peer %s has no live connection. The ask stays with you.", hop.ToName))
+		return routeErr(http.StatusServiceUnavailable, fmt.Sprintf("%s The ask stays with @%s.", noConnectionHint(string(hop.ToName), err), hop.FromName))
 	}
-	return routeErr(http.StatusNotFound, err.Error()+"; the ask stays with you")
+	return routeErr(http.StatusNotFound, err.Error()+"; "+stays)
 }

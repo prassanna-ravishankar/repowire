@@ -650,7 +650,7 @@ func (d *PeerDelivery) queueNotify(
 	}, target)
 	if err != nil {
 		if errors.Is(transportErr, ErrReceiptLost) {
-			err = fmt.Errorf("%w: %w", ErrReceiptLost, err) // not queued, but it may have landed
+			err = fmt.Errorf("%w: %w", ErrReceiptLost, notQueued(transportErr, err)) // it may have landed
 		}
 		return NotifyResult{}, err
 	}
@@ -844,7 +844,7 @@ func (d *PeerDelivery) DeliverAsk(ctx context.Context, params DeliverAskParams) 
 				// replayed in full (text, attachments, message id) when the
 				// recipient reconnects; closing the ask drops it.
 				if qerr := d.queueAsk(ctx, params, deliveryID, from, target, msg, pull); qerr != nil {
-					return AskResult{}, fmt.Errorf("%w (%w)", err, qerr)
+					return AskResult{}, fmt.Errorf("%w (%w)", err, notQueued(err, qerr))
 				}
 				return AskResult{Transport: "deferred", MessageID: messageID(msg)}, nil
 			}
@@ -900,6 +900,17 @@ func frameFits(text string, attachments []map[string]any, recall string) error {
 // to the durable queue (no store, queue disabled, or the write failed): the
 // sender is told, never left waiting on a copy that does not exist.
 var ErrQueueUnavailable = errors.New("delivery: durable queue unavailable")
+
+// notQueued is queueErr, of a send that failed with sendErr and could then not
+// be queued. A full queue tells the sender to retry, which is right only when
+// nothing was delivered: after a lost receipt it is a queue that could not
+// take the copy, like any other.
+func notQueued(sendErr, queueErr error) error {
+	if errors.Is(sendErr, ErrReceiptLost) && IsInboxFull(queueErr) {
+		return fmt.Errorf("%w: %v", ErrQueueUnavailable, queueErr)
+	}
+	return queueErr
+}
 
 // RemindsHolder reports whether an open ask is something its holder is
 // reminded of, and owes, until it answers: a structured question. A plain
