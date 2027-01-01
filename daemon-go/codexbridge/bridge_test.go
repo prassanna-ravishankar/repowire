@@ -1348,6 +1348,8 @@ func TestProcessTreeHasCodexMatchesTheProgramOnly(t *testing.T) {
 		{"an imported module named codex", "node --import /work/codex.js server.js", false},
 		{"a title of codex", "node --title codex server.js", false},
 		{"code given to node", "node -e run() /usr/local/bin/codex", false},
+		{"code given to node with =", "node --eval=run() codex", false},
+		{"code for node to print with =", "node --print=run() codex", false},
 		{"another node script", "node /src/server.js /usr/local/bin/codex", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

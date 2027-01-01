@@ -1810,6 +1810,9 @@ func nodeScript(args []string) []string {
 			"-C", "--conditions", "--env-file", "--env-file-if-exists", "--title":
 			i++ // its value is the next word
 		default:
+			if strings.HasPrefix(arg, "--eval=") || strings.HasPrefix(arg, "--print=") {
+				return nil
+			}
 			if !strings.HasPrefix(arg, "-") {
 				return args[i:]
 			}
