@@ -1827,27 +1827,34 @@ func programOf(command []string) (string, []string) {
 	if len(command) == 0 {
 		return "", nil
 	}
-	name := func(words int) string {
-		return strings.ToLower(filepath.Base(strings.Join(command[:words], " ")))
-	}
-	end := 1
-	if filepath.IsAbs(command[0]) {
-		for end < len(command) && !strings.HasPrefix(command[end], "-") && !filepath.IsAbs(command[end]) {
-			end++
+	// ends[i] is where the candidate of i+1 words ends in text.
+	text, ends := command[0], []int{len(command[0])}
+	if filepath.IsAbs(text) {
+		for _, word := range command[1:] {
+			if strings.HasPrefix(word, "-") || filepath.IsAbs(word) || len(text)+1+len(word) > maxProgramPath {
+				break
+			}
+			text += " " + word
+			ends = append(ends, len(text))
 		}
 	}
-	for n := 1; n <= end; n++ {
-		if info, err := os.Stat(strings.Join(command[:n], " ")); err == nil && !info.IsDir() {
-			return name(n), command[n:]
+	name := func(i int) string { return strings.ToLower(filepath.Base(text[:ends[i]])) }
+	for i, end := range ends {
+		if info, err := os.Stat(text[:end]); err == nil && !info.IsDir() {
+			return name(i), command[i+1:]
 		}
 	}
-	for n := 1; n <= end; n++ {
-		if codexProgram.MatchString(name(n)) {
-			return name(n), command[n:]
+	for i := range ends {
+		if codexProgram.MatchString(name(i)) {
+			return name(i), command[i+1:]
 		}
 	}
-	return name(1), command[1:]
+	return name(0), command[1:]
 }
+
+// maxProgramPath is the longest path looked for in a command line: macOS's
+// PATH_MAX. What follows the program can be a whole prompt.
+const maxProgramPath = 1024
 
 // codexProgram is a name Codex runs under: installed, as its npm script, or
 // as a release binary, which is named for its platform.

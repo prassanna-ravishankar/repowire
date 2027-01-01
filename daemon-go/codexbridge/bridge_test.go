@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1391,5 +1392,24 @@ func TestProcessTreeHasCodexUnderAPathWithASpace(t *testing.T) {
 				t.Fatalf("processTreeHasCodex(%q) = %v, want %v", tc.command, got, tc.want)
 			}
 		})
+	}
+}
+
+// The scan of a long command line costs no more than that of the longest path
+// it could start with.
+func TestRunsCodexCostDoesNotGrowWithThePrompt(t *testing.T) {
+	prompt := strings.Fields(strings.Repeat("word ", 50_000))
+	for _, program := range []string{"/gone/CLI Tools/codex", "/gone/CLI Tools/other", "node /gone/CLI Tools/codex"} {
+		command := append(strings.Fields(program), prompt...)
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		got := runsCodex(command)
+		runtime.ReadMemStats(&after)
+		if want := strings.HasSuffix(program, "codex"); got != want {
+			t.Errorf("%s: runsCodex = %v, want %v", program, got, want)
+		}
+		if used := after.TotalAlloc - before.TotalAlloc; used > 2<<20 {
+			t.Errorf("%s: allocated %d KiB", program, used>>10)
+		}
 	}
 }
