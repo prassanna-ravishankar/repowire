@@ -1374,6 +1374,13 @@ func TestProcessTreeHasCodexUnderAPathWithASpace(t *testing.T) {
 		return path
 	}
 	codex, node, vim := file("codex"), file("node"), file("vim")
+	script, server := file("lib/codex.js"), file("lib/server.js")
+	for _, path := range []string{script, server, file("With")} {
+		if err := os.Chmod(path, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	spaced := file("With Space/codex")
 	app := file("ChatGPT.app/Codex Framework.framework/Codex (Renderer)")
 	for name, tc := range map[string]struct {
 		command string
@@ -1383,6 +1390,9 @@ func TestProcessTreeHasCodexUnderAPathWithASpace(t *testing.T) {
 		"codex no longer on disk":               {"/Applications/CLI Tools/codex --yolo", true},
 		"node and its script":                   {node + " " + codex + " resume", true},
 		"node's script alone":                   {"node " + codex, true},
+		"codex beside a plain file":             {spaced + " resume", true},
+		"a script that is not executable":       {"node " + script + " resume", true},
+		"another script, relative argument":     {"node " + server + " work/codex", false},
 		"an editor with a relative argument":    {vim + " work/codex", false},
 		"an editor with an absolute argument":   {vim + " " + codex, false},
 		"a directory whose name starts with it": {app + " --type=renderer", false},

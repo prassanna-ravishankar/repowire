@@ -1793,9 +1793,9 @@ func processTreeHasCodex(output string, root int) bool {
 // binary or as the npm script under node. Other arguments do not count, so an
 // editor open on a path that contains "codex" is not a match.
 func runsCodex(command []string) bool {
-	program, args := programOf(command)
+	program, args := programOf(command, 0o111)
 	if program == "node" {
-		program, _ = programOf(nodeScript(args))
+		program, _ = programOf(nodeScript(args), 0)
 	}
 	return codexProgram.MatchString(program)
 }
@@ -1820,10 +1820,15 @@ func nodeScript(args []string) []string {
 
 // programOf splits a command line, as ps prints it, into the lowercase name of
 // the file it starts with and the words after it. ps does not quote, so an
-// absolute path may go on over several words: it ends where a file of that
-// name exists. When none does (the program was replaced while it runs), it
-// ends where it names Codex, or else at the first word.
-func programOf(command []string) (string, []string) {
+// absolute path may go on over several words: it ends where a regular file of
+// that name exists, with one of the mode bits in perm if any are given (a
+// program is executable, a script need not be). When none does (the program
+// was replaced while it runs), it ends where it names Codex, or else at the
+// first word.
+//
+// Some lines stay ambiguous and are misread: a removed or inaccessible
+// "/x/vim work/codex", and a node option's value with a space in it.
+func programOf(command []string, perm os.FileMode) (string, []string) {
 	if len(command) == 0 {
 		return "", nil
 	}
@@ -1840,7 +1845,7 @@ func programOf(command []string) (string, []string) {
 	}
 	name := func(i int) string { return strings.ToLower(filepath.Base(text[:ends[i]])) }
 	for i, end := range ends {
-		if info, err := os.Stat(text[:end]); err == nil && !info.IsDir() {
+		if info, err := os.Stat(text[:end]); err == nil && info.Mode().IsRegular() && (perm == 0 || info.Mode()&perm != 0) {
 			return name(i), command[i+1:]
 		}
 	}
