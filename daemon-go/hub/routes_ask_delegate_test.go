@@ -30,6 +30,8 @@ type recordingTransport struct {
 	// unheard peers take each frame, and its sender gets this error instead of
 	// their receipt.
 	unheard map[proto.PeerID]error
+	// onUnheard is what such a peer, or the sender, does in between.
+	onUnheard func(frame map[string]any)
 	// slow holds each send this long, widening race windows in tests.
 	slow time.Duration
 }
@@ -62,6 +64,10 @@ func (r *recordingTransport) SendAndWaitDeliveryAck(_ context.Context, id proto.
 		return nil, err
 	}
 	if err := r.unheard[id]; err != nil {
+		if r.onUnheard != nil {
+			frame, _ := v.(map[string]any)
+			r.onUnheard(frame)
+		}
 		return nil, err
 	}
 	return map[string]any{"status": "accepted"}, nil
@@ -461,6 +467,59 @@ func TestALostReceiptIsNeverAnsweredAsARefusal(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+// An ask answered before its receipt arrives has ended: the caller hanging up
+// then, which loses the receipt, adds no second ending to its ledger.
+func TestALostReceiptDoesNotReopenAnAnsweredAsk(t *testing.T) {
+	alpha, gamma := alphaPeer(), gammaPeer()
+	r := newDelegateRig(t, alpha, gamma)
+	ctx, hangUp := context.WithCancel(context.Background())
+	defer hangUp()
+	r.wire.unheard = map[proto.PeerID]error{gamma.PeerID: fmt.Errorf("%w: %w", service.ErrReceiptLost, context.Canceled)}
+	r.wire.onUnheard = func(frame map[string]any) {
+		if status, out := r.ack(t, frame["correlation_id"].(string), gamma, "done"); status != http.StatusOK {
+			t.Errorf("ack: %d %v", status, out)
+		}
+		hangUp()
+	}
+	_, err := r.h.openAsk(ctx, AskRequest{FromPeer: string(alpha.PeerID), ToPeer: string(gamma.PeerID), Text: "do it"})
+	rec := httptest.NewRecorder()
+	writeRouteError(rec, err)
+	if !strings.Contains(rec.Body.String(), "Do not resend it.") {
+		t.Errorf("answered %d %s", rec.Code, rec.Body.String())
+	}
+	if got := frameTexts(r.wire.received(alpha.PeerID)); len(got) != 1 || !strings.Contains(got[0], "done") {
+		t.Fatalf("alpha received %q, want gamma's answer", got)
+	}
+	ended := 0
+	for _, stage := range r.traces.stages {
+		if stage == "closed" {
+			ended++
+		}
+	}
+	if ended != 1 || r.traces.has("websocket_sent") {
+		t.Fatalf("trace stages %v, want the answer's ending alone", r.traces.stages)
+	}
+}
+
+// A hand-off whose receipt was lost, of an ask that closed before it could be
+// undone: it may still have been delivered, and nobody holds it any more.
+func TestALostHandOffOfAClosedAskStillWarns(t *testing.T) {
+	alpha, beta, gamma := alphaPeer(), betaPeer(), gammaPeer()
+	r := newDelegateRig(t, alpha, beta, gamma)
+	cid := r.ask(t, alpha, beta, "review?")
+	r.wire.unheard = map[proto.PeerID]error{gamma.PeerID: fmt.Errorf("%w: %w", service.ErrNotConnected, service.ErrReceiptLost)}
+	r.wire.onUnheard = func(map[string]any) { // as when gamma stops taking input
+		if _, ok := r.asks.Close(context.Background(), cid, "peer_not_addressable"); !ok {
+			t.Error("the ask did not close")
+		}
+	}
+	status, out := r.delegate(t, cid, beta, gamma, "")
+	detail := fmt.Sprint(out["detail"])
+	if status != http.StatusGone || !strings.Contains(detail, "may have been delivered. Do not resend it.") || !strings.Contains(detail, "closed meanwhile") || strings.Contains(detail, "stays with") {
+		t.Fatalf("hand-off answered %d %v", status, out)
 	}
 }
 

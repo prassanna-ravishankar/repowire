@@ -192,6 +192,10 @@ func (h *Hub) deliverHop(ctx context.Context, before, moved *service.Ask, hop se
 		if !h.ask.asks.UndoDelegation(ctx, cid, hop) {
 			// Only a path that does not claim (eviction, a demotion closing
 			// the target's asks) can get here: the ask is no longer open.
+			if errors.Is(err, service.ErrReceiptLost) {
+				return service.AskResult{}, routeErr(http.StatusGone, fmt.Sprintf(
+					"%s Ask %s was closed meanwhile.", receiptLostHint(string(hop.ToName)), cid))
+			}
 			return service.AskResult{}, routeErr(http.StatusGone, fmt.Sprintf(
 				"Delivery to %s failed (%s) and ask %s was closed meanwhile.", hop.ToName, err, cid))
 		}

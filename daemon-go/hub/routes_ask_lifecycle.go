@@ -764,9 +764,10 @@ func (h *Hub) openAsk(ctx context.Context, req AskRequest) (AskResponse, error) 
 			// Recorded even if it was the caller hanging up that lost it.
 			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), auditWriteTimeout)
 			defer cancel()
-			_, _ = h.ask.asks.Close(ctx, cid, "send_failed")
-			h.traceAsk(ctx, cid, "websocket_sent", "", tracked, receiptLostDetail())
-			h.traceSendFailed(ctx, tracked, "")
+			if _, closed := h.ask.asks.Close(ctx, cid, "send_failed"); closed { // not already answered
+				h.traceAsk(ctx, cid, "websocket_sent", "", tracked, receiptLostDetail())
+				h.traceSendFailed(ctx, tracked, "")
+			}
 			return AskResponse{}, routeErr(http.StatusServiceUnavailable, receiptLostHint(addressed))
 		}
 		if service.IsInboxFull(err) {
