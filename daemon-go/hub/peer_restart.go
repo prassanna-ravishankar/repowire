@@ -924,6 +924,11 @@ func (h *Hub) runRestart(ctx context.Context, run *restartRun, plan *restartPlan
 	cfg := plan.spawn
 	cfg.Command = plan.command
 	spawned, err := svc.Launch(cfg)
+	if errors.Is(err, service.ErrLaunchMayStart) {
+		// As for an unregistered launch below: a hand relaunch could run two.
+		fail(restartStageLaunch, "launch_failed", err.Error()+"; do not relaunch while it runs in pane "+reserved, false)
+		return
+	}
 	if err != nil {
 		fail(restartStageLaunch, "launch_failed", err.Error()+"; run would_run.manual in pane "+reserved, true)
 		return
