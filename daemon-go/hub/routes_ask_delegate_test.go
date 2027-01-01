@@ -3,6 +3,7 @@ package hub
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -26,8 +27,9 @@ type recordingTransport struct {
 	mu      sync.Mutex
 	frames  map[proto.PeerID][]map[string]any
 	offline map[proto.PeerID]bool
-	// unheard peers take each frame and go before acknowledging it.
-	unheard map[proto.PeerID]bool
+	// unheard peers take each frame, and its sender gets this error instead of
+	// their receipt.
+	unheard map[proto.PeerID]error
 	// slow holds each send this long, widening race windows in tests.
 	slow time.Duration
 }
@@ -59,8 +61,8 @@ func (r *recordingTransport) SendAndWaitDeliveryAck(_ context.Context, id proto.
 	if err := r.record(id, v); err != nil {
 		return nil, err
 	}
-	if r.unheard[id] {
-		return nil, fmt.Errorf("%w: %w: %s", service.ErrNotConnected, service.ErrReceiptLost, id)
+	if err := r.unheard[id]; err != nil {
+		return nil, err
 	}
 	return map[string]any{"status": "accepted"}, nil
 }
@@ -376,66 +378,89 @@ func TestDelegateOrAskToAFullQueueIs429(t *testing.T) {
 	}
 }
 
-// A send whose receipt was lost may have been delivered, so a queue that then
-// has no room for a copy is not a refusal to retry: doing so could run the
-// work twice (#1637 review). The same for an ask, a hand-off and a notify.
-func TestALostReceiptThenAFullQueueNeverAdvisesARetry(t *testing.T) {
+// A send whose receipt was lost may have been delivered: sent again, the work
+// could run twice. So it is never answered as a refusal or with advice to
+// retry, whatever error the receipt was lost with and whatever the queue then
+// does with a copy; and the ledger does not call it undelivered (#1637 review).
+func TestALostReceiptIsNeverAnsweredAsARefusal(t *testing.T) {
 	human := &proto.Peer{PeerID: "repow-h", DisplayName: "prass", Role: proto.RoleHuman, Status: proto.StatusOnline}
 	alpha, gamma := alphaPeer(), gammaPeer()
-	r := newDelegateRig(t, human, alpha, gamma)
-	inbox := service.NewInbox(r.store, inboxRegistry{r.reg.fakeRegistry}, r.wire, r.asks, config.HumanConfig{})
-	t.Cleanup(inbox.Close)
-	inbox.SetHuman(human.PeerID, human.DisplayName)
-	r.h.WithInbox(inbox)
-	r.h.ask.delivery.WithInbox(inbox).WithQueueConfig(3600, 1)
 	ctx := context.Background()
-	held, err := r.store.EnqueueDelivery(ctx, state.QueuedDelivery{PeerID: string(gamma.PeerID), Kind: state.DeliveryNotify, FromPeerName: "alpha", ToPeerName: "gamma", Text: "first"}, 3600, 1, time.Time{})
-	if err != nil {
-		t.Fatal(err)
+	post := func(err error) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		writeRouteError(rec, err)
+		return rec
 	}
-	if ok, err := r.store.HoldDelivery(ctx, held.DeliveryID, "replay", time.Time{}); err != nil || !ok {
-		t.Fatalf("hold: %v %v", ok, err)
+	// The ask's own outcome: its receipt was lost, in place of a failed stage.
+	askTraced := func(t *testing.T, r *delegateRig) {
+		t.Helper()
+		if !r.traces.has("websocket_sent") || r.traces.has("no_connection") || r.traces.has("queue_failed") || r.traces.has("route_failed") || r.traces.has("injection_failed") {
+			t.Errorf("trace stages %v, want websocket_sent and no failed delivery", r.traces.stages)
+		}
 	}
-	r.wire.unheard = map[proto.PeerID]bool{gamma.PeerID: true}
-	mr := NewMessagingRoutes(r.h.ask.delivery, noopRepairer{}, r.store)
-
-	for name, send := range map[string]func() *httptest.ResponseRecorder{
-		"ask": func() *httptest.ResponseRecorder {
-			rec := httptest.NewRecorder()
+	sends := map[string]func(*testing.T, *delegateRig) *httptest.ResponseRecorder{
+		"the human's ask": func(t *testing.T, r *delegateRig) *httptest.ResponseRecorder {
 			_, err := r.h.openAsk(ctx, AskRequest{FromPeer: string(human.PeerID), ToPeer: string(gamma.PeerID), Text: "do it"})
-			writeRouteError(rec, err)
-			return rec
+			askTraced(t, r)
+			return post(err)
 		},
-		"hand-off": func() *httptest.ResponseRecorder {
+		"an agent's ask": func(t *testing.T, r *delegateRig) *httptest.ResponseRecorder {
+			_, err := r.h.openAsk(ctx, AskRequest{FromPeer: string(alpha.PeerID), ToPeer: string(gamma.PeerID), Text: "do it"})
+			askTraced(t, r)
+			return post(err)
+		},
+		"the human's hand-off": func(t *testing.T, r *delegateRig) *httptest.ResponseRecorder {
 			asked, err := r.h.openAsk(ctx, AskRequest{FromPeer: string(alpha.PeerID), ToPeer: string(human.PeerID), Text: "who can?"})
 			if err != nil {
 				t.Fatal(err)
 			}
-			rec, from := httptest.NewRecorder(), string(human.PeerID)
+			from := string(human.PeerID)
 			_, err = r.h.delegateAsk(ctx, asked.CorrelationID, DelegateRequest{ToPeer: string(gamma.PeerID), FromPeer: &from})
-			writeRouteError(rec, err)
+			rec := post(err)
 			if !strings.Contains(rec.Body.String(), "stays with @prass") {
-				t.Errorf("hand-off answered %s, want its holder named", rec.Body.String())
+				t.Errorf("answered %s, want its holder named", rec.Body.String())
 			}
 			return rec
 		},
-		"notify": func() *httptest.ResponseRecorder {
+		"a notify": func(t *testing.T, r *delegateRig) *httptest.ResponseRecorder {
 			rec := httptest.NewRecorder()
-			mr.handleNotify(rec, httptest.NewRequest(http.MethodPost, "/notify", strings.NewReader(`{"from_peer":"alpha","to_peer":"gamma","text":"do it"}`)))
+			NewMessagingRoutes(r.h.ask.delivery, noopRepairer{}, r.traces).handleNotify(rec, httptest.NewRequest(http.MethodPost, "/notify", strings.NewReader(`{"from_peer":"alpha","to_peer":"gamma","text":"do it"}`)))
+			askTraced(t, r)
 			return rec
 		},
+	}
+	for with, lostWith := range map[string]error{
+		"its connection":                service.ErrNotConnected,
+		"a failed re-send":              service.ErrTransportUnavailable,
+		"a caller that hung up":         context.Canceled,
+		"a caller that ran out of time": context.DeadlineExceeded,
 	} {
-		t.Run(name, func(t *testing.T) {
-			before := len(r.wire.received(gamma.PeerID))
-			rec := send()
-			if got := len(r.wire.received(gamma.PeerID)); got != before+1 {
-				t.Fatalf("gamma got %d frames, want one", got-before)
+		for then, queue := range map[string]*fakeQueue{
+			"queue off":   {enqueueNil: true},
+			"queue full":  {enqueueErr: state.ErrInboxFull},
+			"queue fails": {enqueueErr: errors.New("disk I/O error")},
+		} {
+			for what, send := range sends {
+				t.Run(what+"/"+with+"/"+then, func(t *testing.T) {
+					r := newDelegateRig(t, human, alpha, gamma)
+					inbox := service.NewInbox(r.store, inboxRegistry{r.reg.fakeRegistry}, r.wire, r.asks, config.HumanConfig{})
+					t.Cleanup(inbox.Close)
+					inbox.SetHuman(human.PeerID, human.DisplayName)
+					r.h.WithInbox(inbox)
+					r.h.ask.delivery = service.NewPeerDelivery(r.reg, service.NewMessageRouter(r.wire, nil), r.wire, r.asks, queue).WithMessages(r.messages).WithInbox(inbox)
+					r.wire.unheard = map[proto.PeerID]error{gamma.PeerID: fmt.Errorf("%w: %w", service.ErrReceiptLost, lostWith)}
+
+					rec := send(t, r)
+					if got := len(r.wire.received(gamma.PeerID)); got != 1 {
+						t.Fatalf("gamma got %d frames, want one", got)
+					}
+					body := rec.Body.String()
+					if rec.Code != http.StatusServiceUnavailable || !strings.Contains(body, "may have been delivered. Do not resend it.") || strings.Contains(strings.ToLower(body), "retry") || strings.Contains(body, "inbox_full") || strings.Contains(body, "injection_failed") {
+						t.Fatalf("answered %d %s, want 503 saying it may have been delivered", rec.Code, body)
+					}
+				})
 			}
-			body := strings.ToLower(rec.Body.String())
-			if rec.Code != http.StatusServiceUnavailable || !strings.Contains(body, "may have") || strings.Contains(body, "retry") || strings.Contains(body, "inbox_full") || strings.Contains(body, "injection_failed") {
-				t.Fatalf("answered %d %s, want 503 saying it may have been delivered", rec.Code, body)
-			}
-		})
+		}
 	}
 }
 

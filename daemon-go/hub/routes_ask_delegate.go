@@ -291,6 +291,9 @@ func delegateErr(cid string, ask *service.Ask, err error) error {
 // reassigns an ask another peer holds).
 func delegateDeliveryErr(cid string, hop service.Delegation, err error) error {
 	stays := fmt.Sprintf("the ask stays with @%s", hop.FromName)
+	if errors.Is(err, service.ErrReceiptLost) {
+		return routeErr(http.StatusServiceUnavailable, fmt.Sprintf("%s The ask stays with @%s.", receiptLostHint(string(hop.ToName)), hop.FromName))
+	}
 	if service.IsInboxFull(err) {
 		return routeErr(http.StatusTooManyRequests, map[string]any{
 			"error": "inbox_full", "correlation_id": cid,
@@ -304,7 +307,8 @@ func delegateDeliveryErr(cid string, hop service.Delegation, err error) error {
 		})
 	}
 	if errors.Is(err, service.ErrNotConnected) || errors.Is(err, service.ErrTransportUnavailable) {
-		return routeErr(http.StatusServiceUnavailable, fmt.Sprintf("%s The ask stays with @%s.", noConnectionHint(string(hop.ToName), err), hop.FromName))
+		return routeErr(http.StatusServiceUnavailable, fmt.Sprintf(
+			"Peer %s has no live connection. The ask stays with @%s.", hop.ToName, hop.FromName))
 	}
 	return routeErr(http.StatusNotFound, err.Error()+"; "+stays)
 }

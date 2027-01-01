@@ -263,7 +263,7 @@ func (mr *MessagingRoutes) notifyTraced(ctx context.Context, params service.Noti
 		stage, status, detail := "send_failed", "fail", map[string]any{"error": notifyErrorReason(err)}
 		switch {
 		case errors.Is(err, service.ErrReceiptLost):
-			stage, status, detail = "websocket_sent", "", map[string]any{"transport": "ws", "verified": false, "error": "receipt_lost"}
+			stage, status, detail = "websocket_sent", "", receiptLostDetail()
 		case isTransportUnavailable(err):
 			stage = "no_connection"
 		}
@@ -300,6 +300,8 @@ func notifyErrorReason(err error) string {
 		return "no_live_transport"
 	case errors.Is(err, service.ErrQueueUnavailable):
 		return "queue_unavailable"
+	case errors.Is(err, service.ErrReceiptLost): // with an error no case above names
+		return "no_live_transport"
 	case errors.Is(err, service.ErrThreadNotHuman):
 		return "thread_not_human"
 	case errors.As(err, new(*proto.NotAddressableError)):
@@ -316,13 +318,15 @@ func notifyErrorReason(err error) string {
 	return "other"
 }
 
-// noConnectionHint says that peer's connection failed a send. One that ended
-// before the receipt may have delivered it: sent again, it could run twice.
-func noConnectionHint(peer string, err error) string {
-	if errors.Is(err, service.ErrReceiptLost) {
-		return "Peer " + peer + " disconnected before confirming the message, which may have been delivered. Do not resend it."
-	}
-	return "Peer " + peer + " has no live connection."
+// receiptLostHint answers a send whose receipt was lost (ErrReceiptLost),
+// whatever other error came with it: sent again, it could run twice.
+func receiptLostHint(peer string) string {
+	return "Peer " + peer + " did not confirm the message, which may have been delivered. Do not resend it."
+}
+
+// receiptLostDetail is its trace detail, on websocket_sent: sent, unverified.
+func receiptLostDetail() map[string]any {
+	return map[string]any{"transport": "ws", "verified": false, "error": "receipt_lost"}
 }
 
 // writeNotifyError maps a delivery error to the JSON body + status code the
@@ -333,13 +337,16 @@ func noConnectionHint(peer string, err error) string {
 func (mr *MessagingRoutes) writeNotifyError(w http.ResponseWriter, ctx context.Context, req notifyRequest, deliveryID string, err error) {
 	msg, reason := err.Error(), notifyErrorReason(err)
 	if errors.Is(err, service.ErrReceiptLost) {
-		msg = noConnectionHint(req.ToPeer, err)
+		msg = receiptLostHint(req.ToPeer)
 	}
 	switch reason {
 	case "inbox_full":
 		// Backpressure, not a refusal of the sender: retry later.
 		writeJSON(w, http.StatusTooManyRequests, accessErrorBody(reason, "failed", reason, msg, req))
 	case "no_live_transport":
+		if !errors.Is(err, service.ErrReceiptLost) {
+			msg = "Peer " + req.ToPeer + " has no live connection."
+		}
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
 			"ok":             false,
 			"status":         "unavailable",
@@ -347,7 +354,7 @@ func (mr *MessagingRoutes) writeNotifyError(w http.ResponseWriter, ctx context.C
 			"delivered":      false,
 			"queued":         false,
 			"reason":         reason,
-			"detail":         noConnectionHint(req.ToPeer, err),
+			"detail":         msg,
 			"from_peer_name": req.FromPeer,
 			"to_peer_name":   req.ToPeer,
 		})
