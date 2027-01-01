@@ -1805,8 +1805,12 @@ func runsCodex(command []string) bool {
 			}
 		}
 	}
-	return program == "codex" || program == "codex.js"
+	return codexProgram.MatchString(program)
 }
+
+// codexProgram is a name Codex runs under: installed, as its npm script, or
+// as a release binary, which is named for its platform.
+var codexProgram = regexp.MustCompile(`^codex(\.js|-(aarch64|x86_64)-[a-z0-9_-]+)?$`)
 
 func stringValue(m map[string]any, key string) string {
 	if m == nil {
