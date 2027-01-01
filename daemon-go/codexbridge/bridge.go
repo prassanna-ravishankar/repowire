@@ -97,6 +97,7 @@ type threadPeer struct {
 	cwd        string
 	circle     string
 	circleSrc  string
+	rexCircle  string // a circle only the rex scan named, until registered
 	role       string
 	hintedID   string
 	hintedPane string
@@ -601,17 +602,15 @@ func (b *Bridge) addThread(thread map[string]any, fresh bool) {
 		}
 		b.hintMu.Unlock()
 	}
-	circle, source := defaultCircle, "fallback"
-	if tmux.circle != "" {
-		circle, source = tmux.circle, tmux.source
-	}
+	// A hint's circle, else the configured one, else the containers' (placeByScan).
+	circle, source, placed := defaultCircle, "fallback", false
 	if configured := os.Getenv("REPOWIRE_CODEX_CIRCLE"); configured != "" {
-		circle, source = configured, "fallback"
+		circle, placed = configured, true
 	}
 	role, hintedID, hintedPane, hintedServer := "agent", "", "", ""
 	if hint != nil {
 		if value := stringValue(hint, "circle"); value != "" {
-			circle, source = value, "spawn_hint"
+			circle, source, placed = value, "spawn_hint", true
 		}
 		if value := stringValue(hint, "role"); value != "" {
 			role = value
@@ -640,7 +639,12 @@ func (b *Bridge) addThread(thread map[string]any, fresh bool) {
 		}
 	}
 	b.threadsMu.Unlock()
-	go p.runMesh(peerCtx)
+	go func() {
+		if !placed {
+			p.placeByScan(peerCtx, tmux)
+		}
+		p.runMesh(peerCtx)
+	}()
 }
 
 func activeTurn(thread map[string]any) string {
@@ -914,6 +918,9 @@ func (p *threadPeer) register(ctx context.Context) error {
 	// the thread had no peer_id yet.
 	p.pubMu.Lock()
 	err := p.registerLocked(ctx)
+	if err == nil {
+		err = p.liftFromDefault(ctx)
+	}
 	p.pubMu.Unlock()
 	if err == nil {
 		p.publish()
@@ -1658,10 +1665,13 @@ func safeName(value string) string {
 }
 
 type tmuxPlacement struct {
-	circle, source, session, windowID, paneID string
-	panePID                                   int
+	circle, session, windowID, paneID string
+	panePID                           int
 	// socket is the server the scan read the pane on (#1497).
 	socket string
+	// err says why the scan names no circle although codex may run there:
+	// two circles match, or tmux did not answer. Nil when nothing matches.
+	err error
 }
 
 // evidence is the tmux_evidence metadata for a single-pane placement.
@@ -1688,18 +1698,20 @@ func (p *threadPeer) movePane(hint map[string]any) {
 // threadTmuxPlacement is a seam so tests do not read the host tmux server.
 var threadTmuxPlacement = func(cwd string, boundary proto.CircleBoundary) tmuxPlacement {
 	out, err := tmuxcmd.Command("list-panes", "-a", "-F", "#{pane_current_path}\t#{session_name}\t#{window_id}\t#{pane_id}\t#{pane_pid}\t#{socket_path}").Output()
-	if err != nil {
+	if tmuxcmd.NoServer(err) {
 		return tmuxPlacement{}
+	}
+	if err != nil {
+		return tmuxPlacement{err: fmt.Errorf("tmux scan: %w", err)}
 	}
 	processes, err := exec.Command("ps", "-axo", "pid=,ppid=,command=").Output()
 	if err != nil {
-		return tmuxPlacement{}
+		return tmuxPlacement{err: fmt.Errorf("tmux scan: ps: %w", err)}
 	}
 	return parseTmuxPlacement(string(out), string(processes), cwd, boundary)
 }
 
 func parseTmuxPlacement(output, processes, cwd string, boundary proto.CircleBoundary) tmuxPlacement {
-	want, _ := filepath.Abs(cwd)
 	var matches []tmuxPlacement
 	for _, line := range strings.Split(strings.TrimSpace(output), "\n") {
 		// The socket is last and optional: a path may hold a tab only there
@@ -1712,8 +1724,7 @@ func parseTmuxPlacement(output, processes, cwd string, boundary proto.CircleBoun
 		if len(fields) == 6 {
 			socket = proto.CanonicalSocket(fields[5])
 		}
-		path, _ := filepath.Abs(fields[0])
-		if filepath.Clean(path) != filepath.Clean(want) {
+		if !sameDir(fields[0], cwd) {
 			continue
 		}
 		root, err := strconv.Atoi(fields[4])
@@ -1724,24 +1735,30 @@ func parseTmuxPlacement(output, processes, cwd string, boundary proto.CircleBoun
 		if candidate == "" {
 			continue
 		}
-		source := "tmux"
-		if boundary == proto.CircleBoundaryWindow {
-			source = "tmux_window"
-		}
-		matches = append(matches, tmuxPlacement{circle: candidate, source: source, session: fields[1], windowID: fields[2], paneID: fields[3], panePID: root, socket: socket})
+		matches = append(matches, tmuxPlacement{circle: candidate, session: fields[1], windowID: fields[2], paneID: fields[3], panePID: root, socket: socket})
 	}
 	if len(matches) == 0 {
 		return tmuxPlacement{}
 	}
 	for _, match := range matches[1:] {
 		if match.circle != matches[0].circle {
-			return tmuxPlacement{}
+			return tmuxPlacement{err: errAmbiguous}
 		}
 	}
 	if len(matches) > 1 {
-		return tmuxPlacement{circle: matches[0].circle, source: matches[0].source}
+		return tmuxPlacement{circle: matches[0].circle}
 	}
 	return matches[0]
+}
+
+// sameDir reports whether a and b name one directory; "" names none.
+func sameDir(a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	absA, _ := filepath.Abs(a)
+	absB, _ := filepath.Abs(b)
+	return absA == absB
 }
 
 func processTreeHasCodex(output string, root int) bool {
