@@ -177,7 +177,9 @@ func (c rexContainer) Launch(cfg SpawnConfig) (SpawnResult, error) {
 	if closeErr := script.Close(); err == nil {
 		err = closeErr
 	}
-	if err == nil {
+	if err != nil {
+		_ = removeLaunchScript(script.Name()) // never handed over
+	} else {
 		writeHint(cfg.Path, string(cfg.Backend), cfg.Circle, placement.PaneID, rolePtr, cfg.PeerID, cfg.Message != nil)
 		input, _ := json.Marshal(map[string]string{"data": script.Name() + "\r"})
 		if _, err = rexcmd.Output("", "block", "call", "-s", placement.PaneID, "-b", placement.PaneID, "write", string(input)); err != nil {
@@ -188,7 +190,6 @@ func (c rexContainer) Launch(cfg SpawnConfig) (SpawnResult, error) {
 		}
 	}
 	if err != nil {
-		_ = os.Remove(script.Name())
 		dropHint(cfg.Path, string(cfg.Backend), placement.PaneID)
 		return SpawnResult{}, fmt.Errorf("rex launch command: %w", err)
 	}
@@ -222,11 +223,19 @@ func awaitLaunchTaken(path, block string) error {
 // two.
 var ErrLaunchMayStart = errors.New("the launch may still start there; check the block before spawning again")
 
+// removeLaunchScript is the unlink that decides a launch; a var for tests.
+var removeLaunchScript = os.Remove
+
 // withdrawLaunch takes back the launch script at path after cause. nil means
 // the placeholder removed it first, so the agent was launched despite cause;
-// otherwise the error says whether it can still start.
+// otherwise the error says whether it can still start. A failed unlink is
+// tried once more, and the last one decides: nothing unlinks the script after
+// it, so what it found stays true of the launch reported.
 func withdrawLaunch(path, block string, cause error) error {
-	err := os.Remove(path)
+	err := removeLaunchScript(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		err = removeLaunchScript(path)
+	}
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}

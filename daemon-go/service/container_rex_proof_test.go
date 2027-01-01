@@ -928,6 +928,61 @@ func TestARexWriteThatErrorsAfterDeliveryIsALaunch(t *testing.T) {
 	}
 }
 
+// What Launch reports is what its last unlink of the script found: an earlier
+// one that failed decides nothing.
+func TestTheLastUnlinkDecidesARexLaunch(t *testing.T) {
+	refused := errors.New("unlink: input/output error")
+	for name, tc := range map[string]struct {
+		remove             func(call int, path string) error
+		launched, mayStart bool
+	}{
+		"removed after all": {remove: func(call int, path string) error {
+			if call == 1 {
+				return refused
+			}
+			return os.Remove(path)
+		}},
+		"taken in between": {launched: true, remove: func(call int, path string) error {
+			if call == 1 {
+				_ = os.Remove(path) // the placeholder, right after the unlink failed
+				return refused
+			}
+			return os.Remove(path)
+		}},
+		"never removed": {mayStart: true, remove: func(int, string) error { return refused }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("REPOWIRE_CACHE_DIR", t.TempDir())
+			t.Setenv("TMPDIR", t.TempDir())
+			const block = "block:01a27fb9-8a0b-7afc-9340-08e7336abbac"
+			rex := fakeRexBin(t)
+			rex.set(t, rex.who, `{"endpoint":"unix:///run/rex/server.sock","started_at":"2026-12-17T03:00:00Z"}`)
+			rex.set(t, filepath.Join(rex.dir, "writes"), "1")
+			rex.set(t, filepath.Join(rex.dir, "write-fails"), "1")
+			now, err := rexcmd.Started("")
+			if err != nil {
+				t.Fatal(err)
+			}
+			calls := 0
+			removeLaunchScript = func(path string) error { calls++; return tc.remove(calls, path) }
+			t.Cleanup(func() { removeLaunchScript = os.Remove })
+			path := t.TempDir()
+			_, err = NewRexContainer().Launch(SpawnConfig{Path: path, Circle: "c", Backend: proto.AgentCodex, Command: "codex", Reserved: &PanePlacement{PaneID: block, Epoch: now}})
+
+			hints := readHintQueue(hintPath(path, string(proto.AgentCodex)))
+			if (err == nil) != tc.launched || (len(hints) == 1) != tc.launched {
+				t.Fatalf("launch: %v, hints %v; want launched %v", err, hints, tc.launched)
+			}
+			if errors.Is(err, ErrLaunchMayStart) != tc.mayStart {
+				t.Fatalf("launch: %v; want it may still start: %v", err, tc.mayStart)
+			}
+			if !tc.launched && !tc.mayStart && !strings.Contains(err.Error(), "nothing was started") {
+				t.Fatalf("launch: %v, want nothing was started", err)
+			}
+		})
+	}
+}
+
 // A script that cannot be taken back can still run: the error says so.
 func TestALaunchScriptThatCannotBeWithdrawnMayStillStart(t *testing.T) {
 	path := t.TempDir() // a directory that is not empty stands in for a script os.Remove refuses
