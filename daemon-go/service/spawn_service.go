@@ -91,7 +91,10 @@ type SpawnResult struct {
 type SpawnError struct {
 	Status int
 	Detail any
+	err    error // the failure behind it, for errors.Is
 }
+
+func (e *SpawnError) Unwrap() error { return e.err }
 
 func (e *SpawnError) Error() string {
 	if s, ok := e.Detail.(string); ok {
@@ -857,5 +860,5 @@ func spawnFailure(err error) *SpawnError {
 	if errors.As(err, &refusal) {
 		return refusal
 	}
-	return &SpawnError{Status: 500, Detail: err.Error()}
+	return &SpawnError{Status: 500, Detail: err.Error(), err: err}
 }

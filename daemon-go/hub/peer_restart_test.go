@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
 	"net/http"
@@ -46,6 +47,7 @@ type fakeRuntime struct {
 	dieAfter   time.Duration // >0: the runtime exits this long after SIGTERM
 	onTerm     func(pid int)
 	onLaunch   func(cfg service.SpawnConfig)
+	launchErr  error
 	onReserve  func()
 }
 
@@ -58,6 +60,9 @@ func (f *fakeRuntime) Launch(cfg service.SpawnConfig) (service.SpawnResult, erro
 	f.mu.Unlock()
 	if onLaunch != nil {
 		onLaunch(cfg)
+	}
+	if f.launchErr != nil {
+		return service.SpawnResult{}, f.launchErr
 	}
 	return service.SpawnResult{PaneID: cfg.Reserved.PaneID, TmuxSession: cfg.Reserved.TmuxSession, DisplayName: cfg.Reserved.DisplayName}, nil
 }
@@ -458,6 +463,33 @@ func TestRestartWaitTimeoutLeavesOldRuntimeAndRelaunchesNothing(t *testing.T) {
 	}
 	if lk := out.Failed.LastKnown; lk.PIDAlive == nil || !*lk.PIDAlive || lk.OldPaneExists == nil || !*lk.OldPaneExists || lk.NewPaneExists == nil || *lk.NewPaneExists {
 		t.Fatalf("last_known = %+v", lk)
+	}
+}
+
+// A failed launch asks for a relaunch by hand, except when the agent may
+// still start in the pane: a second one would run two on one session (#1621).
+func TestRestartAdvisesAManualRelaunchOnlyWhenNothingCanStart(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		err    error
+		manual bool
+	}{
+		{"nothing was started", errors.New("rex launch command: nothing was started"), true},
+		{"it may still start", fmt.Errorf("rex launch command: %w", service.ErrLaunchMayStart), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRestartFixture(t, map[proto.AgentType]string{proto.AgentClaudeCode: "claude"})
+			f.rt.onLaunch, f.rt.launchErr = nil, tc.err
+
+			out := f.restart(t, RestartPeerRequest{})
+
+			if out.Failed == nil || out.Failed.Stage != restartStageLaunch || out.Failed.Reason != "launch_failed" || out.NeedsManualRelaunch != tc.manual {
+				t.Fatalf("failed = %+v manual=%v, want manual=%v", out.Failed, out.NeedsManualRelaunch, tc.manual)
+			}
+			if got := strings.Contains(out.Failed.Hint, "; run would_run.manual"); got != tc.manual {
+				t.Fatalf("hint = %q", out.Failed.Hint)
+			}
+		})
 	}
 }
 

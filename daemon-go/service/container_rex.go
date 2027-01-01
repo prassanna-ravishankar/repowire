@@ -177,16 +177,19 @@ func (c rexContainer) Launch(cfg SpawnConfig) (SpawnResult, error) {
 	if closeErr := script.Close(); err == nil {
 		err = closeErr
 	}
-	if err == nil {
+	if err != nil {
+		_ = removeLaunchScript(script.Name()) // never handed over
+	} else {
 		writeHint(cfg.Path, string(cfg.Backend), cfg.Circle, placement.PaneID, rolePtr, cfg.PeerID, cfg.Message != nil)
 		input, _ := json.Marshal(map[string]string{"data": script.Name() + "\r"})
-		_, err = rexcmd.Output("", "block", "call", "-s", placement.PaneID, "-b", placement.PaneID, "write", string(input))
-	}
-	if err == nil {
-		err = awaitLaunchTaken(script.Name(), placement.PaneID)
+		if _, err = rexcmd.Output("", "block", "call", "-s", placement.PaneID, "-b", placement.PaneID, "write", string(input)); err != nil {
+			// The call can fail (its timeout, say) after rex delivered the input.
+			err = withdrawLaunch(script.Name(), placement.PaneID, err)
+		} else {
+			err = awaitLaunchTaken(script.Name(), placement.PaneID)
+		}
 	}
 	if err != nil {
-		_ = os.Remove(script.Name())
 		dropHint(cfg.Path, string(cfg.Backend), placement.PaneID)
 		return SpawnResult{}, fmt.Errorf("rex launch command: %w", err)
 	}
@@ -212,15 +215,35 @@ func awaitLaunchTaken(path, block string) error {
 			return nil
 		}
 	}
-	err := os.Remove(path)
+	return withdrawLaunch(path, block, fmt.Errorf("block %s did not take the launch within %s (its placeholder is gone or the input was dropped)", block, rexLaunchAck))
+}
+
+// ErrLaunchMayStart marks a failed launch whose script could not be taken
+// back: the agent may still start in the block, so a second launch could run
+// two.
+var ErrLaunchMayStart = errors.New("the launch may still start there; check the block before spawning again")
+
+// removeLaunchScript is the unlink that decides a launch; a var for tests.
+var removeLaunchScript = os.Remove
+
+// withdrawLaunch takes back the launch script at path after cause. nil means
+// the placeholder removed it first, so the agent was launched despite cause;
+// otherwise the error says whether it can still start. A failed unlink is
+// tried once more, and the last one decides: nothing unlinks the script after
+// it, so what it found stays true of the launch reported.
+func withdrawLaunch(path, block string, cause error) error {
+	err := removeLaunchScript(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		err = removeLaunchScript(path)
+	}
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
 	if err != nil {
 		// Not revoked: the script is still there for a late placeholder.
-		return fmt.Errorf("block %s did not take the launch within %s, and its launch script %s could not be withdrawn (%v): the launch may still start there; check the block before spawning again", block, rexLaunchAck, path, err)
+		return fmt.Errorf("%w; its launch script %s could not be withdrawn from block %s (%v): %w", cause, path, block, err, ErrLaunchMayStart)
 	}
-	return fmt.Errorf("block %s did not take the launch within %s (its placeholder is gone or the input was dropped); nothing was started", block, rexLaunchAck)
+	return fmt.Errorf("%w; nothing was started", cause)
 }
 
 // rexLaunchScript is the script the placeholder runs. Its first act, removing
