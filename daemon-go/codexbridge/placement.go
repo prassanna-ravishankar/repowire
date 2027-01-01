@@ -33,7 +33,7 @@ var rexScanBudget = 2 * time.Second
 //
 // A circle only rex names is a fallback too, better than default but not than
 // one the thread was given: the codex the scan found may be another thread's.
-// It places a new thread, and lifts a known one out of default (liftFromDefault).
+// The daemon can apply it to a new thread or one still in default.
 func (p *threadPeer) placeByScan(ctx context.Context, tmux tmuxPlacement) {
 	circle, err := scannedCircle(ctx, p.cwd, p.bridge.boundary, tmux)
 	if ctx.Err() != nil {
@@ -54,32 +54,6 @@ func (p *threadPeer) placeByScan(ctx context.Context, tmux tmuxPlacement) {
 	} else {
 		p.rexCircle = circle
 	}
-}
-
-// liftFromDefault registers the thread again, in the circle rex named, when
-// the daemon answered its registration with default: the circle it had stored
-// for a thread it knew. It does so once; from then on the stored circle, which
-// may change, is the thread's. The caller holds pubMu.
-func (p *threadPeer) liftFromDefault(ctx context.Context) error {
-	p.mu.Lock()
-	rex := p.rexCircle
-	if rex == "" || rex == defaultCircle || p.circle != defaultCircle {
-		p.rexCircle = ""
-		p.mu.Unlock()
-		return nil
-	}
-	p.circle, p.circleSrc = rex, placementSource(p.bridge.boundary)
-	p.mu.Unlock()
-	err := p.registerLocked(ctx)
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.circleSrc = "fallback"
-	if err != nil {
-		p.circle = defaultCircle // the next attempt starts over
-		return err
-	}
-	p.rexCircle = ""
-	return nil
 }
 
 // scannedCircle is the one circle codex runs in for cwd across tmux and rex,

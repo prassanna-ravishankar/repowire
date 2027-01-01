@@ -154,7 +154,9 @@ The first of these that applies decides:
 A bridge restart finds known threads again and repeats step 3 for them. A match
 that includes a tmux pane replaces the stored circle. A match in rex alone
 replaces it only when it is `default`, since the Codex found there may be
-another thread's.
+another thread's. The daemon checks the stored circle during registration.
+An older daemon ignores the request to move a thread out of `default` and
+keeps it there until you upgrade the daemon and restart the bridge.
 
 An App Server thread does not name its pane, so step 3 finds a circle and never
 binds the peer to a pane or block: Repowire does not stop one on this evidence.

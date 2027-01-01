@@ -78,6 +78,8 @@ type AllocateParams struct {
 	// from fallback values restored from durable identity.
 	CircleSource string
 	Backend      proto.AgentType
+	// ReplaceDefaultCircle lets a fallback replace only a stored "default".
+	ReplaceDefaultCircle bool
 	// PreferredDisplayName is reserved for daemon-owned service peers whose
 	// stable public address is part of the protocol (currently telegram/slack).
 	// Ordinary runtime peers leave this nil and keep the derived
@@ -551,7 +553,8 @@ func (r *Registry) allocateAndRegister(ctx context.Context, params AllocateParam
 			existing.peer.Status = status
 		}
 		existing.peer.LastSeen = &now
-		if circleSourceOverridesMapping(params.CircleSource) {
+		replaceCircle := params.replacesCircle(existing.peer.Circle)
+		if replaceCircle {
 			existing.peer.Circle = params.Circle
 		}
 		if params.Model != nil {
@@ -600,7 +603,7 @@ func (r *Registry) allocateAndRegister(ctx context.Context, params AllocateParam
 		if m := r.mappings[id]; m != nil {
 			m.UpdatedAt = now
 			m.Provenance = existing.peer.Provenance
-			if circleSourceOverridesMapping(params.CircleSource) {
+			if replaceCircle {
 				m.Circle = params.Circle
 			}
 			if params.Model != nil {
@@ -702,7 +705,7 @@ func (r *Registry) allocateAndRegister(ctx context.Context, params AllocateParam
 
 	// When a persisted mapping exists for this id (a RECLAIM of a known identity —
 	// daemon restart or offline takeover), it restores role/description/name and
-	// the circle when the caller only has a fallback. Fresh tmux or spawn placement
+	// the circle unless the caller can replace it. Fresh tmux or spawn placement
 	// wins because the runtime may have moved since the mapping was written. model:
 	// caller wins, else mapping. No mapping → a truly fresh mint uses caller values.
 	role, circle, model, description := params.Role, params.Circle, params.Model, ""
@@ -712,7 +715,7 @@ func (r *Registry) allocateAndRegister(ctx context.Context, params AllocateParam
 		role, description, displayName = m.Role, m.Description, m.DisplayName
 		descriptionSetAt = m.DescriptionSetAt
 		provenance = m.Provenance
-		if !circleSourceOverridesMapping(params.CircleSource) {
+		if !params.replacesCircle(m.Circle) {
 			circle = m.Circle
 		}
 		if model == nil {
@@ -774,8 +777,14 @@ func (r *Registry) allocateAndRegister(ctx context.Context, params AllocateParam
 	return id, displayName, nil
 }
 
-func circleSourceOverridesMapping(source string) bool {
-	return source == "tmux" || source == "tmux_window" || source == "spawn_hint"
+func (p AllocateParams) replacesCircle(stored string) bool {
+	switch p.CircleSource {
+	case "tmux", "tmux_window", "spawn_hint":
+		return true
+	case "fallback":
+		return p.ReplaceDefaultCircle && stored == "default"
+	}
+	return false
 }
 
 // spawnTracked runs f in a background goroutine that Close can join. No-op

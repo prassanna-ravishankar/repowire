@@ -918,9 +918,6 @@ func (p *threadPeer) register(ctx context.Context) error {
 	// the thread had no peer_id yet.
 	p.pubMu.Lock()
 	err := p.registerLocked(ctx)
-	if err == nil {
-		err = p.liftFromDefault(ctx)
-	}
 	p.pubMu.Unlock()
 	if err == nil {
 		p.publish()
@@ -949,6 +946,7 @@ func (p *threadPeer) registerLocked(ctx context.Context) error {
 	}
 	p.mu.Lock()
 	pane, server, tmux, nativeName := p.hintedPane, p.hintedServer, p.tmux, p.nativeName
+	rexCircle := p.rexCircle
 	provenance, nickname, threadSource, version := p.provenance, p.nickname, p.threadSource, p.provVersion
 	p.mu.Unlock()
 	metadata := map[string]any{
@@ -969,6 +967,12 @@ func (p *threadPeer) registerLocked(ctx context.Context) error {
 		"name": safeName(filepath.Base(p.cwd)), "path": p.cwd, "circle": p.circle,
 		"circle_source": p.circleSrc, "backend": "codex", "role": p.role,
 		"metadata": metadata, "provenance": provenance,
+	}
+	// restoreIdentity may have replaced the scan with a stored circle. Send
+	// the candidate once and let the registry compare it under its lock.
+	if rexCircle != "" && rexCircle != defaultCircle && pane == "" {
+		body["circle"] = rexCircle
+		body["replace_default_circle"] = true
 	}
 	if pane != "" {
 		body["pane_id"] = pane
@@ -1021,6 +1025,9 @@ func (p *threadPeer) registerLocked(ctx context.Context) error {
 	}
 	p.publishedName = nativeName
 	p.peerID, p.displayName = stringValue(result, "peer_id"), stringValue(result, "display_name")
+	if p.peerID != "" {
+		p.rexCircle = ""
+	}
 	if circle := stringValue(result, "circle"); circle != "" {
 		p.circle = circle
 	}

@@ -74,6 +74,8 @@ type RegisterPeerRequest struct {
 	// NativeName is the runtime's own session name; when present it becomes
 	// the peer's address (see Registry.ApplyNativeName).
 	NativeName *string `json:"native_name"`
+	// A fallback may replace default without displacing an assigned circle.
+	ReplaceDefaultCircle bool `json:"replace_default_circle,omitempty"`
 }
 
 // RegisterResponse extends the Python-compatible response with the daemon's
@@ -238,6 +240,8 @@ func (h *Hub) registerPeerImpl(r *http.Request, req RegisterPeerRequest, persist
 		TurnState:     req.TurnState,
 		Provenance:    req.Provenance,
 		HookVersion:   req.Metadata["hook_version"] != nil,
+
+		ReplaceDefaultCircle: req.ReplaceDefaultCircle,
 	}
 	if req.Provenance != nil && !req.Provenance.Source.Valid() {
 		return RegisterResponse{}, http.StatusUnprocessableEntity, "Invalid provenance.source"

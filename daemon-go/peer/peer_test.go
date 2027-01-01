@@ -330,28 +330,36 @@ func TestReclaim_DoesNotCrossAdoptMappings(t *testing.T) {
 func TestReconnectAuthoritativeCircleOverridesMapping(t *testing.T) {
 	ctx := context.Background()
 	for _, tc := range []struct {
-		name, source, want string
-		dropLive           bool
+		name, source, stored, want string
+		dropLive, replaceDefault   bool
 	}{
-		{"live tmux reconnect", "tmux", "new", false},
-		{"mapping-only tmux reconnect", "tmux", "new", true},
-		{"fallback preserves mapping", "fallback", "old", true},
+		{"live tmux reconnect", "tmux", "old", "new", false, false},
+		{"mapping-only tmux reconnect", "tmux", "old", "new", true, false},
+		{"fallback preserves mapping", "fallback", "old", "old", true, false},
+		{"plain fallback preserves default", "fallback", "default", "default", false, false},
+		{"live default", "fallback", "default", "new", false, true},
+		{"mapping-only default", "fallback", "default", "new", true, true},
+		{"live reassignment", "fallback", "assigned", "assigned", false, true},
+		{"mapping-only reassignment", "fallback", "assigned", "assigned", true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r, _ := newRegistry(t)
 			id, _, err := r.AllocateAndRegister(ctx, AllocateParams{
-				Circle: "old", Backend: proto.AgentCodex, Path: ptr("/work/repo"),
+				Circle: "default", Backend: proto.AgentCodex, Path: ptr("/work/repo"),
 				Machine: "m", Role: proto.RoleOrchestrator,
 			})
 			if err != nil {
 				t.Fatal(err)
 			}
+			// A rename can change the circle after the bridge scans.
+			r.SetCircle(ctx, id, tc.stored)
 			if tc.dropLive {
 				delete(r.peers, id)
 			}
 			if _, _, err := r.AllocateAndRegister(ctx, AllocateParams{
 				ClaimedPeerID: &id, Circle: "new", CircleSource: tc.source,
-				Backend: proto.AgentCodex, Path: ptr("/work/repo"), Machine: "m",
+				ReplaceDefaultCircle: tc.replaceDefault,
+				Backend:              proto.AgentCodex, Path: ptr("/work/repo"), Machine: "m",
 			}); err != nil {
 				t.Fatal(err)
 			}
