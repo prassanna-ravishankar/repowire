@@ -1351,3 +1351,39 @@ func TestProcessTreeHasCodexMatchesTheProgramOnly(t *testing.T) {
 		})
 	}
 }
+
+// ps prints a path with a space as it prints two arguments: the file that
+// exists tells them apart.
+func TestProcessTreeHasCodexUnderAPathWithASpace(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "CLI Tools")
+	file := func(name string) string {
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, nil, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	codex, node, vim := file("codex"), file("node"), file("vim")
+	app := file("ChatGPT.app/Codex Framework.framework/Codex (Renderer)")
+	for name, tc := range map[string]struct {
+		command string
+		want    bool
+	}{
+		"codex":                                 {codex + " resume work", true},
+		"codex no longer on disk":               {"/Applications/CLI Tools/codex --yolo", true},
+		"node and its script":                   {node + " " + codex + " resume", true},
+		"node's script alone":                   {"node " + codex, true},
+		"an editor with a relative argument":    {vim + " work/codex", false},
+		"an editor with an absolute argument":   {vim + " " + codex, false},
+		"a directory whose name starts with it": {app + " --type=renderer", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := processTreeHasCodex("100 1 "+tc.command+"\n", 100); got != tc.want {
+				t.Fatalf("processTreeHasCodex(%q) = %v, want %v", tc.command, got, tc.want)
+			}
+		})
+	}
+}

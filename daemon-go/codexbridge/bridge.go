@@ -1793,19 +1793,47 @@ func processTreeHasCodex(output string, root int) bool {
 // binary or as the npm script under node. Other arguments do not count, so an
 // editor open on a path that contains "codex" is not a match.
 func runsCodex(command []string) bool {
-	if len(command) == 0 {
-		return false
-	}
-	program := strings.ToLower(filepath.Base(command[0]))
+	program, args := programOf(command)
 	if program == "node" {
-		for _, arg := range command[1:] {
+		for i, arg := range args {
 			if !strings.HasPrefix(arg, "-") {
-				program = strings.ToLower(filepath.Base(arg))
+				program, _ = programOf(args[i:])
 				break
 			}
 		}
 	}
 	return codexProgram.MatchString(program)
+}
+
+// programOf splits a command line, as ps prints it, into the lowercase name of
+// the file it starts with and the words after it. ps does not quote, so an
+// absolute path may go on over several words: it ends where a file of that
+// name exists. When none does (the program was replaced while it runs), it
+// ends where it names Codex, or else at the first word.
+func programOf(command []string) (string, []string) {
+	if len(command) == 0 {
+		return "", nil
+	}
+	name := func(words int) string {
+		return strings.ToLower(filepath.Base(strings.Join(command[:words], " ")))
+	}
+	end := 1
+	if filepath.IsAbs(command[0]) {
+		for end < len(command) && !strings.HasPrefix(command[end], "-") && !filepath.IsAbs(command[end]) {
+			end++
+		}
+	}
+	for n := 1; n <= end; n++ {
+		if info, err := os.Stat(strings.Join(command[:n], " ")); err == nil && !info.IsDir() {
+			return name(n), command[n:]
+		}
+	}
+	for n := 1; n <= end; n++ {
+		if codexProgram.MatchString(name(n)) {
+			return name(n), command[n:]
+		}
+	}
+	return name(1), command[1:]
 }
 
 // codexProgram is a name Codex runs under: installed, as its npm script, or
