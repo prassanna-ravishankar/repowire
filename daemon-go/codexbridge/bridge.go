@@ -1795,14 +1795,27 @@ func processTreeHasCodex(output string, root int) bool {
 func runsCodex(command []string) bool {
 	program, args := programOf(command)
 	if program == "node" {
-		for i, arg := range args {
+		program, _ = programOf(nodeScript(args))
+	}
+	return codexProgram.MatchString(program)
+}
+
+// nodeScript is node's arguments from its script on, nil when it runs none.
+func nodeScript(args []string) []string {
+	for i := 0; i < len(args); i++ {
+		switch arg := args[i]; arg {
+		case "-e", "--eval", "-p", "--print", "-pe": // code, not a script
+			return nil
+		case "-r", "--require", "--import", "--loader", "--experimental-loader",
+			"-C", "--conditions", "--env-file", "--env-file-if-exists", "--title":
+			i++ // its value is the next word
+		default:
 			if !strings.HasPrefix(arg, "-") {
-				program, _ = programOf(args[i:])
-				break
+				return args[i:]
 			}
 		}
 	}
-	return codexProgram.MatchString(program)
+	return nil
 }
 
 // programOf splits a command line, as ps prints it, into the lowercase name of

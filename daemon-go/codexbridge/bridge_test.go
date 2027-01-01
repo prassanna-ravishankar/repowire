@@ -1341,6 +1341,12 @@ func TestProcessTreeHasCodexMatchesTheProgramOnly(t *testing.T) {
 		{"go test", "go test ./codexbridge", false},
 		{"editor", "vim daemon-go/codexbridge/bridge.go", false},
 		{"editor on the binary's path", "less /usr/local/bin/codex", false},
+		{"npm script after a preload", "node --require /work/hook.js /usr/local/bin/codex", true},
+		{"a preload named codex", "node --require /work/codex.js server.js", false},
+		{"a short preload named codex", "node -r /work/codex.js server.js", false},
+		{"an imported module named codex", "node --import /work/codex.js server.js", false},
+		{"a title of codex", "node --title codex server.js", false},
+		{"code given to node", "node -e run() /usr/local/bin/codex", false},
 		{"another node script", "node /src/server.js /usr/local/bin/codex", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
