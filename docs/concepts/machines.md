@@ -8,6 +8,8 @@ Circles are separate. A circle is the
 team, and a shared circle spans machines. A machine is where each agent in
 it runs. Design: [rfcs/machines.md](https://github.com/prassanna-ravishankar/repowire/blob/main/rfcs/machines.md).
 
+![Two agents in the release circle exchange a question and reply through the relay.](../assets/shared-circle.svg)
+
 ## The registry
 
 Each daemon describes itself to the relay every time it connects:

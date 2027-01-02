@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="386" viewBox="0 0 1000 386" font-family="Helvetica Neue, Arial, sans-serif" role="img">
+<title>One question, one inbox</title>
+<rect x="0" y="0" width="1000" height="386" rx="14" fill="#faf7ee" stroke="none" stroke-width="1.5"/>
+<text x="34" y="52" font-size="31" fill="#12363b" font-weight="700" text-anchor="start" letter-spacing="0">One question, one inbox</text>
+<text x="966" y="49" font-size="16" fill="#096d67" font-weight="700" text-anchor="end" letter-spacing="2">HUMAN INBOX</text>
+<path d="M34 75 H966" fill="none" stroke="#d6d6c9" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="34" y="125" width="280" height="174" rx="14" fill="#ffe1c9" stroke="none" stroke-width="1.5"/>
+<text x="174" y="168" font-size="16" fill="#ad431d" font-weight="700" text-anchor="middle" letter-spacing="2">AGENT  /  WEB</text>
+<text x="174" y="217" font-size="24" fill="#12363b" font-weight="600" text-anchor="middle" letter-spacing="0">Show the total</text>
+<text x="174" y="248" font-size="24" fill="#12363b" font-weight="600" text-anchor="middle" letter-spacing="0">before tax?</text>
+<path d="M314 212 H396 m-12 -8 l12 8 -12 8" fill="none" stroke="#ad431d" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="396" y="125" width="240" height="174" rx="14" fill="#12363b" stroke="none" stroke-width="1.5"/>
+<text x="516" y="185" font-size="32" fill="white" font-weight="600" text-anchor="middle" letter-spacing="0">human</text>
+<text x="516" y="226" font-size="21" fill="#d8eee5" font-weight="400" text-anchor="middle" letter-spacing="0">One open ask</text>
+<text x="516" y="257" font-size="18" fill="#d8eee5" font-weight="400" text-anchor="middle" letter-spacing="0">on the home machine</text>
+<path d="M722 129 h-40 Q668 129 668 143 V222 H636" fill="none" stroke="#096d67" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M722 191 h-40 Q668 191 668 205 V222 H636" fill="none" stroke="#096d67" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M722 253 h-40 Q668 253 668 239 V222 H636" fill="none" stroke="#096d67" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M722 315 h-40 Q668 315 668 301 V222 H636" fill="none" stroke="#096d67" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="722" y="104" width="244" height="50" rx="14" fill="#d8eee5" stroke="none" stroke-width="1.5"/>
+<text x="844" y="136" font-size="22" fill="#12363b" font-weight="600" text-anchor="middle" letter-spacing="0">Dashboard</text>
+<rect x="722" y="166" width="244" height="50" rx="14" fill="#d8eee5" stroke="none" stroke-width="1.5"/>
+<text x="844" y="198" font-size="22" fill="#12363b" font-weight="600" text-anchor="middle" letter-spacing="0">iOS</text>
+<rect x="722" y="228" width="244" height="50" rx="14" fill="#d8eee5" stroke="none" stroke-width="1.5"/>
+<text x="844" y="260" font-size="22" fill="#12363b" font-weight="600" text-anchor="middle" letter-spacing="0">Telegram</text>
+<rect x="722" y="290" width="244" height="50" rx="14" fill="#d8eee5" stroke="none" stroke-width="1.5"/>
+<text x="844" y="322" font-size="22" fill="#12363b" font-weight="600" text-anchor="middle" letter-spacing="0">Slack</text>
+</svg>

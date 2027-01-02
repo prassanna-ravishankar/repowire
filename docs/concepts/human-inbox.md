@@ -1,6 +1,8 @@
 # Human inbox
 
-The human is a peer. The daemon registers one human peer per user, and every message sent to that peer lands in a durable inbox. Telegram, the dashboard, and the CLI display that inbox. Senders address the human; they never choose a surface.
+The human is a peer. The daemon registers one human peer per user, and every message sent to that peer lands in a durable inbox. The dashboard, iOS, Telegram, Slack and the CLI display that inbox. Senders address the human; they never choose a surface.
+
+![One question to human reaches the dashboard, iOS, Telegram and Slack through the home inbox.](../assets/human-inbox.svg)
 
 ## Why
 

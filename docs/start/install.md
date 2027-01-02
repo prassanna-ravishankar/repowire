@@ -1,8 +1,6 @@
 # Install
 
-Repowire runs on macOS and Linux with tmux. The CLI, daemon, hooks, MCP shim,
-Telegram/Slack peers, and hosted relay are native Go binaries. Python is not
-required.
+Repowire runs on macOS and Linux without Python. The default Claude Code workflow uses tmux. Codex, OpenCode and Pi can connect without it. See [spawning](../use/features/spawning.md) for tmux and rex options.
 
 ## Homebrew (recommended)
 

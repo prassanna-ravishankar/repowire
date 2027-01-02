@@ -22,9 +22,7 @@ protocol are called [bridges](../concepts/bridges.md). Their lifecycle follows
 the runtime: Codex needs a supervised companion, while Claude Channels,
 OpenCode, and Pi load their bridge inside the agent session.
 
-<p align="center">
-  <img src="../assets/repowire-arch.webp" alt="Repowire architecture diagram" width="700" />
-</p>
+![The local daemon connects agent runtimes to human controls. The optional relay adds remote access and cross-machine messaging.](../assets/repowire-arch.svg)
 
 ## Core modules
 

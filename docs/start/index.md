@@ -7,4 +7,4 @@ Get Repowire running, connect your first agents, and route a cross-repo ask.
 - [First message](first-ask.md) — open two sessions and send a question.
 - [Compare](compare/index.md) — understand where Repowire fits next to adjacent tools.
 
-Total time: ~5 minutes. Requires macOS or Linux and tmux; Python is not required.
+Total time: ~5 minutes. This walkthrough uses tmux on macOS or Linux; Python is not required.

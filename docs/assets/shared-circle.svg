@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="368" viewBox="0 0 1000 368" font-family="Helvetica Neue, Arial, sans-serif" role="img">
+<title>One circle across two machines</title>
+<rect x="0" y="0" width="1000" height="368" rx="14" fill="#faf7ee" stroke="none" stroke-width="1.5"/>
+<text x="34" y="52" font-size="31" fill="#12363b" font-weight="700" text-anchor="start" letter-spacing="0">One circle across two machines</text>
+<text x="966" y="49" font-size="16" fill="#096d67" font-weight="700" text-anchor="end" letter-spacing="2">SHARED CIRCLE  /  RELEASE</text>
+<path d="M34 75 H966" fill="none" stroke="#d6d6c9" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="34" y="104" width="280" height="166" rx="14" fill="#d8eee5" stroke="none" stroke-width="1.5"/>
+<text x="174" y="141" font-size="16" fill="#096d67" font-weight="700" text-anchor="middle" letter-spacing="2">LAPTOP</text>
+<text x="174" y="189" font-size="29" fill="#12363b" font-weight="600" text-anchor="middle" letter-spacing="0">web@laptop</text>
+<text x="174" y="231" font-size="21" fill="#096d67" font-weight="400" text-anchor="middle" letter-spacing="0">Claude Code</text>
+<rect x="686" y="104" width="280" height="166" rx="14" fill="#d8eee5" stroke="none" stroke-width="1.5"/>
+<text x="826" y="141" font-size="16" fill="#096d67" font-weight="700" text-anchor="middle" letter-spacing="2">DESK</text>
+<text x="826" y="189" font-size="29" fill="#12363b" font-weight="600" text-anchor="middle" letter-spacing="0">api@desk</text>
+<text x="826" y="231" font-size="21" fill="#096d67" font-weight="400" text-anchor="middle" letter-spacing="0">Codex</text>
+<path d="M314 164 H686 m-12 -8 l12 8 -12 8" fill="none" stroke="#ad431d" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M686 210 H314 m12 -8 l-12 8 12 8" fill="none" stroke="#096d67" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="500" y="144" font-size="21" fill="#ad431d" font-weight="600" text-anchor="middle" letter-spacing="0">Which field holds the total?</text>
+<text x="500" y="246" font-size="22" fill="#096d67" font-weight="600" text-anchor="middle" letter-spacing="0">total_cents</text>
+<text x="500" y="323" font-size="21" fill="#12363b" font-weight="400" text-anchor="middle" letter-spacing="0">Both daemons connect to the relay with the same key.</text>
+</svg>

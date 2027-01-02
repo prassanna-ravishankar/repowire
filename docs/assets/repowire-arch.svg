@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="470" viewBox="0 0 1000 470" font-family="Helvetica Neue, Arial, sans-serif" role="img">
+<title>How Repowire connects your agents</title>
+<rect x="0" y="0" width="1000" height="470" rx="14" fill="#faf7ee" stroke="none" stroke-width="1.5"/>
+<text x="34" y="52" font-size="31" fill="#12363b" font-weight="700" text-anchor="start" letter-spacing="0">How Repowire connects your agents</text>
+<text x="966" y="49" font-size="16" fill="#096d67" font-weight="700" text-anchor="end" letter-spacing="2">LOCAL ARCHITECTURE</text>
+<path d="M34 75 H966" fill="none" stroke="#d6d6c9" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M278 129 h40 Q332 129 332 143 V222 H380" fill="none" stroke="#096d67" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M278 191 h40 Q332 191 332 205 V222 H380" fill="none" stroke="#096d67" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M278 253 h40 Q332 253 332 239 V222 H380" fill="none" stroke="#096d67" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M278 315 h40 Q332 315 332 301 V222 H380" fill="none" stroke="#096d67" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M722 129 h-40 Q668 129 668 143 V222 H620" fill="none" stroke="#096d67" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M722 191 h-40 Q668 191 668 205 V222 H620" fill="none" stroke="#096d67" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M722 253 h-40 Q668 253 668 239 V222 H620" fill="none" stroke="#096d67" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M722 315 h-40 Q668 315 668 301 V222 H620" fill="none" stroke="#096d67" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="34" y="104" width="244" height="50" rx="14" fill="#d8eee5" stroke="none" stroke-width="1.5"/>
+<text x="156" y="136" font-size="22" fill="#12363b" font-weight="600" text-anchor="middle" letter-spacing="0">Claude Code</text>
+<rect x="34" y="166" width="244" height="50" rx="14" fill="#d8eee5" stroke="none" stroke-width="1.5"/>
+<text x="156" y="198" font-size="22" fill="#12363b" font-weight="600" text-anchor="middle" letter-spacing="0">Codex</text>
+<rect x="34" y="228" width="244" height="50" rx="14" fill="#d8eee5" stroke="none" stroke-width="1.5"/>
+<text x="156" y="260" font-size="22" fill="#12363b" font-weight="600" text-anchor="middle" letter-spacing="0">OpenCode</text>
+<rect x="34" y="290" width="244" height="50" rx="14" fill="#d8eee5" stroke="none" stroke-width="1.5"/>
+<text x="156" y="322" font-size="22" fill="#12363b" font-weight="600" text-anchor="middle" letter-spacing="0">Pi</text>
+<rect x="722" y="104" width="244" height="50" rx="14" fill="#d8eee5" stroke="none" stroke-width="1.5"/>
+<text x="844" y="136" font-size="22" fill="#12363b" font-weight="600" text-anchor="middle" letter-spacing="0">Dashboard</text>
+<rect x="722" y="166" width="244" height="50" rx="14" fill="#d8eee5" stroke="none" stroke-width="1.5"/>
+<text x="844" y="198" font-size="22" fill="#12363b" font-weight="600" text-anchor="middle" letter-spacing="0">CLI</text>
+<rect x="722" y="228" width="244" height="50" rx="14" fill="#d8eee5" stroke="none" stroke-width="1.5"/>
+<text x="844" y="260" font-size="22" fill="#12363b" font-weight="600" text-anchor="middle" letter-spacing="0">Telegram</text>
+<rect x="722" y="290" width="244" height="50" rx="14" fill="#d8eee5" stroke="none" stroke-width="1.5"/>
+<text x="844" y="322" font-size="22" fill="#12363b" font-weight="600" text-anchor="middle" letter-spacing="0">Slack</text>
+<rect x="380" y="104" width="240" height="236" rx="14" fill="#12363b" stroke="none" stroke-width="1.5"/>
+<text x="500" y="145" font-size="26" fill="white" font-weight="600" text-anchor="middle" letter-spacing="0">Local daemon</text>
+<text x="500" y="176" font-size="18" fill="#d8eee5" font-weight="400" text-anchor="middle" letter-spacing="0">localhost:8377</text>
+<path d="M407 198 H593" fill="none" stroke="#54837e" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="500" y="235" font-size="21" fill="white" font-weight="400" text-anchor="middle" letter-spacing="0">Message routing</text>
+<text x="500" y="271" font-size="21" fill="white" font-weight="400" text-anchor="middle" letter-spacing="0">Human inbox</text>
+<text x="500" y="307" font-size="21" fill="white" font-weight="400" text-anchor="middle" letter-spacing="0">SQLite state</text>
+<path d="M500 340 V375" fill="none" stroke="#ad431d" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="34" y="375" width="932" height="65" rx="14" fill="#ffe1c9" stroke="none" stroke-width="1.5"/>
+<text x="59" y="415" font-size="22" fill="#ad431d" font-weight="700" text-anchor="start" letter-spacing="0">Optional relay</text>
+<text x="945" y="415" font-size="20" fill="#12363b" font-weight="500" text-anchor="end" letter-spacing="0">Other machines   ·   iOS   ·   Remote dashboard   ·   Remote MCP</text>
+</svg>

@@ -41,7 +41,7 @@ Use it when one repo needs a concrete answer from another repo, when you want a 
 curl -fsSL https://github.com/prassanna-ravishankar/repowire/releases/latest/download/install.sh | sh
 ```
 
-Requires macOS or Linux and tmux. The installer downloads a checksum-verified native release; Python is not required. See [Install](start/install.md).
+This walkthrough uses tmux on macOS or Linux. The installer downloads a checksum-verified native release; Python is not required. See [Install](start/install.md).
 
 ## First ask
 
