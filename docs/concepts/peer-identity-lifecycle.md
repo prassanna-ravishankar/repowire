@@ -16,7 +16,7 @@ A live peer has these identity and lifecycle fields:
 - `description` — short task state set by `describe` and shown in peer lists.
 - `status`, `turn_state`, and `last_seen` — liveness and per-turn observability.
 
-The in-memory `Peer` is the live routing record. The durable `SessionMapping` preserves fields that should survive daemon restart, including display name, circle, backend, path, role, description, and the last known agent pid when available. Fresh tmux, tmux-window, or spawn placement overrides a stored circle when a runtime moves; the stored circle is only the fallback when no current placement exists. Those mappings live in `~/.repowire/state.db`; legacy `sessions.json` is imported once and then left untouched for downgrade/export compatibility.
+The in-memory `Peer` is the live routing record. The durable `SessionMapping` preserves fields that should survive daemon restart, including display name, circle, backend, path, role, description, and the last known agent pid when available. Fresh tmux, tmux-window, or spawn placement overrides a stored circle when a runtime moves; the stored circle is the fallback when no current placement exists. A rex-only match from the Codex bridge can replace a stored `default`. The registry checks the circle at registration time so an intervening rename takes precedence. Those mappings live in `~/.repowire/state.db`; legacy `sessions.json` is imported once and then left untouched for downgrade/export compatibility.
 
 ## Source-of-truth hierarchy
 

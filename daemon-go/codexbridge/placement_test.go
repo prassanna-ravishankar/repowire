@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -119,7 +120,7 @@ func registers(t *testing.T, cwd string, boundary proto.CircleBoundary) registra
 }
 
 // What a thread first registers with: a circle only rex names is offered as a
-// fallback, so the daemon keeps a circle it already stored for the thread.
+// fallback, so the daemon keeps any non-default circle it already stored.
 func TestAHandStartedCodexJoinsTheCircleItsContainerNames(t *testing.T) {
 	cwd := t.TempDir()
 	inTmux := tmuxPlacement{circle: "tmux-circle", session: "tmux-circle", windowID: "@9", paneID: "%24", panePID: 4242}
@@ -348,7 +349,13 @@ func newDaemon(t *testing.T) func(cwd string) proto.Peer {
 	reg.WithSessionIndex(store)
 	mux := http.NewServeMux()
 	hub.NewHubWithTransport(reg, transport, "fixture-secret").WithReadDeps(nil, store).Routes(mux)
-	daemon := httptest.NewServer(mux)
+	var registrations atomic.Int32
+	daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/peers" {
+			registrations.Add(1)
+		}
+		mux.ServeHTTP(w, r)
+	}))
 	t.Cleanup(daemon.Close)
 	if err := hooks.WriteRuntimeIdentity("codex", "thread-known", map[string]any{"mesh_context_injected": true}); err != nil {
 		t.Fatal(err)
@@ -369,6 +376,9 @@ func newDaemon(t *testing.T) func(cwd string) proto.Peer {
 				continue
 			}
 			if registered, ok := reg.GetPeer(proto.PeerID(id)); ok {
+				if n := registrations.Swap(0); n != 1 {
+					t.Fatalf("got %d registrations for one thread, want 1", n)
+				}
 				return *registered
 			}
 		}
