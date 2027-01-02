@@ -37,6 +37,8 @@ func TestLostCopyReadsOnlyTheHoldersOwnLoss(t *testing.T) {
 		"dropped, cannot take input":  {[]state.TraceRow{created, row("dropped", "b", map[string]any{"reason": "peer_not_addressable"})}, "dropped"},
 		"dequeued, then dropped late": {[]state.TraceRow{created, {Stage: "dequeued", PeerID: "b", DeliveryID: "d1"}, {Stage: "dropped", PeerID: "b", DeliveryID: "d1", Detail: map[string]any{"reason": "peer_not_addressable"}}}, "dropped"},
 		"another copy still dequeued": {[]state.TraceRow{created, {Stage: "dequeued", PeerID: "b", DeliveryID: "d1"}, {Stage: "dequeued", PeerID: "b", DeliveryID: "d2"}, {Stage: "dropped", PeerID: "b", DeliveryID: "d1", Detail: map[string]any{"reason": "peer_not_addressable"}}}, service.AskTaken},
+		"dequeued, then refused":      {[]state.TraceRow{created, {Stage: "dequeued", PeerID: "b", DeliveryID: "d1"}, {Stage: "injection_failed", PeerID: "b", DeliveryID: "d1"}}, ""},
+		"another copy not refused":    {[]state.TraceRow{created, {Stage: "dequeued", PeerID: "b", DeliveryID: "d1"}, {Stage: "dequeued", PeerID: "b", DeliveryID: "d2"}, {Stage: "injection_failed", PeerID: "b", DeliveryID: "d1"}}, service.AskTaken},
 		"dropped as its ask settled":  {[]state.TraceRow{created, row("dropped", "b", map[string]any{"reason": "ask_settled"})}, ""},
 		"dropped as delegated":        {[]state.TraceRow{created, row("dropped", "b", map[string]any{"reason": "delegated"})}, ""},
 		"dropped as reassigned":       {[]state.TraceRow{created, row("dropped", "b", map[string]any{"reason": "reassigned"})}, ""},
@@ -520,5 +522,52 @@ func TestAQueuedReminderTakenLaterClearsTheWarning(t *testing.T) {
 	}
 	if lost, err := s.h.lostAskCopies(ctx, ask); err != nil || lost[cid] != service.AskTaken {
 		t.Fatalf("a reminder the holder took: lost = %v %v, want taken", lost, err)
+	}
+}
+
+// A client without receipts has its queued reminder dequeued as the frame is
+// written, and may refuse it only then. A refused reminder did not reach the
+// holder, so the warning stands; an accepted one clears it (#1618).
+func TestARefusedReminderKeepsTheWarning(t *testing.T) {
+	for status, want := range map[string]string{"failed": state.QueueExpired, "accepted": service.AskTaken} {
+		t.Run(status, func(t *testing.T) {
+			s := newMailStack(t)
+			ctx := context.Background()
+			path := "/work/pi"
+			id, display, err := s.h.reg.AllocateAndRegister(ctx, peer.AllocateParams{Circle: "1", Backend: proto.AgentType("pi"), Path: &path, Role: proto.RoleAgent})
+			if err != nil {
+				t.Fatal(err)
+			}
+			cid, err := s.h.ask.asks.Register(ctx, service.RegisterAskParams{FromPeerID: "repow-1-asker", FromPeerName: "asker", ToPeerID: id, ToPeerName: "pi",
+				Text: "which region?", Question: map[string]any{"kind": "choice", "options": []any{map[string]any{"id": "eu", "title": "EU"}}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := s.store.RecordTrace(ctx, cid, "ask", "created", "", cid, string(id), "repow-1-asker", nil); err != nil {
+				t.Fatal(err)
+			}
+			askCopy(t, s, cid, id, 1)
+			if _, err := s.store.ListDeliveries(ctx, string(id), 10, time.Now().Add(2*time.Second)); err != nil {
+				t.Fatal(err) // the sweep expires the copy
+			}
+			s.h.remindHeld(ctx, id, time.Now().Add(time.Second))
+			rows, _ := s.store.StagesFor(ctx, cid)
+			reminder, _ := rows[len(rows)-1].Detail["reminder_delivery_id"].(string)
+			if reminder == "" {
+				t.Fatalf("no queued reminder names its delivery: %+v", rows)
+			}
+
+			s.connectAcking(t, map[string]any{"peer_id": string(id), "display_name": string(display), "circle": "1", "backend": "pi", "role": "agent", "path": path},
+				nil, func(map[string]any) string { return status })
+			settled := map[string]string{"failed": stageInjectionFailed, "accepted": "thread_input_accepted"}[status]
+			until(t, "the reminder's ack is recorded", func() bool {
+				stages, _ := s.store.StagesFor(ctx, reminder)
+				return len(stages) > 0 && stages[len(stages)-1].Stage == settled
+			})
+			lost, err := s.h.lostAskCopies(ctx, []*service.Ask{{CorrelationID: cid, ToPeerID: id}})
+			if err != nil || lost[cid] != want {
+				t.Fatalf("lost = %v %v, want %q", lost, err, want)
+			}
+		})
 	}
 }

@@ -104,8 +104,10 @@ func queuedReminders(rows []state.TraceRow, holder string) []string {
 // the ask's stages (seq order): the last since the holder's assignment;
 // service.AskTaken when a stage since then shows the holder took it (an
 // accept, or a reminder that reached it); "" when neither is recorded.
-// A dequeue is a take unless a failed drop of the same delivery follows it:
-// a drain that found its peer unable to take input drops what it dequeued.
+// A dequeue is a take unless a failed drop or a refusal of the same delivery
+// follows it: a drain that found its peer unable to take input drops what it
+// dequeued, and a client without receipts has its row dequeued as the frame is
+// written, before its failed ack can come (#1618).
 func lostCopy(rows []state.TraceRow, holder string) string {
 	from := 0
 	for i, r := range rows {
@@ -130,6 +132,8 @@ func lostCopy(rows []state.TraceRow, holder string) string {
 				delete(dequeued, r.DeliveryID)
 			}
 			lost = r.Stage
+		case r.Stage == stageInjectionFailed: // its client refused the frame it was dequeued for
+			delete(dequeued, r.DeliveryID)
 		}
 	}
 	if len(dequeued) > 0 {
