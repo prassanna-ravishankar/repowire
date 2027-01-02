@@ -126,7 +126,7 @@ func TestTmuxProbeConclusiveOnASandboxServer(t *testing.T) {
 // is on this test process's PATH only.
 func TestTmuxProbeConclusiveRefusesAnUnclearAnswer(t *testing.T) {
 	full := func(socket, id string) string { // a full-width answer, as tmux prints it
-		return "printf '" + socket + "\\t" + strings.ReplaceAll(id, "%", "%%") + "\\tw\\t@1\\twin\\t/tmp\\t42\\t1\\t1797516164\\n'"
+		return "printf '" + socket + "\\t" + strings.ReplaceAll(id, "%", "%%") + "\\tw\\t@1\\twin\\t/tmp\\t42\\t1\\t1797516164\\tw\\n'"
 	}
 	cases := map[string]string{
 		"busy server":             "echo 'server busy' >&2; exit 1",
@@ -136,7 +136,7 @@ func TestTmuxProbeConclusiveRefusesAnUnclearAnswer(t *testing.T) {
 		"no output":               "exit 0",
 		"truncated, no pane id":   "printf '/tmp/rw-own/sock\\t\\t\\n'",
 		"another pane's id":       full("/tmp/rw-own/sock", "%8"),
-		"unreadable evidence":     "printf '/tmp/rw-own/sock\\t%%7\\tw\\t@1\\twin\\t/tmp\\tnotapid\\t1\\t1797516164\\n'",
+		"unreadable evidence":     "printf '/tmp/rw-own/sock\\t%%7\\tw\\t@1\\twin\\t/tmp\\tnotapid\\t1\\t1797516164\\tw\\n'",
 	}
 	if !testing.Short() {
 		cases["timeout"] = "sleep 30"
@@ -164,7 +164,7 @@ func TestTmuxProbeConclusiveRefusesAnUnclearAnswer(t *testing.T) {
 func TestTmuxProofReadsOnlyThePanesOwnServer(t *testing.T) {
 	const sock = "/tmp/rw-own/sock"
 	answer := func(socket string) string {
-		return "printf '" + socket + "\\t%%7\\tw\\t@1\\twin\\t/tmp\\t42\\t1\\t1797516164\\n'"
+		return "printf '" + socket + "\\t%%7\\tw\\t@1\\twin\\t/tmp\\t42\\t1\\t1797516164\\tw\\n'"
 	}
 	cases := []struct {
 		name, tmux, local, code string
@@ -205,7 +205,7 @@ func TestTmuxProofReadsOnlyThePanesOwnServer(t *testing.T) {
 // answer is read, not refused (Codex review of #1503).
 func TestTmuxProbeConclusiveReadsANewlineInAPath(t *testing.T) {
 	dir := t.TempDir()
-	body := "printf '/tmp/rw-own/sock\\t%%7\\tw\\t@1\\twin\\t/tmp/a\\nb\\t42\\t1\\t1797516164\\n'"
+	body := "printf '/tmp/rw-own/sock\\t%%7\\tw\\t@1\\twin\\t/tmp/a\\nb\\t42\\t1\\t1797516164\\tw\\n'"
 	if err := os.WriteFile(filepath.Join(dir, "tmux"), []byte("#!/bin/sh\n"+body+"\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -240,9 +240,9 @@ func TestTmuxProbeConclusiveAsksAnOlderTmuxWhichServerItIs(t *testing.T) {
 // server (Codex review of #1503).
 func TestATabInAFieldReadsUnclearNeverGoneOrForeign(t *testing.T) {
 	cases := map[string]struct{ socket, body string }{
-		"a tab in the socket":      {"/tmp/rw\town/sock", "printf '/tmp/rw\\town/sock\\t%%7\\tw\\t@1\\twin\\t/tmp\\t42\\t1\\t1797516164\\n'"},
-		"a tab in the window name": {"/tmp/rw-own/sock", "printf '/tmp/rw-own/sock\\t%%7\\tw\\t@1\\twi\\tn\\t/tmp\\t42\\t1\\t1797516164\\n'"},
-		"a tab, pane gone":         {"/tmp/rw\town/sock", "printf '/tmp/rw\\town/sock\\t\\t\\t\\t\\t\\t\\t\\t1797516164\\n'"},
+		"a tab in the socket":      {"/tmp/rw\town/sock", "printf '/tmp/rw\\town/sock\\t%%7\\tw\\t@1\\twin\\t/tmp\\t42\\t1\\t1797516164\\tw\\n'"},
+		"a tab in the window name": {"/tmp/rw-own/sock", "printf '/tmp/rw-own/sock\\t%%7\\tw\\t@1\\twi\\tn\\t/tmp\\t42\\t1\\t1797516164\\tw\\n'"},
+		"a tab, pane gone":         {"/tmp/rw\town/sock", "printf '/tmp/rw\\town/sock\\t\\t\\t\\t\\t\\t\\t\\t1797516164\\t\\n'"},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {

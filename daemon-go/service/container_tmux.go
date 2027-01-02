@@ -207,8 +207,9 @@ func uniqueLabel(base string, taken map[string]struct{}) string {
 	}
 }
 
-// tmuxEvidenceFormat is the pane evidence display-message prints.
-const tmuxEvidenceFormat = "#{session_name}\t#{window_id}\t#{window_name}\t#{pane_current_path}\t#{pane_pid}\t#{window_panes}\t#{start_time}"
+// tmuxEvidenceFormat is the pane evidence display-message prints. tmux before
+// 3.1 prints nothing for the last field.
+const tmuxEvidenceFormat = "#{session_name}\t#{window_id}\t#{window_name}\t#{pane_current_path}\t#{pane_pid}\t#{window_panes}\t#{start_time}\t#{window_linked_sessions_list}"
 
 // tmuxEvidenceFrom parses tmuxEvidenceFormat's line for paneID, or nil when
 // its fields are incomplete.
@@ -226,12 +227,19 @@ func tmuxEvidenceFrom(paneID, line string) *PlaceEvidence {
 	if windowPanes, err := strconv.Atoi(parts[5]); err != nil || windowPanes < 1 {
 		return nil
 	}
+	// tmux joins the names with ",". A name holding one is no valid circle, so
+	// it is never the session looked for.
+	var sessions []string
+	if len(parts) >= 8 && parts[7] != "" {
+		sessions = strings.Split(parts[7], ",")
+	}
 	rootPID, _ := strconv.Atoi(parts[4])
 	return &PlaceEvidence{
 		Kind:        "tmux",
 		PlaceID:     paneID,
 		SessionName: parts[0],
 		WindowID:    parts[1],
+		Sessions:    sessions,
 		Label:       parts[0] + ":" + parts[2],
 		CurrentPath: parts[3],
 		RootPID:     rootPID,
