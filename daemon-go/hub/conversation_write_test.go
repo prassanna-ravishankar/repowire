@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"strings"
 	"sync"
@@ -212,6 +213,39 @@ func TestConversationPostTargets(t *testing.T) {
 		if typ := row["type"]; typ == "conversation_item" || typ == "activity_item" {
 			t.Fatalf("a conversation signal was journaled: %+v", row)
 		}
+	}
+}
+
+// A human send the durable queue could not store is a retryable 503, as on
+// /notify, never a 422 that blames the message (#1616). One whose receipt was
+// lost may have landed, so it is not answered with a status clients resend on.
+func TestConversationPostQueueUnavailable(t *testing.T) {
+	lost := fmt.Errorf("%w: %w", service.ErrNotConnected, service.ErrReceiptLost)
+	for _, tc := range []struct {
+		name   string
+		status proto.PeerStatus
+		ackErr error
+		want   int
+	}{
+		{"unreachable", proto.StatusOnline, service.ErrNotConnected, http.StatusServiceUnavailable},
+		{"busy", proto.StatusBusy, nil, http.StatusServiceUnavailable},
+		{"receipt lost", proto.StatusOnline, lost, http.StatusUnprocessableEntity},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newInboxStack(t)
+			beta := inPane(peerWith("repow-default-bbbb", "beta", "default", proto.StatusOnline))
+			beta.Status = tc.status
+			ft := &fakeTransport{ackErr: tc.ackErr}
+			failing := &fakeQueue{enqueueErr: errors.New("disk I/O error")}
+			s.h.messaging = NewMessagingRoutes(service.NewPeerDelivery(&fakeRegistry{peers: []*proto.Peer{beta}}, newRouterWithFake(ft), ft, nil, failing), noopRepairer{}, nil)
+
+			_, err := s.h.humanSend(context.Background(), s.human, string(beta.PeerID), "hi", nil, "", "ios", "")
+			w := httptest.NewRecorder()
+			writeRouteError(w, err)
+			if w.Code != tc.want || !strings.Contains(w.Body.String(), "disk I/O error") {
+				t.Fatalf("answer = %d %s, want %d", w.Code, w.Body, tc.want)
+			}
+		})
 	}
 }
 
