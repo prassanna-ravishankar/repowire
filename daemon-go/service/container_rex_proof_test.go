@@ -338,7 +338,7 @@ func TestAFailedRexLaunchLeavesNoHint(t *testing.T) {
 	}
 	path := t.TempDir()
 	queued := func() []map[string]any { return readHintQueue(hintPath(path, string(proto.AgentCodex))) }
-	writeHint(path, string(proto.AgentCodex), "c", "block:other", nil, nil, false) // another spawn's
+	writeHint(path, string(proto.AgentCodex), "c", "block:other", nil, nil, "", false) // another spawn's
 	for _, epoch := range []float64{now - 60, now} {
 		_, err := NewRexContainer().Launch(SpawnConfig{Path: path, Circle: "c", Backend: proto.AgentCodex, Command: "codex", Reserved: &PanePlacement{PaneID: block, Epoch: epoch}})
 		if hints := queued(); err == nil || len(hints) != 1 || hints[0]["pane_id"] != "block:other" {
@@ -415,7 +415,7 @@ func TestASpawnHintNamesItsPlacesServer(t *testing.T) {
 	t.Cleanup(ResetRexServerAddress)
 	for pane, want := range map[string]any{block: server, "%5": LocalPane("%5").Socket} {
 		path := t.TempDir()
-		writeHint(path, string(proto.AgentCodex), "c", pane, nil, nil, false)
+		writeHint(path, string(proto.AgentCodex), "c", pane, nil, nil, "", false)
 		hint := readHintQueue(hintPath(path, string(proto.AgentCodex)))
 		if len(hint) != 1 || hint[0]["tmux_socket"] != want {
 			t.Errorf("%s: hint %v, want tmux_socket %v", pane, hint, want)

@@ -1221,6 +1221,75 @@ func TestADiscoveredThreadTakesItsOwnPanesSpawnHint(t *testing.T) {
 	}
 }
 
+// writeResumeHint queues the hint of a restart that resumes threadID.
+func writeResumeHint(t *testing.T, cwd, peerID, threadID, pane string, server ...string) {
+	t.Helper()
+	abs, _ := filepath.EvalSymlinks(cwd)
+	sum := sha256.Sum256([]byte(abs + "::codex"))
+	target := filepath.Join(os.Getenv("HOME"), ".cache", "repowire", "spawn-hints", hex.EncodeToString(sum[:])[:16]+".json")
+	writeRestartHint(t, cwd, peerID, pane, server...)
+	var queue []map[string]any
+	raw, err := os.ReadFile(target)
+	if err != nil || json.Unmarshal(raw, &queue) != nil {
+		t.Fatalf("read queue: %v", err)
+	}
+	queue[len(queue)-1]["resume_id"] = threadID
+	raw, _ = json.Marshal(queue)
+	if err := os.WriteFile(target, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func hintedPeer(p *threadPeer) (peerID, pane string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.hintedID, p.hintedPane
+}
+
+// #1568: a peer restarts while a fresh spawn comes up in the same path. The
+// restart's hint is the older one, but it names the thread it resumes, so the
+// spawn's thread leaves it, whatever the scan or the hint's place. The resumed
+// thread still takes it without a certificate, as one that expired is none.
+func TestANewThreadLeavesTheHintOfARestartThatResumesAnother(t *testing.T) {
+	const restarted, spawned = "block:01a27fb9-8a0b-7afc-9340-08e7336abbac", "block:02b38fc0-9b1c-7bfd-a451-19f8447bbcbd"
+	for name, tc := range map[string]struct {
+		scan                   tmuxPlacement
+		restartPane, spawnPane string
+		newPane                string
+	}{
+		"the scan is ambiguous":              {restartPane: "%77", spawnPane: "%92", newPane: "%92"},
+		"the scan finds the restarted pane":  {scan: tmuxPlacement{paneID: "%77"}, restartPane: "%77", spawnPane: "%92"},
+		"both are rex blocks":                {restartPane: restarted, spawnPane: spawned, newPane: spawned},
+		"both are blocks, with a tmux codex": {scan: tmuxPlacement{paneID: "%40"}, restartPane: restarted, spawnPane: spawned, newPane: spawned},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			cwd := t.TempDir()
+			writeResumeHint(t, cwd, "repow-x", "thread-x", tc.restartPane)
+			writeSpawnHint(t, cwd, tc.spawnPane, "mesh")
+			stubTmuxPlacement(t, tc.scan)
+
+			if peerID, pane := hintedPeer(discoveredThread(t, "thread-new", cwd)); peerID != "" || pane != tc.newPane {
+				t.Fatalf("the new thread claims peer %q on %q, want no peer on %q", peerID, pane, tc.newPane)
+			}
+			if peerID, pane := hintedPeer(discoveredThread(t, "thread-x", cwd)); peerID != "repow-x" || pane != tc.restartPane {
+				t.Fatalf("the resumed thread claims peer %q on %q, want its own restart's hint", peerID, pane)
+			}
+		})
+	}
+}
+
+// A restart into a new session names no thread: the new thread is that peer.
+func TestANewThreadTakesTheHintOfARestartIntoANewSession(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	cwd := t.TempDir()
+	writeRestartHint(t, cwd, "repow-x", "%77")
+	stubTmuxPlacement(t, tmuxPlacement{})
+	if peerID, pane := hintedPeer(discoveredThread(t, "thread-new", cwd)); peerID != "repow-x" || pane != "%77" {
+		t.Fatalf("the new thread claims peer %q on %q, want the restarted peer on its pane", peerID, pane)
+	}
+}
+
 // A thread already on the mesh without its pane (the incident's, whose
 // opening message was then resent by hand) is found again by its birth
 // certificate and never takes its pane's hint, so the held copy is not

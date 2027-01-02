@@ -650,13 +650,38 @@ func findExpectedAgentPID(pane proto.Pane, expectedCommand string) int {
 // (backend) in place. Hints for one path queue up when spawns follow each
 // other, so a runtime that knows its pane takes that pane's hint, or one that
 // names no pane, and leaves the others queued: never an older spawn's (#1531).
-// One whose pane is not known (place.ID "") takes ConsumeLiveSpawnHint's.
+// One whose pane is not known (place.ID "") takes liveHint's.
 func ConsumeSpawnHint(path, backend string, place proto.Pane) map[string]any {
+	return takeSpawnHint(path, backend, hintForPlace(place))
+}
+
+// ConsumeThreadSpawnHint is ConsumeSpawnHint for a reader that knows its
+// runtime session but not surely its pane (the Codex bridge). A restart's hint
+// names the session it resumes, so another thread leaves it queued (#1568). A
+// hint that names none (a spawn's, or a restart into a new session) is taken
+// by place, as ConsumeSpawnHint does.
+func ConsumeThreadSpawnHint(path, backend, sessionID string, place proto.Pane) map[string]any {
+	return takeSpawnHint(path, backend, hintForSession(sessionID, hintForPlace(place)))
+}
+
+// hintForSession keeps a hint choose would take when it resumes a session
+// other than sessionID.
+func hintForSession(sessionID string, choose func(map[string]any) hintVerdict) func(map[string]any) hintVerdict {
+	return func(hint map[string]any) hintVerdict {
+		verdict := choose(hint)
+		if resumes := stringValue(hint, "resume_id"); verdict == hintTake && resumes != "" && resumes != sessionID {
+			return hintKeep
+		}
+		return verdict
+	}
+}
+
+func hintForPlace(place proto.Pane) func(map[string]any) hintVerdict {
 	if place.ID == "" {
-		return ConsumeLiveSpawnHint(path, backend, func(string) bool { return true })
+		return liveHint
 	}
 	place = proto.PaneOf(place.Socket, place.ID)
-	return takeSpawnHint(path, backend, func(hint map[string]any) hintVerdict {
+	return func(hint map[string]any) hintVerdict {
 		pane := stringValue(hint, "pane_id")
 		if pane == "" {
 			return hintTake
@@ -667,40 +692,34 @@ func ConsumeSpawnHint(path, backend string, place proto.Pane) map[string]any {
 			return hintTake
 		}
 		return hintKeep
-	})
+	}
 }
 
-// ConsumeLiveSpawnHint claims the oldest hint that names no pane, or whose
-// pane among accepts and is still there. A hint whose pane its own server
-// says is gone is dropped as it is read: its runtime can never come up. A
-// hint that names no server (written before hints did) is never judged.
-func ConsumeLiveSpawnHint(path, backend string, among func(pane string) bool) map[string]any {
-	return takeSpawnHint(path, backend, func(hint map[string]any) hintVerdict {
-		pane, server := stringValue(hint, "pane_id"), stringValue(hint, "tmux_socket")
-		switch {
-		case pane == "":
-			return hintTake
-		case !among(pane):
-			return hintKeep
-		case server != "" && spawnHintPaneGone(proto.Pane{Socket: server, ID: pane}):
-			return hintDrop
-		}
-		return hintTake
-	})
+// liveHint takes a hint that names no pane, or whose pane is still there. A
+// hint whose pane its own server says is gone is dropped as it is read: its
+// runtime can never come up. A hint that names no server (written before
+// hints did) is never judged.
+func liveHint(hint map[string]any) hintVerdict {
+	pane, server := stringValue(hint, "pane_id"), stringValue(hint, "tmux_socket")
+	if pane != "" && server != "" && spawnHintPaneGone(proto.Pane{Socket: server, ID: pane}) {
+		return hintDrop
+	}
+	return hintTake
 }
 
 // ConsumeFirstSpawnHint claims the oldest hint whose pane among accepts,
 // judging none: first come, as every claim was before #1531. It is for a
 // reader that cannot tell whether such a hint is its own, so skipping a gone
 // one would only hand it a live spawn's instead (the Codex bridge, on rex
-// blocks its tmux scan cannot see; #1355 would let it tell).
-func ConsumeFirstSpawnHint(path, backend string, among func(pane string) bool) map[string]any {
-	return takeSpawnHint(path, backend, func(hint map[string]any) hintVerdict {
+// blocks its tmux scan cannot see; #1355 would let it tell). One that resumes
+// a session other than sessionID is surely not its own, and stays queued.
+func ConsumeFirstSpawnHint(path, backend, sessionID string, among func(pane string) bool) map[string]any {
+	return takeSpawnHint(path, backend, hintForSession(sessionID, func(hint map[string]any) hintVerdict {
 		if among(stringValue(hint, "pane_id")) {
 			return hintTake
 		}
 		return hintKeep
-	})
+	}))
 }
 
 // spawnHintPaneGone is paneGone, a seam so tests need no tmux.

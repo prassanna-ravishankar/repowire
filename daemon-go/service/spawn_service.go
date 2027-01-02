@@ -50,7 +50,10 @@ type SpawnConfig struct {
 	Message    *string
 	Role       proto.PeerRole
 	PeerID     *proto.PeerID
-	Env        map[string]string
+	// ResumeID is the runtime session a restart's command resumes; "" when
+	// the command starts a new one.
+	ResumeID string
+	Env      map[string]string
 	// SameWindow splits TargetPane's window even under the session boundary
 	// (restart keeps the replacement beside the pane it replaces). A failed
 	// split falls back to the boundary's normal placement.
@@ -743,7 +746,7 @@ func hintPath(path, backend string) string {
 // path+backend can recover its requested circle/role/peer_id (codex strips TMUX
 // env). Queue-append semantics match write_hint; best-effort (a write failure is
 // swallowed — the hint is a discovery convenience, not load-bearing identity).
-func writeHint(path, backend, circle, paneID string, role *string, peerID *proto.PeerID, pendingFirstTurn bool) {
+func writeHint(path, backend, circle, paneID string, role *string, peerID *proto.PeerID, resumeID string, pendingFirstTurn bool) {
 	payload := map[string]any{
 		"path":    NormPath(path),
 		"backend": backend,
@@ -765,6 +768,9 @@ func writeHint(path, backend, circle, paneID string, role *string, peerID *proto
 	}
 	if peerID != nil && *peerID != "" {
 		payload["peer_id"] = string(*peerID)
+	}
+	if resumeID != "" {
+		payload["resume_id"] = resumeID
 	}
 	if pendingFirstTurn {
 		payload["pending_first_turn"] = true

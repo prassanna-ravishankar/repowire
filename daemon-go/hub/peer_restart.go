@@ -922,7 +922,7 @@ func (h *Hub) runRestart(ctx context.Context, run *restartRun, plan *restartPlan
 		return
 	}
 	cfg := plan.spawn
-	cfg.Command = plan.command
+	cfg.Command, cfg.ResumeID = plan.command, plan.resumeID
 	spawned, err := svc.Launch(cfg)
 	if errors.Is(err, service.ErrLaunchMayStart) {
 		// As for an unregistered launch below: a hand relaunch could run two.

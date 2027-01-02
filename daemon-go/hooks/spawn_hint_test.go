@@ -175,7 +175,7 @@ func TestAFirstComeClaimAmongRexBlocksJudgesNone(t *testing.T) {
 	if hint := ConsumeSpawnHint(cwd, "codex", proto.Pane{ID: "%40"}); hint != nil {
 		t.Fatalf("pane %%40 took %#v", hint)
 	}
-	if hint := ConsumeFirstSpawnHint(cwd, "codex", proto.IsRexBlock); stringValue(hint, "pane_id") != gone {
+	if hint := ConsumeFirstSpawnHint(cwd, "codex", "thread", proto.IsRexBlock); stringValue(hint, "pane_id") != gone {
 		t.Fatalf("took %#v, want the oldest block's hint", hint)
 	}
 	if len(*asked) != 0 {

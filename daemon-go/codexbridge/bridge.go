@@ -596,9 +596,9 @@ func (b *Bridge) addThread(thread map[string]any, fresh bool) {
 	tmux := threadTmuxPlacement(cwd, b.boundary)
 	if cert == nil && !fresh {
 		b.hintMu.Lock()
-		hint = hooks.ConsumeSpawnHint(cwd, "codex", proto.Pane{Socket: tmux.socket, ID: tmux.paneID})
+		hint = hooks.ConsumeThreadSpawnHint(cwd, "codex", id, proto.Pane{Socket: tmux.socket, ID: tmux.paneID})
 		if hint == nil && tmux.paneID != "" {
-			hint = hooks.ConsumeFirstSpawnHint(cwd, "codex", proto.IsRexBlock)
+			hint = hooks.ConsumeFirstSpawnHint(cwd, "codex", id, proto.IsRexBlock)
 		}
 		b.hintMu.Unlock()
 	}
