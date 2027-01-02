@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"slices"
 	"strings"
 
 	"github.com/repowire/repowire/daemon-go/proto"
@@ -127,6 +128,10 @@ type PlaceEvidence struct {
 	// window-boundary circles then do not resolve.
 	SessionName string
 	WindowID    string
+	// Sessions are all the sessions the place is in, when the plug says: a
+	// tmux window can be in several (link-window, a session group), and
+	// SessionName is then only the one tmux last saw active.
+	Sessions []string
 	// Label is the place's human name, recorded as the peer's and the
 	// ownership record's tmux_session ("session:window" for tmux).
 	Label string
@@ -145,6 +150,16 @@ type PlaceEvidence struct {
 // Running is whether e shows a running program: a rex block outlives its
 // program (root pid 0 then); a tmux pane always has one.
 func (e *PlaceEvidence) Running() bool { return e != nil && e.RootPID > 0 }
+
+// In is e as seen from session when the place is in it, else e as it is.
+func (e *PlaceEvidence) In(session string) *PlaceEvidence {
+	if !slices.Contains(e.Sessions, session) {
+		return e
+	}
+	seen := *e
+	seen.SessionName, seen.Label = session, session+strings.TrimPrefix(e.Label, e.SessionName)
+	return &seen
+}
 
 // Circle is the circle this place is in under boundary (session when unset).
 func (e *PlaceEvidence) Circle(boundary proto.CircleBoundary) string {

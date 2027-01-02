@@ -371,6 +371,12 @@ func (h *Hub) verifiedPaneIdentity(pane proto.Pane, backend proto.AgentType, pat
 	if h.spawn == nil || h.spawn.svc == nil {
 		return paneVerdict{status: http.StatusForbidden, detail: "pane-backed runtime registration requires live tmux evidence"}
 	}
+	// The daemon's own record of the pane's circle outranks the client's: a new
+	// hook takes its circle from the session tmux names now (#1543).
+	claim.Circle = requestedCircle
+	if p, ok := h.reg.GetPeerByPane(pane); ok {
+		claim.Circle = p.Circle
+	}
 	proof := h.spawn.svc.Ownership().ValidateBootstrapClaiming(pane, claim)
 	if !proof.OK || proof.Evidence == nil {
 		detail := "pane-backed runtime registration rejected: " + proof.Error

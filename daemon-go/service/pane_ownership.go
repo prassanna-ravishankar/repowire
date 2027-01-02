@@ -396,6 +396,9 @@ func (o *fileOwnership) ValidateBootstrap(pane proto.Pane) OwnershipValidation {
 type RuntimeClaim struct {
 	Session  string
 	AgentPID int
+	// Circle is the one the runtime was last in: a pane in several sessions,
+	// with no record to say which, is read from that one (#1543).
+	Circle string
 }
 
 // RexCarry is a rex record's move from server instance From to To (0: the
@@ -441,7 +444,7 @@ func (o *fileOwnership) ValidateBootstrapClaiming(pane proto.Pane, claim Runtime
 	rec, ok := o.loadLocked()[paneID]
 	o.mu.Unlock()
 	if !ok || !o.recordOwn(rec) {
-		return OwnershipValidation{OK: true, Evidence: ev}
+		return OwnershipValidation{OK: true, Evidence: ev.In(claim.Circle)}
 	}
 	if rec.Machine != "" && rec.Machine != o.selfMachine {
 		return OwnershipValidation{Record: &rec, Evidence: ev, Error: "ownership_machine_mismatch", Hint: "Ownership proof was written on a different host."}
@@ -473,9 +476,11 @@ func (o *fileOwnership) ValidateBootstrapClaiming(pane proto.Pane, claim Runtime
 		// (#1570 review). Staged like a move, to no instance.
 		return OwnershipValidation{OK: true, Evidence: ev, Carry: &RexCarry{PaneID: paneID, From: rec.ServerEpoch}}
 	}
+	picked := ev
+	ev = ev.In(tmuxSessionName(rec.TmuxSession))
 	if recordPredatesServer(rec, ev) || (tmuxSessionName(rec.TmuxSession) != "" && ev.SessionName != "" && !inSession(rec.TmuxSession, ev.SessionName)) {
 		o.Forget(o.local(paneID))
-		return OwnershipValidation{OK: true, Evidence: ev}
+		return OwnershipValidation{OK: true, Evidence: picked.In(claim.Circle)}
 	}
 	if ev.Label != rec.TmuxSession || NormPath(ev.CurrentPath) != NormPath(rec.Path) {
 		return OwnershipValidation{Record: &rec, Evidence: ev, Error: "pane_identity_mismatch", Hint: "Live tmux pane evidence does not match the ownership proof."}
@@ -583,6 +588,7 @@ func (o *fileOwnership) validateDirect(p *proto.Peer) OwnershipValidation {
 		return OwnershipValidation{Record: &rec, Error: "pane_not_live",
 			Hint: "The recorded pane is not visible in tmux (or predates the running tmux server); refusing to use stale proof."}
 	}
+	ev = ev.In(tmuxSessionName(rec.TmuxSession))
 	if ev.Label != rec.TmuxSession || NormPath(ev.CurrentPath) != NormPath(rec.Path) {
 		return OwnershipValidation{Record: &rec, Evidence: ev, Error: "pane_identity_mismatch",
 			Hint: "Live tmux pane evidence does not match the ownership proof."}
@@ -640,6 +646,7 @@ func (o *fileOwnership) findForPeer(p *proto.Peer) OwnershipValidation {
 			sawDead = true
 			continue
 		}
+		ev = ev.In(tmuxSessionName(rec.TmuxSession))
 		if ev.Label != rec.TmuxSession || NormPath(ev.CurrentPath) != NormPath(rec.Path) {
 			sawMismatch = true
 			continue

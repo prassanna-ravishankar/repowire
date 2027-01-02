@@ -153,7 +153,9 @@ falling back.
 A pane-backed agent's circle comes from the daemon's own evidence of its pane
 or rex block, not from the circle its hook remembers: after a session rename a
 hook that reconnects with the old name joins the session's new circle rather
-than being refused.
+than being refused. An agent whose window is in several sessions (`link-window`,
+or a session group) keeps the circle it was in while the window stays in that
+session.
 
 Changing this setting does not rewrite durable peer identities already recorded
 in the daemon. Stop and recreate peers that should adopt the new boundary.
