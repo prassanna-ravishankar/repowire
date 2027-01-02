@@ -191,13 +191,16 @@ func (h *Hub) restartACP(ctx context.Context, p *proto.Peer, req RestartPeerRequ
 		WouldRun:  RestartLaunch{Backend: p.Backend, CWD: p.Path, ResumeID: session},
 		Defaulted: []string{}, Warnings: []string{}, StartedAt: nowISO(),
 	}
-	if !h.acp.Owns(p) {
+	spec, err := h.acp.Running(p.PeerID)
+	if err != nil {
 		result.Outcome, result.FinishedAt = restartOutcomeFailed, nowISO()
 		result.Failed = &RestartFailure{Stage: restartStagePrepare, Reason: "not_running", Hint: "this daemon is not running " + string(p.DisplayName) + "; spawn it again"}
+		if errors.Is(err, service.ErrACPBusy) {
+			result.Failed.Reason, result.Failed.Hint = acpStartFailure(err), err.Error()
+		}
 		h.recordFinishedRestart(p.PeerID, result)
 		return result
 	}
-	spec, _, _ := h.acp.Spec(p.PeerID)
 	if err := h.acpCommandCurrent(spec); err != nil {
 		result.Outcome, result.FinishedAt = restartOutcomeFailed, nowISO()
 		result.Failed = &RestartFailure{Stage: restartStagePrepare, Reason: "spawn_command_changed", Hint: err.Error()}

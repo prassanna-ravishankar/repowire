@@ -306,6 +306,9 @@ const acpHandoffWait = time.Second
 
 var ErrACPBusy = errors.New("the peer is being started or restarted; try again shortly")
 
+// ErrACPNotRunning is a peer this daemon runs no process for.
+var ErrACPNotRunning = errors.New("this daemon is not running the peer")
+
 var ErrACPSignIn = errors.New("the agent needs a sign-in: run it once in a terminal and sign in, then spawn again")
 
 // acpStartWithin bounds a start from the agent's launch to its publish, so
@@ -447,6 +450,22 @@ func (a *ACPPeers) Spec(id proto.PeerID) (ACPSpawn, string, bool) {
 		return ACPSpawn{}, "", false
 	}
 	return p.spec, p.session, true
+}
+
+// Running answers the spawn of the peer's process. Without one it says why:
+// ErrACPBusy while a start or restart holds the peer, whose process is between
+// two agents, else ErrACPNotRunning. Both are read under one lock, so a peer
+// published in between is never reported as gone.
+func (a *ACPPeers) Running(id proto.PeerID) (ACPSpawn, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if p := a.peers[id]; p != nil {
+		return p.spec, nil
+	}
+	if a.busy[id] != nil {
+		return ACPSpawn{}, ErrACPBusy
+	}
+	return ACPSpawn{}, ErrACPNotRunning
 }
 
 // Restart ends the peer's process and takes its session back in a new one,
