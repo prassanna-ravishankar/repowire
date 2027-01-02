@@ -1011,6 +1011,38 @@ func TestAnOperatorCloseOfAHeldPeerIsBusy(t *testing.T) {
 	}
 }
 
+// A restart that arrives while another has stopped the old agent and the new
+// one is still loading the session is told to try again, not to spawn the
+// peer again (#1452). With no restart holding the peer, it is not running.
+func TestARestartDuringARestartsLoadIsBusy(t *testing.T) {
+	s := newACPStack(t)
+	ctx := context.Background()
+	id := s.spawnAgy(t)
+	p, _ := s.reg.GetPeer(id)
+	release, err := s.h.acp.Hold(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	if err := s.h.acp.StopPeer(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	if s.h.acp.Owns(p) {
+		t.Fatal("the stopped agent still holds the peer")
+	}
+	for _, req := range []RestartPeerRequest{{}, {DryRun: true}} {
+		got, err := s.h.restartPeer(ctx, string(id), req)
+		if err != nil || got.Outcome != restartOutcomeFailed || got.Failed == nil || got.Failed.Reason != "busy" || !strings.Contains(got.Failed.Hint, "try again") {
+			t.Fatalf("restart %+v during a restart: %+v %v, want busy", req, got.Failed, err)
+		}
+	}
+	release()
+	got, err := s.h.restartPeer(ctx, string(id), RestartPeerRequest{})
+	if err != nil || got.Failed == nil || got.Failed.Reason != "not_running" {
+		t.Fatalf("restart with no agent: %+v %v, want not_running", got.Failed, err)
+	}
+}
+
 // An archived binding is history even once its peer's retirement record has
 // expired: the conversation adopts as a new peer, never the closed id
 // (#1197).
