@@ -52,7 +52,7 @@ func (c tmuxContainer) Launch(cfg SpawnConfig) (SpawnResult, error) {
 		r := string(cfg.Role)
 		rolePtr = &r
 	}
-	writeHint(cfg.Path, string(cfg.Backend), cfg.Circle, placement.PaneID, rolePtr, cfg.PeerID, cfg.Message != nil)
+	writeHint(cfg.Path, string(cfg.Backend), cfg.Circle, placement.PaneID, rolePtr, cfg.PeerID, cfg.ResumeID, cfg.Message != nil)
 
 	command := commandWithEnv(cfg.Command, cfg.Env)
 	if err := tmuxStartCommand(placement.PaneID, command); err != nil {

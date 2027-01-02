@@ -180,7 +180,7 @@ func (c rexContainer) Launch(cfg SpawnConfig) (SpawnResult, error) {
 	if err != nil {
 		_ = removeLaunchScript(script.Name()) // never handed over
 	} else {
-		writeHint(cfg.Path, string(cfg.Backend), cfg.Circle, placement.PaneID, rolePtr, cfg.PeerID, cfg.Message != nil)
+		writeHint(cfg.Path, string(cfg.Backend), cfg.Circle, placement.PaneID, rolePtr, cfg.PeerID, cfg.ResumeID, cfg.Message != nil)
 		input, _ := json.Marshal(map[string]string{"data": script.Name() + "\r"})
 		if _, err = rexcmd.Output("", "block", "call", "-s", placement.PaneID, "-b", placement.PaneID, "write", string(input)); err != nil {
 			// The call can fail (its timeout, say) after rex delivered the input.

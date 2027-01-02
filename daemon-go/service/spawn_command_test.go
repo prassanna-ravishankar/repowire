@@ -16,7 +16,8 @@ import (
 
 func TestWriteHintIncludesSpawnedPane(t *testing.T) {
 	t.Setenv("REPOWIRE_CACHE_DIR", t.TempDir())
-	writeHint("/work/repo", "codex", "mesh", "%42", nil, nil, true)
+	writeHint("/work/repo", "codex", "mesh", "%42", nil, nil, "", true)
+	writeHint("/work/repo", "codex", "mesh", "%43", nil, nil, "thread-x", false)
 	raw, err := os.ReadFile(hintPath("/work/repo", "codex"))
 	if err != nil {
 		t.Fatal(err)
@@ -25,8 +26,11 @@ func TestWriteHintIncludesSpawnedPane(t *testing.T) {
 	if err := json.Unmarshal(raw, &hints); err != nil {
 		t.Fatal(err)
 	}
-	if len(hints) != 1 || hints[0]["pane_id"] != "%42" {
-		t.Fatalf("spawn hints = %#v, want pane_id %%42", hints)
+	if len(hints) != 2 || hints[0]["pane_id"] != "%42" || hints[1]["pane_id"] != "%43" {
+		t.Fatalf("spawn hints = %#v, want pane_id %%42 and %%43", hints)
+	}
+	if _, named := hints[0]["resume_id"]; named || hints[1]["resume_id"] != "thread-x" {
+		t.Fatalf("spawn hints = %#v, want only the second to name the session it resumes", hints)
 	}
 }
 

@@ -366,6 +366,9 @@ func TestRestartRelaunchesWithResumeInSameWindow(t *testing.T) {
 	if got := f.launchedCommands(); len(got) != 1 || got[0] != want {
 		t.Fatalf("launched %q, want [%q]", got, want)
 	}
+	if got := f.rt.launched[0].ResumeID; got != "5e1f0c2a-0000-4000-8000-000000000001" {
+		t.Fatalf("launch resumes %q, want the session the command resumes", got)
+	}
 	if out.WouldRun.Command != want || out.WouldRun.PermissionModeSource != "argv" || out.ResumeMode != "resumed" {
 		t.Fatalf("would_run = %+v resume_mode=%s", out.WouldRun, out.ResumeMode)
 	}
@@ -442,6 +445,9 @@ func TestRestartGoesFreshWhenSessionFileAbsentAfterExit(t *testing.T) {
 	}
 	if got := f.launchedCommands(); len(got) != 1 || got[0] != "claude --dangerously-skip-permissions" {
 		t.Fatalf("launched %q, want a fresh launch", got)
+	}
+	if got := f.rt.launched[0].ResumeID; got != "" {
+		t.Fatalf("a fresh launch resumes %q", got)
 	}
 }
 
