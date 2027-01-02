@@ -1348,17 +1348,27 @@ func (r *Registry) MarkOffline(ctx context.Context, id proto.PeerID, terminal bo
 // MarkOfflineWithReason is MarkOffline with a truthful terminal cause for
 // lifecycle observers. Non-terminal callers may pass an empty reason.
 func (r *Registry) MarkOfflineWithReason(ctx context.Context, id proto.PeerID, terminal bool, reason string) (int, error) {
-	return r.markOffline(ctx, id, terminal, reason, false)
+	return r.markOffline(ctx, id, terminal, reason, false, nil)
+}
+
+// SocketDetached drives the peer offline because its socket of generation gen
+// ended. It does nothing when a newer socket is attached, or a connect has
+// registered the peer and is about to attach one: the peer is that socket's.
+func (r *Registry) SocketDetached(ctx context.Context, id proto.PeerID, gen uint64) {
+	_, _ = r.markOffline(ctx, id, false, "", false, func(ps *peerState) bool {
+		return ps.attaching || ps.superseded(gen)
+	})
 }
 
 // ClosePeer is the explicit operator-close transition. Unlike a normal
 // terminal offline, its durable tombstone rejects reconnect even when the old
 // runtime PID remains alive (notably the pane-less Codex App Server bridge).
 func (r *Registry) ClosePeer(ctx context.Context, id proto.PeerID, reason string) (int, error) {
-	return r.markOffline(ctx, id, true, reason, true)
+	return r.markOffline(ctx, id, true, reason, true, nil)
 }
 
-func (r *Registry) markOffline(ctx context.Context, id proto.PeerID, terminal bool, reason string, hardRetire bool) (int, error) {
+// markOffline changes nothing when keep, called with the lock held, says so.
+func (r *Registry) markOffline(ctx context.Context, id proto.PeerID, terminal bool, reason string, hardRetire bool, keep func(*peerState) bool) (int, error) {
 	r.mu.Lock()
 	ps, ok := r.peers[id]
 	if !ok {
@@ -1367,6 +1377,10 @@ func (r *Registry) markOffline(ctx context.Context, id proto.PeerID, terminal bo
 		if terminal {
 			r.retireLocked(ctx, id, hardRetire)
 		}
+		r.mu.Unlock()
+		return 0, nil
+	}
+	if keep != nil && keep(ps) {
 		r.mu.Unlock()
 		return 0, nil
 	}
@@ -1465,7 +1479,7 @@ func (r *Registry) updateStatus(ctx context.Context, id proto.PeerID, gen uint64
 // SocketAttached ends the attaching window AllocateAndRegister opened for a
 // WebSocket connect: the socket is live now, so lazy repair judges the peer
 // by it again. gen is the socket's generation; from here on ReportSocketStatus
-// refuses a report from an older one.
+// refuses a report from an older one, and SocketDetached ignores its end.
 func (r *Registry) SocketAttached(id proto.PeerID, gen uint64) {
 	r.mu.Lock()
 	if ps, ok := r.peers[id]; ok {

@@ -117,3 +117,34 @@ func TestLazyRepairLeavesAPeerWhosePaneDidNotAnswer(t *testing.T) {
 		t.Fatal("an answered dead pane was not reaped")
 	}
 }
+
+// The end of a socket takes its peer offline, unless a newer socket is
+// attached or a connect is about to attach one (#1617).
+func TestSocketDetachedLeavesAPeerWithANewerSocket(t *testing.T) {
+	r, _ := newRegistry(t)
+	ctx := context.Background()
+	path := "/w/a"
+	params := AllocateParams{Circle: "c", Backend: proto.AgentOpenCode, Path: &path, Role: proto.RoleAgent, AttachingSocket: true}
+	id, _, err := r.AllocateAndRegister(ctx, params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := func(when string, status proto.PeerStatus) {
+		t.Helper()
+		if p, _ := r.GetPeer(id); p.Status != status {
+			t.Fatalf("%s: %s, want %s", when, p.Status, status)
+		}
+	}
+	r.SocketAttached(id, 1)
+	params.ClaimedPeerID = &id
+	if again, _, err := r.AllocateAndRegister(ctx, params); err != nil || again != id {
+		t.Fatalf("reconnect = %s, %v; want %s", again, err, id)
+	}
+	r.SocketDetached(ctx, id, 1)
+	want("a reconnect is attaching", proto.StatusOnline)
+	r.SocketAttached(id, 2)
+	r.SocketDetached(ctx, id, 1)
+	want("a newer socket is attached", proto.StatusOnline)
+	r.SocketDetached(ctx, id, 2)
+	want("the newest socket ended", proto.StatusOffline)
+}

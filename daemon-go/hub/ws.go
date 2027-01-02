@@ -66,6 +66,7 @@ func (h *Hub) HandleWS(w http.ResponseWriter, r *http.Request) {
 
 	ctx := r.Context()
 	var sessionID proto.PeerID
+	var gen uint64 // the generation of this socket, once it is attached
 	registered := false
 
 	defer func() {
@@ -76,7 +77,8 @@ func (h *Hub) HandleWS(w http.ResponseWriter, r *http.Request) {
 			if removed := h.transport.Disconnect(ctx, sessionID, conn); removed {
 				p, _ := h.reg.GetPeer(sessionID)
 				if transportOwnsLifecycle(p) {
-					_, _ = h.reg.MarkOffline(ctx, sessionID, false)
+					// A reconnect since Disconnect keeps the peer online (#1617).
+					h.reg.SocketDetached(ctx, sessionID, gen)
 				}
 				h.syncInboxPresence(sessionID)
 			}
@@ -351,8 +353,8 @@ func (h *Hub) HandleWS(w http.ResponseWriter, r *http.Request) {
 		HookBuild:   derefString(cf.HookBuild),
 		AwaitReady:  true,
 	})
-	gen, _ := h.transport.ConnectionGeneration(peerID, conn) // 0 when a newer connect replaced it already
-	h.reg.SocketAttached(peerID, gen)                        // registered attaching, so lazy repair could not demote it meanwhile
+	gen, _ = h.transport.ConnectionGeneration(peerID, conn) // 0 when a newer connect replaced it already
+	h.reg.SocketAttached(peerID, gen)                       // registered attaching, so lazy repair could not demote it meanwhile
 	if epoch.handover {
 		h.endOtherHooksOnPane(peerID, framePane)
 	}
