@@ -124,3 +124,22 @@ func TestAReconnectMakesTheRegistryRefuseTheOldSocketsReport(t *testing.T) {
 		t.Fatalf("the old socket's report landed: %s %s", p.Status, p.TurnState)
 	}
 }
+
+// The hub passes the generation of the socket a report came from. The
+// transport still has that socket here, and the registry already knows a newer
+// one, as when a reconnect lands between the hub's check and the write.
+func TestTheHubReportsWithTheGenerationOfTheSocket(t *testing.T) {
+	s := newMailStack(t)
+	oc := s.runtime(t, "oc-opencode", "opencode", "")
+	settle(t, s, oc) // busy
+	conn := s.h.transport.CurrentConn(oc.id)
+	gen, ok := s.h.transport.ConnectionGeneration(oc.id, conn)
+	if !ok {
+		t.Fatal("no generation for the current socket")
+	}
+	s.h.reg.SocketAttached(oc.id, gen+1)
+	s.h.dispatchConnected(context.Background(), oc.id, conn, []byte(`{"type":"status","status":"online","turn_state":"idle"}`), nil)
+	if p, _ := s.h.reg.GetPeer(oc.id); p.Status != proto.StatusBusy || p.TurnState != proto.TurnWorking {
+		t.Fatalf("the older socket's report applied: %s %s", p.Status, p.TurnState)
+	}
+}
