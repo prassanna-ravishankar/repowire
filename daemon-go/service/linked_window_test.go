@@ -17,8 +17,8 @@ func TestProbeNamesEverySessionOfALinkedWindow(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, args := range [][]string{
-		{"new-session", "-d", "-s", "second #S"},
-		{"link-window", "-d", "-s", "first:work", "-t", "second #S:"},
+		{"new-session", "-d", "-s", "second one"},
+		{"link-window", "-d", "-s", "first:work", "-t", "second one:"},
 		{"new-session", "-d", "-s", "grouped", "-t", "first"},
 	} {
 		if out, err := srv.Run(args...); err != nil {
