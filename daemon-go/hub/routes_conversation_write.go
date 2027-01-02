@@ -316,6 +316,10 @@ func (h *Hub) humanSend(ctx context.Context, human proto.PeerID, to, text string
 	case err == nil:
 	case isTransportUnavailable(err):
 		return ConversationPostResponse{}, routeErr(http.StatusServiceUnavailable, "@"+to+" has no live connection")
+	case errors.Is(err, service.ErrQueueUnavailable) && !errors.Is(err, service.ErrReceiptLost):
+		// The store failed and nothing was delivered: retry later. The iOS app
+		// resends on a 503, so a message that may have landed never gets one.
+		return ConversationPostResponse{}, routeErr(http.StatusServiceUnavailable, err.Error())
 	case errors.As(err, new(*proto.NotAddressableError)):
 		return ConversationPostResponse{}, routeErr(http.StatusConflict, err.Error())
 	case strings.HasPrefix(err.Error(), "Unknown peer"):
